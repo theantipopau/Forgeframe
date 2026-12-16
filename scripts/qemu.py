@@ -50,6 +50,7 @@ def guest_arguments(
     serial_path: str | None = None,
     qmp_port: int | None = None,
     test_exit: bool = False,
+    memory: str | None = None,
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -59,7 +60,7 @@ def guest_arguments(
     """
     arguments = [
         "-machine", f"{MACHINE},accel={accel}",
-        "-m", MEMORY,
+        "-m", memory or MEMORY,
         "-smp", SMP,
         "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
         "-drive", f"if=pflash,format=raw,file={ovmf_vars}",

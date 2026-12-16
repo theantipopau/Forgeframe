@@ -1,8 +1,11 @@
-//! Boot memory map reporting.
+//! Boot memory map reporting and the physical frame allocator.
 //!
-//! Milestone 0 has **no** physical memory allocator and no page table of its
-//! own. This module only reads, classifies, and prints the memory map that the
-//! bootloader produced. Every number it prints is labelled as bootloader data.
+//! [`report`] reads, classifies, and prints the map the bootloader produced;
+//! every number it prints is labelled bootloader data. [`frames`] turns that
+//! map into a 4 KiB frame allocator (Milestone 1B) and keeps the kernel's own
+//! page tables out of scope: `CR3` stays Limine's.
+
+pub mod frames;
 
 use crate::kprintln;
 use crate::limine::{self, memmap_type};
@@ -86,7 +89,7 @@ pub fn report() -> Option<u64> {
         kernel_bytes / 1024,
         framebuffer_bytes / 1024
     );
-    kprintln!("FORGEFRAME: memmap note=bootloader-provided; no physical allocator exists yet");
+    kprintln!("FORGEFRAME: memmap note=bootloader-provided; consumed by the M1B frame allocator");
 
     Some(usable_bytes)
 }

@@ -93,6 +93,16 @@ static mut IST_STACK: IstStack = IstStack([0; IST_STACK_SIZE]);
 
 static mut GDT: [u64; GDT_ENTRY_COUNT] = [0; GDT_ENTRY_COUNT];
 
+/// First byte of the kernel GDT.
+pub fn gdt_base() -> u64 {
+    core::ptr::addr_of!(GDT) as u64
+}
+
+/// First byte of the 64-bit TSS.
+pub fn tss_base() -> u64 {
+    core::ptr::addr_of!(TSS) as u64
+}
+
 /// First byte of the dedicated double-fault stack.
 pub fn ist_base() -> u64 {
     core::ptr::addr_of!(IST_STACK) as u64

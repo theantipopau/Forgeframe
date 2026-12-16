@@ -135,6 +135,62 @@ pub fn probe(address: u64, hhdm: Option<u64>) -> Mapping {
     }
 }
 
+/// Upper bound on page-table pages one walk may visit. A larger count means the
+/// table graph is corrupt or cyclic, and the walker refuses to guess.
+const MAX_TABLES: u32 = 4096;
+
+/// Visit the physical address of every page-table page reachable from `CR3`.
+///
+/// Walks all four levels, skips large pages (they have no child table), and
+/// stops at the first leaf. Returns the number of table pages visited, or a
+/// reason when the graph exceeds [`MAX_TABLES`]. The caller supplies `hhdm`
+/// because table pages are only readable through the direct map.
+pub fn for_each_table_frame(
+    hhdm: u64,
+    mut visit: impl FnMut(u64),
+) -> Result<u32, &'static str> {
+    let mut visited = 0u32;
+    walk_tables(
+        hhdm,
+        cpu::read_cr3() & ADDRESS_MASK,
+        4,
+        &mut visit,
+        &mut visited,
+    )?;
+    Ok(visited)
+}
+
+fn walk_tables(
+    hhdm: u64,
+    table: u64,
+    level: u32,
+    visit: &mut impl FnMut(u64),
+    visited: &mut u32,
+) -> Result<(), &'static str> {
+    if *visited >= MAX_TABLES {
+        return Err("too many page tables");
+    }
+    *visited += 1;
+    visit(table);
+    if level == 1 {
+        return Ok(());
+    }
+    for index in 0..512u64 {
+        // SAFETY: `table` is a page-table page reachable from CR3, the HHDM
+        // maps it, and `index * 8` stays inside the page.
+        let entry = unsafe { read_physical_u64(hhdm, table + index * 8) };
+        if entry & PRESENT == 0 {
+            continue;
+        }
+        if entry & PAGE_SIZE != 0 {
+            // A large page ends the walk; it has no child table.
+            continue;
+        }
+        walk_tables(hhdm, entry & ADDRESS_MASK, level - 1, visit, visited)?;
+    }
+    Ok(())
+}
+
 /// Read one 64-bit page-table entry from a physical address.
 ///
 /// # Safety

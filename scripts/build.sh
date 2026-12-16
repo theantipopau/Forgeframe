@@ -7,9 +7,11 @@
 #   scripts/build.sh --exception gp     -> build/forgeframe-test-gp.img
 #   scripts/build.sh --exception df     -> build/forgeframe-test-df.img
 #   scripts/build.sh --exception rsp    -> build/forgeframe-test-rsp.img
+#   scripts/build.sh --frame            -> build/forgeframe-test-frame.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
-# exception image also compiles one Milestone 1A fault-injection test.
+# exception image also compiles one Milestone 1A fault-injection test. A frame
+# image compiles the Milestone 1B allocator fixture and real-map gate.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,25 +21,32 @@ IMAGE="build/forgeframe.img"
 FEATURES=()
 TEST=0
 EXCEPTION=""
+FRAME=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --test) TEST=1 ;;
+        --frame) FRAME=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
-                echo "usage: $0 [--test] [--exception pf|gp|df|rsp]" >&2
+                echo "usage: $0 [--test] [--frame] [--exception pf|gp|df|rsp]" >&2
                 exit 2
             fi
             shift
             ;;
         *)
-            echo "usage: $0 [--test] [--exception pf|gp|df|rsp]" >&2
+            echo "usage: $0 [--test] [--frame] [--exception pf|gp|df|rsp]" >&2
             exit 2
             ;;
     esac
     shift
 done
+
+if [[ $FRAME -eq 1 && -n "$EXCEPTION" ]]; then
+    echo "error: --frame and --exception cannot be combined" >&2
+    exit 2
+fi
 
 if [[ -n "$EXCEPTION" ]]; then
     case "$EXCEPTION" in
@@ -50,6 +59,10 @@ if [[ -n "$EXCEPTION" ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-$EXCEPTION.img"
     FEATURES=(--features "qemu-test-exit,m1a-$EXCEPTION-test")
+elif [[ $FRAME -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-frame.img"
+    FEATURES=(--features qemu-test-exit,m1b-frame-test)
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)

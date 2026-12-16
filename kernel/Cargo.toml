@@ -22,6 +22,9 @@ m1a-pf-test = ["qemu-test-exit"]
 m1a-gp-test = ["qemu-test-exit"]
 m1a-df-test = ["qemu-test-exit"]
 m1a-rsp-test = ["qemu-test-exit"]
+# Milestone 1B. Boots the normal path, then runs the bounded allocator fixture
+# and the real-map gate. Never enable this for an image meant for hardware.
+m1b-frame-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

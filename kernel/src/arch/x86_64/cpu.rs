@@ -37,6 +37,15 @@ impl TablePointer {
 const _: () = assert!(core::mem::size_of::<TablePointer>() == 10);
 
 /// Read CR3: the physical base of the current PML4 (bits 51:12 plus flags).
+pub fn read_rsp() -> u64 {
+    let value: u64;
+    // SAFETY: reads a register; no memory access.
+    unsafe {
+        asm!("mov {}, rsp", out(reg) value, options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
 pub fn read_cr3() -> u64 {
     let value: u64;
     // SAFETY: read-only control-register access at CPL0.

@@ -29,6 +29,7 @@ EXPECT=(
     --expect "FORGEFRAME: limine base revision 6 requested, honoured"
     --expect "FORGEFRAME: memmap entries="
     --expect "FORGEFRAME: memmap usable="
+    --expect "FORGEFRAME: frames summary"
     --expect "FORGEFRAME: BOOT COMPLETE"
 )
 
@@ -168,3 +169,77 @@ echo "EXCEPTION NEGATIVE CONTROL: PASS (a wrong saved RSP fails the regression g
 
 echo ""
 echo "EXCEPTION TESTS: PASS (pf, gp, df, rsp)"
+
+# ---------------------------------------------------------------------------
+# Milestone 1B: physical frame allocator. One image, two RAM sizes. The gate
+# recomputes the expected counts from the raw memory map in the serial log.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M1B frame allocator: build the dedicated image =="
+if ! ./scripts/build.sh --frame; then
+    echo "FRAME ALLOCATOR: FAIL (image build)"
+    exit 1
+fi
+
+FRAME_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M1B frame allocator: $size =="
+    python scripts/frame_test.py \
+        --image build/forgeframe-test-frame.img \
+        --log "build/logs/frames-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        FRAME_FAIL=1
+    fi
+done
+
+if [[ $FRAME_FAIL -ne 0 ]]; then
+    echo ""
+    echo "FRAME ALLOCATOR: FAIL (see build/logs/frames-*.log)"
+    exit 1
+fi
+
+echo ""
+echo "FRAME ALLOCATOR: PASS (256 MiB and 512 MiB)"
+
+# Negative controls for the host-side check: an off-by-one count and an object
+# marked available must both fail. Without these, a gate that compared the
+# kernel's numbers with themselves would go unnoticed.
+mutate_decimal() {  # <log> <key> <delta> <out>
+    python -c 'import re,sys; t=open(sys.argv[1]).read(); n=re.sub(r"(%s=)(\d+)" % sys.argv[2], lambda m: m.group(1)+str(int(m.group(2))+int(sys.argv[3])), t, count=1); open(sys.argv[4],"w").write(n); sys.exit(0 if n!=t else 1)' "$1" "$2" "$3" "$4"
+}
+
+echo ""
+echo "== M1B negative control: a wrong total must fail the host check =="
+if ! mutate_decimal build/logs/frames-256M.log "total" 1 build/logs/frames-negative-total.log; then
+    echo "M1B NEGATIVE CONTROL: FAIL (could not mutate the total)"
+    exit 1
+fi
+if python scripts/frame_test.py --log-only \
+    --log build/logs/frames-negative-total.log \
+    > build/logs/frames-negative-total.txt 2>&1; then
+    echo "M1B NEGATIVE CONTROL: FAIL (the gate accepted a wrong total frame count)"
+    exit 1
+fi
+echo "M1B NEGATIVE CONTROL: PASS (a wrong total fails the host-side count check)"
+
+echo ""
+echo "== M1B negative control: an object marked available must fail =="
+if ! sed '0,/all-unavailable=yes/s//all-unavailable=no/' \
+    build/logs/frames-256M.log > build/logs/frames-negative-object.log; then
+    echo "M1B NEGATIVE CONTROL: FAIL (could not mutate the object line)"
+    exit 1
+fi
+if cmp -s build/logs/frames-256M.log build/logs/frames-negative-object.log; then
+    echo "M1B NEGATIVE CONTROL: FAIL (the object line was not mutated)"
+    exit 1
+fi
+if python scripts/frame_test.py --log-only \
+    --log build/logs/frames-negative-object.log \
+    > build/logs/frames-negative-object.txt 2>&1; then
+    echo "M1B NEGATIVE CONTROL: FAIL (the gate accepted an available protected frame)"
+    exit 1
+fi
+echo "M1B NEGATIVE CONTROL: PASS (an available protected frame fails the gate)"

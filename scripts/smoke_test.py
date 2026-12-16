@@ -66,6 +66,9 @@ def main() -> int:
     parser.add_argument("--ovmf-code")
     parser.add_argument("--ovmf-vars")
     parser.add_argument("--accel", default="tcg", choices=("tcg", "whpx"))
+    parser.add_argument(
+        "--memory", default=qemu_mod.MEMORY, help="guest RAM (default: %(default)s)"
+    )
     parser.add_argument("--keep-vars", action="store_true", help="keep the temporary OVMF vars file")
     args = parser.parse_args()
 
@@ -98,11 +101,12 @@ def main() -> int:
             accel=args.accel,
             serial_path=args.log,
             test_exit=True,
+            memory=args.memory,
         ),
     ]
 
     print("smoke test")
-    print(f"  guest   {qemu_mod.MACHINE}, {qemu_mod.MEMORY} RAM, {qemu_mod.SMP} vCPU")
+    print(f"  guest   {qemu_mod.MACHINE}, {args.memory} RAM, {qemu_mod.SMP} vCPU")
     print(f"  qemu    {qemu_path}")
     print(f"  ovmf    {ovmf_code}")
     print(f"  nvram   {ovmf_vars} -> {vars_size} bytes")

@@ -184,6 +184,11 @@ extern "C" {
     static isr_vector_table: [u64; 32];
 }
 
+/// First byte of the kernel IDT.
+pub fn idt_base() -> u64 {
+    core::ptr::addr_of!(IDT) as u64
+}
+
 /// Install the IDT. Returns true when the read-back matches.
 ///
 /// # Safety

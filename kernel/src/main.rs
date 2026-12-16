@@ -1,4 +1,4 @@
-//! Forgeframe OS kernel, Milestones 0 and 1A.
+//! Forgeframe OS kernel, Milestones 0, 1A, and 1B.
 //!
 //! The bootloader (Limine, UEFI x86_64) loads this ELF, sets up a stack and a
 //! higher-half direct map, then jumps to `_start`. This kernel:
@@ -10,12 +10,14 @@
 //!   4. installs a kernel-owned GDT, TSS, and IDT (Milestone 1A), with a
 //!      dedicated IST stack for the double fault,
 //!   5. reports the bootloader memory map (entry count and usable total),
-//!   6. draws an original boot screen if a supported framebuffer exists,
-//!   7. prints `BOOT COMPLETE` and halts.
+//!   6. builds and publishes the Milestone 1B 4 KiB physical frame allocator
+//!      and proves its exclusions,
+//!   7. draws an original boot screen if a supported framebuffer exists,
+//!   8. prints `BOOT COMPLETE` and halts.
 //!
-//! There is no allocator, no page table of this kernel, no timer, no scheduler,
-//! and no user mode. Hardware interrupts stay disabled. Exception handlers
-//! report to COM1 and stop the CPU; they do not recover.
+//! There is no heap, no kernel page table, no timer, no scheduler, and no user
+//! mode. Hardware interrupts stay disabled. Exception handlers report to COM1
+//! and stop the CPU; they do not recover.
 
 #![no_std]
 #![no_main]
@@ -29,6 +31,8 @@ mod arch;
     feature = "m1a-rsp-test"
 ))]
 mod exception_tests;
+#[cfg(feature = "m1b-frame-test")]
+mod frame_tests;
 mod framebuffer;
 mod limine;
 mod memory;
@@ -37,14 +41,16 @@ mod serial;
 
 use arch::x86_64::{gdt, halt_forever, idt};
 
-// One exception test per image: each test ends in a fault, so two could never
-// both run. Fail the build instead of producing an image that skips one.
+// One test per image: an M1A test ends in a fault and an M1B test ends in its
+// own exit, so two could never both run. Fail the build instead of producing an
+// image that silently skips one.
 const _: () = {
-    let enabled = cfg!(feature = "m1a-pf-test") as u8
+    let m1a = cfg!(feature = "m1a-pf-test") as u8
         + cfg!(feature = "m1a-gp-test") as u8
         + cfg!(feature = "m1a-df-test") as u8
         + cfg!(feature = "m1a-rsp-test") as u8;
-    assert!(enabled <= 1, "build one M1A exception test at a time");
+    let m1b = cfg!(feature = "m1b-frame-test") as u8;
+    assert!(m1a + m1b <= 1, "build one test image at a time");
 };
 
 // Entry trampoline. This is the only hand-written assembly in the boot path and
@@ -158,6 +164,14 @@ pub extern "C" fn kernel_main() -> ! {
     };
     let usable_mib = usable_bytes / (1024 * 1024);
 
+    // SAFETY: single-threaded boot, at CPL0, interrupts disabled, after the
+    // GDT/IDT are installed and before any allocation or framebuffer access.
+    // This is the only call site.
+    if !unsafe { memory::frames::init(hhdm) } {
+        kprintln!("FORGEFRAME: FATAL: physical frame allocator did not initialise");
+        halt_forever();
+    }
+
     match limine::framebuffer() {
         Some(fb) => {
             kprintln!(
@@ -240,10 +254,16 @@ fn run_exception_test() {
     exception_tests::saved_rsp()
 }
 
+#[cfg(feature = "m1b-frame-test")]
+fn run_exception_test() {
+    frame_tests::run()
+}
+
 #[cfg(not(any(
     feature = "m1a-pf-test",
     feature = "m1a-gp-test",
     feature = "m1a-df-test",
-    feature = "m1a-rsp-test"
+    feature = "m1a-rsp-test",
+    feature = "m1b-frame-test"
 )))]
 fn run_exception_test() {}
