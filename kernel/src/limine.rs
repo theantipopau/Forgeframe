@@ -1,0 +1,336 @@
+//! Limine boot protocol definitions used by this kernel.
+//!
+//! These are hand-translated from the C header `limine-protocol/include/limine.h`
+//! (see `docs/dependencies.md` for the pinned revision). Layouts are `repr(C)`
+//! and must not be reordered: the bootloader writes into them by offset.
+//!
+//! Base revision 6 is requested. The bootloader reports compliance by setting
+//! the third word of the base revision tag to 0. See
+//! `docs/limine-boot-protocol.md` for the handoff contract.
+
+use core::ffi::c_void;
+
+/// Protocol base revision this kernel implements and asks for.
+pub const BASE_REVISION: u64 = 6;
+
+const COMMON_MAGIC_0: u64 = 0xc7b1_dd30_df4c_8b88;
+const COMMON_MAGIC_1: u64 = 0x0a82_e883_a194_f07b;
+
+/// 3-word base revision tag: `{ magic0, magic1, requested_revision }`.
+///
+/// Limine overwrites word 2 with 0 when it supports the requested revision, and
+/// with the revision it actually used otherwise.
+#[repr(C)]
+pub struct BaseRevisionTag {
+    pub magic: [u64; 2],
+    pub revision: u64,
+}
+
+#[repr(C)]
+pub struct FramebufferRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: *mut FramebufferResponse,
+}
+
+#[repr(C)]
+pub struct FramebufferResponse {
+    pub revision: u64,
+    pub framebuffer_count: u64,
+    pub framebuffers: *mut *mut Framebuffer,
+}
+
+/// One bootloader-provided framebuffer.
+///
+/// `pitch` is the number of bytes between the start of two rows. `bpp` is bits
+/// per pixel. `memory_model` is 1 (`LIMINE_FRAMEBUFFER_RGB`) for the layouts
+/// this kernel can draw.
+#[repr(C)]
+pub struct Framebuffer {
+    pub address: *mut c_void,
+    pub width: u64,
+    pub height: u64,
+    pub pitch: u64,
+    pub bpp: u16,
+    pub memory_model: u8,
+    pub red_mask_size: u8,
+    pub red_mask_shift: u8,
+    pub green_mask_size: u8,
+    pub green_mask_shift: u8,
+    pub blue_mask_size: u8,
+    pub blue_mask_shift: u8,
+    pub unused: [u8; 7],
+    pub edid_size: u64,
+    pub edid: *mut c_void,
+    pub mode_count: u64,
+    /// Not used in Milestone 0; kept so the structure size matches the protocol.
+    pub modes: *mut *mut c_void,
+    /// Response revision 2: clockwise rotation needed to look upright.
+    pub upright_rotation: u64,
+}
+
+#[repr(C)]
+pub struct MemmapRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: *mut MemmapResponse,
+}
+
+#[repr(C)]
+pub struct MemmapResponse {
+    pub revision: u64,
+    pub entry_count: u64,
+    pub entries: *mut *mut MemmapEntry,
+}
+
+#[repr(C)]
+pub struct MemmapEntry {
+    pub base: u64,
+    pub length: u64,
+    pub type_: u64,
+}
+
+#[repr(C)]
+pub struct HhdmRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: *mut HhdmResponse,
+}
+
+#[repr(C)]
+pub struct HhdmResponse {
+    pub revision: u64,
+    pub offset: u64,
+}
+
+#[repr(C)]
+pub struct StackSizeRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: *mut StackSizeResponse,
+    pub stack_size: u64,
+}
+
+#[repr(C)]
+pub struct StackSizeResponse {
+    pub revision: u64,
+}
+
+/// Memory map entry types (`LIMINE_MEMMAP_*`).
+pub mod memmap_type {
+    pub const USABLE: u64 = 0;
+    pub const RESERVED: u64 = 1;
+    pub const ACPI_RECLAIMABLE: u64 = 2;
+    pub const ACPI_NVS: u64 = 3;
+    pub const BAD_MEMORY: u64 = 4;
+    pub const BOOTLOADER_RECLAIMABLE: u64 = 5;
+    pub const EXECUTABLE_AND_MODULES: u64 = 6;
+    pub const FRAMEBUFFER: u64 = 7;
+    pub const RESERVED_MAPPED: u64 = 8;
+
+    /// Short, stable name used in kernel logs.
+    pub const fn name(t: u64) -> &'static str {
+        match t {
+            USABLE => "usable",
+            RESERVED => "reserved",
+            ACPI_RECLAIMABLE => "acpi-reclaimable",
+            ACPI_NVS => "acpi-nvs",
+            BAD_MEMORY => "bad-memory",
+            BOOTLOADER_RECLAIMABLE => "bootloader-reclaimable",
+            EXECUTABLE_AND_MODULES => "kernel-and-modules",
+            FRAMEBUFFER => "framebuffer",
+            RESERVED_MAPPED => "reserved-mapped",
+            _ => "unknown",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Requests. Each must sit between the start and end markers, 8-byte aligned.
+// Limine refuses to boot an executable that contains the same request twice.
+// ---------------------------------------------------------------------------
+
+#[used]
+#[link_section = ".limine_requests_start"]
+static REQUESTS_START: [u64; 4] = [
+    0xf6b8_f4b3_9de7_d1ae,
+    0xfab9_1a69_40fc_b9cf,
+    0x785c_6ed0_15d3_e316,
+    0x181e_920a_7852_b9d9,
+];
+
+#[used]
+#[link_section = ".limine_requests"]
+pub static mut BASE_REVISION_TAG: BaseRevisionTag = BaseRevisionTag {
+    magic: [0xf956_2b2d_5c95_a6c8, 0x6a7b_3849_4453_6bdc],
+    revision: BASE_REVISION,
+};
+
+#[used]
+#[link_section = ".limine_requests"]
+static mut FRAMEBUFFER_REQUEST: FramebufferRequest = FramebufferRequest {
+    id: [
+        COMMON_MAGIC_0,
+        COMMON_MAGIC_1,
+        0x9d58_27dc_d881_dd75,
+        0xa314_8604_f6fa_b11b,
+    ],
+    revision: 0,
+    response: core::ptr::null_mut(),
+};
+
+#[used]
+#[link_section = ".limine_requests"]
+static mut MEMMAP_REQUEST: MemmapRequest = MemmapRequest {
+    id: [
+        COMMON_MAGIC_0,
+        COMMON_MAGIC_1,
+        0x67cf_3d9d_378a_806f,
+        0xe304_acdf_c50c_3c62,
+    ],
+    revision: 0,
+    response: core::ptr::null_mut(),
+};
+
+#[used]
+#[link_section = ".limine_requests"]
+static mut HHDM_REQUEST: HhdmRequest = HhdmRequest {
+    id: [
+        COMMON_MAGIC_0,
+        COMMON_MAGIC_1,
+        0x48dc_f1cb_8ad2_b852,
+        0x6398_4e95_9a98_244b,
+    ],
+    revision: 0,
+    response: core::ptr::null_mut(),
+};
+
+/// 512 KiB stack. Limine allocates it and enters the kernel with it.
+const KERNEL_STACK_SIZE: u64 = 512 * 1024;
+
+#[used]
+#[link_section = ".limine_requests"]
+static mut STACK_SIZE_REQUEST: StackSizeRequest = StackSizeRequest {
+    id: [
+        COMMON_MAGIC_0,
+        COMMON_MAGIC_1,
+        0x224e_f046_0a8e_8926,
+        0xe1cb_0fc2_5f46_ea3d,
+    ],
+    revision: 0,
+    response: core::ptr::null_mut(),
+    stack_size: KERNEL_STACK_SIZE,
+};
+
+#[used]
+#[link_section = ".limine_requests_end"]
+static REQUESTS_END: [u64; 2] = [0xadc0_e053_1bb1_0d03, 0x9572_709f_3176_4c62];
+
+// ---------------------------------------------------------------------------
+// Safe accessors.
+//
+// Every one of these reads a request/response pair that Limine finished writing
+// before it transferred control, while this is still a single-threaded kernel
+// with interrupts disabled. No code mutates these structures afterwards.
+// ---------------------------------------------------------------------------
+
+/// Returns the base revision tag as `(honoured, loaded_revision)`.
+///
+/// `honoured` is true when Limine set the tag's third word to 0, which means it
+/// implements the base revision this kernel requested.
+pub fn base_revision() -> (bool, u64) {
+    // SAFETY: read-only access to a request the bootloader has finished writing.
+    let tag = unsafe { &*core::ptr::addr_of!(BASE_REVISION_TAG) };
+    (tag.revision == 0, tag.magic[1])
+}
+
+/// The first framebuffer, or `None` if the bootloader provided none.
+pub fn framebuffer() -> Option<&'static Framebuffer> {
+    // SAFETY: as above. `response` is either null or a pointer to memory owned
+    // by the bootloader that stays valid for the lifetime of the kernel.
+    unsafe {
+        let request = &*core::ptr::addr_of!(FRAMEBUFFER_REQUEST);
+        let response = request.response;
+        if response.is_null() {
+            return None;
+        }
+        let response = &*response;
+        if response.framebuffer_count == 0 || response.framebuffers.is_null() {
+            return None;
+        }
+        let first = *response.framebuffers;
+        if first.is_null() {
+            None
+        } else {
+            Some(&*first)
+        }
+    }
+}
+
+/// Clockwise rotation needed to make the first framebuffer upright, if the
+/// bootloader's framebuffer response is new enough to report it.
+///
+/// `upright_rotation` was added in framebuffer response revision 2. A bootloader
+/// that reports revision 0 or 1 wrote a shorter structure, so the field must not
+/// be read; it returns `None` in that case.
+pub fn framebuffer_rotation(fb: &Framebuffer) -> Option<u64> {
+    // SAFETY: read-only access to a response the bootloader finished writing
+    // before handoff. `fb` is the first entry of that same response.
+    unsafe {
+        let request = &*core::ptr::addr_of!(FRAMEBUFFER_REQUEST);
+        if request.response.is_null() {
+            return None;
+        }
+        if (*request.response).revision >= 2 {
+            Some(fb.upright_rotation)
+        } else {
+            None
+        }
+    }
+}
+
+/// The bootloader memory map response, or `None` if unsupported.
+pub fn memmap() -> Option<&'static MemmapResponse> {
+    // SAFETY: as in `framebuffer`.
+    unsafe {
+        let request = &*core::ptr::addr_of!(MEMMAP_REQUEST);
+        if request.response.is_null() {
+            None
+        } else {
+            Some(&*request.response)
+        }
+    }
+}
+
+/// The higher-half direct map offset, or `None` if unsupported.
+pub fn hhdm_offset() -> Option<u64> {
+    // SAFETY: as in `framebuffer`.
+    unsafe {
+        let request = &*core::ptr::addr_of!(HHDM_REQUEST);
+        if request.response.is_null() {
+            None
+        } else {
+            Some((*request.response).offset)
+        }
+    }
+}
+
+// Layout guards. The bootloader reads and writes these structures by offset, so
+// a field reordering, a missing `repr(C)`, or a changed pointer width would
+// corrupt every field after it without a compile error. These fail the build
+// instead of the boot.
+const _: () = {
+    use core::mem::{align_of, size_of};
+    assert!(size_of::<BaseRevisionTag>() == 24);
+    assert!(align_of::<BaseRevisionTag>() == 8);
+    assert!(size_of::<FramebufferRequest>() == 48);
+    assert!(size_of::<FramebufferResponse>() == 24);
+    assert!(size_of::<Framebuffer>() == 88);
+    assert!(size_of::<MemmapRequest>() == 48);
+    assert!(size_of::<MemmapResponse>() == 24);
+    assert!(size_of::<MemmapEntry>() == 24);
+    assert!(size_of::<HhdmRequest>() == 48);
+    assert!(size_of::<HhdmResponse>() == 16);
+    assert!(size_of::<StackSizeRequest>() == 56);
+    assert!(size_of::<StackSizeResponse>() == 8);
+};

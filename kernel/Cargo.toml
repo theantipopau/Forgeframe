@@ -1,0 +1,27 @@
+[package]
+name = "forgeframe-kernel"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Forgeframe OS freestanding x86_64 kernel (Milestone 0: first boot)"
+
+[[bin]]
+name = "forgeframe-kernel"
+path = "src/main.rs"
+
+[features]
+default = []
+# Test-only. Enables the QEMU `isa-debug-exit` device so a headless smoke test
+# can observe a deliberate kernel exit instead of killing a hung VM.
+# Never enable this for an image that is meant to run on real hardware.
+qemu-test-exit = []
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = true
+strip = false
+overflow-checks = true

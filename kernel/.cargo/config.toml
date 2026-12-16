@@ -1,0 +1,15 @@
+# Build configuration for the freestanding kernel.
+# Run cargo from this directory (kernel/) so this file and rust-toolchain.toml
+# are picked up. scripts/build.sh does that.
+
+[target.x86_64-unknown-none]
+rustflags = [
+    # Kernel link script; path is relative to this crate (cargo runs rustc here).
+    "-C", "link-arg=-Tlinker.ld",
+    # Static, non-PIE image: Limine loads absolute addresses.
+    "-C", "relocation-model=static",
+    "-C", "code-model=kernel",
+    # Deterministic, page-aligned segments and no toolchain build-id note.
+    "-C", "link-arg=--build-id=none",
+    "-C", "link-arg=-zmax-page-size=0x1000",
+]
