@@ -13,19 +13,17 @@ Sources:
 The script is host-only and uses the Python standard library only.
 
 Outputs:
-  * build/generated/console_font.bin  compact embedded blob, treated as
-    untrusted input by the kernel:
-      header 26 bytes (8-byte magic + 18-byte fields): "FFFONT1\\0", u8 version=1, u8 width=8, u8 height=16,
-      u8 high_scale=2, u16 glyph_count, u16 fallback_index, u16 reserved,
-      u32 low_bytes, u32 high_bytes
-      followed by glyph_count sorted u32 code points, then low bitmaps
-      (16 bytes each, bit 7 = leftmost pixel), then high bitmaps (64 bytes
-      each, 32 rows of 2 bytes, bit 7 = leftmost pixel of each byte).
-      The blob layout is unchanged from V1; only the high-resolution ASCII
-      bitmap content is different.
-  * build/generated/console_font.txt  manifest (key=value)
-  * fonts/console/specimen.png        specimen sheet with every glyph and a
-    sample shell session drawn with the hand-drawn 16x32 ASCII face.
+  * build/generated/console_font.bin: compact embedded blob, treated as
+    untrusted input by the kernel. Header (26 bytes): "FFFONT1\\0", u8
+    version=1, u8 width=8, u8 height=16, u8 high_scale=2, u16 glyph_count,
+    u16 fallback_index, u16 reserved, u32 low_bytes, u32 high_bytes. Then
+    glyph_count sorted u32 code points, low bitmaps (16 bytes each, bit 7 =
+    leftmost pixel) and high bitmaps (64 bytes each, 32 rows of 2 bytes,
+    bit 7 = leftmost pixel of each byte). The blob layout is unchanged from
+    V1; only the high-resolution ASCII bitmap content is different.
+  * build/generated/console_font.txt: manifest (key=value).
+  * fonts/console/specimen.png: specimen sheet with every glyph and a sample
+    shell session drawn with the hand-drawn 16x32 ASCII face.
 
 Optional comparison sheet (not written during normal builds):
   python scripts/font_asset.py \\
@@ -87,7 +85,12 @@ def _read_text(path: str) -> str:
 
 
 def _parse_grid(
-    path: str, cell_w: int, cell_h: int, required: set[int], require_replacement: bool
+    path: str,
+    cell_w: int,
+    cell_h: int,
+    required: set[int],
+    require_replacement: bool,
+    allow_extra: bool = True,
 ) -> dict[int, list[str]]:
     text = _read_text(path)
     lines = text.splitlines()
@@ -145,6 +148,13 @@ def _parse_grid(
         )
     if require_replacement and REPLACEMENT not in glyphs:
         raise FontError("missing replacement glyph U+FFFD")
+    if not allow_extra:
+        extra = sorted(set(glyphs) - required)
+        if extra:
+            sample = ", ".join(f"U+{cp:04X}" for cp in extra[:8])
+            raise FontError(
+                f"unexpected glyph(s) outside required coverage: {sample}{'...' if len(extra) > 8 else ''}"
+            )
     return glyphs
 
 
@@ -154,8 +164,10 @@ def parse_source(path: str) -> dict[int, list[str]]:
 
 
 def parse_high_source(path: str) -> dict[int, list[str]]:
-    """Parse and validate the hand-drawn 16x32 ASCII source."""
-    return _parse_grid(path, CELL_W * HI_SCALE, CELL_H * HI_SCALE, REQUIRED_HIGH, False)
+    """Parse and validate the hand-drawn 16x32 ASCII source (ASCII only)."""
+    return _parse_grid(
+        path, CELL_W * HI_SCALE, CELL_H * HI_SCALE, REQUIRED_HIGH, False, allow_extra=False
+    )
 
 
 def row_to_byte(row: str) -> int:
@@ -192,6 +204,13 @@ def expand_byte(byte: int) -> tuple[int, int]:
     return left, right
 
 
+def expand_row(row: str) -> str:
+    """Expand one 8-pixel source row to a 16-pixel row (2x2 doubling)."""
+    left, right = expand_byte(row_to_byte(row))
+    bits = (left << 8) | right
+    return "".join("#" if bits & (0x8000 >> index) else "." for index in range(16))
+
+
 def high_rows_for(code: int, low_rows: list[str], high_glyphs: dict[int, list[str]]) -> list[str]:
     """Return the 16x32 rows: hand-drawn for ASCII, 2x2 doubled otherwise."""
     explicit = high_glyphs.get(code)
@@ -199,7 +218,7 @@ def high_rows_for(code: int, low_rows: list[str], high_glyphs: dict[int, list[st
         return explicit
     out: list[str] = []
     for row in low_rows:
-        wide = "".join("##" if ch == "#" else ".." for ch in row)
+        wide = expand_row(row)
         out.append(wide)
         out.append(wide)
     return out
@@ -265,11 +284,6 @@ class Image:
         self.width = width
         self.height = height
         self.pixels = bytearray(bytes(color) * (width * height))
-
-    def set(self, x: int, y: int, color: tuple[int, int, int]) -> None:
-        if 0 <= x < self.width and 0 <= y < self.height:
-            offset = (y * self.width + x) * 3
-            self.pixels[offset : offset + 3] = bytes(color)
 
     def rect(self, x: int, y: int, w: int, h: int, color: tuple[int, int, int]) -> None:
         x0 = max(0, x)
@@ -561,13 +575,12 @@ def render_compare(
     )
 
     def panel(x: int, yy: int, h: int, label: str, theme: dict[str, tuple[int, int, int]],
-              low: dict[int, list[str]], high: dict[int, list[str]], scale: int, is_old: bool) -> None:
+              low: dict[int, list[str]], high: dict[int, list[str]], scale: int) -> None:
         img.rect(x, yy, col_w, h, theme["bg"])
         img.frame(x, yy, col_w, h, theme["border"])
         # Panel label in the new face, not the face under test.
         draw_text_high(img, new_high, new_low, label, x + 18, yy + 12, 1, theme["accent"])
         cy = yy + 12 + 32 + 10
-        cell = CELL_W * scale
         line_h = CELL_H * scale
         for text, prompt in SESSION:
             color = theme["accent"] if prompt else theme["text"]
@@ -597,8 +610,8 @@ def render_compare(
         ("LIGHT", LIGHT, 1, h1),
     ]
     for theme_name, theme, scale, h in rows:
-        panel(margin, yy, h, f"OLD - {theme_name} - {scale}X", theme, old_low, old_high, scale, True)
-        panel(margin + col_w + gap, yy, h, f"NEW - {theme_name} - {scale}X", theme, new_low, new_high, scale, False)
+        panel(margin, yy, h, f"OLD - {theme_name} - {scale}X", theme, old_low, old_high, scale)
+        panel(margin + col_w + gap, yy, h, f"NEW - {theme_name} - {scale}X", theme, new_low, new_high, scale)
         yy += h + gap
 
     draw_text(
@@ -662,6 +675,12 @@ def main() -> int:
         table_bytes = len(codes) * 4
         low_bytes = len(codes) * CELL_H
         high_bytes = len(codes) * CELL_H * HI_SCALE * HI_SCALE
+
+        def required_count(low: int, high: int) -> int:
+            return sum(1 for cp in REQUIRED if low <= cp <= high)
+
+        high_codes = sorted(high_glyphs)
+        high_range = f"U+{high_codes[0]:04X}..U+{high_codes[-1]:04X}" if high_codes else "none"
         manifest = [
             "# Forgeframe Console font build manifest",
             f"source={args.source}",
@@ -671,13 +690,13 @@ def main() -> int:
             f"high-bitmap-bytes={high_bytes}",
             f"table-bytes={table_bytes}",
             f"blob-bytes={len(blob)}",
-            f"coverage-ascii=95",
-            f"coverage-latin1=96",
-            f"coverage-box-drawing=128",
-            f"coverage-block-elements=32",
+            f"coverage-ascii={required_count(0x20, 0x7E)}",
+            f"coverage-latin1={required_count(0xA0, 0xFF)}",
+            f"coverage-box-drawing={required_count(0x2500, 0x257F)}",
+            f"coverage-block-elements={required_count(0x2580, 0x259F)}",
             f"replacement=U+{REPLACEMENT:04X}",
             "high-res-method=hand-drawn-ascii+2x2-nearest-neighbour-other-ranges",
-            "high-res-hand-drawn=ascii-U+0020..U+007E",
+            f"high-res-hand-drawn=ascii-{high_range}",
             f"high-res-hand-drawn-glyphs={stats['hand_drawn']}",
             f"high-res-generated-glyphs={stats['generated']}",
             "box-drawing-and-blocks=edge-connected; checked by scripts/font_gap_check.py",

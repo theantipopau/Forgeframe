@@ -100,9 +100,10 @@ rules are in the Fonts section below and in [`typography.md`](typography.md).
   look. See [`typography.md`](typography.md) for the base evaluation, licence
   findings, redesign list (`a`, `g`, `y`, `R`, digits, punctuation) and build
   plan.
-- **Forgeframe Mono** is the font for the CLI, terminal emulator, code views
-  and kernel console. The 8x16 bitmap **Forgeframe Console** is used now; the
-  vector Forgeframe Mono is a custom Iosevka build plan (OFL-1.1) for M4D. See
+- **Forgeframe Console** is the bitmap font for the kernel console, terminal
+  emulator and CLI text: refined 8x16 plus hand-drawn 16x32 ASCII, implemented
+  now. **Forgeframe Mono** is only the planned vector CLI and terminal font, a
+  custom Iosevka build plan (OFL-1.1) for M4D. See
   [`typography.md`](typography.md).
 - **Licence:** all Forgeframe fonts are SIL Open Font License 1.1 (OFL-1.1)
   with Reserved Font Name **"Forgeframe"** ([`fonts/OFL.txt`](../fonts/OFL.txt)),

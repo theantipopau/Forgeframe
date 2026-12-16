@@ -156,9 +156,11 @@ source (the non-ASCII 16x32 bitmaps are its 2x2 doubling) and checks:
 
 - every box-drawing glyph `U+2500..U+257F`: boundary ink must equal the
   canonical arm mask for its Unicode name and style, with no stray edge ink;
-  line arms must be continuous from the cell edge to the centre region; the
-  three diagonals must touch the cell corners with a continuous 8-connected
-  ink path;
+  line arms must be continuous from the cell edge to the centre region;
+  dashed glyphs must carry interior dashes (at least two runs and four ink
+  pixels per line); arcs must be one connected stroke touching both required
+  edges; the three diagonals must touch the cell corners with a continuous
+  8-connected ink path;
 - same-style joins: 2,513 horizontal and 2,513 vertical arm pairs must have
   identical seam masks (light, heavy or double);
 - every block element `U+2580..U+259F`: solid fills must match the shape named
@@ -166,7 +168,8 @@ source (the non-ASCII 16x32 bitmaps are its 2x2 doubling) and checks:
   and 96 of 128 pixels) and ink all four edges;
 - it renders all 128 box-drawing glyphs in a 16x8 gallery with cells touching
   edge to edge at 2x (`build/generated/box_grid.png`, 256x256 pixels) and
-  verifies joined seams in the rendered pixel buffer. Any gap exits 1.
+  verifies joined seams in the rendered pixel buffer before saving it. Any
+  gap exits 1.
 
 The check passes on the V2 source (44 horizontal and 35 vertical gallery joins
 verified; 134 double/single/diagonal style transitions skipped) and fails on
