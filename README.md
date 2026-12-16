@@ -14,6 +14,9 @@ lightweight, headless server edition.
 **Status:** Early development. Boots in QEMU. Not usable as a daily operating
 system or server yet.
 
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for build commands, project rules,
+tests and how to send changes.
+
 ![Forgeframe boot screen](imgs/boot-screen.png)
 
 *Real boot screen captured from QEMU with `scripts/screenshot.py` (1280x800): the real Forgeframe mark and wordmark rendered on the documented `#0c0f14` background, with the existing status block below.*
@@ -29,8 +32,13 @@ system or server yet.
 | M0 | First boot | **Done** | Freestanding kernel, Limine, UEFI image, serial report, boot screen, smoke test with negative control |
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
-| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell committed (`163e11d`); real-logo boot screen committed (`df4cd19`); M3C PCI enumeration and modern virtio-blk committed (`975bfa6`); M3D VFS and FAT32 on virtio-blk committed (`e09a672`); M3E exec from disk next |
-| M4 | Desktop slice | **Planned** | Shared UI toolkit, compositor, taskbar, file manager, tickless idle |
+| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem done (`4bed792`); M3B interrupt routing, console input and built-in shell done (`163e11d`); real-logo boot screen done (`df4cd19`); M3C PCI enumeration and modern virtio-blk done (`975bfa6`); M3D VFS and FAT32 on virtio-blk done (`e09a672`); M3E exec from disk next |
+| M4 | Desktop slice | **Planned** | Tickless idle and the desktop work split into M4A to M4E below |
+| M4A | Compositor and window model | **Planned** | User-space framebuffer compositor, shared app buffers, window chrome and placement |
+| M4B | Input | **Planned** | Mouse pointer, click-to-focus, keyboard focus and Windows-familiar shortcuts |
+| M4C | Taskbar, Start menu and Quick Settings | **Planned** | Centred taskbar, Start menu, tray, clock and notification flyouts |
+| M4D | Shared toolkit and theme | **Planned** | One Rust UI toolkit and theme, light/dark, scaling, keyboard and high-contrast support |
+| M4E | Files app | **Planned** | File manager on the rustyfiles design basis; open folders, switch windows and copy files |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
@@ -88,9 +96,32 @@ targets**, not measurements. See [`docs/charter.md`](docs/charter.md) for the
 server-edition targets and [`docs/app-strategy.md`](docs/app-strategy.md) for
 the planned server apps.
 
-## What exists today
+## What works today
 
-Every claim below is backed by a passing gate in `scripts/test.sh`:
+Every item below is backed by a passing gate in `scripts/test.sh`:
+
+- **Boot screen with logo:** the real Forgeframe mark and wordmark render on
+  the documented `#0c0f14` background at 1280x800 and downscale at 800x600,
+  with malformed-data and too-small-screen fallback checks.
+- **Isolated processes:** each ring-3 process has its own lower-half page
+  table and guarded stack; a fault kills only that process.
+- **Preemptive scheduler:** multiple live processes share the CPU fairly while
+  XMM0..15 and MXCSR survive preemption, with no frame or heap leaks.
+- **Shell with Windows and Unix command names:** the built-in shell accepts
+  serial and PS/2 input and provides Windows and Unix file commands and aliases
+  (`dir`/`ls`, `type`/`cat`, `copy`/`cp`, `del`/`rm`, `md`/`mkdir`,
+  `rd`/`rmdir`, `ren`/`mv`, `cls`/`clear`).
+- **Read-only RAM files:** the host-generated `FFRAMFS1` image is validated as
+  untrusted input and read through `open`/`read`/`close`.
+- **PCI and virtio-blk:** ACPI MCFG and PCI enumeration work on ECAM and
+  legacy `0xCF8`/`0xCFC` paths, and the modern virtio-blk driver reads and
+  writes a scratch disk.
+- **FAT32 read and write checked with 7-Zip:** the VFS mounts `/`, `/ram` and
+  `/disk`, persists files across cold and warm boots, and host checks read the
+  image with 7-Zip and verify contents, fixed timestamps and FAT consistency
+  with `scripts/fat32_check.py`.
+
+### Detailed evidence
 
 - **W^X mappings:** kernel text is read+execute, data is read-write NX, and
   user ELF segments are R, R+X or R+W. No page is writable and executable.
@@ -309,8 +340,10 @@ results use QEMU TCG. Optional local speed-up: `ACCEL=whpx scripts/run.sh`.
 
 ```text
 README.md
+CONTRIBUTING.md
 LICENSE-MIT, LICENSE-APACHE
-imgs/                   brand assets and the real QEMU boot screenshot
+.github/                issue templates and pull request template
+imgs/                   brand assets and real QEMU screenshots
 kernel/                 freestanding no_std Rust kernel crate
   src/main.rs           boot sequence and gate wiring
   src/arch/x86_64/      GDT/TSS/IDT, page tables, APIC/PIC/PIT, CPU helpers
@@ -351,6 +384,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
 
 ## Documentation
 
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): build commands, project rules, tests and
+  pull request process.
 - [`docs/charter.md`](docs/charter.md): aim, status labels, desktop and server
   targets, safety principles.
 - [`docs/adr-0002-windows-compatibility.md`](docs/adr-0002-windows-compatibility.md):
