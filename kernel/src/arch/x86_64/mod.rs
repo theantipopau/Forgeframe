@@ -10,6 +10,8 @@ pub mod cpu;
 pub mod exceptions;
 pub mod gdt;
 pub mod idt;
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub mod lapic;
 pub mod paging;
 pub mod pic;
 pub mod pit;
@@ -42,6 +44,10 @@ pub const QEMU_TIMER_EXIT_CODE: u32 = 0x13;
 pub const QEMU_X2APIC_PASS: u32 = 0x15;
 #[cfg(feature = "m1d-x2apic-test")]
 pub const QEMU_X2APIC_UNVERIFIED: u32 = 0x16;
+
+/// Exit value for a passed M1E APIC timer gate. QEMU turns it into status 47.
+#[cfg(feature = "m1e-timer-test")]
+pub const QEMU_APIC_TIMER_EXIT_CODE: u32 = 0x17;
 
 /// Write one byte to an I/O port.
 ///

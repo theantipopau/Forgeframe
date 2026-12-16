@@ -740,6 +740,29 @@ pub unsafe fn init(hhdm: Option<u64>) -> bool {
         kprintln!("FORGEFRAME: FATAL: could not reserve low memory");
         return false;
     }
+    // The local APIC MMIO page must never become an allocatable frame. In QEMU
+    // it sits at 0xFEE00000, far above the managed window, so the window already
+    // excludes it; when a machine has enough RAM for it to fall inside, reserve
+    // it explicitly. This must happen before `admit`, or the frame is already
+    // free.
+    if let Some(apic_base) = cpu::apic_base() {
+        let frame = apic_base / FRAME_SIZE;
+        if frame < frame_count {
+            if !range.add_reservation("apic", frame, frame + 1) {
+                kprintln!("FORGEFRAME: FATAL: could not reserve the local APIC frame");
+                return false;
+            }
+            kprintln!(
+                "FORGEFRAME: frames reserved object=apic base=0x{:x} frames=1 source=ia32-apic-base",
+                apic_base
+            );
+        } else {
+            kprintln!(
+                "FORGEFRAME: frames apic frame=0x{:x} inside-managed-window=no note=window-already-excludes-it",
+                frame
+            );
+        }
+    }
     if !range.add_reservation("bitmap", run, run + need) {
         kprintln!("FORGEFRAME: FATAL: could not reserve the bitmap frames");
         return false;
@@ -763,11 +786,14 @@ pub unsafe fn init(hhdm: Option<u64>) -> bool {
         LOW_MEMORY_FRAMES,
         low_eligible
     );
+    let bitmap_eligible = (run..run + need)
+        .filter(|frame| range.is_eligible(*frame))
+        .count() as u64;
     kprintln!(
         "FORGEFRAME: frames reserved object=bitmap base=0x{:x} frames={} eligible={} source=explicit",
         eligible_phys,
         need,
-        stats.reserved - low_eligible
+        bitmap_eligible
     );
     if !stats.consistent || !stats.ready {
         kprintln!(

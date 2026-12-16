@@ -8,7 +8,7 @@ Forgeframe is an independent desktop operating system. It boots its own kernel
 and will run its own user processes, services, and desktop shell. It is not a
 Linux distribution, not a Windows shell replacement, and not a mock-up.
 
-## Milestones 0, 1A, 1B, 1C (complete) and 1D (implemented)
+## Milestones 0, 1A, 1B, 1C, 1D (complete) and 1E (implemented)
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -31,10 +31,13 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
   512 KiB boot stack and the framebuffer, leaves an unmapped guard page below
   the IST stack, claims its page-table frames as kernel-owned, enables
   `CR0.WP`, and switches `CR3` after every mapping is verified,
-- remaps the 8259 PICs to vectors 32..47, masks every line except IRQ0, starts
-  PIT channel 0 at a configured 100 Hz (divisor 11931), installs the IRQ gates,
-  and only then enables interrupts; the handler only increments an atomic and
-  sends EOI,
+- maps the local APIC page uncached and non-executable at the address from
+  `IA32_APIC_BASE`, keeps the APIC globally enabled, enables it in software
+  through the spurious-interrupt vector register, and calibrates its timer
+  against PIT channel 2 (measured count `628213` per 10 ms window here),
+- remaps the 8259 PICs to vectors 32..47 and masks every line, then runs a
+  periodic tick on vector 64 and sends EOI to the APIC; the handler only
+  increments an atomic and writes the EOI register,
 - draws an original Forgeframe boot screen into the bootloader framebuffer,
   honouring the reported pitch and channel masks,
 - prints `FORGEFRAME: BOOT COMPLETE` and sleeps in `hlt` until the next timer
@@ -52,8 +55,10 @@ impossible marker must fail.
 
 Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md),
 [`docs/milestone-1a.md`](docs/milestone-1a.md),
-[`docs/milestone-1b.md`](docs/milestone-1b.md), and
-[`docs/milestone-1c.md`](docs/milestone-1c.md).
+[`docs/milestone-1b.md`](docs/milestone-1b.md),
+[`docs/milestone-1c.md`](docs/milestone-1c.md),
+[`docs/milestone-1d.md`](docs/milestone-1d.md), and
+[`docs/milestone-1e.md`](docs/milestone-1e.md).
 
 ## Prerequisites
 
@@ -111,6 +116,14 @@ scripts/build.sh --timer-masked
 python scripts/timer_test.py --image build/forgeframe-test-timer-masked.img \
     --log build/logs/timer-masked.log --timeout 30 --expect-timeout
 
+# 4e. APIC timer gate only, and its negative control
+scripts/build.sh --apic-timer
+python scripts/apic_timer_test.py --image build/forgeframe-test-apic-timer.img \
+    --log build/logs/apic-timer-256M.log --memory 256M
+scripts/build.sh --apic-masked
+python scripts/apic_timer_test.py --image build/forgeframe-test-apic-masked.img \
+    --log build/logs/apic-timer-masked.log --timeout 30 --expect-timeout
+
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
 ```
@@ -164,6 +177,15 @@ and whose `hlt` calls actually returned. It reports an approximate achieved
 rate from the host wall clock and says it is approximate. A second image runs
 the same wait with IRQ0 masked and must fail by timeout, not pass.
 
+Then it boots the M1E APIC timer image at both sizes. `scripts/apic_timer_test.py`
+requires the APIC IDT gates, the software enable through SVR, the uncached NX
+page mapping, the PIT calibration, a periodic vector above 32, and `IF=1`
+before `INTERRUPT READY`; it then requires the wait and pass lines, a delta of
+at least 100 ticks, monotonic samples, at least one `hlt` return, both 8259
+masks at `0xff`, and no stray PIC vector. A second image runs with the APIC
+timer LVT masked and must fail by timeout. The measured count, the reload and
+the achieved rate are reported as approximate under TCG.
+
 ## Boot flow
 
 1. OVMF reads the MBR, finds the EFI System Partition (type `0xEF`), and loads
@@ -205,9 +227,11 @@ kernel/                 freestanding kernel crate (no_std, no alloc)
   src/frame_tests.rs    M1B fixture and real-map gate (test image only)
   src/m1c_tests.rs      M1C permission and IST guard tests (test images only)
   src/m1d_tests.rs      M1D tick gate and its masked negative control
-  src/timer.rs          PIT tick counter, IRQ dispatch, spurious rules, sti
+  src/m1e_tests.rs      M1E APIC tick gate and its masked negative control
+  src/timer.rs          tick source selection, IRQ dispatch, EOI, sti
   src/arch/x86_64/      port I/O, hlt/sti, test exit, GDT/TSS/IDT, fault reports,
-                        page-table walk, builder and CR3 switch, 8259 and PIT
+                        page-table walk, builder and CR3 switch, 8259, PIT and
+                        the local APIC timer
 boot/limine.conf        bootloader configuration
 scripts/
   fetch-deps.sh         download and verify pinned tools
@@ -217,7 +241,9 @@ scripts/
   smoke_test.py         headless boot harness (markers, timeout, exit status)
   exception_test.py     per-vector assertions on one exception test log
   frame_test.py         allocator gate: recomputes counts from the raw map
-  timer_test.py         timer gate: ticks across hlt, and a masked negative control
+  timer_test.py         PIC timer gate: ticks across hlt, and a masked negative control
+  apic_timer_test.py    APIC timer gate: calibration, EOI, masks, and the masked control
+  x2apic_test.py        x2APIC to disabled transition on an x2APIC CPU model
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
   qemu.py               the one definition of the test VM (machine, firmware, disk)
@@ -309,8 +335,8 @@ The kernel links no external crates.
 
 M1A (exception handling) is committed as `eec3719`. M1B (4 KiB physical frames)
 is committed as `795f28f`. M1C (kernel page tables) is committed as `4ff0397`.
-M1D (the timer) is implemented and verified in the working tree but **not
-committed**, awaiting review. The app strategy is in
-[`docs/app-strategy.md`](docs/app-strategy.md); the rest of M1-M6 is in
-[`docs/roadmap.md`](docs/roadmap.md), and the next step is a LAPIC timer or a
-kernel heap.
+M1D (the 8259/PIT timer) is committed as `5b50380`. M1E (the local APIC timer)
+is implemented and verified in the working tree but **not committed**. The app
+strategy is in [`docs/app-strategy.md`](docs/app-strategy.md); the rest of M1-M6
+is in [`docs/roadmap.md`](docs/roadmap.md), and the next step is a guarded
+kernel stack for interrupts.

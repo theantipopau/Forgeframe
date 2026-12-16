@@ -103,6 +103,49 @@ pub fn read_apic_base() -> u64 {
     read_msr(APIC_BASE_MSR)
 }
 
+/// The local APIC state as `IA32_APIC_BASE` reports it.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub struct ApicState {
+    /// Page-aligned MMIO base.
+    pub base: u64,
+    /// Global enable bit (EN).
+    pub enabled: bool,
+    /// x2APIC mode bit (EXTD).
+    pub x2apic: bool,
+}
+
+/// Read the APIC base, global enable and mode from `IA32_APIC_BASE`.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub fn apic_state() -> ApicState {
+    let value = read_msr(APIC_BASE_MSR);
+    ApicState {
+        base: value & !0xfff,
+        enabled: value & APIC_BASE_ENABLE != 0,
+        x2apic: value & APIC_BASE_X2APIC != 0,
+    }
+}
+
+/// Page-aligned local APIC MMIO base, or `None` when CPUID reports no APIC.
+pub fn apic_base() -> Option<u64> {
+    if !supports_apic() {
+        return None;
+    }
+    Some(read_msr(APIC_BASE_MSR) & !0xfff)
+}
+
+/// Set the global enable bit. EXTD is left clear, so this is the legal
+/// `0,0 -> 1,0` step and cannot become the illegal x2APIC to xAPIC write.
+///
+/// # Safety
+/// This resets the APIC register state. The caller must program SVR and the LVT
+/// afterwards, and must not call it while EXTD is set.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub unsafe fn enable_local_apic() {
+    let value = read_msr(APIC_BASE_MSR);
+    // SAFETY: the caller guarantees EXTD is clear.
+    unsafe { write_msr(APIC_BASE_MSR, value | APIC_BASE_ENABLE) };
+}
+
 /// Turn the local APIC off and report its base.
 ///
 /// A UEFI firmware leaves the APIC enabled, and while it is enabled the 8259's
@@ -129,6 +172,7 @@ pub fn read_apic_base() -> u64 {
 ///
 /// Returns `(disabled, present, base)`. A CPU without an APIC is reported as
 /// already absent, not as a failure.
+#[cfg(any(feature = "legacy-pic-timer", feature = "m1d-x2apic-test"))]
 pub fn disable_local_apic() -> (bool, bool, u64) {
     if !supports_apic() {
         return (true, false, 0);

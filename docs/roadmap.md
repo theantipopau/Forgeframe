@@ -1,8 +1,8 @@
 # Roadmap
 
-M0, M1A, M1B, and M1C are committed. M1D is implemented and verified in the
-working tree but **not committed**, awaiting review. Everything from M2 onward
-is documented, not built, and does not start without approval.
+M0, M1A, M1B, M1C, and M1D are committed. M1E is implemented and verified in
+the working tree but **not committed**, awaiting review. Everything from M2
+onward is documented, not built, and does not start without approval.
 
 ## M0 - First boot (done)
 
@@ -65,7 +65,7 @@ M1 is split so each part can be proven before the next one depends on it.
   the M1B allocator gate still passes on the new tables.
 - See `docs/milestone-1c.md`. M1D builds on this commit.
 
-### M1D - Timer (implemented, uncommitted)
+### M1D - Timer (committed as `5b50380`)
 
 - The 8259 PICs remapped to vectors 32..47, with every line masked except IRQ0
   and the mask read back from both controllers.
@@ -80,7 +80,28 @@ M1 is split so each part can be proven before the next one depends on it.
   read back. A normal boot sleeps in `hlt` instead of spinning.
 - A tick gate at 256 and 512 MiB, and a negative control whose IRQ0 mask must
   make it fail by timeout.
+- The x2APIC exit path was audited against the SDM: x2APIC to disabled is one
+  write that clears EXTD and EN. A dedicated image proves it on an x2APIC-capable
+  QEMU CPU model.
 - See `docs/milestone-1d.md`.
+
+### M1E - Local APIC timer (implemented, uncommitted)
+
+- The APIC MMIO page is mapped uncached and NX at the `IA32_APIC_BASE` address,
+  and its frame is reserved before the allocator admits anything.
+- The APIC stays globally enabled; software enables it through SVR. A global
+  disable would reset SVR, TPR and the LVT, and the audit found no reason to
+  risk an x2APIC transition.
+- Calibration against PIT channel 2 over a 10 ms window, divide-by-16. The
+  measured count is used as the periodic reload and labelled approximate under
+  TCG.
+- Periodic tick on vector 64, EOI to the APIC, no EOI on the spurious vector
+  255. The handler still touches only an atomic and the EOI register.
+- Every 8259 line is masked and the remap is kept; a stray PIC vector is counted
+  and acknowledged, and the gate requires zero.
+- `legacy-pic-timer` keeps the M1D path buildable and its gate passing.
+- Tick gate at 256 and 512 MiB plus a masked negative control.
+- See `docs/milestone-1e.md`.
 
 ## M2 - User mode
 
@@ -109,6 +130,8 @@ M1 is split so each part can be proven before the next one depends on it.
 - A separately approved test machine (candidate: Ryzen 7 9800X3D, Radeon RX
   9070 XT; a future compatibility target, not a dependency).
 - Device inventory with identity, bound driver, state, and failure reason.
+- x2APIC timer path required; firmware may hand over in x2APIC mode on modern
+  hardware. M1E currently fails closed in that case.
 - Explicit driver targets and repeatable benchmarks with sample counts, medians,
   and tail latencies, reported separately from VM results.
 
@@ -125,11 +148,11 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**Review and commit M1D, then take the LAPIC timer.** M1D works, but it runs with
-the local APIC disabled because OVMF masks LINT0 before hand-off. A LAPIC timer
-slice re-enables the APIC, calibrates against the PIT, and replaces the legacy
-PIC tick with a per-CPU one. That removes the APIC-off compromise and is the
-foundation for preemption and timeouts.
+**Review and commit M1E, then add a guarded kernel stack for interrupts.** The
+APIC timer now interrupts whatever code is running on the boot stack. If that
+code faults during an interrupt, the frame lands on the same stack, and a
+recursive fault has nowhere safe to go. A dedicated interrupt stack with a guard
+page removes that failure mode before anything starts allocating.
 
-Reason: a kernel heap can wait until a real caller needs it. The LAPIC timer is
-the next piece later slices depend on, and it closes a limit M1D had to accept.
+Reason: the heap can wait until a real caller needs it. Every future caller
+depends on interrupts being safe, and the timer made that dependency real.

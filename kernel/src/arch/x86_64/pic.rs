@@ -31,6 +31,7 @@ pub const PRIMARY_VECTOR_BASE: u8 = 0x20;
 pub const SECONDARY_VECTOR_BASE: u8 = 0x28;
 
 /// Primary mask with IRQ0 open and IRQ1..IRQ7 masked.
+#[cfg(feature = "legacy-pic-timer")]
 pub const PRIMARY_IRQ0_ONLY: u8 = 0xFE;
 /// Both masks closed. The M1D negative control builds this.
 pub const ALL_MASKED: u8 = 0xFF;
@@ -40,6 +41,7 @@ const ICW3_SLAVE_ON_IRQ2: u8 = 0x04;
 const ICW3_CASCADE_IDENTITY: u8 = 0x02;
 const ICW4_8086: u8 = 0x01;
 const OCW2_EOI: u8 = 0x20;
+#[cfg(feature = "legacy-pic-timer")]
 const OCW3_READ_ISR: u8 = 0x0B;
 
 /// The conventional POST delay port. One write gives the controller time to
@@ -99,6 +101,7 @@ pub unsafe fn read_mask(primary: bool) -> u8 {
 ///
 /// # Safety
 /// Port I/O; the caller must own the controller.
+#[cfg(feature = "legacy-pic-timer")]
 pub unsafe fn in_service(primary: bool) -> u8 {
     let command = if primary {
         PRIMARY_COMMAND

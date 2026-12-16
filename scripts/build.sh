@@ -15,6 +15,8 @@
 #   scripts/build.sh --timer            -> build/forgeframe-test-timer.img
 #   scripts/build.sh --timer-masked     -> build/forgeframe-test-timer-masked.img
 #   scripts/build.sh --x2apic           -> build/forgeframe-test-x2apic.img
+#   scripts/build.sh --apic-timer       -> build/forgeframe-test-apic-timer.img
+#   scripts/build.sh --apic-masked      -> build/forgeframe-test-apic-masked.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
 # exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
@@ -34,7 +36,9 @@ FRAME=0
 TIMER=0
 TIMER_MASKED=0
 X2APIC=0
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+APIC_TIMER=0
+APIC_MASKED=0
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -43,6 +47,8 @@ while [[ $# -gt 0 ]]; do
         --timer) TIMER=1 ;;
         --timer-masked) TIMER_MASKED=1 ;;
         --x2apic) X2APIC=1 ;;
+        --apic-timer) APIC_TIMER=1 ;;
+        --apic-masked) APIC_MASKED=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
@@ -59,9 +65,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --exception" >&2
     exit 2
 fi
 
@@ -96,6 +102,14 @@ elif [[ $X2APIC -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-x2apic.img"
     FEATURES=(--features qemu-test-exit,m1d-x2apic-test)
+elif [[ $APIC_TIMER -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-apic-timer.img"
+    FEATURES=(--features qemu-test-exit,m1e-timer-test)
+elif [[ $APIC_MASKED -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-apic-masked.img"
+    FEATURES=(--features qemu-test-exit,m1e-masked-test)
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)

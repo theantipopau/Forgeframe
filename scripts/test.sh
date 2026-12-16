@@ -35,7 +35,7 @@ EXPECT=(
     --expect "FORGEFRAME: memmap usable="
     --expect "FORGEFRAME: frames summary"
     --expect "FORGEFRAME: m1c page tables active"
-    --expect "FORGEFRAME: m1d interrupts enabled if=yes"
+    --expect "FORGEFRAME: m1e interrupts enabled if=yes"
     --expect "FORGEFRAME: INTERRUPT READY"
     --expect "FORGEFRAME: BOOT COMPLETE"
 )
@@ -106,7 +106,9 @@ echo "SMOKE TEST: PASS"
 # ---------------------------------------------------------------------------
 EXCEPTION_FAIL=0
 for kind in pf gp df rsp rodata exec guard hhdm; do
-    sizes=("")
+    # Every kind runs at the default size and at 512 MiB. The default-size log
+    # keeps its unsuffixed name because the negative controls below read it.
+    sizes=("" "512M")
     case "$kind" in
         rodata|exec|guard|hhdm) sizes=("256M" "512M") ;;
     esac
@@ -432,3 +434,57 @@ if [[ $? -ne 0 ]]; then
     exit 1
 fi
 echo "TIMER NEGATIVE CONTROL: PASS (IRQ0 masked made no progress; the gate failed by timeout)"
+
+# ---------------------------------------------------------------------------
+# Milestone 1E: the local APIC timer. The positive image waits for a fixed
+# number of ticks across hlt at both RAM sizes and proves every 8259 line is
+# masked with no stray PIC vector; the masked image must make no progress and
+# fail by timeout.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M1E APIC timer: build the dedicated image =="
+if ! ./scripts/build.sh --apic-timer; then
+    echo "APIC TIMER: FAIL (image build)"
+    exit 1
+fi
+
+APIC_TIMER_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M1E APIC timer: $size =="
+    python scripts/apic_timer_test.py \
+        --image build/forgeframe-test-apic-timer.img \
+        --log "build/logs/apic-timer-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        APIC_TIMER_FAIL=1
+    fi
+done
+
+if [[ $APIC_TIMER_FAIL -ne 0 ]]; then
+    echo ""
+    echo "APIC TIMER: FAIL (see build/logs/apic-timer-*.log)"
+    exit 1
+fi
+
+echo ""
+echo "APIC TIMER: PASS (256 MiB and 512 MiB)"
+
+echo ""
+echo "== M1E negative control: APIC LVT masked must fail by timeout =="
+if ! ./scripts/build.sh --apic-masked; then
+    echo "APIC TIMER NEGATIVE CONTROL: FAIL (image build)"
+    exit 1
+fi
+python scripts/apic_timer_test.py \
+    --image build/forgeframe-test-apic-masked.img \
+    --log build/logs/apic-timer-masked.log \
+    --timeout 30 \
+    --expect-timeout
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "APIC TIMER NEGATIVE CONTROL: FAIL (the masked build did not fail by timeout)"
+    exit 1
+fi
+echo "APIC TIMER NEGATIVE CONTROL: PASS (LVT masked made no progress; the gate failed by timeout)"

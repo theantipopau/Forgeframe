@@ -196,6 +196,11 @@ global_asm!(
     irq_stub 46
     irq_stub 47
 
+    /* M1E: two APIC vectors. The stubs share irq_common, so the dispatcher
+     * still sees the vector number. */
+    irq_stub 64
+    irq_stub 255
+
     irq_common:
         cld
         push rax
@@ -259,6 +264,12 @@ global_asm!(
     irq_vector_table:
         .quad irq_32, irq_33, irq_34, irq_35, irq_36, irq_37, irq_38, irq_39
         .quad irq_40, irq_41, irq_42, irq_43, irq_44, irq_45, irq_46, irq_47
+
+    .section .rodata._apic_table, "a"
+    .p2align 3
+    .global apic_vector_table
+    apic_vector_table:
+        .quad irq_64, irq_255
     "#
 );
 
@@ -266,8 +277,19 @@ extern "C" {
     /// 32 handler addresses, in vector order.
     static isr_vector_table: [u64; 32];
     /// 16 IRQ handler addresses, in vector order (32..47).
+    #[cfg(feature = "legacy-pic-timer")]
     static irq_vector_table: [u64; 16];
+    /// Two APIC handler addresses: vector 64 (tick) and 255 (spurious).
+    #[cfg(not(feature = "legacy-pic-timer"))]
+    static apic_vector_table: [u64; 2];
 }
+
+/// Vector of the M1E periodic tick.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub const LAPIC_TICK_VECTOR: usize = 64;
+/// Vector the APIC raises for its spurious interrupt.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub const LAPIC_SPURIOUS_VECTOR: usize = 255;
 
 /// First byte of the kernel IDT.
 pub fn idt_base() -> u64 {
@@ -313,7 +335,7 @@ pub unsafe fn init() -> bool {
         if ok { "yes" } else { "no" }
     );
     kprintln!(
-        "FORGEFRAME: idt gates vectors 0..31 present (vector 8 uses ist{}), vectors 32..255 absent (M1D installs 32..47 later); interrupt gates clear IF on entry",
+        "FORGEFRAME: idt gates vectors 0..31 present (vector 8 uses ist{}), other vectors absent until a milestone installs them (M1D: 32..47, M1E: 64 and 255); interrupt gates clear IF on entry",
         gdt::DOUBLE_FAULT_IST_INDEX
     );
     ok
@@ -329,6 +351,7 @@ pub unsafe fn init() -> bool {
 /// # Safety
 /// Must run once at CPL0 with interrupts disabled, after [`init`], before any
 /// PIC line is unmasked or `sti` executes.
+#[cfg(feature = "legacy-pic-timer")]
 pub unsafe fn install_irq_gates() -> bool {
     // SAFETY: single-threaded boot code owns the static, and interrupts are
     // disabled, so no other context can read the table while it is rewritten.
@@ -361,6 +384,56 @@ pub unsafe fn install_irq_gates() -> bool {
     let ok = present == 16 && matched == 16;
     kprintln!(
         "FORGEFRAME: m1d idt gates vectors=32..47 present={} handler-match={} selector=0x{:04x} ist=0 base=0x{:016x}",
+        present,
+        matched,
+        KERNEL_CODE_SELECTOR,
+        idt_base()
+    );
+    ok
+}
+
+/// Install interrupt gates for vectors 64 and 255, the M1E APIC vectors.
+///
+/// The IDT address does not change, so `lidt` is not repeated. Each gate is
+/// read back and its handler compared with the stub table.
+///
+/// # Safety
+/// Must run once at CPL0 with interrupts disabled, after [`init`], before the
+/// APIC timer is started or `sti` executes.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub unsafe fn install_apic_gates() -> bool {
+    let vectors = [LAPIC_TICK_VECTOR, LAPIC_SPURIOUS_VECTOR];
+    // SAFETY: single-threaded boot code owns the static, and interrupts are
+    // disabled, so no other context can read the table while it is rewritten.
+    unsafe {
+        let idt = core::ptr::addr_of_mut!(IDT);
+        for (index, vector) in vectors.iter().enumerate() {
+            (*(*idt).0.as_mut_ptr().add(*vector)) =
+                IdtEntry::interrupt_gate(apic_vector_table[index], 0);
+        }
+    }
+
+    let mut present = 0u32;
+    let mut matched = 0u32;
+    for (index, vector) in vectors.iter().enumerate() {
+        // SAFETY: `IDT` has 256 entries and both vectors are below 256.
+        let entry = unsafe { &(*core::ptr::addr_of!(IDT)).0[*vector] };
+        if entry.type_attr & 0x80 != 0 {
+            present += 1;
+        }
+        // SAFETY: reading the handler table the stubs were generated into.
+        let handler = unsafe { apic_vector_table[index] };
+        let entry_handler = entry.offset_low as u64
+            | ((entry.offset_mid as u64) << 16)
+            | ((entry.offset_high as u64) << 32);
+        if entry_handler == handler && entry.selector == KERNEL_CODE_SELECTOR {
+            matched += 1;
+        }
+    }
+
+    let ok = present == 2 && matched == 2;
+    kprintln!(
+        "FORGEFRAME: m1e idt gates vectors=64,255 present={} handler-match={} selector=0x{:04x} ist=0 base=0x{:016x}",
         present,
         matched,
         KERNEL_CODE_SELECTOR,

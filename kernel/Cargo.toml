@@ -34,8 +34,18 @@ m1c-hhdm-test = ["qemu-test-exit"]
 # Milestone 1D timer tests. `m1d-timer-test` waits for ticks across `hlt` and
 # proves the count is monotonic; `m1d-masked-test` boots with IRQ0 masked and
 # must make no progress, so the harness fails it by timeout. One per image.
-m1d-timer-test = ["qemu-test-exit"]
-m1d-masked-test = ["qemu-test-exit"]
+# Milestone 1E uses the local APIC timer by default. This feature restores the
+# M1D 8259/PIT tick, so the legacy gate keeps passing and the fallback stays
+# buildable.
+legacy-pic-timer = []
+# M1E gates: the positive image waits for ticks; the masked image proves the
+# gate fails by timeout.
+m1e-timer-test = ["qemu-test-exit"]
+m1e-masked-test = ["qemu-test-exit"]
+# The M1D timer images need the PIC path explicitly now that the APIC timer is
+# the default.
+m1d-timer-test = ["qemu-test-exit", "legacy-pic-timer"]
+m1d-masked-test = ["qemu-test-exit", "legacy-pic-timer"]
 # Milestone 1D x2APIC audit. Enters x2APIC, runs the production disable path,
 # and exits with a pass status. On a CPU model without x2APIC it reports NOT
 # VERIFIED with its own exit status instead of passing.

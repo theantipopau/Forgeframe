@@ -50,6 +50,8 @@ mod m1c_tests;
     feature = "m1d-x2apic-test"
 ))]
 mod m1d_tests;
+#[cfg(any(feature = "m1e-timer-test", feature = "m1e-masked-test"))]
+mod m1e_tests;
 mod framebuffer;
 mod limine;
 mod memory;
@@ -57,7 +59,9 @@ mod panic_handler;
 mod serial;
 mod timer;
 
-use arch::x86_64::{gdt, halt_forever, idt, paging, pic};
+use arch::x86_64::{gdt, halt_forever, idt, paging};
+#[cfg(feature = "legacy-pic-timer")]
+use arch::x86_64::pic;
 
 // One test per image: an M1A test ends in a fault and an M1B test ends in its
 // own exit, so two could never both run. Fail the build instead of producing an
@@ -75,9 +79,13 @@ const _: () = {
     let m1d = cfg!(feature = "m1d-timer-test") as u8
         + cfg!(feature = "m1d-masked-test") as u8
         + cfg!(feature = "m1d-x2apic-test") as u8;
+    let m1e = cfg!(feature = "m1e-timer-test") as u8
+        + cfg!(feature = "m1e-masked-test") as u8;
+    // The M1E images test the APIC timer; the legacy feature selects the PIC.
+    let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * m1e;
     assert!(
-        m1a + m1b + m1c + m1d <= 1,
-        "build one test image at a time"
+        m1a + m1b + m1c + m1d + m1e <= 1 && legacy_conflict == 0,
+        "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
 };
 
@@ -212,8 +220,11 @@ pub extern "C" fn kernel_main() -> ! {
         halt_forever();
     }
 
-    // M1D: the first hardware interrupts. The negative control builds every
-    // line masked instead, so the timer gate can prove it fails by timeout.
+    // M1D/M1E: the first hardware interrupts. The default build uses the local
+    // APIC timer; `legacy-pic-timer` keeps the 8259 path as the fallback. The
+    // M1D negative control builds every PIC line masked instead, so its gate
+    // can prove it fails by timeout.
+    #[cfg(feature = "legacy-pic-timer")]
     let primary_mask = if cfg!(feature = "m1d-masked-test") {
         pic::ALL_MASKED
     } else {
@@ -221,8 +232,12 @@ pub extern "C" fn kernel_main() -> ! {
     };
     // SAFETY: single core, page tables active, interrupts still disabled by
     // `cli` from the bootloader. This is the only call site.
-    if !unsafe { timer::init(primary_mask) } {
-        kprintln!("FORGEFRAME: FATAL: the M1D timer did not start");
+    #[cfg(feature = "legacy-pic-timer")]
+    let timer_ok = unsafe { timer::init_pic(primary_mask) };
+    #[cfg(not(feature = "legacy-pic-timer"))]
+    let timer_ok = unsafe { timer::init_apic() };
+    if !timer_ok {
+        kprintln!("FORGEFRAME: FATAL: the timer did not start");
         halt_forever();
     }
 
@@ -343,12 +358,23 @@ fn run_exception_test() {
     m1d_tests::timer_masked()
 }
 
-// Runs after a complete boot, which M1D ends with the APIC globally disabled.
-// Entering x2APIC from disabled is one legal write (EN=1, EXTD=1); leaving it
-// is the one-write disable this image exists to prove.
+// Runs after a complete boot. The M1D build ends with the APIC globally
+// disabled, so entry is two legal writes (enable, then EXTD); the default M1E
+// build leaves EN set, so the enable step is skipped. Leaving x2APIC is the
+// one-write disable this image exists to prove.
 #[cfg(feature = "m1d-x2apic-test")]
 fn run_exception_test() {
     m1d_tests::x2apic_transition()
+}
+
+#[cfg(feature = "m1e-timer-test")]
+fn run_exception_test() {
+    m1e_tests::timer_advance()
+}
+
+#[cfg(feature = "m1e-masked-test")]
+fn run_exception_test() {
+    m1e_tests::timer_masked()
 }
 
 #[cfg(not(any(
@@ -363,6 +389,8 @@ fn run_exception_test() {
     feature = "m1c-hhdm-test",
     feature = "m1d-timer-test",
     feature = "m1d-masked-test",
-    feature = "m1d-x2apic-test"
+    feature = "m1d-x2apic-test",
+    feature = "m1e-timer-test",
+    feature = "m1e-masked-test"
 )))]
 fn run_exception_test() {}

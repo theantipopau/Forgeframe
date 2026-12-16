@@ -787,6 +787,29 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
         kprintln!("FORGEFRAME: m1c framebuffer absent; serial only");
     }
 
+    // 3b. Local APIC MMIO page: identity mapped, uncached (PCD+PWT) and NX. The
+    //     base comes from IA32_APIC_BASE, not a constant, so a CPU that puts the
+    //     APIC somewhere else still works. The frame is reserved before the
+    //     allocator admits anything (frames::init), so it cannot be handed out.
+    if let Some(apic_base) = cpu::apic_base() {
+        let page = apic_base & !0xfff;
+        let existing = probe(page, Some(hhdm));
+        if existing.mapped {
+            kprintln!("FORGEFRAME: FATAL: m1e apic page 0x{:x} is already mapped", page);
+            return false;
+        }
+        if !tables.map_4k(page, page, Permissions::io()) || !tables.check(page, Permissions::io()) {
+            kprintln!("FORGEFRAME: FATAL: m1e apic page 0x{:x} failed to map", page);
+            return false;
+        }
+        kprintln!(
+            "FORGEFRAME: m1e apic mmio virt=0x{:x} phys=0x{:x} pages=1 writable=yes nx=yes cache=uncached verified=yes",
+            page, page
+        );
+    } else {
+        kprintln!("FORGEFRAME: m1e apic absent; no MMIO page mapped");
+    }
+
     // 4. Every bootloader-reclaimable range, page by page: the boot stack and
     //    the Limine response structures live there. This does not reclaim them.
     if let Some(map) = limine::memmap() {

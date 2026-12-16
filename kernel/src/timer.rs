@@ -1,9 +1,12 @@
-//! Milestone 1D: the first hardware interrupts.
+//! Milestone 1D and 1E: the timer interrupt.
 //!
-//! The legacy 8259 PICs are remapped to vectors `0x20..0x2F`, the PIT runs
-//! channel 0 at 100 Hz, and vector 32 (IRQ0) increments a monotonic counter.
-//! Interrupts are enabled only after the IDT gates, the PIC masks and the PIT
-//! are all in place, and the boot log proves each step by reading it back.
+//! Two sources, chosen at build time:
+//!
+//! * default: the local APIC timer, periodic, vector 64, EOI to the APIC (M1E);
+//! * `legacy-pic-timer`: PIT channel 0 through the 8259 PICs, vector 32 (M1D).
+//!
+//! The legacy path stays behind a feature so its gate keeps passing. It is also
+//! the fallback if the APIC path is unavailable.
 //!
 //! The handler has three hard constraints, because it runs on the stack of
 //! whatever it interrupted:
@@ -12,67 +15,102 @@
 //! * it allocates nothing,
 //! * it prints nothing, so a tick storm cannot flood COM1.
 //!
-//! It only increments an atomic, reads the PIC in-service register for the two
-//! spurious vectors, and writes the end-of-interrupt byte. All three are safe
-//! from an interrupt context on one CPU.
+//! The APIC path touches only an atomic and the APIC's EOI register. The PIC
+//! path also reads the in-service registers for the two spurious vectors and
+//! writes the end-of-interrupt byte, all of which is safe from an interrupt
+//! context on one CPU.
 //!
-//! The spurious rules are the subtle part:
+//! The PIC spurious rules are the subtle part:
 //!
 //! * IRQ7: if the primary in-service bit 7 is clear, the interrupt was spurious
 //!   and the primary must **not** receive an EOI.
 //! * IRQ15: if the secondary in-service bit 7 is clear, the secondary raised
 //!   nothing, but the primary's cascade line did see the edge, so the primary
 //!   receives an EOI and the secondary does not.
+//!
+//! The APIC spurious vector is simpler: it never receives an EOI. A spurious
+//! interrupt has no in-service state to clear, and an EOI would clear a real
+//! interrupt that is still being serviced.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arch::x86_64::{cpu, idt, pic, pit};
+use crate::arch::x86_64::{cpu, idt, pic};
+#[cfg(not(feature = "legacy-pic-timer"))]
+use crate::arch::x86_64::lapic;
+#[cfg(feature = "legacy-pic-timer")]
+use crate::arch::x86_64::pit;
 use crate::kprintln;
 
 /// Vector of IRQ0, the PIT, after the remap.
+#[cfg(feature = "legacy-pic-timer")]
 pub const IRQ0_VECTOR: u64 = 32;
 /// Vector of IRQ7, the primary's spurious-interrupt case.
+#[cfg(feature = "legacy-pic-timer")]
 pub const IRQ7_VECTOR: u64 = 39;
 /// Vector of IRQ15, the secondary's spurious-interrupt case.
+#[cfg(feature = "legacy-pic-timer")]
 pub const IRQ15_VECTOR: u64 = 47;
 
-/// Monotonic tick count. Only the IRQ0 handler writes it.
+/// Monotonic tick count. Only the timer handler writes it.
 static TICKS: AtomicU64 = AtomicU64::new(0);
-/// Spurious IRQ7/IRQ15 deliveries that were correctly not acknowledged.
+/// Spurious deliveries that were correctly not acknowledged.
 static SPURIOUS: AtomicU64 = AtomicU64::new(0);
-/// Deliveries on a line that is masked and whose in-service bit was clear.
+/// Deliveries on a masked line whose in-service bit was clear.
 static UNEXPECTED: AtomicU64 = AtomicU64::new(0);
+/// 8259 vectors that arrived while the APIC timer was the tick source.
+#[cfg(not(feature = "legacy-pic-timer"))]
+static PIC_STRAY: AtomicU64 = AtomicU64::new(0);
 
-/// Ticks since the PIT started. Monotonic; wraps only after 2^64 ticks.
+/// Ticks since the timer started. Monotonic; wraps only after 2^64 ticks.
 ///
-/// The timer test images are the only readers in this slice, so these three
-/// accessors are compiled only there. A later slice that waits on time moves
-/// them out of the gate.
-#[cfg(any(feature = "m1d-timer-test", feature = "m1d-masked-test"))]
+/// Only the test images read the counters in this slice.
+#[cfg(any(
+    feature = "m1d-timer-test",
+    feature = "m1d-masked-test",
+    feature = "m1e-timer-test",
+    feature = "m1e-masked-test"
+))]
 #[inline]
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
 
-/// Spurious IRQ7/IRQ15 deliveries seen so far.
-#[cfg(any(feature = "m1d-timer-test", feature = "m1d-masked-test"))]
+/// Spurious deliveries seen so far.
+#[cfg(any(
+    feature = "m1d-timer-test",
+    feature = "m1d-masked-test",
+    feature = "m1e-timer-test",
+    feature = "m1e-masked-test"
+))]
 #[inline]
 pub fn spurious_count() -> u64 {
     SPURIOUS.load(Ordering::Relaxed)
 }
 
 /// Deliveries that no mask allowed and that the in-service register denied.
-#[cfg(any(feature = "m1d-timer-test", feature = "m1d-masked-test"))]
+#[cfg(any(
+    feature = "m1d-timer-test",
+    feature = "m1d-masked-test",
+    feature = "m1e-timer-test"
+))]
 #[inline]
 pub fn unexpected_count() -> u64 {
     UNEXPECTED.load(Ordering::Relaxed)
 }
 
-/// What one delivered vector requires, decided without touching hardware.
+/// 8259 vectors that arrived while every line was masked.
+#[cfg(feature = "m1e-timer-test")]
+#[inline]
+pub fn pic_stray_count() -> u64 {
+    PIC_STRAY.load(Ordering::Relaxed)
+}
+
+/// What one delivered PIC vector requires, decided without touching hardware.
 ///
 /// Keeping this pure means the spurious-interrupt rules can be checked against
 /// a table in a test image. They are the one mistake that can silently stop
 /// every future tick, and no image can provoke a real spurious IRQ on demand.
+#[cfg(feature = "legacy-pic-timer")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// IRQ0: count the tick, then EOI the primary.
@@ -97,6 +135,7 @@ pub enum Action {
 /// The registers are passed in so the decision is a pure function of the
 /// hardware state the caller read. Masked lines are still decoded: a delivery
 /// there is a bug, and the decision says whether a safe EOI is possible.
+#[cfg(feature = "legacy-pic-timer")]
 pub fn action(vector: u64, primary_isr: u8, secondary_isr: u8) -> Action {
     match vector {
         IRQ0_VECTOR => Action::Tick,
@@ -142,11 +181,47 @@ pub fn action(vector: u64, primary_isr: u8, secondary_isr: u8) -> Action {
 /// and executes `iretq`.
 #[no_mangle]
 pub extern "C" fn forgeframe_irq_dispatch(vector: u64) {
+    #[cfg(feature = "legacy-pic-timer")]
+    pic_dispatch(vector);
+    #[cfg(not(feature = "legacy-pic-timer"))]
+    apic_dispatch(vector);
+}
+
+/// Tick and spurious handling for the local APIC timer.
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn apic_dispatch(vector: u64) {
+    if vector == lapic::TICK_VECTOR {
+        // The M1D rule holds: an atomic and the EOI register, nothing else.
+        TICKS.fetch_add(1, Ordering::Relaxed);
+        lapic::eoi();
+    } else if vector == lapic::SPURIOUS_VECTOR {
+        // No EOI for the spurious vector: there is no in-service state, and an
+        // EOI would clear a real interrupt.
+        SPURIOUS.fetch_add(1, Ordering::Relaxed);
+    } else if (32..=47).contains(&vector) {
+        // A masked 8259 line got through. Count it and acknowledge so the
+        // controller cannot stay stuck; the M1E gate fails on this counter.
+        PIC_STRAY.fetch_add(1, Ordering::Relaxed);
+        if (40..=47).contains(&vector) {
+            // SAFETY: a secondary line was delivered, so the cascade is active.
+            unsafe { pic::eoi_secondary_and_primary() };
+        } else {
+            // SAFETY: a primary line was delivered.
+            unsafe { pic::eoi_primary() };
+        }
+    } else {
+        UNEXPECTED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Tick and spurious handling for the 8259 PICs.
+#[cfg(feature = "legacy-pic-timer")]
+fn pic_dispatch(vector: u64) {
     // IRQ0 needs no in-service read, so the tick path pays no extra port I/O.
     let primary_isr = if vector == IRQ0_VECTOR {
         0
     } else {
-        // SAFETY: the stub runs at CPL0 after `init` programmed the controller.
+        // SAFETY: the stub runs at CPL0 after `init_pic` programmed the controller.
         unsafe { pic::in_service(true) }
     };
     let secondary_isr = if (40..=47).contains(&vector) {
@@ -192,7 +267,89 @@ pub extern "C" fn forgeframe_irq_dispatch(vector: u64) {
     }
 }
 
-/// Install the timer, then enable interrupts.
+/// Start the local APIC timer, then enable interrupts.
+///
+/// Order is deliberate: the IDT gates exist first, then the 8259 is remapped and
+/// fully masked, then the APIC page is checked and enabled in software, then the
+/// timer is calibrated against the PIT, then it runs periodically, and only then
+/// is `IF` set.
+///
+/// # Safety
+/// Must run once, at CPL0, after the page tables are active and before any code
+/// that can fault can be interrupted.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub unsafe fn init_apic() -> bool {
+    // 1. IDT gates 64 and 255 must be present before any APIC vector arrives.
+    // SAFETY: single-threaded boot, IDT already installed, interrupts disabled.
+    let gates_ok = unsafe { idt::install_apic_gates() };
+    if !gates_ok {
+        kprintln!("FORGEFRAME: FATAL: m1e APIC gates did not read back");
+        return false;
+    }
+
+    // 2. Keep the remap and close every 8259 line. A stray PIC vector then
+    //    cannot land on an exception vector, and cannot preempt the APIC tick.
+    // SAFETY: interrupts are still disabled, so no vector can be delivered
+    // between the remap and the masks.
+    unsafe { pic::remap(pic::ALL_MASKED, pic::ALL_MASKED) };
+    // SAFETY: reading the controllers this function just programmed.
+    let (primary_imr, secondary_imr) = unsafe { (pic::read_mask(true), pic::read_mask(false)) };
+    let masked = primary_imr == 0xff && secondary_imr == 0xff;
+    kprintln!(
+        "FORGEFRAME: m1e pic remapped primary=0x{:02x}..0x{:02x} secondary=0x{:02x}..0x{:02x} masks primary=0x{:02x} secondary=0x{:02x} all-masked={}",
+        pic::PRIMARY_VECTOR_BASE,
+        pic::PRIMARY_VECTOR_BASE + 7,
+        pic::SECONDARY_VECTOR_BASE,
+        pic::SECONDARY_VECTOR_BASE + 7,
+        primary_imr,
+        secondary_imr,
+        yes_no(masked)
+    );
+    if !masked {
+        kprintln!("FORGEFRAME: FATAL: m1e the 8259 masks did not read back as closed");
+        return false;
+    }
+
+    // 3. Check the MMIO page and enable the APIC through SVR. This never
+    //    disables the APIC: a global disable would reset SVR, TPR and the LVT,
+    //    and the M1D audit shows the only legal exit from x2APIC is one write
+    //    that clears EXTD and EN. Keeping EN set avoids both problems.
+    if lapic::init().is_none() {
+        return false;
+    }
+
+    // 4. Measure the timer against PIT channel 2 over one tick period.
+    let Some(initial) = lapic::calibrate() else {
+        return false;
+    };
+
+    // 5. Run periodically, or leave the LVT masked for the negative control.
+    #[cfg(feature = "m1e-masked-test")]
+    lapic::start_masked(initial);
+    #[cfg(not(feature = "m1e-masked-test"))]
+    lapic::start_periodic(initial);
+
+    // 6. Enable interrupts last, then prove it.
+    // SAFETY: every table, mask and the timer above are ready; the handler only
+    // touches the atomic and the APIC's EOI register.
+    unsafe { cpu::enable_interrupts() };
+
+    let enabled = cpu::interrupts_enabled();
+    if !enabled {
+        kprintln!("FORGEFRAME: FATAL: m1e sti did not set IF, so no tick can be delivered");
+        return false;
+    }
+    kprintln!(
+        "FORGEFRAME: m1e interrupts enabled if=yes tick-vector={} source=local-apic-timer mode=periodic rate-hz=100-approximate eoi=apic",
+        lapic::TICK_VECTOR
+    );
+    kprintln!(
+        "FORGEFRAME: INTERRUPT READY (vector 64 = local APIC timer, periodic, EOI to the APIC, handler lock-free and silent)"
+    );
+    true
+}
+
+/// Start the 8259/PIT tick, then enable interrupts.
 ///
 /// Order is deliberate: the IDT gates exist first, then the controllers move
 /// and take their masks, then the PIT starts, and only then is `IF` set. An
@@ -201,7 +358,8 @@ pub extern "C" fn forgeframe_irq_dispatch(vector: u64) {
 /// # Safety
 /// Must run once, at CPL0, after the page tables are active and before any code
 /// that can fault can be interrupted.
-pub unsafe fn init(primary_mask: u8) -> bool {
+#[cfg(feature = "legacy-pic-timer")]
+pub unsafe fn init_pic(primary_mask: u8) -> bool {
     // 1. IDT gates 32..47 must be present before any IRQ can be delivered.
     // SAFETY: single-threaded boot, IDT already installed, interrupts disabled.
     let gates_ok = unsafe { idt::install_irq_gates() };
@@ -253,7 +411,7 @@ pub unsafe fn init(primary_mask: u8) -> bool {
 
     // 5. The firmware leaves the local APIC enabled and LINT0 masked, so the
     //    8259's output cannot reach the CPU. Disable the APIC: the PIC then
-    //    drives INTR directly. M1D does not program the APIC otherwise.
+    //    drives INTR directly.
     let (apic_off, apic_present, apic_base) = cpu::disable_local_apic();
     kprintln!(
         "FORGEFRAME: m1d apic present={} disabled={} base=0x{:x} mode=legacy-pic",
@@ -266,8 +424,7 @@ pub unsafe fn init(primary_mask: u8) -> bool {
         return false;
     }
 
-    // 6. Enable interrupts last, then prove it. A readiness marker printed
-    //    before this check could claim a state the CPU does not have.
+    // 6. Enable interrupts last, then prove it.
     // SAFETY: every table, mask and timer above is ready; the handler only
     // touches the atomic, the PIC and the stack it was given.
     unsafe { cpu::enable_interrupts() };
