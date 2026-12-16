@@ -86,24 +86,32 @@ Forgeframe owns every visual and audio asset in the base system.
   artwork.
 
 Do not use, copy or trace any Microsoft icon, font, image or sound. Windows is
-used only as a reference for familiar layout, placement and behaviour.
+used only as a reference for familiar layout, placement and behaviour. Font
+rules are in the Fonts section below and in [`typography.md`](typography.md).
 
-### UI font
+### Fonts
 
-- **Segoe UI must not be shipped** or embedded, in whole or in part.
-- The chosen UI font is **Inter**, designed by Rasmus Andersson and maintained
-  by The Inter Project Authors (<https://github.com/rsms/inter>).
-- **Licence:** SIL Open Font License, Version 1.1 (OFL-1.1). The upstream
-  `LICENSE.txt` records `Copyright (c) 2016 The Inter Project Authors
-  (https://github.com/rsms/inter)`. The licence permits bundling and embedding
-  under OFL terms and requires the copyright notice and licence text to ship
-  with the font; modified versions must respect the reserved-name rules.
-- Inter is not bundled in this step. When it is added, pin the release, ship
-  its full `LICENSE.txt` and copyright notice, and record the pinned version
-  and licence in [`dependencies.md`](dependencies.md).
-- Terminal and code views use a separate monospace font, chosen later. Pin
-  its version and record its licence before shipping; prefer an OFL-licensed
-  font.
+- **Segoe UI must not be shipped** or embedded, in whole or in part. Do not
+  ship any Microsoft font (Cascadia is excluded unless its own licence is
+  checked and recorded before use). Do not trace any font outline.
+- **Forgeframe Sans** is the UI font for the shell, apps and controls. It is a
+  derivative of **Inter** (The Inter Project Authors, OFL-1.1, no Reserved Font
+  Name declared upstream) redesigned under the Forgeframe name for a distinct
+  look. See [`typography.md`](typography.md) for the base evaluation, licence
+  findings, redesign list (`a`, `g`, `y`, `R`, digits, punctuation) and build
+  plan.
+- **Forgeframe Mono** is the font for the CLI, terminal emulator, code views
+  and kernel console. The 8x16 bitmap **Forgeframe Console** is used now; the
+  vector Forgeframe Mono is a custom Iosevka build plan (OFL-1.1) for M4D. See
+  [`typography.md`](typography.md).
+- **Licence:** all Forgeframe fonts are SIL Open Font License 1.1 (OFL-1.1)
+  with Reserved Font Name **"Forgeframe"** ([`fonts/OFL.txt`](../fonts/OFL.txt)),
+  separate from the MIT OR Apache-2.0 code licence. Ship the full OFL text and
+  upstream copyright notices with any font files; modified versions must
+  respect reserved-name rules.
+- No vector font files are bundled in this step. When they are added, pin the
+  release in [`dependencies.md`](dependencies.md), ship the upstream licence
+  and copyright notice, and record hashes.
 
 ## Materials and surfaces
 

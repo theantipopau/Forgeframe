@@ -8,13 +8,18 @@
 //!
 //! The embedded logo is untrusted input. Every header, dimension, run, palette
 //! index, and framebuffer write is bounds-checked; malformed data falls back to
-//! the text status line. The existing 5x7 glyph renderer draws the status line
-//! under the logo. All visible pixels are alpha-blended onto the documented
-//! dark background colour [`BACKGROUND`].
+//! the text status line. The Forgeframe Console 8x16 bitmap font (with its
+//! generated 16x32 high-resolution form) draws the status line under the logo
+//! and the framebuffer shell console; its embedded blob is validated as
+//! untrusted input too. All visible pixels are alpha-blended onto the
+//! documented dark background colour [`BACKGROUND`].
 
 use core::fmt::Write as _;
 
 use crate::limine::Framebuffer;
+
+#[path = "font.rs"]
+mod font;
 
 #[derive(Clone, Copy)]
 struct Rgb {
@@ -198,201 +203,30 @@ impl Canvas {
         self.fill_rect(0, 0, self.width, self.height, color);
     }
 
-    fn draw_text(&self, x: i64, y: i64, text: &str, scale: i64, color: Rgb) {
+    fn draw_text(
+        &self,
+        font: &font::ConsoleFont<'_>,
+        x: i64,
+        y: i64,
+        text: &str,
+        scale: i64,
+        color: Rgb,
+    ) {
         let mut cursor = x;
         for ch in text.chars() {
-            match glyph_index(ch) {
-                Some(index) => {
-                    draw_glyph(self, cursor, y, index, scale, color);
-                }
-                None => {}
-            }
-            cursor += 6 * scale;
+            font.for_each_run(ch as u32, scale, |dx, dy, w, h| {
+                self.fill_rect(cursor + dx, y + dy, w, h, color);
+            });
+            cursor += font::CELL_WIDTH * scale;
         }
     }
 }
 
-/// Width in pixels of `text` at `scale` (5 columns plus 1 column of spacing).
+/// Width in pixels of `text` at `scale` in 8-pixel cells.
 fn text_width(text: &str, scale: i64) -> i64 {
-    let count = text.chars().count() as i64;
-    if count == 0 {
-        0
-    } else {
-        count * 6 * scale - scale
-    }
+    text.chars().count() as i64 * font::CELL_WIDTH * scale
 }
 
-fn draw_glyph(canvas: &Canvas, x: i64, y: i64, index: usize, scale: i64, color: Rgb) {
-    let rows = FONT[index];
-    let mut row = 0;
-    while row < 7 {
-        let bits = rows[row];
-        let mut col = 0;
-        while col < 5 {
-            if bits & (1 << (4 - col)) != 0 {
-                // Merge horizontally adjacent set bits into one fill.
-                let start = col;
-                while col < 5 && bits & (1 << (4 - col)) != 0 {
-                    col += 1;
-                }
-                canvas.fill_rect(
-                    x + start * scale,
-                    y + row as i64 * scale,
-                    (col - start) * scale,
-                    scale,
-                    color,
-                );
-            } else {
-                col += 1;
-            }
-        }
-        row += 1;
-    }
-}
-
-fn glyph_index(ch: char) -> Option<usize> {
-    let index = match ch {
-        'A'..='Z' => ch as usize - 'A' as usize,
-        'a'..='z' => 41 + ch as usize - 'a' as usize,
-        '0'..='9' => 26 + ch as usize - '0' as usize,
-        ' ' => 36,
-        '-' => 37,
-        '/' => 38,
-        ':' => 39,
-        '.' => 40,
-        '>' => 67,
-        '(' => 68,
-        ')' => 69,
-        '_' => 70,
-        '=' => 71,
-        '\'' => 72,
-        '<' => 73,
-        _ => return None,
-    };
-    Some(index)
-}
-
-/// 5x7 glyphs, row-major. Bit 4 is the leftmost pixel: `0b01110` is `.###.`.
-const FONT: [[u8; 7]; 74] = [
-    // A
-    [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-    // B
-    [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-    // C
-    [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-    // D
-    [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
-    // E
-    [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-    // F
-    [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-    // G
-    [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
-    // H
-    [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-    // I
-    [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-    // J
-    [0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100],
-    // K
-    [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-    // L
-    [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-    // M
-    [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-    // N
-    [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-    // O
-    [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-    // P
-    [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-    // Q
-    [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-    // R
-    [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-    // S
-    [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-    // T
-    [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-    // U
-    [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-    // V
-    [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-    // W
-    [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
-    // X
-    [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-    // Y
-    [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-    // Z
-    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-    // 0
-    [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-    // 1
-    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-    // 2
-    [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-    // 3
-    [0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110],
-    // 4
-    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-    // 5
-    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-    // 6
-    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-    // 7
-    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-    // 8
-    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-    // 9
-    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-    // space
-    [0, 0, 0, 0, 0, 0, 0],
-    // -
-    [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-    // /
-    [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
-    // :
-    [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
-    // .
-    [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100],
-    // a-z (lowercase, for the framebuffer shell console)
-    [0b00000, 0b00000, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111],
-    [0b10000, 0b10000, 0b10110, 0b11001, 0b10001, 0b10001, 0b11110],
-    [0b00000, 0b00000, 0b01110, 0b10001, 0b10000, 0b10001, 0b01110],
-    [0b00001, 0b00001, 0b01101, 0b10011, 0b10001, 0b10001, 0b01111],
-    [0b00000, 0b00000, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110],
-    [0b00110, 0b01001, 0b01000, 0b11100, 0b01000, 0b01000, 0b01000],
-    [0b00000, 0b00000, 0b01111, 0b10001, 0b01111, 0b00001, 0b01110],
-    [0b10000, 0b10000, 0b10110, 0b11001, 0b10001, 0b10001, 0b10001],
-    [0b00100, 0b00000, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110],
-    [0b00010, 0b00000, 0b00110, 0b00010, 0b00010, 0b10010, 0b01100],
-    [0b10000, 0b10000, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010],
-    [0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-    [0b00000, 0b00000, 0b11010, 0b10101, 0b10101, 0b10101, 0b10101],
-    [0b00000, 0b00000, 0b10110, 0b11001, 0b10001, 0b10001, 0b10001],
-    [0b00000, 0b00000, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110],
-    [0b00000, 0b00000, 0b11110, 0b10001, 0b10001, 0b11110, 0b10000],
-    [0b00000, 0b00000, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001],
-    [0b00000, 0b00000, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000],
-    [0b00000, 0b00000, 0b01111, 0b10000, 0b01110, 0b00001, 0b11110],
-    [0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110],
-    [0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101],
-    [0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-    [0b00000, 0b00000, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010],
-    [0b00000, 0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001],
-    [0b00000, 0b00000, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110],
-    [0b00000, 0b00000, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111],
-    // > ( ) _ = '
-    [0b10000, 0b01000, 0b00100, 0b00010, 0b00100, 0b01000, 0b10000],
-    [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
-    [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
-    [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
-    [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
-    [0b00100, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
-    // <
-    [0b00001, 0b00010, 0b00100, 0b01000, 0b00100, 0b00010, 0b00001],
-];
 
 /// Fixed-size text line, so boot drawing needs no allocator.
 struct Line {
@@ -673,8 +507,8 @@ fn status_scale_for(lines: &[Line; 4], width: i64) -> i64 {
 }
 
 fn status_block_height(scale: i64) -> i64 {
-    // Four lines of 7 rows at an 11-row step.
-    (3 * 11 + 7) * scale
+    // Four lines of 8x16 cells.
+    4 * font::CELL_HEIGHT * scale
 }
 
 fn draw_status_block(
@@ -683,6 +517,7 @@ fn draw_status_block(
     scale: i64,
     top: i64,
 ) {
+    let font = font::console_font();
     let mut widest = 0i64;
     for line in lines {
         widest = widest.max(text_width(line.as_str(), scale));
@@ -690,8 +525,9 @@ fn draw_status_block(
     let left = (canvas.width - widest) / 2;
     for (index, line) in lines.iter().enumerate() {
         canvas.draw_text(
+            &font,
             left,
-            top + index as i64 * 11 * scale,
+            top + index as i64 * font::CELL_HEIGHT * scale,
             line.as_str(),
             scale,
             MUTED,
@@ -961,9 +797,10 @@ pub fn run_boot_logo_fixtures() -> bool {
         if tiny_ok { "yes" } else { "no" }
     );
 
+    let font_ok = font::run_font_fixtures();
     let passed = tests.iter().filter(|ok| **ok).count();
     let layout_passed = [large_ok, small_ok, tiny_ok].iter().filter(|ok| **ok).count();
-    let all = passed == tests.len() && layout_passed == 3;
+    let all = passed == tests.len() && layout_passed == 3 && font_ok;
     kprintln!(
         "FORGEFRAME: boot-logo fixtures passed={} total={} layout-checks={} total-layout-checks=3 all-safe={}",
         passed,
@@ -1006,7 +843,10 @@ struct TerminalBuffer {
     col: usize,
     row: usize,
     escape: u8,
-    grid: [u8; TERM_MAX_COLS * TERM_MAX_ROWS],
+    utf8_code: u32,
+    utf8_need: u8,
+    font: Option<font::ConsoleFont<'static>>,
+    grid: [u32; TERM_MAX_COLS * TERM_MAX_ROWS],
 }
 
 #[cfg(not(feature = "qemu-test-exit"))]
@@ -1021,7 +861,10 @@ impl TerminalBuffer {
             col: 0,
             row: 0,
             escape: 0,
-            grid: [b' '; TERM_MAX_COLS * TERM_MAX_ROWS],
+            utf8_code: 0,
+            utf8_need: 0,
+            font: None,
+            grid: [0x20; TERM_MAX_COLS * TERM_MAX_ROWS],
         }
     }
 }
@@ -1037,14 +880,24 @@ fn terminal_mut() -> &'static mut TerminalBuffer {
 }
 
 #[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_font(t: &mut TerminalBuffer) -> font::ConsoleFont<'static> {
+    if let Some(font) = t.font {
+        return font;
+    }
+    let font = font::console_font();
+    t.font = Some(font);
+    font
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
 fn terminal_geometry(fb: &Framebuffer) -> TerminalGeometry {
     let width = fb.width as i64;
     let height = fb.height as i64;
     let scale = if width >= 1000 && height >= 640 { 2 } else { 1 };
-    let cell_w = 6 * scale;
-    let cell_h = 9 * scale;
-    let margin_x = 4 * cell_w;
-    let margin_y = 3 * cell_h;
+    let cell_w = font::CELL_WIDTH * scale;
+    let cell_h = font::CELL_HEIGHT * scale;
+    let margin_x = 2 * cell_w;
+    let margin_y = cell_h;
     let usable_w = (width - 2 * margin_x).max(cell_w);
     let usable_h = (height - 2 * margin_y).max(cell_h);
     let cols = ((usable_w / cell_w) as usize).clamp(1, TERM_MAX_COLS);
@@ -1064,9 +917,11 @@ fn terminal_geometry(fb: &Framebuffer) -> TerminalGeometry {
 
 #[cfg(not(feature = "qemu-test-exit"))]
 fn terminal_clear_grid(t: &mut TerminalBuffer) {
-    t.grid.fill(b' ');
+    t.grid.fill(0x20);
     t.col = 0;
     t.row = 0;
+    t.utf8_code = 0;
+    t.utf8_need = 0;
 }
 
 /// Arm the framebuffer shell console for the normal shell supervisor.
@@ -1112,7 +967,7 @@ fn terminal_scroll(t: &mut TerminalBuffer) {
         let last = (t.rows - 1) * TERM_MAX_COLS;
         let mut col = 0usize;
         while col < TERM_MAX_COLS {
-            t.grid[last + col] = b' ';
+            t.grid[last + col] = 0x20;
             col += 1;
         }
     }
@@ -1129,6 +984,26 @@ fn terminal_newline(t: &mut TerminalBuffer) -> bool {
         terminal_scroll(t);
         t.row = t.rows.saturating_sub(1);
         true
+    }
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_put(t: &mut TerminalBuffer, code: u32) -> TerminalPaint {
+    let mut full = false;
+    if t.col >= t.cols {
+        full = terminal_newline(t);
+    }
+    if t.row >= t.rows || t.col >= t.cols {
+        return TerminalPaint::None;
+    }
+    let row = t.row;
+    let col = t.col;
+    t.grid[row * TERM_MAX_COLS + col] = code;
+    t.col += 1;
+    if full {
+        TerminalPaint::Full
+    } else {
+        TerminalPaint::Cell(row, col)
     }
 }
 
@@ -1157,6 +1032,22 @@ fn terminal_apply(t: &mut TerminalBuffer, byte: u8) -> TerminalPaint {
         }
         return TerminalPaint::None;
     }
+    if t.utf8_need > 0 {
+        if byte & 0xC0 == 0x80 {
+            t.utf8_code = (t.utf8_code << 6) | (byte & 0x3F) as u32;
+            t.utf8_need -= 1;
+            if t.utf8_need == 0 {
+                let code = t.utf8_code;
+                t.utf8_code = 0;
+                if code >= 0x80 && code <= 0x10FFFF && !(0xD800..=0xDFFF).contains(&code) {
+                    return terminal_put(t, code);
+                }
+            }
+            return TerminalPaint::None;
+        }
+        t.utf8_code = 0;
+        t.utf8_need = 0;
+    }
     match byte {
         0x1b => {
             t.escape = 1;
@@ -1177,7 +1068,7 @@ fn terminal_apply(t: &mut TerminalBuffer, byte: u8) -> TerminalPaint {
             if t.col > 0 && t.row < t.rows {
                 t.col -= 1;
                 let index = t.row * TERM_MAX_COLS + t.col;
-                t.grid[index] = b' ';
+                t.grid[index] = 0x20;
                 TerminalPaint::Cell(t.row, t.col)
             } else {
                 TerminalPaint::None
@@ -1188,30 +1079,28 @@ fn terminal_apply(t: &mut TerminalBuffer, byte: u8) -> TerminalPaint {
             t.col = next.min(t.cols.saturating_sub(1));
             TerminalPaint::None
         }
-        0x20..=0x7e => {
-            let mut full = false;
-            if t.col >= t.cols {
-                full = terminal_newline(t);
-            }
-            if t.row >= t.rows || t.col >= t.cols {
-                return TerminalPaint::None;
-            }
-            let row = t.row;
-            let col = t.col;
-            t.grid[row * TERM_MAX_COLS + col] = byte;
-            t.col += 1;
-            if full {
-                TerminalPaint::Full
-            } else {
-                TerminalPaint::Cell(row, col)
-            }
+        0x20..=0x7e => terminal_put(t, byte as u32),
+        0xC2..=0xDF => {
+            t.utf8_code = (byte & 0x1F) as u32;
+            t.utf8_need = 1;
+            TerminalPaint::None
+        }
+        0xE0..=0xEF => {
+            t.utf8_code = (byte & 0x0F) as u32;
+            t.utf8_need = 2;
+            TerminalPaint::None
+        }
+        0xF0..=0xF4 => {
+            t.utf8_code = (byte & 0x07) as u32;
+            t.utf8_need = 3;
+            TerminalPaint::None
         }
         _ => TerminalPaint::None,
     }
 }
 
 #[cfg(not(feature = "qemu-test-exit"))]
-fn terminal_paint_full(t: &TerminalBuffer) {
+fn terminal_paint_full(t: &TerminalBuffer, font: &font::ConsoleFont<'static>) {
     let Some(fb) = crate::limine::framebuffer() else {
         return;
     };
@@ -1226,18 +1115,13 @@ fn terminal_paint_full(t: &TerminalBuffer) {
     while row < rows {
         let mut col = 0usize;
         while col < cols {
-            let byte = t.grid[row * TERM_MAX_COLS + col];
-            if byte != b' ' {
-                if let Some(index) = glyph_index(byte as char) {
-                    draw_glyph(
-                        &canvas,
-                        geometry.origin_x + col as i64 * geometry.cell_w,
-                        geometry.origin_y + row as i64 * geometry.cell_h,
-                        index,
-                        geometry.scale,
-                        TEXT,
-                    );
-                }
+            let code = t.grid[row * TERM_MAX_COLS + col];
+            if code != 0x20 {
+                let x = geometry.origin_x + col as i64 * geometry.cell_w;
+                let y = geometry.origin_y + row as i64 * geometry.cell_h;
+                font.for_each_run(code, geometry.scale, |dx, dy, w, h| {
+                    canvas.fill_rect(x + dx, y + dy, w, h, TEXT);
+                });
             }
             col += 1;
         }
@@ -1246,7 +1130,12 @@ fn terminal_paint_full(t: &TerminalBuffer) {
 }
 
 #[cfg(not(feature = "qemu-test-exit"))]
-fn terminal_paint_cell(t: &TerminalBuffer, row: usize, col: usize) {
+fn terminal_paint_cell(
+    t: &TerminalBuffer,
+    row: usize,
+    col: usize,
+    font: &font::ConsoleFont<'static>,
+) {
     let Some(fb) = crate::limine::framebuffer() else {
         return;
     };
@@ -1260,11 +1149,11 @@ fn terminal_paint_cell(t: &TerminalBuffer, row: usize, col: usize) {
     let x = geometry.origin_x + col as i64 * geometry.cell_w;
     let y = geometry.origin_y + row as i64 * geometry.cell_h;
     canvas.fill_rect(x, y, geometry.cell_w, geometry.cell_h, BACKGROUND);
-    let byte = t.grid[row * TERM_MAX_COLS + col];
-    if byte != b' ' {
-        if let Some(index) = glyph_index(byte as char) {
-            draw_glyph(&canvas, x, y, index, geometry.scale, TEXT);
-        }
+    let code = t.grid[row * TERM_MAX_COLS + col];
+    if code != 0x20 {
+        font.for_each_run(code, geometry.scale, |dx, dy, w, h| {
+            canvas.fill_rect(x + dx, y + dy, w, h, TEXT);
+        });
     }
 }
 
@@ -1278,15 +1167,22 @@ pub fn terminal_user_byte(byte: u8) {
     let paint = terminal_apply(t, byte);
     if t.input_seen && !t.active {
         t.active = true;
-        terminal_paint_full(t);
+        let font = terminal_font(t);
+        terminal_paint_full(t, &font);
         return;
     }
     if !t.active {
         return;
     }
     match paint {
-        TerminalPaint::Full => terminal_paint_full(t),
-        TerminalPaint::Cell(row, col) => terminal_paint_cell(t, row, col),
+        TerminalPaint::Full => {
+            let font = terminal_font(t);
+            terminal_paint_full(t, &font);
+        }
+        TerminalPaint::Cell(row, col) => {
+            let font = terminal_font(t);
+            terminal_paint_cell(t, row, col, &font);
+        }
         TerminalPaint::None => {}
     }
 }
