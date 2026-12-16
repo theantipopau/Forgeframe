@@ -51,6 +51,7 @@ def guest_arguments(
     qmp_port: int | None = None,
     test_exit: bool = False,
     memory: str | None = None,
+    cpu: str | None = None,
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -70,6 +71,8 @@ def guest_arguments(
         "-monitor", "none",
         "-no-reboot",
     ]
+    if cpu:
+        arguments += ["-cpu", cpu]
     if qmp_port is not None:
         arguments += ["-qmp", f"tcp:127.0.0.1:{qmp_port},server=on,wait=off"]
     if test_exit:

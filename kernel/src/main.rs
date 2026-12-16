@@ -14,12 +14,14 @@
 //!      and proves its exclusions,
 //!   7. builds kernel page tables from those frames, enables NX and `CR0.WP`,
 //!      verifies the mappings, and switches `CR3` (Milestone 1C),
-//!   8. draws an original boot screen if a supported framebuffer exists,
-//!   9. prints `BOOT COMPLETE` and halts.
+//!   8. remaps the 8259 PICs to vectors 32..47, starts PIT channel 0 at 100 Hz,
+//!      installs the IRQ gates, and only then enables interrupts (Milestone 1D),
+//!   9. draws an original boot screen if a supported framebuffer exists,
+//!  10. prints `BOOT COMPLETE` and sleeps in `hlt` until the next timer tick.
 //!
-//! There is no heap, no timer, no scheduler, and no user mode. Hardware
-//! interrupts stay disabled. Exception handlers report to COM1 and stop the
-//! CPU; they do not recover.
+//! There is no heap, no scheduler, and no user mode. The timer handler only
+//! increments an atomic. Exception handlers report to COM1 and stop the CPU;
+//! they do not recover.
 
 #![no_std]
 #![no_main]
@@ -42,13 +44,20 @@ mod frame_tests;
     feature = "m1c-hhdm-test"
 ))]
 mod m1c_tests;
+#[cfg(any(
+    feature = "m1d-timer-test",
+    feature = "m1d-masked-test",
+    feature = "m1d-x2apic-test"
+))]
+mod m1d_tests;
 mod framebuffer;
 mod limine;
 mod memory;
 mod panic_handler;
 mod serial;
+mod timer;
 
-use arch::x86_64::{gdt, halt_forever, idt, paging};
+use arch::x86_64::{gdt, halt_forever, idt, paging, pic};
 
 // One test per image: an M1A test ends in a fault and an M1B test ends in its
 // own exit, so two could never both run. Fail the build instead of producing an
@@ -63,7 +72,13 @@ const _: () = {
         + cfg!(feature = "m1c-exec-test") as u8
         + cfg!(feature = "m1c-guard-test") as u8
         + cfg!(feature = "m1c-hhdm-test") as u8;
-    assert!(m1a + m1b + m1c <= 1, "build one test image at a time");
+    let m1d = cfg!(feature = "m1d-timer-test") as u8
+        + cfg!(feature = "m1d-masked-test") as u8
+        + cfg!(feature = "m1d-x2apic-test") as u8;
+    assert!(
+        m1a + m1b + m1c + m1d <= 1,
+        "build one test image at a time"
+    );
 };
 
 // Entry trampoline. This is the only hand-written assembly in the boot path and
@@ -197,6 +212,20 @@ pub extern "C" fn kernel_main() -> ! {
         halt_forever();
     }
 
+    // M1D: the first hardware interrupts. The negative control builds every
+    // line masked instead, so the timer gate can prove it fails by timeout.
+    let primary_mask = if cfg!(feature = "m1d-masked-test") {
+        pic::ALL_MASKED
+    } else {
+        pic::PRIMARY_IRQ0_ONLY
+    };
+    // SAFETY: single core, page tables active, interrupts still disabled by
+    // `cli` from the bootloader. This is the only call site.
+    if !unsafe { timer::init(primary_mask) } {
+        kprintln!("FORGEFRAME: FATAL: the M1D timer did not start");
+        halt_forever();
+    }
+
     match limine::framebuffer() {
         Some(fb) => {
             kprintln!(
@@ -252,8 +281,8 @@ fn finish() -> ! {
 
 #[cfg(not(feature = "qemu-test-exit"))]
 fn finish() -> ! {
-    kprintln!("FORGEFRAME: halting (no interrupts or scheduler yet)");
-    halt_forever()
+    kprintln!("FORGEFRAME: idle (hlt until the next timer interrupt; no scheduler yet)");
+    arch::x86_64::idle_forever()
 }
 
 // The exception tests run only after a complete normal boot, so the same image
@@ -304,6 +333,24 @@ fn run_exception_test() {
     m1c_tests::hhdm_alias()
 }
 
+#[cfg(feature = "m1d-timer-test")]
+fn run_exception_test() {
+    m1d_tests::timer_advance()
+}
+
+#[cfg(feature = "m1d-masked-test")]
+fn run_exception_test() {
+    m1d_tests::timer_masked()
+}
+
+// Runs after a complete boot, which M1D ends with the APIC globally disabled.
+// Entering x2APIC from disabled is one legal write (EN=1, EXTD=1); leaving it
+// is the one-write disable this image exists to prove.
+#[cfg(feature = "m1d-x2apic-test")]
+fn run_exception_test() {
+    m1d_tests::x2apic_transition()
+}
+
 #[cfg(not(any(
     feature = "m1a-pf-test",
     feature = "m1a-gp-test",
@@ -313,6 +360,9 @@ fn run_exception_test() {
     feature = "m1c-rodata-test",
     feature = "m1c-exec-test",
     feature = "m1c-guard-test",
-    feature = "m1c-hhdm-test"
+    feature = "m1c-hhdm-test",
+    feature = "m1d-timer-test",
+    feature = "m1d-masked-test",
+    feature = "m1d-x2apic-test"
 )))]
 fn run_exception_test() {}

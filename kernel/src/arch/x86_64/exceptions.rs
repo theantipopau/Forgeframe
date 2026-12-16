@@ -220,7 +220,8 @@ pub extern "C" fn forgeframe_exception_dispatch(
 }
 
 /// Leave the fault path. A test image stops the VM on a dedicated status; a
-/// hardware image halts with interrupts disabled.
+/// hardware image clears `IF` and halts. Interrupt gates already cleared `IF`
+/// on entry, so `cli` in `halt_forever` only makes that explicit after M1D.
 #[cfg(feature = "qemu-test-exit")]
 fn finish() -> ! {
     kprintln!(
@@ -235,7 +236,7 @@ fn finish() -> ! {
 
 #[cfg(not(feature = "qemu-test-exit"))]
 fn finish() -> ! {
-    kprintln!("FORGEFRAME: EXCEPTION halt (interrupts stay disabled)");
+    kprintln!("FORGEFRAME: EXCEPTION halt (IF cleared, CPU stopped)");
     halt_forever()
 }
 

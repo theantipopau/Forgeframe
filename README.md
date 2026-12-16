@@ -8,7 +8,7 @@ Forgeframe is an independent desktop operating system. It boots its own kernel
 and will run its own user processes, services, and desktop shell. It is not a
 Linux distribution, not a Windows shell replacement, and not a mock-up.
 
-## Milestones 0, 1A, 1B (complete) and 1C (implemented)
+## Milestones 0, 1A, 1B, 1C (complete) and 1D (implemented)
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -31,9 +31,14 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
   512 KiB boot stack and the framebuffer, leaves an unmapped guard page below
   the IST stack, claims its page-table frames as kernel-owned, enables
   `CR0.WP`, and switches `CR3` after every mapping is verified,
+- remaps the 8259 PICs to vectors 32..47, masks every line except IRQ0, starts
+  PIT channel 0 at a configured 100 Hz (divisor 11931), installs the IRQ gates,
+  and only then enables interrupts; the handler only increments an atomic and
+  sends EOI,
 - draws an original Forgeframe boot screen into the bootloader framebuffer,
   honouring the reported pitch and channel masks,
-- prints `FORGEFRAME: BOOT COMPLETE` and halts.
+- prints `FORGEFRAME: BOOT COMPLETE` and sleeps in `hlt` until the next timer
+tick.
 
 A real page fault, general protection fault, or double fault now prints the
 vector, error code, faulting RIP, handler stack, and (for #PF) CR2 to COM1, then
@@ -46,8 +51,9 @@ exit. Its negative control is part of the test run: the same boot with one
 impossible marker must fail.
 
 Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md),
-[`docs/milestone-1a.md`](docs/milestone-1a.md), and
-[`docs/milestone-1b.md`](docs/milestone-1b.md).
+[`docs/milestone-1a.md`](docs/milestone-1a.md),
+[`docs/milestone-1b.md`](docs/milestone-1b.md), and
+[`docs/milestone-1c.md`](docs/milestone-1c.md).
 
 ## Prerequisites
 
@@ -83,7 +89,8 @@ scripts/run.sh --headless
 
 # 4. Acceptance test: M0 smoke test and negative control, then one real #PF,
 #    #GP, #DF, and #UD image with per-vector assertions, then the M1B frame
-#    allocator gate at 256 MiB and 512 MiB
+#    allocator gate at 256 MiB and 512 MiB, then the M1D timer gate at both
+#    sizes and its IRQ0-masked negative control
 scripts/test.sh
 
 # 4b. Build and boot a single exception test image (pf, gp, df, or rsp)
@@ -95,6 +102,14 @@ python scripts/exception_test.py --kind pf --image build/forgeframe-test-pf.img 
 scripts/build.sh --frame
 python scripts/frame_test.py --image build/forgeframe-test-frame.img \
     --log build/logs/frames-256M.log --memory 256M
+
+# 4d. Timer gate only, and its negative control
+scripts/build.sh --timer
+python scripts/timer_test.py --image build/forgeframe-test-timer.img \
+    --log build/logs/timer-256M.log --memory 256M
+scripts/build.sh --timer-masked
+python scripts/timer_test.py --image build/forgeframe-test-timer-masked.img \
+    --log build/logs/timer-masked.log --timeout 30 --expect-timeout
 
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
@@ -141,6 +156,14 @@ verified first, reserved frames refused by `free`, invalid frees with no state
 change, an exact count recovery, an unchanged `CR3`, and a bounded 64-frame
 fixture. An off-by-one count or an available protected frame fails the gate.
 
+Last it boots the M1D timer image at both sizes. `scripts/timer_test.py`
+requires the PIC remap, the IRQ0-only mask, the PIT divisor, the APIC hand-off
+and `IF=1` before `INTERRUPT READY`, then the wait line and a pass line whose
+delta is at least the requested 100 ticks, whose samples never went backwards,
+and whose `hlt` calls actually returned. It reports an approximate achieved
+rate from the host wall clock and says it is approximate. A second image runs
+the same wait with IRQ0 masked and must fail by timeout, not pass.
+
 ## Boot flow
 
 1. OVMF reads the MBR, finds the EFI System Partition (type `0xEF`), and loads
@@ -151,8 +174,9 @@ fixture. An off-by-one count or an available protected frame fails the gate.
 4. `kernel_main` installs the GDT, TSS, and IDT, reads them back, verifies the
    double-fault stack, reports the memory map, builds the physical frame
    allocator and proves its exclusions, builds kernel page tables and switches
-   `CR3`, draws the boot screen, prints `BOOT COMPLETE`, and halts (or asks QEMU
-   to exit in a test build).
+   `CR3`, remaps the PICs and starts the PIT, installs the IRQ gates, enables
+   interrupts, draws the boot screen, prints `BOOT COMPLETE`, and sleeps in
+   `hlt` (or asks QEMU to exit in a test build).
 
 The image is built by `scripts/mkimage.py`: a raw 33 MiB disk with an MBR and a
 FAT16 EFI System Partition. It is written directly because `xorriso` and
@@ -180,8 +204,10 @@ kernel/                 freestanding kernel crate (no_std, no alloc)
   src/exception_tests.rs  M1A fault-injection tests (test images only)
   src/frame_tests.rs    M1B fixture and real-map gate (test image only)
   src/m1c_tests.rs      M1C permission and IST guard tests (test images only)
-  src/arch/x86_64/      port I/O, hlt, test exit, GDT/TSS/IDT, fault reports,
-                        page-table walk, builder and CR3 switch
+  src/m1d_tests.rs      M1D tick gate and its masked negative control
+  src/timer.rs          PIT tick counter, IRQ dispatch, spurious rules, sti
+  src/arch/x86_64/      port I/O, hlt/sti, test exit, GDT/TSS/IDT, fault reports,
+                        page-table walk, builder and CR3 switch, 8259 and PIT
 boot/limine.conf        bootloader configuration
 scripts/
   fetch-deps.sh         download and verify pinned tools
@@ -191,6 +217,7 @@ scripts/
   smoke_test.py         headless boot harness (markers, timeout, exit status)
   exception_test.py     per-vector assertions on one exception test log
   frame_test.py         allocator gate: recomputes counts from the raw map
+  timer_test.py         timer gate: ticks across hlt, and a masked negative control
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
   qemu.py               the one definition of the test VM (machine, firmware, disk)
@@ -207,6 +234,7 @@ docs/
   milestone-1a.md       exception handling: design, gates, real fault output
   milestone-1b.md       physical frame allocator: design, gates, frame counts
   milestone-1c.md       kernel page tables: mappings, CR3 switch, fault gates
+  milestone-1d.md       timer: PIC remap, PIT rate, handler contract, tick gate
   roadmap.md
 ```
 
@@ -222,13 +250,15 @@ docs/
   start trampoline, not for general allocation. M1C owns the page tables and
   direct-map layout, but there is still no heap and no reclaim of bootloader or
   ACPI memory; the HHDM offset and the memory map are still Limine's.
-- **No interrupts, no scheduler, no user mode, no filesystem, no persistence,
-  no input, no networking.** Hardware interrupts stay disabled (`IF` clear). The
-  kernel halts after the boot report. One CPU only.
+- **Timer interrupts only.** IRQ0 (the PIT) is the only unmasked line. The
+  handler counts ticks and sends EOI; nothing waits on the count yet, so there
+  is no sleep API, no scheduler, no user mode, no filesystem, no persistence,
+  no input, and no networking. The kernel sleeps in `hlt` and wakes on each
+  tick. One CPU only.
 - **Exceptions are diagnostic only.** #PF, #GP, and #DF report and stop the CPU;
   there is no recovery. The double-fault stack now has an unmapped guard page
   below its own page-aligned region, and the kernel runs on its own page tables
-  (M1C, uncommitted).
+  (M1C, `4ff0397`).
 - **The windowed path was started, not seen.** In the Milestone 1A session
   `scripts/run.sh` booted to `BOOT COMPLETE` with no SDL or video error, but no
   window was observed. Do not read this README as evidence that the GUI window
@@ -278,7 +308,9 @@ The kernel links no external crates.
 ## Roadmap
 
 M1A (exception handling) is committed as `eec3719`. M1B (4 KiB physical frames)
-is committed as `795f28f`. M1C (kernel page tables) is implemented and verified
-in the working tree but **not committed**, awaiting review. The app strategy is
-in [`docs/app-strategy.md`](docs/app-strategy.md); the rest of M1-M6 is in
-[`docs/roadmap.md`](docs/roadmap.md), and M1D (a timer) is the next slice.
+is committed as `795f28f`. M1C (kernel page tables) is committed as `4ff0397`.
+M1D (the timer) is implemented and verified in the working tree but **not
+committed**, awaiting review. The app strategy is in
+[`docs/app-strategy.md`](docs/app-strategy.md); the rest of M1-M6 is in
+[`docs/roadmap.md`](docs/roadmap.md), and the next step is a LAPIC timer or a
+kernel heap.

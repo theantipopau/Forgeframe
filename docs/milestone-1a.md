@@ -368,7 +368,7 @@ window was visible, because this session cannot see the host screen.
 - Stack overflow detection of any kind: there is no guard page and no canary.
 - Bare metal, Secure Boot, multiple CPUs, and the visual window.
 
-## Later status (M1C, 2026-12-14, uncommitted)
+## Later status (M1C, 2026-12-14, committed `4ff0397`)
 
 This record describes the M1A commit. M1C has since moved the IST stack into its
 own page-aligned `.ist_stack` region and left the page directly below it

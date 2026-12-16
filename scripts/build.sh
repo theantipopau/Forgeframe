@@ -12,11 +12,15 @@
 #   scripts/build.sh --exception guard  -> build/forgeframe-test-guard.img
 #   scripts/build.sh --exception hhdm   -> build/forgeframe-test-hhdm.img
 #   scripts/build.sh --frame            -> build/forgeframe-test-frame.img
+#   scripts/build.sh --timer            -> build/forgeframe-test-timer.img
+#   scripts/build.sh --timer-masked     -> build/forgeframe-test-timer-masked.img
+#   scripts/build.sh --x2apic           -> build/forgeframe-test-x2apic.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
 # exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
 # M1C (rodata, exec, guard, hhdm). A frame image compiles the Milestone 1B allocator
-# fixture and real-map gate.
+# fixture and real-map gate. A timer image compiles the M1D tick gate, or its
+# IRQ0-masked negative control.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,29 +31,37 @@ FEATURES=()
 TEST=0
 EXCEPTION=""
 FRAME=0
+TIMER=0
+TIMER_MASKED=0
+X2APIC=0
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --test) TEST=1 ;;
         --frame) FRAME=1 ;;
+        --timer) TIMER=1 ;;
+        --timer-masked) TIMER_MASKED=1 ;;
+        --x2apic) X2APIC=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
-                echo "usage: $0 [--test] [--frame] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]" >&2
+                echo "$USAGE" >&2
                 exit 2
             fi
             shift
             ;;
         *)
-            echo "usage: $0 [--test] [--frame] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]" >&2
+            echo "$USAGE" >&2
             exit 2
             ;;
     esac
     shift
 done
 
-if [[ $FRAME -eq 1 && -n "$EXCEPTION" ]]; then
-    echo "error: --frame and --exception cannot be combined" >&2
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC))
+if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --exception" >&2
     exit 2
 fi
 
@@ -72,6 +84,18 @@ elif [[ $FRAME -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-frame.img"
     FEATURES=(--features qemu-test-exit,m1b-frame-test)
+elif [[ $TIMER -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-timer.img"
+    FEATURES=(--features qemu-test-exit,m1d-timer-test)
+elif [[ $TIMER_MASKED -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-timer-masked.img"
+    FEATURES=(--features qemu-test-exit,m1d-masked-test)
+elif [[ $X2APIC -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-x2apic.img"
+    FEATURES=(--features qemu-test-exit,m1d-x2apic-test)
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)

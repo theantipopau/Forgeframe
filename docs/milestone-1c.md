@@ -6,8 +6,8 @@ hardware was used.
 
 Scope: build page tables from M1B frames, verify them, switch `CR3`, and enforce
 section permissions with `NX` and `CR0.WP`. There is no heap, timer, scheduler,
-user mode, filesystem, or app port. This slice is left **uncommitted** for
-review and is not pushed.
+user mode, filesystem, or app port. This slice is committed as `4ff0397` and is
+not pushed.
 
 ## What changed
 

@@ -11,6 +11,8 @@ pub mod exceptions;
 pub mod gdt;
 pub mod idt;
 pub mod paging;
+pub mod pic;
+pub mod pit;
 
 /// COM1 base port (16550-compatible UART).
 pub const COM1: u16 = 0x3F8;
@@ -24,6 +26,22 @@ pub const QEMU_TEST_EXIT_PORT: u16 = 0xF4;
 /// one path for the other.
 #[cfg(feature = "qemu-test-exit")]
 pub const QEMU_EXCEPTION_EXIT_CODE: u32 = 0x11;
+
+/// Exit value for a passed M1D timer gate. QEMU turns it into status 39, so a
+/// timer pass cannot be confused with a normal boot or an exception report.
+/// Compiled only for the timer image: the masked negative control never exits
+/// this way, and an unused constant would be a warning in that build.
+#[cfg(feature = "m1d-timer-test")]
+pub const QEMU_TIMER_EXIT_CODE: u32 = 0x13;
+
+/// Exit values for the M1D x2APIC transition image. QEMU turns them into
+/// status 43 (pass) and 45 (the CPU model has no x2APIC, so the path could not
+/// be exercised). A dedicated status keeps "not verified" out of the pass
+/// bucket.
+#[cfg(feature = "m1d-x2apic-test")]
+pub const QEMU_X2APIC_PASS: u32 = 0x15;
+#[cfg(feature = "m1d-x2apic-test")]
+pub const QEMU_X2APIC_UNVERIFIED: u32 = 0x16;
 
 /// Write one byte to an I/O port.
 ///
@@ -81,18 +99,27 @@ pub unsafe fn outl(port: u16, value: u32) {
     }
 }
 
-/// Stop the CPU forever.
+/// Stop the CPU forever, with maskable interrupts disabled.
 ///
-/// Interrupts stay disabled (Limine enters the kernel with `IF` clear and this
-/// kernel never sets it), so `hlt` returns only on NMI or SMI; the loop handles
-/// that by halting again.
+/// This is the failure path. `cli` is explicit because after Milestone 1D the
+/// boot path may reach a fatal check with `IF` already set; without it a tick
+/// would wake the loop. NMI and SMI can still wake the CPU, and the loop halts
+/// again.
 pub fn halt_forever() -> ! {
+    cpu::disable_interrupts();
     loop {
-        // SAFETY: `hlt` with interrupts disabled only parks the CPU. It does
-        // not touch memory or the stack.
-        unsafe {
-            asm!("hlt", options(nomem, nostack, preserves_flags));
-        }
+        cpu::hlt();
+    }
+}
+
+/// Sleep until the next interrupt, forever. This is the idle loop at the end of
+/// a normal boot: interrupts are enabled, so each timer tick wakes the CPU and
+/// the loop halts again. It burns no cycles between ticks. Test images exit
+/// before the idle loop, so it is compiled only for a hardware-shaped image.
+#[cfg(not(feature = "qemu-test-exit"))]
+pub fn idle_forever() -> ! {
+    loop {
+        cpu::hlt();
     }
 }
 

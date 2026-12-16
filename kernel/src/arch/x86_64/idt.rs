@@ -1,10 +1,18 @@
 //! Kernel-owned IDT with stubs for every architectural exception vector.
 //!
-//! Vectors 0..31 are present. Vector 8 (double fault) uses IST1; every other
-//! vector uses the stack that was interrupted. Vectors 32..255 are left not
-//! present on purpose: this slice enables no hardware interrupts, so a stray
-//! software vector becomes a #GP (or a #DF if the #GP cannot be delivered) and
-//! is reported instead of being silently accepted.
+//! Vectors 0..31 are present from [`init`]. Vector 8 (double fault) uses IST1;
+//! every other exception vector uses the stack that was interrupted. Vectors
+//! 32..255 stay absent until Milestone 1D calls [`install_irq_gates`], which
+//! adds interrupt gates for the 16 remapped PIC lines (32..47). Any other
+//! vector is still absent on purpose: a stray software vector becomes a #GP (or
+//! a #DF if the #GP cannot be delivered) and is reported instead of being
+//! silently accepted.
+//!
+//! The IRQ stubs differ from the exception stubs in one essential way: they
+//! return. They save every general-purpose register, call the Rust dispatcher,
+//! restore the interrupted context, and execute `iretq`. The dispatcher must not
+//! panic: a fault inside it runs on a frame the CPU built for an interrupt, and
+//! the exception report would describe a context the handler created.
 //!
 //! The stubs normalise the frame. x86 pushes an error code for vectors 8, 10,
 //! 11, 12, 13, 14, 17, 21, 29, and 30 and pushes none for the rest, so every
@@ -157,6 +165,74 @@ global_asm!(
     isr_with_error 30
     isr_no_error 31
 
+    /* Hardware IRQ stubs: vectors 32..47, the remapped PIC lines. They push a
+     * zero error code so the frame matches the exception frame, then save every
+     * general-purpose register because this path returns to the interrupted
+     * code. `mov rdi, [rsp + 120]` reads the vector after 15 pushes (120 bytes).
+     * RSP is 16-byte aligned before the call: the CPU leaves it 8 mod 16 at
+     * entry, the two pushes keep it there, and 15 pushes move it to 0 mod 16. */
+    .macro irq_stub vector
+    .global irq_\vector
+    irq_\vector:
+        push 0
+        push \vector
+        jmp irq_common
+    .endm
+
+    irq_stub 32
+    irq_stub 33
+    irq_stub 34
+    irq_stub 35
+    irq_stub 36
+    irq_stub 37
+    irq_stub 38
+    irq_stub 39
+    irq_stub 40
+    irq_stub 41
+    irq_stub 42
+    irq_stub 43
+    irq_stub 44
+    irq_stub 45
+    irq_stub 46
+    irq_stub 47
+
+    irq_common:
+        cld
+        push rax
+        push rcx
+        push rdx
+        push rbx
+        push rbp
+        push rsi
+        push rdi
+        push r8
+        push r9
+        push r10
+        push r11
+        push r12
+        push r13
+        push r14
+        push r15
+        mov rdi, [rsp + 120]
+        call forgeframe_irq_dispatch
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdi
+        pop rsi
+        pop rbp
+        pop rbx
+        pop rdx
+        pop rcx
+        pop rax
+        add rsp, 16        /* drop the vector and the zero error code */
+        iretq
+
     isr_common:
         cld
         mov rdi, rsp        /* uniform frame: vector, error, RIP, CS, RFLAGS */
@@ -176,12 +252,21 @@ global_asm!(
         .quad isr_8,  isr_9,  isr_10, isr_11, isr_12, isr_13, isr_14, isr_15
         .quad isr_16, isr_17, isr_18, isr_19, isr_20, isr_21, isr_22, isr_23
         .quad isr_24, isr_25, isr_26, isr_27, isr_28, isr_29, isr_30, isr_31
+
+    .section .rodata._irq_table, "a"
+    .p2align 3
+    .global irq_vector_table
+    irq_vector_table:
+        .quad irq_32, irq_33, irq_34, irq_35, irq_36, irq_37, irq_38, irq_39
+        .quad irq_40, irq_41, irq_42, irq_43, irq_44, irq_45, irq_46, irq_47
     "#
 );
 
 extern "C" {
     /// 32 handler addresses, in vector order.
     static isr_vector_table: [u64; 32];
+    /// 16 IRQ handler addresses, in vector order (32..47).
+    static irq_vector_table: [u64; 16];
 }
 
 /// First byte of the kernel IDT.
@@ -228,8 +313,58 @@ pub unsafe fn init() -> bool {
         if ok { "yes" } else { "no" }
     );
     kprintln!(
-        "FORGEFRAME: idt gates vectors 0..31 present (vector 8 uses ist{}), vectors 32..255 absent; interrupt gates clear IF on entry",
+        "FORGEFRAME: idt gates vectors 0..31 present (vector 8 uses ist{}), vectors 32..255 absent (M1D installs 32..47 later); interrupt gates clear IF on entry",
         gdt::DOUBLE_FAULT_IST_INDEX
+    );
+    ok
+}
+
+/// Install interrupt gates for vectors 32..47, the remapped PIC lines.
+///
+/// The IDT address does not change, so `lidt` is not repeated: the CPU reads the
+/// table from memory on every interrupt. Each gate is still read back and its
+/// handler address compared with the stub table, so a mismatch fails the boot
+/// instead of delivering an IRQ to the wrong place.
+///
+/// # Safety
+/// Must run once at CPL0 with interrupts disabled, after [`init`], before any
+/// PIC line is unmasked or `sti` executes.
+pub unsafe fn install_irq_gates() -> bool {
+    // SAFETY: single-threaded boot code owns the static, and interrupts are
+    // disabled, so no other context can read the table while it is rewritten.
+    unsafe {
+        let idt = core::ptr::addr_of_mut!(IDT);
+        for offset in 0..16usize {
+            let handler = irq_vector_table[offset];
+            (*(*idt).0.as_mut_ptr().add(32 + offset)) = IdtEntry::interrupt_gate(handler, 0);
+        }
+    }
+
+    let mut present = 0u32;
+    let mut matched = 0u32;
+    for offset in 0..16usize {
+        // SAFETY: `IDT` has 256 entries and `32 + offset` is below 48.
+        let entry = unsafe { &(*core::ptr::addr_of!(IDT)).0[32 + offset] };
+        if entry.type_attr & 0x80 != 0 {
+            present += 1;
+        }
+        // SAFETY: reading the handler table the stubs were generated into.
+        let handler = unsafe { irq_vector_table[offset] };
+        let entry_handler = entry.offset_low as u64
+            | ((entry.offset_mid as u64) << 16)
+            | ((entry.offset_high as u64) << 32);
+        if entry_handler == handler && entry.selector == KERNEL_CODE_SELECTOR {
+            matched += 1;
+        }
+    }
+
+    let ok = present == 16 && matched == 16;
+    kprintln!(
+        "FORGEFRAME: m1d idt gates vectors=32..47 present={} handler-match={} selector=0x{:04x} ist=0 base=0x{:016x}",
+        present,
+        matched,
+        KERNEL_CODE_SELECTOR,
+        idt_base()
     );
     ok
 }

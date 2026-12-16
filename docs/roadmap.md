@@ -1,8 +1,8 @@
 # Roadmap
 
-M0, M1A, and M1B are committed. M1C is implemented and verified in the working
-tree but **not committed**, awaiting review. Everything from M1D onward is
-documented, not built, and does not start without approval.
+M0, M1A, M1B, and M1C are committed. M1D is implemented and verified in the
+working tree but **not committed**, awaiting review. Everything from M2 onward
+is documented, not built, and does not start without approval.
 
 ## M0 - First boot (done)
 
@@ -48,7 +48,7 @@ M1 is split so each part can be proven before the next one depends on it.
   the counts from the raw memory map. `CR3` is not changed.
 - See `docs/milestone-1b.md`. M1C starts from this commit.
 
-### M1C - Kernel page tables (implemented, uncommitted)
+### M1C - Kernel page tables (done, `4ff0397`)
 
 - Kernel-owned page tables built from M1B frames, with `CR3` switched to them.
 - Kernel sections mapped by linker symbol: `.text` read+execute, `.rodata`
@@ -63,14 +63,24 @@ M1 is split so each part can be proven before the next one depends on it.
 - Real fault tests for a `.rodata` write, a `.data` execute, the guard page, and
   the direct-map alias;
   the M1B allocator gate still passes on the new tables.
-- See `docs/milestone-1c.md`. The next slice does not start until this one is
-  reviewed and committed.
+- See `docs/milestone-1c.md`. M1D builds on this commit.
 
-### M1D - Time
+### M1D - Timer (implemented, uncommitted)
 
-- Timer interrupts (PIT or LAPIC timer) with a monotonic tick.
-- Deterministic tests: in-kernel assertions and a QEMU-driven test mode that
-  prints machine-readable results.
+- The 8259 PICs remapped to vectors 32..47, with every line masked except IRQ0
+  and the mask read back from both controllers.
+- PIT channel 0 in mode 2 at divisor 11931, a configured 100.0069 Hz. The rate
+  is configured, not measured, and not a real-time guarantee.
+- IRQ0 on vector 32 increments an atomic monotonic counter and sends EOI. The
+  handler takes no lock, allocates nothing, and prints nothing.
+- Spurious IRQ7 gets no EOI; spurious IRQ15 gets an EOI to the primary only.
+- The local APIC is disabled so the 8259 can reach the CPU: OVMF leaves it
+  enabled with LINT0 masked, which blocks the legacy path.
+- `sti` runs only after the gates, the masks and the PIT are ready, and `IF` is
+  read back. A normal boot sleeps in `hlt` instead of spinning.
+- A tick gate at 256 and 512 MiB, and a negative control whose IRQ0 mask must
+  make it fail by timeout.
+- See `docs/milestone-1d.md`.
 
 ## M2 - User mode
 
@@ -115,11 +125,11 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**Review and commit M1C, then M1D: a timer.** M1C is implemented and verified in
-the working tree; it owns the page tables, enforces section permissions, and has
-an IST guard page. The next slice after it should be a monotonic timer with a
-small deterministic test surface (PIT or LAPIC), because it is independent of
-memory policy and unlocks later scheduling work.
+**Review and commit M1D, then take the LAPIC timer.** M1D works, but it runs with
+the local APIC disabled because OVMF masks LINT0 before hand-off. A LAPIC timer
+slice re-enables the APIC, calibrates against the PIT, and replaces the legacy
+PIC tick with a per-CPU one. That removes the APIC-off compromise and is the
+foundation for preemption and timeouts.
 
-Reason: a kernel heap can wait until a real caller needs it; a timer is the next
-foundation that later slices (preemption, timeouts, a clock) all depend on.
+Reason: a kernel heap can wait until a real caller needs it. The LAPIC timer is
+the next piece later slices depend on, and it closes a limit M1D had to accept.

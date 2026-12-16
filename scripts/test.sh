@@ -9,7 +9,9 @@
 #   4. build one image per fault test and require a real #PF, #GP, #DF, #UD, or
 #      M1C permission fault with the reported vector, error code, CR2 (where
 #      meaningful), faulting RIP, and handler stack,
-#   5. run the frame allocator gate at 256 and 512 MiB on the new page tables.
+#   5. run the frame allocator gate at 256 and 512 MiB on the new page tables,
+#   6. run the M1D timer gate at 256 and 512 MiB, then its negative control:
+#      an image with IRQ0 masked must fail by timeout, not pass.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,6 +35,8 @@ EXPECT=(
     --expect "FORGEFRAME: memmap usable="
     --expect "FORGEFRAME: frames summary"
     --expect "FORGEFRAME: m1c page tables active"
+    --expect "FORGEFRAME: m1d interrupts enabled if=yes"
+    --expect "FORGEFRAME: INTERRUPT READY"
     --expect "FORGEFRAME: BOOT COMPLETE"
 )
 
@@ -354,3 +358,77 @@ if ! grep -q "FRAME ALLOCATOR: FAIL" build/logs/frames-negative-object.txt; then
     exit 1
 fi
 echo "M1B NEGATIVE CONTROL: PASS (an available protected frame fails the gate)"
+
+# ---------------------------------------------------------------------------
+# Milestone 1D: the first hardware interrupts. The positive image waits for a
+# fixed number of ticks across hlt at both RAM sizes; the masked image must make
+# no progress and fail by timeout.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M1D timer: build the dedicated image =="
+if ! ./scripts/build.sh --timer; then
+    echo "TIMER: FAIL (image build)"
+    exit 1
+fi
+
+TIMER_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M1D timer: $size =="
+    python scripts/timer_test.py \
+        --image build/forgeframe-test-timer.img \
+        --log "build/logs/timer-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        TIMER_FAIL=1
+    fi
+done
+
+if [[ $TIMER_FAIL -ne 0 ]]; then
+    echo ""
+    echo "TIMER: FAIL (see build/logs/timer-*.log)"
+    exit 1
+fi
+
+echo ""
+echo "TIMER: PASS (256 MiB and 512 MiB)"
+
+echo ""
+echo "== M1D x2APIC transition: build the image =="
+if ! ./scripts/build.sh --x2apic; then
+    echo "X2APIC: FAIL (image build)"
+    exit 1
+fi
+python scripts/x2apic_test.py \
+    --image build/forgeframe-test-x2apic.img \
+    --log build/logs/x2apic-max.log \
+    --cpu max \
+    --timeout "$TIMEOUT"
+X2APIC_STATUS=$?
+if [[ $X2APIC_STATUS -eq 1 ]]; then
+    echo "X2APIC: FAIL (see build/logs/x2apic-max.log)"
+    exit 1
+elif [[ $X2APIC_STATUS -eq 3 ]]; then
+    echo "X2APIC: NOT VERIFIED (this QEMU CPU model has no x2APIC; not counted as a pass)"
+else
+    echo "X2APIC: PASS (x2APIC to disabled in one write, -cpu max)"
+fi
+
+echo ""
+echo "== M1D negative control: IRQ0 masked must fail by timeout =="
+if ! ./scripts/build.sh --timer-masked; then
+    echo "TIMER NEGATIVE CONTROL: FAIL (image build)"
+    exit 1
+fi
+python scripts/timer_test.py \
+    --image build/forgeframe-test-timer-masked.img \
+    --log build/logs/timer-masked.log \
+    --timeout 30 \
+    --expect-timeout
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "TIMER NEGATIVE CONTROL: FAIL (the masked build did not fail by timeout)"
+    exit 1
+fi
+echo "TIMER NEGATIVE CONTROL: PASS (IRQ0 masked made no progress; the gate failed by timeout)"

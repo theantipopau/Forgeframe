@@ -36,7 +36,120 @@ impl TablePointer {
 
 const _: () = assert!(core::mem::size_of::<TablePointer>() == 10);
 
-/// Read CR3: the physical base of the current PML4 (bits 51:12 plus flags).
+/// Disable maskable interrupts on this CPU.
+#[inline]
+pub fn disable_interrupts() {
+    // SAFETY: `cli` is CPL0-only and changes only IF.
+    unsafe { asm!("cli", options(nomem, nostack)) };
+}
+
+/// Enable maskable interrupts on this CPU.
+///
+/// # Safety
+/// Every interrupt source that can fire must already have a present IDT gate,
+/// and nothing its handler touches may be half-initialised.
+#[inline]
+pub unsafe fn enable_interrupts() {
+    // SAFETY: the caller guarantees the tables and devices are ready. `sti`
+    // changes only IF and takes effect after the next instruction.
+    unsafe { asm!("sti", options(nomem, nostack)) };
+}
+
+/// True when RFLAGS.IF is set.
+pub fn interrupts_enabled() -> bool {
+    let flags: u64;
+    // SAFETY: `pushfq` writes the flags to the stack and `pop` reads them back;
+    // the stack pointer ends where it started. `nostack` is not claimed because
+    // the two instructions do touch the stack while they run.
+    unsafe {
+        asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags));
+    }
+    flags & (1 << 9) != 0
+}
+
+/// Halt until the next interrupt. Returns on any wake-up: a maskable interrupt,
+/// NMI, or SMI.
+#[inline]
+pub fn hlt() {
+    // SAFETY: `hlt` parks the CPU until an interrupt arrives. It touches no
+    // memory and no stack.
+    unsafe { asm!("hlt", options(nomem, nostack, preserves_flags)) };
+}
+
+/// IA32_APIC_BASE model-specific register.
+pub const APIC_BASE_MSR: u32 = 0x1B;
+/// Global enable bit in IA32_APIC_BASE (bit 11).
+pub const APIC_BASE_ENABLE: u64 = 1 << 11;
+/// x2APIC mode bit in IA32_APIC_BASE (bit 10).
+pub const APIC_BASE_X2APIC: u64 = 1 << 10;
+
+/// True when CPUID reports a local APIC (leaf 1, EDX bit 9).
+pub fn supports_apic() -> bool {
+    core::arch::x86_64::__cpuid(1).edx & (1 << 9) != 0
+}
+
+/// True when CPUID reports the x2APIC feature (leaf 1, ECX bit 21).
+///
+/// Only the x2APIC audit image needs this; a normal image never enters the
+/// mode, so the accessor is compiled only there.
+#[cfg(feature = "m1d-x2apic-test")]
+pub fn supports_x2apic() -> bool {
+    core::arch::x86_64::__cpuid(1).ecx & (1 << 21) != 0
+}
+
+/// Read IA32_APIC_BASE.
+#[cfg(feature = "m1d-x2apic-test")]
+pub fn read_apic_base() -> u64 {
+    read_msr(APIC_BASE_MSR)
+}
+
+/// Turn the local APIC off and report its base.
+///
+/// A UEFI firmware leaves the APIC enabled, and while it is enabled the 8259's
+/// output reaches the CPU only through LINT0 in ExtINT mode. OVMF masks LINT0
+/// before it hands control over, so a legacy PIC interrupt would sit pending in
+/// the PIC forever (that is exactly what the first M1D run showed). With the
+/// APIC disabled, the 8259 drives the CPU's INTR pin directly, which is the
+/// mode this slice uses. Milestone 1D does not program the APIC in any other
+/// way.
+///
+/// # The transition
+///
+/// The x2APIC specification (Section 2.7) gives the only valid states as
+/// `EN=0,EXTD=0` (disabled), `EN=1,EXTD=0` (xAPIC), and `EN=1,EXTD=1` (x2APIC);
+/// `EN=0,EXTD=1` is invalid. A write that would take x2APIC straight to xAPIC
+/// (`EN=1,EXTD=0`) raises #GP, and a write that clears EN while EXTD stays set
+/// would enter the invalid state, also #GP. So the only legal way from x2APIC
+/// to disabled is **one** write that clears EXTD and EN together. From xAPIC
+/// the same write is just "disable". This function never writes `EN=1,EXTD=0`
+/// while EXTD is set, so it never attempts the illegal x2APIC to xAPIC step.
+///
+/// The old code cleared EXTD first and EN second. QEMU accepted it, but on
+/// hardware that is the illegal transition. The audit caught it.
+///
+/// Returns `(disabled, present, base)`. A CPU without an APIC is reported as
+/// already absent, not as a failure.
+pub fn disable_local_apic() -> (bool, bool, u64) {
+    if !supports_apic() {
+        return (true, false, 0);
+    }
+    let base = read_msr(APIC_BASE_MSR);
+    let disabled = base & !(APIC_BASE_X2APIC | APIC_BASE_ENABLE);
+    if base != disabled {
+        // SAFETY: one write that clears both mode bits. See the transition
+        // rules above; this is the only legal path from x2APIC to disabled, and
+        // it is the ordinary disable path from xAPIC.
+        unsafe { write_msr(APIC_BASE_MSR, disabled) };
+    }
+    let after = read_msr(APIC_BASE_MSR);
+    (
+        after & (APIC_BASE_ENABLE | APIC_BASE_X2APIC) == 0,
+        true,
+        after & !0xfff,
+    )
+}
+
+/// Read RSP. Used to describe the boot stack window.
 pub fn read_rsp() -> u64 {
     let value: u64;
     // SAFETY: reads a register; no memory access.

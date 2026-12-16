@@ -31,6 +31,15 @@ m1c-rodata-test = ["qemu-test-exit"]
 m1c-exec-test = ["qemu-test-exit"]
 m1c-guard-test = ["qemu-test-exit"]
 m1c-hhdm-test = ["qemu-test-exit"]
+# Milestone 1D timer tests. `m1d-timer-test` waits for ticks across `hlt` and
+# proves the count is monotonic; `m1d-masked-test` boots with IRQ0 masked and
+# must make no progress, so the harness fails it by timeout. One per image.
+m1d-timer-test = ["qemu-test-exit"]
+m1d-masked-test = ["qemu-test-exit"]
+# Milestone 1D x2APIC audit. Enters x2APIC, runs the production disable path,
+# and exits with a pass status. On a CPU model without x2APIC it reports NOT
+# VERIFIED with its own exit status instead of passing.
+m1d-x2apic-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"
