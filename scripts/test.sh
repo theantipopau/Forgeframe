@@ -1215,6 +1215,21 @@ fi
 echo "FONT NEGATIVE CHECK: PASS (non-UTF-8 byte offset 13 and missing source exit 1 with no traceback)"
 
 # ---------------------------------------------------------------------------
+# Font gap check: renders all box-drawing glyphs edge to edge and fails on
+# any gap. Verifies canonical edge contact, same-style joins, diagonal corner
+# paths and block-element fills/shade edge contact.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== font gap check: box drawing and block elements edge to edge =="
+if ! python scripts/font_gap_check.py \
+    --source fonts/console/forgeframe-console.txt \
+    --out build/generated/box_grid.png; then
+    echo "FONT GAP CHECK: FAIL"
+    exit 1
+fi
+echo "FONT GAP CHECK: PASS (box drawing grid rendered edge to edge with no gaps)"
+
+# ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no
 # m3c-gate-test feature: its kernel must not contain the gate-only block
 # syscall handler, and calling the old number 9 or the reserved test-range

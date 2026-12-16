@@ -9,7 +9,8 @@
 //! The embedded logo is untrusted input. Every header, dimension, run, palette
 //! index, and framebuffer write is bounds-checked; malformed data falls back to
 //! the text status line. The Forgeframe Console 8x16 bitmap font (with its
-//! generated 16x32 high-resolution form) draws the status line under the logo
+//! hand-drawn 16x32 ASCII high-resolution form; other ranges 2x2 generated)
+//! draws the status line under the logo
 //! and the framebuffer shell console; its embedded blob is validated as
 //! untrusted input too. All visible pixels are alpha-blended onto the
 //! documented dark background colour [`BACKGROUND`].

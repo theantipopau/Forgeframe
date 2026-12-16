@@ -44,8 +44,8 @@ entries with alpha are alpha-blended onto that background; transparent entry 0
 leaves the background untouched. The mark is centred above the wordmark, with
 the four-line status block (including the usable memory figure and
 framebuffer details) centred below it using the Forgeframe Console 8x16
-bitmap font (16x32 high-resolution at scale 2), validated as untrusted input
-by `kernel/src/font.rs`.
+bitmap font (hand-drawn 16x32 ASCII high-resolution at scale 2), validated as
+untrusted input by `kernel/src/font.rs`.
 
 Layout uses the largest integer downscale factor from 1 to 8 that fits the
 logo and status block inside the framebuffer with a 16 px margin. On the
@@ -66,8 +66,9 @@ around a stack canvas, and checks layout selection at 1280x800, 800x600 and
 
 The shell itself stays a serial/PS-2 console. In the normal build (without
 `qemu-test-exit`), the kernel arms a fixed-size framebuffer text console
-(96x32 cells maximum, Forgeframe Console 8x16 glyphs and generated 16x32
-high-resolution glyphs at 2x) that mirrors only user-space `SYS_WRITE` stdout
+(96x32 cells maximum, Forgeframe Console 8x16 glyphs and hand-drawn 16x32
+ASCII high-resolution glyphs at 2x; non-ASCII high-res ranges stay 2x2
+generated) that mirrors only user-space `SYS_WRITE` stdout
 after the user first supplies console input. Until then the boot logo stays
 visible. The terminal handles CR/LF, wrapping, scrolling, backspace, UTF-8
 code points (Latin-1, box drawing and block elements) and the
@@ -88,5 +89,6 @@ and `args alpha beta exit=7` over the COM1 TCP serial backend, waiting for the
 shell prompt after each command. After a build, create a fresh scratch image
 with `python -c "import sys; sys.path.insert(0, 'scripts'); import m3e_test; m3e_test.generate_scratch('build/logs/capture-scratch.img')"`.
 Use a fresh image for each capture: QEMU quit can leave the image dirty, and
-the kernel then mounts `/disk` read-only. At 1280x800 the shell uses the 16x32
-high-resolution glyphs at 2x; at 800x600 it uses the 8x16 glyphs at 1x.
+the kernel then mounts `/disk` read-only. At 1280x800 the shell uses the
+hand-drawn 16x32 high-resolution ASCII glyphs at 2x; at 800x600 it uses the
+8x16 glyphs at 1x.
