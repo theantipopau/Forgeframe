@@ -95,7 +95,7 @@ def main() -> int:
     ]
 
     print("smoke test")
-    print(f"  host    {qemu_mod.MACHINE}, {qemu_mod.MEMORY} RAM, {qemu_mod.SMP} vCPU")
+    print(f"  guest   {qemu_mod.MACHINE}, {qemu_mod.MEMORY} RAM, {qemu_mod.SMP} vCPU")
     print(f"  qemu    {qemu_path}")
     print(f"  ovmf    {ovmf_code}")
     print(f"  nvram   {ovmf_vars} -> {vars_size} bytes")
