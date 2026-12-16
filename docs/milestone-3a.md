@@ -5,7 +5,7 @@ Status: M3A is implemented and verified at 256 MiB and 512 MiB and committed as
 and a built-in shell (committed as `163e11d`; see `docs/milestone-3b.md`),
 M3C adds PCI enumeration and modern virtio-blk (committed as `975bfa6`; see
 `docs/milestone-3c.md`), and M3D adds the VFS and FAT32 on virtio-blk
-(implemented and verified, left uncommitted; see `docs/milestone-3d.md`). M3D
+(committed as `e09a672`; see `docs/milestone-3d.md`). M3D
 mounts the RAM files at `/ram` and applies the unified 128-byte path rules
 (relative paths and `.`/`..` normalization); the M3A gate tests were updated for
 those rules. M2B's static ELF64 loader remains the only process-creation path.

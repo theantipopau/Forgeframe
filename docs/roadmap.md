@@ -8,8 +8,8 @@ is `8914296`, M2C (preemptive scheduler and multiple live processes) is
 interrupt routing, COM1/PS2 console input and a built-in shell with restart
 supervisor) is committed as `163e11d`, and the Gate 2 real-logo boot screen is
 committed as `df4cd19`. M3C (PCI enumeration and modern virtio-blk,
-`975bfa6`) is committed. M3D (VFS and FAT32 on virtio-blk) is implemented and
-verified at 256 MiB and 512 MiB and is left uncommitted for review (see
+`975bfa6`) is committed. M3D (VFS and FAT32 on virtio-blk) is implemented,
+verified at 256 MiB and 512 MiB and committed as `e09a672` (see
 `docs/milestone-3d.md`). M3E (exec from disk) is next before M4; M4 to M8 are
 **planned**.
 
@@ -279,7 +279,7 @@ M1 is split so each part can be proven before the next one depends on it.
   supervisor (limit 3 restarts). The supervisor loop is the first step towards
   the M6 server edition service supervisor. See `docs/milestone-3b.md`.
 - M3C (third slice, committed): PCI enumeration with MCFG ECAM/legacy fallback and modern virtio-blk. See `docs/milestone-3c.md`.
-- M3D (implemented and verified, left uncommitted): VFS and FAT32 on virtio-blk, with `/`, `/ram` and `/disk` mounts, 64 MiB documented scratch disk, fixed timestamps, untrusted-volume validation, syscalls 10..16 and shell file commands. See `docs/milestone-3d.md`.
+- M3D (committed as `e09a672`): VFS and FAT32 on virtio-blk, with `/`, `/ram` and `/disk` mounts, 64 MiB documented scratch disk, fixed timestamps, untrusted-volume validation, syscalls 10..16 and shell file commands. See `docs/milestone-3d.md`.
 - M3E (planned, before M4): exec from disk. Load an ELF64 program from `/disk` with an argument page. M3E must complete before M4 starts.
 
 ## M4 - Desktop slice (planned)
@@ -377,7 +377,7 @@ for the next deadline so an idle system sleeps without periodic ticks.
 
 ## Recommended next task
 
-**M3D is implemented and verified (left uncommitted); next is M3E, exec from
+**M3D is committed as `e09a672`; next is M3E, exec from
 disk.** M3D adds the VFS (`/`, `/ram`, `/disk`) and FAT32 on modern virtio-blk:
 mount/read/write, directory entries, file creation, untrusted-volume
 validation, clean unmount, fixed 1980-01-01 00:00:00 timestamps, syscalls

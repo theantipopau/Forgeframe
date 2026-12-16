@@ -1237,4 +1237,4 @@ fi
 echo ""
 echo "M3D GATE: PASS (256 MiB and 512 MiB cold+warm+host checks+dirty read-only, plus shell /ram /disk)"
 echo ""
-echo "M3D: PASS (VFS, FAT32 write safety, 64 MiB scratch workflow and shell commands; uncommitted)"
+echo "M3D: PASS (VFS, FAT32 write safety, 64 MiB scratch workflow and shell commands)"

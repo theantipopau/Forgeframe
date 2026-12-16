@@ -8,8 +8,8 @@ progress: M3A (read-only RAM filesystem, `4bed792`), M3B (ACPI MADT/IOAPIC
 routing, COM1/PS2 console input and built-in shell with a restart supervisor,
 `163e11d`), the Gate 2 real-logo boot screen (`df4cd19`) and M3C (PCI
 enumeration and modern virtio-blk, `975bfa6`) are committed. M3D (VFS and FAT32
-on virtio-blk) is implemented and verified at 256 MiB and 512 MiB and is left
-uncommitted for review. Details and evidence are in `docs/milestone-2a.md`,
+on virtio-blk) is committed as `e09a672` after verification at 256 MiB and
+512 MiB. Details and evidence are in `docs/milestone-2a.md`,
 `docs/milestone-2b.md`, `docs/milestone-2c.md`, `docs/milestone-3a.md`,
 `docs/milestone-3b.md`, `docs/milestone-3c.md` and `docs/milestone-3d.md`.
 

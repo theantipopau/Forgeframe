@@ -4,7 +4,7 @@ Status: M3C is implemented and verified at 256 MiB and 512 MiB and committed as
 `975bfa67d4dcb8153e203605842741180a4a98a2`. M3A (`4bed792`), M3B (`163e11d`)
 and the Gate 2 real-logo boot screen (`df4cd19`) are committed before it. M3C
 kept a disk driver only; M3D now adds the VFS and FAT32 on top of it and is
-implemented and verified at 256 MiB and 512 MiB, left uncommitted for review
+committed as `e09a672` after verification at 256 MiB and 512 MiB
 (see `docs/milestone-3d.md`). M3C itself has no MSI-X, no multiple queues, no
 AHCI, no NVMe, no USB and no SMP.
 
@@ -181,7 +181,7 @@ SHA-256 before/after equality. The gate is part of `scripts/test.sh` (256 MiB an
 
 ## Next slice
 
-**M3D: VFS and FAT32 on virtio-blk (implemented and verified, uncommitted).**
+**M3D: VFS and FAT32 on virtio-blk (committed as `e09a672`).**
 This was the M3C handoff plan; the completed slice is documented in
 `docs/milestone-3d.md`. It uses the M3C `read_sectors`/`write_sectors` driver
 and adds `/`, `/ram` and `/disk`, FAT32 mount/file create/read/write, directory

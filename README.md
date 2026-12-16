@@ -29,7 +29,7 @@ system or server yet.
 | M0 | First boot | **Done** | Freestanding kernel, Limine, UEFI image, serial report, boot screen, smoke test with negative control |
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
-| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell committed (`163e11d`); real-logo boot screen committed (`df4cd19`); M3C PCI enumeration and modern virtio-blk committed (`975bfa6`); M3D VFS and FAT32 on virtio-blk implemented and verified (left uncommitted); M3E exec from disk next |
+| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell committed (`163e11d`); real-logo boot screen committed (`df4cd19`); M3C PCI enumeration and modern virtio-blk committed (`975bfa6`); M3D VFS and FAT32 on virtio-blk committed (`e09a672`); M3E exec from disk next |
 | M4 | Desktop slice | **Planned** | Shared UI toolkit, compositor, taskbar, file manager, tickless idle |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
@@ -40,7 +40,7 @@ M2 is complete: M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`). M3A
 (`4bed792`) and M3B (`163e11d`) are committed, and the real-logo boot screen is
 committed as its own change (`df4cd19`). M3C (PCI enumeration and modern
 virtio-blk) is committed as `975bfa6`. M3D (VFS and FAT32 on virtio-blk) is
-implemented and verified at 256 and 512 MiB and is left uncommitted for review.
+committed as `e09a672` after verification at 256 and 512 MiB.
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),
@@ -144,9 +144,9 @@ Every claim below is backed by a passing gate in `scripts/test.sh`:
   passes with no fault and normal builds return invalid argument for both the
   old number 9 and the test-range number `0x7F00`. See
   [`docs/milestone-3c.md`](docs/milestone-3c.md).
-- **VFS and FAT32 on virtio-blk (M3D, implemented and verified, left
-  uncommitted):** mounts are `/` (root listing), `/ram` (read-only M3A files)
-  and `/disk` (FAT32 on modern virtio-blk). The documented 64 MiB scratch disk
+- **VFS and FAT32 on virtio-blk (M3D, committed as `e09a672`):** mounts are
+  `/` (root listing), `/ram` (read-only M3A files) and `/disk` (FAT32 on
+  modern virtio-blk). The documented 64 MiB scratch disk
   has 512-byte clusters, mirrored FAT copies and fixed `1980-01-01 00:00:00`
   timestamps (checked with 7-Zip). Untrusted-volume validation refuses 30
   malformed fixtures without a fault while accepting whole-disk, MBR `0x0B`,
@@ -231,13 +231,13 @@ flowchart LR
 These figures come from `build/logs/resources.txt`, recorded by
 `scripts/test.sh` in a 256 MiB QEMU TCG run. They are **QEMU measurements, not
 hardware results**, and they do not verify a charter target. The current run
-includes the uncommitted M3D VFS/FAT32 code; the logo budget rows keep the
-committed Gate 2 measurement.
+includes the M3D VFS/FAT32 code committed as `e09a672`; the logo budget rows
+keep the committed Gate 2 measurement.
 
 | Measurement | Value |
 | --- | --- |
 | Kernel ELF, test build (`qemu-test-exit`) | 2,526,408 bytes |
-| Stripped release kernel ELF (M3D worktree) | 460,064 bytes |
+| Stripped release kernel ELF (M3D, committed `e09a672`) | 460,064 bytes |
 | Stripped release kernel ELF (M3C, committed `975bfa6`) | 363,624 bytes |
 | Stripped release kernel ELF after logo (Gate 2 commit `df4cd19`) | 330,840 bytes |
 | Stripped release kernel ELF before logo (M3B) | 286,768 bytes |
@@ -329,14 +329,17 @@ kernel/                 freestanding no_std Rust kernel crate
   src/supervisor.rs     M3B shell restart supervisor and leak checks
   src/framebuffer.rs    boot logo decoder/layout, text status block, shell console
   src/ramfs.rs          M3A read-only RAM filesystem image validation and lookup
+  src/fat32.rs          M3D FAT32 volume validation, writes and clean unmount
+  src/vfs.rs            M3D VFS mounts, paths, descriptors and filesystem syscalls
   src/m2a_tests.rs      M2A gate
   src/m2b_tests.rs      M2B ELF loader gate
   src/m2c_tests.rs      M2C scheduler gate
   src/m3a_tests.rs      M3A RAM filesystem gate
   src/m3b_tests.rs      M3B interrupt/console/shell gate
   src/m3c_tests.rs      M3C MCFG fixtures, PCI/virtio-blk gate and NO-LEAK check
+  src/m3d_tests.rs      M3D VFS/FAT32 gate and NO-LEAK check
   src/arch/...          x86_64 primitives
-user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell, m3c gate)
+user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell, m3c gate, m3d gate)
   ramfs/                M3A read-only source files (image generated by host script)
 boot/limine.conf        Limine configuration
 scripts/                fetch, build, run, test, image, gate and logo_asset.py scripts
@@ -352,6 +355,10 @@ Rust toolchain; `alloc` uses the in-tree heap.
   targets, safety principles.
 - [`docs/adr-0002-windows-compatibility.md`](docs/adr-0002-windows-compatibility.md):
   proposed user-space Windows compatibility design.
+- [`docs/adr-0003-compositor-and-toolkit.md`](docs/adr-0003-compositor-and-toolkit.md):
+  compositor and toolkit architecture for M4.
+- [`docs/design-language.md`](docs/design-language.md): desktop visual design
+  direction and layout rules.
 - [`docs/roadmap.md`](docs/roadmap.md): M0 to M8.
 - [`docs/process-model.md`](docs/process-model.md): address spaces, scheduler,
   syscalls, fault containment.
@@ -379,7 +386,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
   [`docs/milestone-2c.md`](docs/milestone-2c.md),
   [`docs/milestone-3a.md`](docs/milestone-3a.md),
   [`docs/milestone-3b.md`](docs/milestone-3b.md),
-  [`docs/milestone-3c.md`](docs/milestone-3c.md).
+  [`docs/milestone-3c.md`](docs/milestone-3c.md),
+  [`docs/milestone-3d.md`](docs/milestone-3d.md).
 
 ## Brand assets
 

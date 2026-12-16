@@ -1,7 +1,7 @@
 # Milestone 3D - VFS and FAT32 on virtio-blk
 
-Status: M3D is implemented and verified at 256 MiB and 512 MiB (q35) and is
-left **uncommitted** for review. M3A (`4bed792`), M3B (`163e11d`), the Gate 2
+Status: M3D is implemented, verified at 256 MiB and 512 MiB (q35), and
+committed as `e09a672`. M3A (`4bed792`), M3B (`163e11d`), the Gate 2
 boot screen (`df4cd19`) and M3C (`975bfa67d4dcb8153e203605842741180a4a98a2`) are
 committed before it. M3E (exec from disk) is the next slice.
 
@@ -263,7 +263,7 @@ preservation, relative paths after `cd`, and a host-visible result file.
   checks M3A/M3B/M3C gates remain green: M3A paths were moved under `/ram` and
   updated for the unified VFS path rules (128-byte limit, relative paths and
   `..` normalization); M3B shell tests use `/ram` paths.
-- Full `scripts/test.sh` result on the M3D worktree: every gate M0..M3D passes
+- Full `scripts/test.sh` result for M3D: every gate M0..M3D passes
   at 256 and 512 MiB with zero compiler warnings; the M3D host harness reports
   109/109 checks per memory size (cold+warm+host+dirty) and 138/138 with the
   normal-shell check, while the kernel gate reports 46/46 checks, 34/34
@@ -283,5 +283,4 @@ completion (MSI-X/IOAPIC), multiple virtqueues, AHCI, NVMe, USB, MSI-X, or SMP.
 `C:\` drive letters and Windows backslash/drive mapping are **planned only and
 not implemented**; the native namespace is `/`, `/ram` and `/disk`.
 
-The M3D changes are intentionally left uncommitted and unpushed in the working
-tree for review; commit them only after review.
+M3D is committed as `e09a672` and pushed to `origin/main`.

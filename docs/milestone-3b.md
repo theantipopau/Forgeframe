@@ -4,8 +4,8 @@ Status: M3B is committed as `163e11d` (interrupt routing, console input and
 shell), after M3A `4bed792` (read-only RAM filesystem). The real-logo boot screen
 is committed as a separate Gate 2 change; see `docs/boot-screen.md`. M3 remains
 in progress: M3C (PCI enumeration and modern virtio-blk, `975bfa6`) is
-committed, and M3D (VFS and FAT32 on virtio-blk) is implemented and verified at
-256 MiB and 512 MiB, left uncommitted for review (see
+committed, and M3D (VFS and FAT32 on virtio-blk) is committed as `e09a672`
+after verification at 256 MiB and 512 MiB (see
 `docs/milestone-3d.md`). M3D mounts the RAM files at `/ram` and adds shell file
 commands for `/disk`; M3B gate paths were updated to `/ram`. M2B's static
 ELF64 loader remains the only process-creation path.
