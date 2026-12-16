@@ -10,6 +10,10 @@ after the timeout so a failed boot can still be inspected.
 
 Usage:
     python scripts/screenshot.py --image build/forgeframe.img --png build/boot.png
+    python scripts/screenshot.py --image build/forgeframe.img --png build/shell.png         --disk build/logs/capture-scratch.img --send "dir /disk/bin"
+
+`--disk` attaches a raw FAT32 scratch image as the virtio-blk `/disk` drive.
+The guest writes to that image; pass a fresh copy for each run.
 """
 
 from __future__ import annotations
@@ -136,7 +140,7 @@ def main() -> int:
     parser.add_argument(
         "--disk",
         default=None,
-        help="attach a raw FAT32 scratch image as the virtio-blk /disk drive",
+        help="attach a raw FAT32 scratch image as the virtio-blk /disk drive (the guest writes to it; use a fresh image)",
     )
     parser.add_argument(
         "--send",

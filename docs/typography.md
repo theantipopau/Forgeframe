@@ -106,8 +106,8 @@ the framebuffer console as well as ASCII.
 
 Measured kernel size for this slice (`scripts/resources.py`,
 `build/logs/resources.txt`): the stripped release kernel grew from **476,568
-bytes** before the kernel font commit (M3E commit `dcbf40f`) to **539,040
-bytes** after, a **+62,472 byte** delta. The embedded console font blob is
+bytes** before the kernel font commit (M3E commit `dcbf40f`) to **539,104
+bytes** after, a **+62,536 byte** delta. The embedded console font blob is
 29,594 bytes.
 
 ### Specimen

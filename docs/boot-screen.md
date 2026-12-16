@@ -26,9 +26,9 @@ the stripped release kernel grew from 286,768 bytes at M3B to 330,840 bytes, a
 44,072-byte delta within the 150 KiB logo budget (153,600 bytes). Later
 milestones add kernel code: `scripts/test.sh` still records the cumulative
 stripped-size change from M3B as `logo-stripped-release-size-delta-bytes` in
-`build/logs/resources.txt`; with M3D it is 173,296 bytes, so that cumulative
-row reports `within-budget=no` even though the boot logo blob is unchanged and
-the Gate 2 measurement itself was within budget.
+`build/logs/resources.txt`; with M3E and the font slice it is 252,336 bytes, so
+that cumulative row reports `within-budget=no` even though the boot logo blob
+is unchanged and the Gate 2 measurement itself was within budget.
 
 ## Kernel rendering
 
@@ -85,5 +85,8 @@ captures in `imgs/boot-screen-800x600.png` and
 attach a fresh FAT32 scratch image with `--disk <scratch.img>` (the same staged
 `/disk/bin` layout that `scripts/m3e_test.py` uses) and send `dir /disk/bin`
 and `args alpha beta exit=7` over the COM1 TCP serial backend, waiting for the
-shell prompt after each command. At 1280x800 the shell uses the 16x32
+shell prompt after each command. After a build, create a fresh scratch image
+with `python -c "import sys; sys.path.insert(0, 'scripts'); import m3e_test; m3e_test.generate_scratch('build/logs/capture-scratch.img')"`.
+Use a fresh image for each capture: QEMU quit can leave the image dirty, and
+the kernel then mounts `/disk` read-only. At 1280x800 the shell uses the 16x32
 high-resolution glyphs at 2x; at 800x600 it uses the 8x16 glyphs at 1x.
