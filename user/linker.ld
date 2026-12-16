@@ -33,6 +33,15 @@ SECTIONS
         *(.data.rel.ro .data.rel.ro.*)
     } :rodata
 
+    /* Compiler-builtin helpers (memcpy/memset/memcmp) are called through GOT
+     * slots in the precompiled compiler-builtins crate. Keep .got in the
+     * read-only PT_LOAD segment so those calls resolve; discarding it made
+     * them load a function pointer from address 0. */
+    .got :
+    {
+        *(.got .got.*)
+    } :rodata
+
     . = ALIGN(4096);
     __rw_start = .;
     .data :
@@ -53,6 +62,5 @@ SECTIONS
         *(.note .note.*)
         *(.comment)
         *(.llvm_addrsig)
-        *(.got .got.*)
     }
 }

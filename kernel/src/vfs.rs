@@ -417,6 +417,149 @@ fn resolve_root_or_ram(path: &[u8]) -> Option<Resolved> {
     None
 }
 
+/// M3E: read one executable from `/disk` into a bounded kernel buffer.
+///
+/// The path is copied with the normal validated path helper, normalized
+/// relative to the caller cwd, and must resolve below `/disk/`. All other
+/// locations (including `/ram`) are refused with `-3`. On success returns
+/// `(bytes_read, normalized_path_len)` and fills `path_out`. Refusals are
+/// logged here with the M3E reason; the caller maps the error code.
+pub fn read_spawn_file(
+    root: u64,
+    pid: u64,
+    cwd: &[u8; MAX_PATH_BYTES],
+    cwd_len: u8,
+    pointer: u64,
+    length: u64,
+    out: &mut [u8],
+    path_out: &mut [u8; MAX_PATH_BYTES],
+) -> Result<(usize, usize), (i64, &'static str)> {
+    if length == 0 {
+        kprintln!(
+            "FORGEFRAME: m3e spawn refused pid={} reason=empty-path path=\"\" ret=-1",
+            pid
+        );
+        return Err((E_INVALID_ARGUMENT, "empty-path"));
+    }
+    if length > MAX_PATH_BYTES as u64 {
+        kprintln!(
+            "FORGEFRAME: m3e spawn refused pid={} reason=path-too-long path=\"?\" len={} max={} ret=-1",
+            pid,
+            length,
+            MAX_PATH_BYTES
+        );
+        return Err((E_INVALID_ARGUMENT, "path-too-long"));
+    }
+    let mut raw = [0u8; MAX_PATH_BYTES];
+    if let Err(detail) = process::copy_from_user_in_root(root, &mut raw[..length as usize], pointer) {
+        kprintln!(
+            "FORGEFRAME: m3e spawn refused pid={} reason=bad-path-pointer detail={} path=\"?\" ptr=0x{:016x} len={} ret=-2",
+            pid,
+            detail,
+            pointer,
+            length
+        );
+        return Err((E_BAD_POINTER, "bad-path-pointer"));
+    }
+    let mut norm = [0u8; MAX_PATH_BYTES];
+    let norm_len = match normalize_path(cwd, cwd_len, &raw[..length as usize], &mut norm) {
+        Ok(len) => len,
+        Err(reason) => {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} reason={} path=\"?\" len={} ret=-1",
+                pid,
+                reason,
+                length
+            );
+            return Err((E_INVALID_ARGUMENT, reason));
+        }
+    };
+    path_out[..norm_len].copy_from_slice(&norm[..norm_len]);
+    let path = &norm[..norm_len];
+    if path == b"/disk" || path.starts_with(b"/disk/") {
+        if path == b"/disk" {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} reason=is-a-directory path=\"{}\" ret=-9",
+                pid,
+                path_str(path)
+            );
+            return Err((E_IS_DIR, "is-a-directory"));
+        }
+    } else {
+        kprintln!(
+            "FORGEFRAME: m3e spawn refused pid={} reason=not-disk-path path=\"{}\" ret=-3",
+            pid,
+            path_str(path)
+        );
+        return Err((E_NOT_PERMITTED, "not-disk-path"));
+    }
+    match resolve(path) {
+        Resolved::DiskFile { entry, .. } => {
+            let size = entry.size as u64;
+            if size > out.len() as u64 {
+                kprintln!(
+                    "FORGEFRAME: m3e spawn refused pid={} reason=file-too-large path=\"{}\" size={} max={} ret=-12",
+                    pid,
+                    path_str(path),
+                    size,
+                    out.len()
+                );
+                return Err((E_TOO_LARGE, "file-too-large"));
+            }
+            let mut cursor = FileCursor {
+                first_cluster: entry.first_cluster,
+                size: entry.size,
+                hint_index: 0,
+                hint_cluster: 0,
+            };
+            match fat32::read_at_runtime(&mut cursor, 0, &mut out[..size as usize]) {
+                Ok(count) if count == size as usize => Ok((count, norm_len)),
+                Ok(_) => {
+                    kprintln!(
+                        "FORGEFRAME: m3e spawn refused pid={} reason=short-read path=\"{}\" ret=-14",
+                        pid,
+                        path_str(path)
+                    );
+                    Err((E_IO, "short-read"))
+                }
+                Err(reason) => {
+                    kprintln!(
+                        "FORGEFRAME: m3e spawn refused pid={} reason={} path=\"{}\" ret=-14",
+                        pid,
+                        reason,
+                        path_str(path)
+                    );
+                    Err((E_IO, reason))
+                }
+            }
+        }
+        Resolved::DiskMount | Resolved::DiskDir { .. } => {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} reason=is-a-directory path=\"{}\" ret=-9",
+                pid,
+                path_str(path)
+            );
+            Err((E_IS_DIR, "is-a-directory"))
+        }
+        Resolved::NotFound => {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} reason=not-found path=\"{}\" ret=-5",
+                pid,
+                path_str(path)
+            );
+            Err((E_NOT_FOUND, "not-found"))
+        }
+        _ => {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} reason=not-disk-path path=\"{}\" ret=-3",
+                pid,
+                path_str(path)
+            );
+            Err((E_NOT_PERMITTED, "not-disk-path"))
+        }
+    }
+}
+
 fn resolve(path: &[u8]) -> Resolved {
     if let Some(result) = resolve_root_or_ram(path) {
         return result;

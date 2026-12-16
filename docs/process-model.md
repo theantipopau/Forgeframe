@@ -3,15 +3,16 @@
 Status: M2 is complete. M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`)
 are implemented and verified at 256 MiB and 512 MiB. M2C provides a
 single-core preemptive round-robin scheduler with multiple live processes; the
-M2B static ELF64 loader remains the only process creation path. M3 is in
-progress: M3A (read-only RAM filesystem, `4bed792`), M3B (ACPI MADT/IOAPIC
-routing, COM1/PS2 console input and built-in shell with a restart supervisor,
-`163e11d`), the Gate 2 real-logo boot screen (`df4cd19`) and M3C (PCI
-enumeration and modern virtio-blk, `975bfa6`) are committed. M3D (VFS and FAT32
-on virtio-blk) is committed as `e09a672` after verification at 256 MiB and
-512 MiB. Details and evidence are in `docs/milestone-2a.md`,
-`docs/milestone-2b.md`, `docs/milestone-2c.md`, `docs/milestone-3a.md`,
-`docs/milestone-3b.md`, `docs/milestone-3c.md` and `docs/milestone-3d.md`.
+M2B static ELF64 loader remains the only process creation path. M3A (read-only
+RAM filesystem, `4bed792`), M3B (ACPI MADT/IOAPIC routing, COM1/PS2 console
+input and built-in shell with a restart supervisor, `163e11d`), the Gate 2
+real-logo boot screen (`df4cd19`), M3C (PCI enumeration and modern virtio-blk,
+`975bfa6`) and M3D (VFS and FAT32 on virtio-blk, `e09a672`) are committed.
+M3E (exec from disk) is implemented, verified at 256 MiB and 512 MiB and
+committed; **M3 is complete.** Details and evidence are
+in `docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md`,
+`docs/milestone-3a.md`, `docs/milestone-3b.md`, `docs/milestone-3c.md`,
+`docs/milestone-3d.md` and `docs/milestone-3e.md`.
 
 ## Address spaces
 
@@ -21,16 +22,22 @@ on virtio-blk) is committed as `e09a672` after verification at 256 MiB and
 - User pages are never writable and executable at the same time. M2B maps each
   static ELF64 `ET_EXEC` `PT_LOAD` segment as R, R+X or R+W, rejects dynamic or
   interpreted images, and enforces documented limits: 32 program headers, 8
-  `PT_LOAD` segments and 64 mapped pages (256 KiB) per image.
+  `PT_LOAD` segments and 64 mapped pages (256 KiB) per image. The user linker
+  keeps the compiler-builtin `.got` in the read-only `PT_LOAD` segment so calls
+  to linked helpers such as `memcpy`, `memset` and `memcmp` resolve; there are
+  no runtime relocations.
 - Every frame mapped into a user address space (ELF code, rodata, data/BSS,
-  user stack, page tables and the process kernel stack) is zeroed before
-  mapping. Teardown returns frames to the allocator without zeroing them again;
+  user stack, optional M3E argument page, page tables and the process kernel
+  stack) is zeroed before mapping. Teardown returns frames to the allocator without zeroing them again;
   the next allocation zeroes a frame before it is mapped, so stale contents
   cannot leak across processes. The M2B zeroing gate proves the fill and scan
   processes reused the same six physical user frames; M2C's no-leak waves reuse
   frame sets across 31 scheduled processes without leaks.
 - A guard page sits below each user stack so overflow faults instead of
-  corrupting adjacent memory.
+  corrupting adjacent memory. M3E places the read-only, non-executable user
+  argument page directly below that guard (`0x7fd000..0x7fe000`); the M2B ELF
+  reserved window is `USER_ARG_BASE..USER_STACK_TOP`, so ELF segments that would
+  overlap the argument page are refused with `overlaps-user-stack`.
 - Each process has a guarded 16 KiB supervisor kernel stack in PML4 index 510.
   Slots are at a 64 KiB stride (one guard page below, four mapped RW NX pages);
   slot 0 keeps the M2A/M2B addresses. On every switch CR3, the kernel stack and
@@ -85,9 +92,11 @@ on virtio-blk) is committed as `e09a672` after verification at 256 MiB and
 
 ## Process lifecycle
 
-1. `create`: the M2B validator checks one embedded static ELF64 before any
-   allocation; the shared builder then builds a fresh address space, maps ELF
-   segments, stack, guarded kernel stack and page tables, and installs a PCB.
+1. `create`: the M2B validator checks one ELF64 image (embedded static or an
+   M3E file read from `/disk`) before any allocation; the shared builder then
+   builds a fresh address space, maps ELF segments, stack, optional argument
+   page, guarded kernel stack and page tables, and installs a PCB. A full
+   process table is refused before validation or allocation.
 2. `run`: the scheduler launches the chosen process, switching CR3, kernel
    stack, TSS.rsp0 and GS syscall state together.
 3. `block`: `wait(pid, status_ptr)` blocks a parent on a live child; if the
@@ -111,6 +120,47 @@ on virtio-blk) is committed as `e09a672` after verification at 256 MiB and
 
 M2 uses one thread per process. Kernel threads are not exposed. This is a
 deliberate limit, recorded so it is not mistaken for an oversight.
+
+### Exit status encoding
+
+`wait(pid, status_ptr)` copies one 64-bit status word. The PCB stores
+`exit_status`, `killed` and `kill_reason`, but only the encoded status word is
+returned through `wait`:
+
+- **Normal exit:** `exit(status)` stores the user-supplied 64-bit value
+  unchanged in `exit_status`, sets `killed = false` and `kill_reason = ""`.
+  The kernel does not mask or interpret it. A normal zero status prints
+  nothing in the shell; a non-zero normal status prints `exit status
+  <decimal>`.
+- **Killed:** a ring-3 fault calls `mark_zombie` with
+  `kill_status(reason) = CRASH_STATUS_BASE | reason_code`, where
+  `CRASH_STATUS_BASE = 0x4000_0000_0000_0000` (bit 62) and `reason_code` is a
+  6-bit code in bits 5:0. The PCB also sets `killed = true` and stores the
+  reason string in `kill_reason` for kernel logs and the supervisor
+  (`reason=<name>`); `wait` does not copy the string, so the shell decodes
+  bits 5:0. Bit 62 is reserved for killed statuses; code 0 and codes 13..62
+  are unassigned. Unknown reason strings (including other exception vectors)
+  map to code 63.
+
+| Code | Reason string | Cause |
+| --- | --- | --- |
+| 1 | `user-stack-guard` | page fault in the unmapped user stack guard page |
+| 2 | `kernel-address` | page fault at an address outside user space (kernel half) |
+| 3 | `unmapped-write` | write to an unmapped user page |
+| 4 | `unmapped-access` | access other than a write to an unmapped user page (read or fetch) |
+| 5 | `user-fetch-denied` | present user page not executable (fetch protection fault) |
+| 6 | `user-write-denied` | present user page not writable (write protection fault) |
+| 7 | `divide-error` | #DE divide-by-zero or division overflow |
+| 8 | `noncanonical-return` | SYSRET return target was noncanonical; process killed instead of ring-0 fault |
+| 9 | `kernel-return` | SYSRET return target was in the kernel half; process killed instead of ring-0 fault |
+| 10 | `page-fault` | other page fault not classified above |
+| 11 | `invalid-opcode` | #UD invalid opcode |
+| 12 | `general-protection` | #GP general protection fault |
+| 63 | (default) | any other reason string, e.g. another exception vector |
+
+The shell prints `killed: <reason>` for a status with bit 62 set, for example
+`killed: divide-error` or `killed: page-fault`; codes outside 1..12 print
+`killed: unknown`.
 
 ## RAM filesystem (M3A)
 
@@ -191,6 +241,41 @@ limit, relative paths, case rules and `.`/`..` normalization now govern
   `-8` not a directory, `-9` is a directory, `-10` not empty, `-11` no space,
   `-12` too large, `-14` I/O error.
 
+## Exec from disk (M3E)
+
+M3E adds the single syscall 17 `spawn(path, len, argv_ptr, argc)`. It reads one
+ELF64 file from `/disk` into a static bounded `262144`-byte kernel buffer,
+checks the size before reading, and reuses the M2B validator and loader. A
+missing file returns `-5`, a directory `-9`, a path outside `/disk` (including
+`/ram` and `/`) `-3`, an empty/overlong/invalid path `-1`, a bad pointer `-2`,
+an oversize file `-12`, a malformed or non-ELF image `-1` with the M2B reason
+code, a full process table or out-of-frames condition `-11`, and an I/O error
+`-14`. Refusals never fault the kernel and leave frames and heap unchanged.
+The child is a normal child of the caller (`wait` works); there is no `fork`.
+
+The argument page is one read-only, NX, user page at
+`0x7fd000..0x7fe000`, directly below the unmapped stack guard
+`0x7fe000..0x7ff000` and user stack `0x7ff000..0x800000`. The child enters with
+`RDI = 0x7fd000` and `RSI = argc`. Layout: offset 0 magic `FFARGV1\0`, offset 8
+argc `u64` LE, offset 16 entries offset (`24`), offset 24 `argc` entries of
+`{ ptr: u64 LE, len: u64 LE }`, then packed NUL-terminated string bytes; `ptr`
+is absolute user address and `len` excludes the NUL. Limits are
+`MAX_SPAWN_ARGC = 8` (argc 0 allowed; argv ignored) and
+`MAX_SPAWN_ARG_BYTES = 2048` including terminators. The argv array and each
+string byte are copied through `copy_from_user_in_root`; over-limit returns
+`-12`. The page is filled before mapping, is never writable, and is freed with
+the child.
+
+The shell search rule is: built-ins win; otherwise only
+`/disk/bin/<command>` is executed (always absolute, independent of cwd and of
+typed slashes). A token with a `..` path component is refused before spawn, so
+it cannot escape `/disk/bin`. Spaces split tokens, at most 8 tokens including
+argv[0]; the shell waits for the child. A non-zero normal exit prints `exit
+status <decimal>`; a killed child prints `killed: <reason>` decoded from the
+status code (for example `killed: divide-error`); zero status is not printed.
+A missing command prints `error: unknown command: <name> (error -5)`. See
+`docs/milestone-3e.md` for limits, staged fixtures and gate evidence.
+
 ## Console input, shell and supervisor (M3B)
 
 - ACPI discovery uses the Limine RSDP request; RSDP, XSDT/RSDT and MADT are
@@ -209,7 +294,12 @@ limit, relative paths, case rules and `.`/`..` normalization now govern
   and the scheduler copies out the bytes with pointer validation. Line editing
   (echo, Backspace, Ctrl+C, Enter, 64-byte maximum and overlong refusal) lives
   only in the user-space shell, `user/src/m3b.rs`, loaded through the M2B ELF
-  loader. Built-ins only: no `exec`, program loading, pipes or redirection.
+     loader. Built-ins win; any other command token is executed only as
+   `/disk/bin/<command>` through M3E `SYS_SPAWN`, with its arguments, a wait
+   and a printed result: a non-zero normal exit prints `exit status <decimal>`;
+   a killed child prints `killed: <reason>` decoded from the status code (for
+   example `killed: divide-error`); a zero exit prints nothing. There is no
+   `PATH`, quoting, pipe or redirection.
 - The kernel-side shell supervisor logs every exit or crash reason, checks
   frames and heap against baseline after every termination, and restarts the
   shell up to the documented limit of three restarts (four terminations). This
@@ -228,7 +318,7 @@ and gets no kernel privileges; the kernel does not implement the NT kernel ABI
 or Windows drivers. This is planned work: Forgeframe does not run Windows
 programs today.
 
-## Syscall ABI (M3D version)
+## Syscall ABI (M3E version)
 
 - x86_64 `syscall`/`sysret`; SYSCALL loads CS/SS from `IA32_STAR`, clears
   IF/DF/TF/AC via `IA32_FMASK`, and enters `IA32_LSTAR`. The entry stub
@@ -272,7 +362,8 @@ the test range. All other numbers are reserved and return `-1`
 | 14 | assigned (M3D) | `fsync(fd)` | `rdi` fd; flush a writable disk file's data, FAT copies, directory state and FSInfo free count/hint; bad/closed/directory fd `-1`, read-only/RAM `-3` |
 | 15 | assigned (M3D) | `chdir(path, len, 0)` | `rdi` path, `rsi` length; set the per-process current directory to an existing validated directory |
 | 16 | assigned (M3D) | `readdir_fd(fd, index, buf, len)` | `rdi` directory fd, `rsi` index, `rdx` buffer, `r10` length; list a VFS directory (length-prefixed name; EOF `0`, small buffer `-1`) |
-| 17..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 17 | assigned (M3E) | `spawn(path, len, argv_ptr, argc)` | `rdi` path pointer, `rsi` length, `rdx` argv pointer (`u64` array), `r10` argc; reads an ELF64 from `/disk` through the M2B loader, copies the argument page through validated helpers, returns child pid or a negative error |
+| 18..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -281,7 +372,7 @@ the test range. All other numbers are reserved and return `-1`
 The old M3C experiment used number 9 for `SYS_BLOCK`. That is removed: 9 is
 kept for `map`, and all test-only syscalls now live in `0x7F00..=0x7FFF`. A
 normal build was checked by calling both 9 and 0x7F00 from the shell and
-requires `-1` for each. M3D dispatches numbers 10..16 from this table and
+requires `-1` for each. M3D dispatches numbers 10..16 and M3E dispatches number 17 from this table;
 normal builds never dispatch the test range `0x7F00..=0x7FFF`.
 
 The shell, file manager and compositor use this same surface; none gets a

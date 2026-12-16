@@ -90,6 +90,8 @@ m3b-gate-test = ["qemu-test-exit"]
 m3c-gate-test = ["qemu-test-exit"]
 # Milestone 3D VFS and FAT32 gate. Never enable this for an image meant for hardware.
 m3d-gate-test = ["qemu-test-exit"]
+# Milestone 3E exec-from-disk gate. Never enable this for an image meant for hardware.
+m3e-gate-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

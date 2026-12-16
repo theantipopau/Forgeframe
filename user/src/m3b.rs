@@ -1,10 +1,12 @@
-//! Forgeframe Milestone 3B/3D built-in user-space shell.
+//! Forgeframe Milestone 3B/3D/3E user-space shell.
 //!
 //! The kernel passes raw bytes through `read(0)`; this shell does all line
-//! editing (echo, backspace, Enter, Ctrl+C, 64-byte maximum line). Commands are
-//! built in only: no `exec`, no program loading from the filesystem, no pipes
-//! or redirection. M3D adds VFS commands over `/ram` and `/disk`: copy/cp,
-//! del/rm, md/mkdir, rd/rmdir, ren/mv, write, cd and path-aware dir/ls/type/cat.
+//! editing (echo, backspace, Enter, Ctrl+C, 64-byte maximum line). Built-in
+//! commands win; any other name is looked up only at `/disk/bin/<name>` and run
+//! through SYS_SPAWN, then waited for and its exit status or kill reason
+//! printed. No PATH search, cwd search, pipes or redirection. M3D adds VFS
+//! commands over `/ram` and `/disk`: copy/cp, del/rm, md/mkdir, rd/rmdir,
+//! ren/mv, write, cd and path-aware dir/ls/type/cat.
 //!
 //! Two-path commands (`copy`/`cp`, `ren`/`mv`) split their argument at the first
 //! space, so those paths cannot contain spaces. `write` treats everything after
@@ -24,6 +26,8 @@ const CHUNK: usize = 64;
 const COPY_CHUNK: usize = 256;
 const NAME_BUFFER: usize = 257;
 const PROMPT: &[u8] = b"forgeframe> ";
+const CRASH_STATUS_BASE: u64 = 0x4000_0000_0000_0000;
+const CRASH_REASON_MASK: u64 = 0x3f;
 
 global_asm!(
     r#"
@@ -277,6 +281,7 @@ fn cmd_help() {
     put(b"  mem                   free frames and heap in use\r\n");
     put(b"  uptime                ticks, approximate seconds and counters\r\n");
     put(b"  exit                  leave the shell (supervisor restarts it)\r\n");
+    put(b"  disk programs         <name> [args...] runs /disk/bin/<name> (max 8 tokens)\r\n");
 }
 
 fn cmd_dir(arg: &[u8], command: &[u8]) {
@@ -567,6 +572,148 @@ fn cmd_syscheck() {
     crlf();
 }
 
+fn put_kill_reason(code: u64) {
+    let reason: &[u8] = match code {
+        1 => b"user-stack-guard",
+        2 => b"kernel-address",
+        3 => b"unmapped-write",
+        4 => b"unmapped-access",
+        5 => b"user-fetch-denied",
+        6 => b"user-write-denied",
+        7 => b"divide-error",
+        8 => b"noncanonical-return",
+        9 => b"kernel-return",
+        10 => b"page-fault",
+        11 => b"invalid-opcode",
+        12 => b"general-protection",
+        _ => b"unknown",
+    };
+    put(reason);
+}
+
+/// Search rule: built-ins win; every other command token is executed only as
+/// `/disk/bin/<command>` (always absolute, independent of cwd and regardless of
+/// slashes in the typed name). A token with a `..` path component is refused
+/// before spawn so it cannot escape `/disk/bin`. Arguments split on spaces, at
+/// most 8 tokens including argv[0]; strings are copied NUL-terminated for
+/// SYS_SPAWN.
+fn command_has_parent_component(command: &[u8]) -> bool {
+    let mut start = 0usize;
+    while start <= command.len() {
+        let mut end = start;
+        while end < command.len() && command[end] != b'/' {
+            end += 1;
+        }
+        if end - start == 2 && command[start] == b'.' && command[start + 1] == b'.' {
+            return true;
+        }
+        if end == command.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    false
+}
+
+fn run_disk_program(line: &[u8], start: usize, end: usize, command: &[u8]) {
+    if command_has_parent_component(command) {
+        put(b"error: invalid command name: ");
+        put(command);
+        put(b" (parent-directory component not allowed)\r\n");
+        return;
+    }
+    let mut path_buf = [0u8; 128];
+    let prefix: &[u8] = b"/disk/bin/";
+    if prefix.len() + command.len() > path_buf.len() {
+        put(b"error: command name too long\r\n");
+        return;
+    }
+    let mut path_len = 0usize;
+    let mut index = 0usize;
+    while index < prefix.len() {
+        path_buf[path_len] = prefix[index];
+        path_len += 1;
+        index += 1;
+    }
+    index = 0;
+    while index < command.len() {
+        path_buf[path_len] = command[index];
+        path_len += 1;
+        index += 1;
+    }
+    let mut strings = [0u8; 80];
+    let mut argv = [0u64; 8];
+    let strings_base = strings.as_mut_ptr() as u64;
+    let mut argc = 0usize;
+    let mut store = 0usize;
+    let mut cursor = start;
+    while cursor < end {
+        while cursor < end && line[cursor] == b' ' {
+            cursor += 1;
+        }
+        if cursor >= end {
+            break;
+        }
+        if argc >= 8 {
+            put(b"error: too many arguments (max 8 tokens)\r\n");
+            return;
+        }
+        let token_start = cursor;
+        while cursor < end && line[cursor] != b' ' {
+            cursor += 1;
+        }
+        let token = &line[token_start..cursor];
+        if store + token.len() + 1 > strings.len() {
+            put(b"error: arguments too long\r\n");
+            return;
+        }
+        argv[argc] = strings_base + store as u64;
+        let mut token_index = 0usize;
+        while token_index < token.len() {
+            strings[store] = token[token_index];
+            store += 1;
+            token_index += 1;
+        }
+        strings[store] = 0;
+        store += 1;
+        argc += 1;
+    }
+    if argc == 0 {
+        return;
+    }
+    let pid = sys::spawn(&path_buf[..path_len], &argv[..argc]);
+    if pid < 0 {
+        if pid == sys::E_NOT_FOUND {
+            put(b"error: unknown command: ");
+            put(command);
+            put(b" (error -5)\r\n");
+            put(b"type 'help' for built-in commands\r\n");
+        } else {
+            put(b"error: spawn ");
+            put(command);
+            put(b" (error ");
+            put_i64(pid);
+            put(b")\r\n");
+        }
+        return;
+    }
+    let mut status = 0u64;
+    let waited = sys::wait(pid as u64, &mut status as *mut u64 as u64);
+    if waited < 0 {
+        print_error(b"wait", waited);
+        return;
+    }
+    if status & CRASH_STATUS_BASE != 0 {
+        put(b"killed: ");
+        put_kill_reason(status & CRASH_REASON_MASK);
+        crlf();
+    } else if status != 0 {
+        put(b"exit status ");
+        put_u64(status);
+        crlf();
+    }
+}
+
 fn execute(line: &[u8]) {
     let mut start = 0usize;
     while start < line.len() && line[start] == b' ' {
@@ -646,10 +793,7 @@ fn execute(line: &[u8]) {
             core::hint::spin_loop();
         }
     } else {
-        put(b"error: unknown command: ");
-        put(command);
-        crlf();
-        put(b"type 'help' for built-in commands\r\n");
+        run_disk_program(line, start, end, command);
     }
 }
 

@@ -449,7 +449,7 @@ fn publish_mcfg(mcfg: &Mcfg) {
 
 /// Parsed MCFG table, when a valid one was present in the ACPI tables.
 #[cfg_attr(
-    not(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test")),
+    not(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test")),
     allow(dead_code)
 )]
 pub fn mcfg() -> Option<Mcfg> {

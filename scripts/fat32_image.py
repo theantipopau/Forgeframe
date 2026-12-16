@@ -523,13 +523,61 @@ def build_tree(builder: FatBuilder, files: list[tuple[str, bytes]], directories:
     return result
 
 
-def build_image(args_mbr: bool, *, dirty: bool = False, with_known: bool = True, with_filler: bool = True) -> tuple[FatBuilder, dict[str, int], list[tuple[str, bytes]]]:
+def collect_add_dir(root_dir: str) -> tuple[list[tuple[str, bytes]], list[str]]:
+    """Walk an extra staging directory into FAT-root-relative files and dirs."""
+    extra_files: list[tuple[str, bytes]] = []
+    extra_dirs: list[str] = []
+    seen_dirs: set[str] = set()
+    if not os.path.isdir(root_dir):
+        raise ValueError(f"--add-dir is not a directory: {root_dir}")
+    for current, subdirs, names in os.walk(root_dir):
+        subdirs.sort()
+        names.sort()
+        rel_dir = os.path.relpath(current, root_dir).replace("\\", "/")
+        if rel_dir != ".":
+            parts = rel_dir.split("/")
+            for part in parts:
+                validate_long_name(part)
+            for index in range(1, len(parts) + 1):
+                directory = "/".join(parts[:index])
+                if directory not in seen_dirs:
+                    seen_dirs.add(directory)
+                    extra_dirs.append(directory)
+        for name in names:
+            validate_long_name(name)
+            rel_file = name if rel_dir == "." else f"{rel_dir}/{name}"
+            with open(os.path.join(current, name), "rb") as handle:
+                extra_files.append((rel_file, handle.read()))
+    extra_dirs.sort()
+    return extra_files, extra_dirs
+
+
+def build_image(
+    args_mbr: bool,
+    *,
+    dirty: bool = False,
+    with_known: bool = True,
+    with_filler: bool = True,
+    extra_files: list[tuple[str, bytes]] | None = None,
+    extra_dirs: list[str] | None = None,
+) -> tuple[FatBuilder, dict[str, int], list[tuple[str, bytes]]]:
     builder = FatBuilder(TOTAL_SECTORS, mbr=args_mbr, dirty=dirty)
     files: list[tuple[str, bytes]] = []
     directories: list[str] = []
     if with_known:
         files = known_files()
-        directories = DIRECTORIES
+        directories = list(DIRECTORIES)
+        if extra_files:
+            known_names = {name for name, _ in files}
+            for name, data in extra_files:
+                if name in known_names:
+                    raise ValueError(f"extra file collides with known file: {name!r}")
+                known_names.add(name)
+                files.append((name, data))
+        if extra_dirs:
+            for directory in extra_dirs:
+                if directory not in directories:
+                    directories.append(directory)
     else:
         files = [
             ("hello.txt", b"Fixture hello\n"),
@@ -899,6 +947,12 @@ def main() -> int:
     parser.add_argument("--whole-disk", action="store_true", help="make --out a whole-disk FAT32 volume with no MBR")
     parser.add_argument("--dirty", action="store_true", help="leave the FAT clean-shutdown bit clear")
     parser.add_argument("--manifest", help="write the known-file manifest here")
+    parser.add_argument(
+        "--add-dir",
+        action="append",
+        default=[],
+        help="merge extra files/directories from this host directory into the image",
+    )
     parser.add_argument("--bad-pack", help="write the sparse malformed-fixture pack here")
     parser.add_argument("--bad-manifest", help="write the bad-fixture manifest here")
     args = parser.parse_args()
@@ -907,7 +961,25 @@ def main() -> int:
         parser.error("nothing to do: give --out and/or --bad-pack")
 
     if args.out:
-        builder, _info, files = build_image(not args.whole_disk, dirty=args.dirty, with_known=True, with_filler=True)
+        extra_files: list[tuple[str, bytes]] = []
+        extra_dirs: list[str] = []
+        for add_dir in args.add_dir:
+            try:
+                files_from_dir, dirs_from_dir = collect_add_dir(add_dir)
+            except (OSError, ValueError) as error:
+                parser.error(str(error))
+            extra_files.extend(files_from_dir)
+            for directory in dirs_from_dir:
+                if directory not in extra_dirs:
+                    extra_dirs.append(directory)
+        builder, _info, files = build_image(
+            not args.whole_disk,
+            dirty=args.dirty,
+            with_known=True,
+            with_filler=True,
+            extra_files=extra_files or None,
+            extra_dirs=extra_dirs or None,
+        )
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         with open(args.out, "wb") as handle:
             handle.write(builder.image)

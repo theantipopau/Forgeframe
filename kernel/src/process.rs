@@ -89,6 +89,18 @@ pub const USER_STACK_TOP: u64 = 0x80_0000;
 pub const USER_STACK_GUARD_START: u64 = USER_STACK_BASE - 4096;
 /// One past the last byte of the user stack guard.
 pub const USER_STACK_GUARD_END: u64 = USER_STACK_BASE;
+/// M3E argument page: read-only, user-visible, non-executable, directly below
+/// the user stack guard page. Guard remains unmapped between arg and stack.
+pub const USER_ARG_BASE: u64 = 0x7f_d000;
+/// One past the last byte of the argument page.
+pub const USER_ARG_PAGE_SIZE: usize = 4096;
+pub const USER_ARG_END: u64 = USER_ARG_BASE + USER_ARG_PAGE_SIZE as u64;
+/// Documented M3E spawn limits (docs/process-model.md).
+pub const MAX_SPAWN_ARGC: usize = 8;
+pub const MAX_SPAWN_ARG_BYTES: usize = 2048;
+pub const MAX_SPAWN_FILE_BYTES: usize = 256 * 1024;
+pub const SPAWN_ARG_HEADER_BYTES: usize = 24;
+pub const SPAWN_ARG_ENTRY_BYTES: usize = 16;
 
 /// Private higher-half process kernel stack windows (PML4 index 510).
 /// Slot 0 keeps the M2A/M2B addresses. Every scheduler slot has its own guard
@@ -134,6 +146,8 @@ pub const SYS_RENAME: u64 = 13;
 pub const SYS_FSYNC: u64 = 14;
 pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
+/// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
+pub const SYS_SPAWN: u64 = 17;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -235,7 +249,7 @@ pub const FMASK_VALUE: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18);
 /// Test-only non-canonical return address forced into saved RCX.
 pub const NONCANONICAL_RETURN: u64 = 0x0000_8000_0000_0000;
 
-pub const MAX_USER_FRAMES: usize = elf::MAX_LOAD_PAGES + 1;
+pub const MAX_USER_FRAMES: usize = elf::MAX_LOAD_PAGES + 2;
 
 /// The embedded static ELF64 programs built by `scripts/build-user.sh`.
 static HELLO_ELF: &[u8] = include_bytes!("../../build/user/hello.elf");
@@ -257,11 +271,17 @@ pub static M3C_ELF: &[u8] = include_bytes!("../../build/user/m3c.elf");
 /// M3D VFS/FAT32 gate user program, embedded only in the M3D gate image.
 #[cfg(feature = "m3d-gate-test")]
 pub static M3D_ELF: &[u8] = include_bytes!("../../build/user/m3d.elf");
+/// M3E exec-from-disk gate user program, embedded only in the M3E gate image.
+#[cfg(feature = "m3e-gate-test")]
+pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
 
 const _: () = {
     assert!(USER_STACK_BASE == 0x7ff000);
     assert!(USER_STACK_TOP == 0x800000);
     assert!(USER_STACK_GUARD_START + 4096 == USER_STACK_BASE);
+    assert!(USER_ARG_BASE == 0x7fd000);
+    assert!(USER_ARG_END == USER_STACK_GUARD_START);
+    assert!(USER_ARG_BASE % 4096 == 0);
     assert!(PROCESS_KERNEL_STACK_GUARD_START + 4096 == PROCESS_KERNEL_STACK_BASE);
     assert!(PROCESS_KERNEL_STACK_TOP - PROCESS_KERNEL_STACK_BASE == 16 * 1024);
     assert!((PROCESS_KERNEL_STACK_SLOTS as u64) * PROCESS_KERNEL_STACK_STRIDE <= 0x80_0000_0000);
@@ -269,7 +289,7 @@ const _: () = {
     assert!(((STAR_VALUE >> 48) & 0xffff) + 8 == gdt::USER_DATA_SELECTOR as u64);
     assert!(((STAR_VALUE >> 32) & 0xffff) == gdt::KERNEL_CODE_SELECTOR as u64);
     assert!(FMASK_VALUE == 0x0004_0700);
-    assert!(MAX_USER_FRAMES <= 65);
+    assert!(MAX_USER_FRAMES <= 66);
 };
 
 /// Per-process syscall state addressed through GS after `swapgs` on SYSCALL.
@@ -945,6 +965,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
                 E_NOT_PERMITTED
             }
         }
+        SYS_SPAWN => {
+            if scheduled {
+                crate::sched::syscall_spawn_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
         SYS_YIELD => {
             if scheduled {
                 crate::sched::syscall_yield_current(frame);
@@ -1105,6 +1132,23 @@ impl ProcessResources {
             table_frame_count: 0,
         }
     }
+
+    /// Drop all recorded frame ownership without freeing frames. Used after a
+    /// scratch `ProcessImage` copies its resources into a PCB so the scratch
+    /// cannot look like a second owner.
+    pub fn clear_ownership(&mut self) {
+        for frame in self.user_frames.iter_mut() {
+            *frame = 0;
+        }
+        for frame in self.kernel_stack_frames.iter_mut() {
+            *frame = 0;
+        }
+        for frame in self.table_frames.iter_mut() {
+            *frame = 0;
+        }
+        self.user_frame_count = 0;
+        self.table_frame_count = 0;
+    }
 }
 
 /// A fully built address space and its owned frames. The caller decides when
@@ -1114,6 +1158,15 @@ pub struct ProcessImage {
     pub root: u64,
     pub entry: u64,
     pub resources: ProcessResources,
+}
+
+impl ProcessImage {
+    pub const EMPTY: Self = Self {
+        pid: 0,
+        root: 0,
+        entry: 0,
+        resources: ProcessResources::empty(),
+    };
 }
 
 pub enum CreateError {
@@ -1199,12 +1252,9 @@ pub fn log_process_teardown(
     );
 }
 
-fn cleanup_partial(
-    mut resources: ProcessResources,
-    tables: &paging::ProcessTables,
-) {
-    fill_table_frames(&mut resources, tables);
-    let _ = release_resources(&resources);
+fn cleanup_partial(resources: &mut ProcessResources, tables: &paging::ProcessTables) {
+    fill_table_frames(resources, tables);
+    let _ = release_resources(resources);
 }
 
 /// Validate and build one address space from a static ELF64 image. This is the
@@ -1218,7 +1268,9 @@ pub fn create_process_image(
     image: &[u8],
     case: u64,
     slot: usize,
-) -> Result<ProcessImage, CreateError> {
+    args_page: Option<&[u8; USER_ARG_PAGE_SIZE]>,
+    out: &mut ProcessImage,
+) -> Result<(), CreateError> {
     if !INITIALIZED.load(Ordering::SeqCst) {
         return Err(CreateError::Invariant("process-subsystem-uninitialised"));
     }
@@ -1233,7 +1285,7 @@ pub fn create_process_image(
     }
     // Validate the whole untrusted image before the first page-table frame or
     // user-frame allocation. A refusal leaves frame and heap state unchanged.
-    let validated = elf::validate(image, USER_STACK_GUARD_START, USER_STACK_TOP)
+    let validated = elf::validate(image, USER_ARG_BASE, USER_STACK_TOP)
         .map_err(CreateError::Refused)?;
 
     let pid = allocate_pid();
@@ -1254,36 +1306,35 @@ pub fn create_process_image(
     let Some(mut tables) = (unsafe { paging::ProcessTables::new_process(hhdm, kernel_root) }) else {
         return Err(CreateError::OutOfFrames);
     };
-    let mut resources = ProcessResources::empty();
+    out.resources = ProcessResources::empty();
 
     // One writable, non-executable user stack page (allocated zeroed).
     let Some(stack_frame) = alloc_zeroed_frame_checked(hhdm) else {
-        cleanup_partial(resources, &tables);
+        cleanup_partial(&mut out.resources, &tables);
         return Err(CreateError::OutOfFrames);
     };
     if !tables.map_4k(USER_STACK_BASE, stack_frame, true, true, true) {
-        let mut cleanup = ProcessResources::empty();
-        cleanup.user_frames[0] = stack_frame;
-        cleanup.user_frame_count = 1;
-        cleanup_partial(cleanup, &tables);
+        out.resources.user_frames[0] = stack_frame;
+        out.resources.user_frame_count = 1;
+        cleanup_partial(&mut out.resources, &tables);
         return Err(CreateError::MapFailed(USER_STACK_BASE));
     }
-    resources.user_frames[0] = stack_frame;
-    resources.user_frame_count = 1;
+    out.resources.user_frames[0] = stack_frame;
+    out.resources.user_frame_count = 1;
 
     // Guarded per-process kernel stack in this slot's private window.
     for index in 0..PROCESS_KERNEL_STACK_PAGES as usize {
         let Some(frame) = alloc_zeroed_frame_checked(hhdm) else {
-            cleanup_partial(resources, &tables);
+            cleanup_partial(&mut out.resources, &tables);
             return Err(CreateError::OutOfFrames);
         };
         let virt = kstack_base + index as u64 * 4096;
         if !tables.map_4k(virt, frame, true, true, false) {
-            resources.kernel_stack_frames[index] = frame;
-            cleanup_partial(resources, &tables);
+            out.resources.kernel_stack_frames[index] = frame;
+            cleanup_partial(&mut out.resources, &tables);
             return Err(CreateError::MapFailed(virt));
         }
-        resources.kernel_stack_frames[index] = frame;
+        out.resources.kernel_stack_frames[index] = frame;
     }
 
     // The ELF loader is the only code that reads raw image bytes. It allocates
@@ -1291,30 +1342,51 @@ pub fn create_process_image(
     let loaded = match elf::load_into(image, &validated, hhdm, &mut tables) {
         Ok(loaded) => loaded,
         Err(elf::LoadError::OutOfFrames) => {
-            cleanup_partial(resources, &tables);
+            cleanup_partial(&mut out.resources, &tables);
             return Err(CreateError::OutOfFrames);
         }
         Err(elf::LoadError::MapFailed(virt)) => {
-            cleanup_partial(resources, &tables);
+            cleanup_partial(&mut out.resources, &tables);
             return Err(CreateError::MapFailed(virt));
         }
         Err(elf::LoadError::Refused(reason)) => {
-            cleanup_partial(resources, &tables);
+            cleanup_partial(&mut out.resources, &tables);
             return Err(CreateError::Refused(reason));
         }
     };
 
-    // Keep the established frame order: ELF pages first, then user stack.
-    let mut user_frames = [0u64; MAX_USER_FRAMES];
+    // Keep the established frame order: ELF pages first, then user stack,
+    // then the optional M3E argument page.
     let mut user_frame_count = 0usize;
     for index in 0..loaded.frame_count {
-        user_frames[user_frame_count] = loaded.frames[index];
+        out.resources.user_frames[user_frame_count] = loaded.frames[index];
         user_frame_count += 1;
     }
-    user_frames[user_frame_count] = stack_frame;
+    out.resources.user_frames[user_frame_count] = stack_frame;
     user_frame_count += 1;
-    resources.user_frames = user_frames;
-    resources.user_frame_count = user_frame_count;
+    out.resources.user_frame_count = user_frame_count;
+
+    if let Some(args) = args_page {
+        let Some(arg_frame) = alloc_zeroed_frame_checked(hhdm) else {
+            cleanup_partial(&mut out.resources, &tables);
+            return Err(CreateError::OutOfFrames);
+        };
+        // Copy the kernel-built argument page before it becomes user-visible.
+        let base = (hhdm + arg_frame) as *mut u8;
+        for (index, byte) in args.iter().enumerate() {
+            // SAFETY: arg_frame is freshly allocated zeroed memory mapped by the
+            // direct map; index is bounded by USER_ARG_PAGE_SIZE.
+            unsafe { core::ptr::write_volatile(base.add(index), *byte) };
+        }
+        if !tables.map_4k(USER_ARG_BASE, arg_frame, false, true, true) {
+            out.resources.user_frames[user_frame_count] = arg_frame;
+            out.resources.user_frame_count += 1;
+            cleanup_partial(&mut out.resources, &tables);
+            return Err(CreateError::MapFailed(USER_ARG_BASE));
+        }
+        out.resources.user_frames[user_frame_count] = arg_frame;
+        out.resources.user_frame_count += 1;
+    }
 
     // Both guards must be walked and absent through this process root.
     for (label, guard) in [
@@ -1323,7 +1395,7 @@ pub fn create_process_image(
     ] {
         let mapping = paging::probe_from(tables.root(), guard, Some(hhdm));
         if !mapping.walked || mapping.mapped {
-            cleanup_partial(resources, &tables);
+            cleanup_partial(&mut out.resources, &tables);
             kprintln!(
                 "FORGEFRAME: FATAL: m2a {} 0x{:016x} walked={} present={}",
                 label,
@@ -1336,7 +1408,7 @@ pub fn create_process_image(
     }
 
     if let Err(reason) = tables.verify_invariants() {
-        cleanup_partial(resources, &tables);
+        cleanup_partial(&mut out.resources, &tables);
         kprintln!(
             "FORGEFRAME: FATAL: m2a address-space invariant failed pid={} reason={}",
             pid,
@@ -1347,7 +1419,7 @@ pub fn create_process_image(
     let lower_pages = match tables.lower_leaf_pages() {
         Ok(count) => count,
         Err(reason) => {
-            cleanup_partial(resources, &tables);
+            cleanup_partial(&mut out.resources, &tables);
             kprintln!(
                 "FORGEFRAME: FATAL: m2a lower-half page walk failed pid={} reason={}",
                 pid,
@@ -1356,13 +1428,15 @@ pub fn create_process_image(
             halt_forever();
         }
     };
-    if lower_pages != loaded.page_count + 1 {
-        cleanup_partial(resources, &tables);
+    let expected_lower_pages = loaded.page_count + 1 + if args_page.is_some() { 1 } else { 0 };
+    if lower_pages != expected_lower_pages {
+        cleanup_partial(&mut out.resources, &tables);
         kprintln!(
-            "FORGEFRAME: FATAL: m2b process has {} lower-half pages, expected {} (elf {} + stack 1)",
+            "FORGEFRAME: FATAL: m2b process has {} lower-half pages, expected {} (elf {} + stack 1 + args {})",
             lower_pages,
-            loaded.page_count + 1,
-            loaded.page_count
+            expected_lower_pages,
+            loaded.page_count,
+            if args_page.is_some() { 1 } else { 0 }
         );
         halt_forever();
     }
@@ -1405,14 +1479,25 @@ pub fn create_process_image(
         && !kernel_stack_map.user
         && kernel_stack_map.writable
         && kernel_stack_map.no_execute;
-    if !image_ok || !stack_ok || !kernel_stack_ok {
-        cleanup_partial(resources, &tables);
+    let arg_ok = if args_page.is_some() {
+        let arg_map = paging::probe_from(tables.root(), USER_ARG_BASE, Some(hhdm));
+        arg_map.walked
+            && arg_map.mapped
+            && arg_map.user
+            && !arg_map.writable
+            && arg_map.no_execute
+    } else {
+        true
+    };
+    if !image_ok || !stack_ok || !kernel_stack_ok || !arg_ok {
+        cleanup_partial(&mut out.resources, &tables);
         kprintln!(
-            "FORGEFRAME: FATAL: m2b process mapping permissions pid={} image-ok={} stack-ok={} kernel-stack-ok={}",
+            "FORGEFRAME: FATAL: m2b process mapping permissions pid={} image-ok={} stack-ok={} kernel-stack-ok={} arg-ok={}",
             pid,
             yes_no(image_ok),
             yes_no(stack_ok),
-            yes_no(kernel_stack_ok)
+            yes_no(kernel_stack_ok),
+            yes_no(arg_ok)
         );
         halt_forever();
     }
@@ -1466,20 +1551,36 @@ pub fn create_process_image(
         PROCESS_KERNEL_STACK_PAGES
     );
 
-    fill_table_frames(&mut resources, &tables);
-    Ok(ProcessImage {
-        pid,
-        root: tables.root(),
-        entry: loaded.entry,
-        resources,
-    })
+    if let Some(args) = args_page {
+        let argc = u64::from_le_bytes([
+            args[8], args[9], args[10], args[11], args[12], args[13], args[14], args[15],
+        ]);
+        let magic_ok = args[0..8] == *b"FFARGV1\0";
+        kprintln!(
+            "FORGEFRAME: m3e arg-page pid={} base=0x{:016x} end=0x{:016x} perms=r-- user=yes nx=yes guard=0x{:016x}..0x{:016x} guard-present=no magic=FFARGV1 magic-ok={} argc={} frame=0x{:x}",
+            pid,
+            USER_ARG_BASE,
+            USER_ARG_END,
+            USER_STACK_GUARD_START,
+            USER_STACK_GUARD_END,
+            yes_no(magic_ok),
+            argc,
+            out.resources.user_frames[user_frame_count - 1]
+        );
+    }
+
+    fill_table_frames(&mut out.resources, &tables);
+    out.pid = pid;
+    out.root = tables.root();
+    out.entry = loaded.entry;
+    Ok(())
 }
 
 /// Validate one ELF image as the loader would, without allocating a process or
 /// any frames. The M2B malformed-file gate calls this for every broken fixture.
 #[cfg(feature = "m2b-gate-test")]
 pub fn validate_elf(image: &[u8]) -> Result<(), &'static str> {
-    elf::validate(image, USER_STACK_GUARD_START, USER_STACK_TOP).map(|_| ())
+    elf::validate(image, USER_ARG_BASE, USER_STACK_TOP).map(|_| ())
 }
 
 /// Run one test process from the embedded multi-case ELF.
@@ -1508,8 +1609,9 @@ fn run_elf_process(
     };
     let saved_flags = cpu::read_rflags();
     cpu::disable_interrupts();
-    let built = match create_process_image(name, elf_label, image, case, 0) {
-        Ok(built) => built,
+    let mut built = ProcessImage::EMPTY;
+    match create_process_image(name, elf_label, image, case, 0, None, &mut built) {
+        Ok(()) => {}
         Err(CreateError::Refused(reason)) => {
             kprintln!(
                 "FORGEFRAME: FATAL: m2b embedded elf invalid elf={} reason={}",
@@ -1527,7 +1629,7 @@ fn run_elf_process(
             halt_forever();
         }
         Err(CreateError::Invariant(reason)) => fatal(reason),
-    };
+    }
     let pid = built.pid;
     let root = built.root;
     let entry = built.entry;

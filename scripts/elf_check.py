@@ -6,6 +6,11 @@ on its own from disk, derives its PT_LOAD page ranges and permissions, and
 compares every `FORGEFRAME: m2b load` / `m2b segment` line in a serial log with
 the parsed file: entry, file size, segment count, total pages, and each
 segment's offset, vaddr, page range, sizes, flags and permission string.
+
+With `--static-elf PATH` it checks static user ELFs instead: no PT_DYNAMIC
+program header or dynamic/relocation sections, and every `.got` entry points
+into a mapped PT_LOAD segment of the same ELF while `.got` itself stays in a
+read-only PT_LOAD segment.
 """
 
 from __future__ import annotations
@@ -18,6 +23,10 @@ import sys
 from dataclasses import dataclass, field
 
 PT_LOAD = 1
+PT_DYNAMIC = 2
+SHT_RELA = 4
+SHT_DYNAMIC = 6
+SHT_REL = 9
 PF_X = 1
 PF_W = 2
 PF_R = 4
@@ -46,6 +55,7 @@ class ExpectedElf:
     entry: int
     segments: list[ExpectedSegment] = field(default_factory=list)
     sections: dict[str, dict[str, int]] = field(default_factory=dict)
+    program_types: list[int] = field(default_factory=list)
 
 
 def _cstring(blob: bytes, offset: int) -> str:
@@ -77,7 +87,7 @@ def _parse_sections(data: bytes) -> dict[str, dict[str, int]]:
     sections: dict[str, dict[str, int]] = {}
     for index in range(shnum):
         header = shoff + index * 64
-        name_index, _type, flags, addr, offset, size = struct.unpack_from(
+        name_index, section_type, flags, addr, offset, size = struct.unpack_from(
             "<IIQQQQ", data, header
         )
         name = _cstring(names, name_index)
@@ -87,6 +97,7 @@ def _parse_sections(data: bytes) -> dict[str, dict[str, int]]:
                 "offset": offset,
                 "size": size,
                 "flags": flags,
+                "type": section_type,
             }
     return sections
 
@@ -108,11 +119,13 @@ def load_elf(label: str, path: str) -> ExpectedElf:
     if e_phoff + e_phnum * e_phentsize > len(data):
         raise ValueError(f"{path}: program header table outside file")
     segments: list[ExpectedSegment] = []
+    program_types: list[int] = []
     for index in range(e_phnum):
         fields = struct.unpack_from(
             "<IIQQQQQQ", data, e_phoff + index * e_phentsize
         )
         p_type, p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = fields
+        program_types.append(p_type)
         if p_type != PT_LOAD:
             continue
         write = bool(p_flags & PF_W)
@@ -153,7 +166,89 @@ def load_elf(label: str, path: str) -> ExpectedElf:
         entry=e_entry,
         segments=segments,
         sections=_parse_sections(data),
+        program_types=program_types,
     )
+
+
+def check_static_user_elf(label: str, path: str) -> tuple[list[str], int]:
+    """Return failures and GOT-entry count for one static user ELF."""
+    try:
+        elf = load_elf(label, path)
+    except (OSError, ValueError) as error:
+        return [f"{label}: {error}"], 0
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as error:
+        return [f"{label}: {error}"], 0
+    prefix = f"{label}"
+    failures: list[str] = []
+    if PT_DYNAMIC in elf.program_types:
+        failures.append(f"{prefix}: has a PT_DYNAMIC program header")
+    dynamic_names = {
+        ".dynamic",
+        ".dynsym",
+        ".dynstr",
+        ".rel.dyn",
+        ".rel.plt",
+        ".rela.dyn",
+        ".rela.plt",
+    }
+    for name, section in elf.sections.items():
+        if section["type"] in (SHT_DYNAMIC, SHT_REL, SHT_RELA):
+            failures.append(
+                f"{prefix}: has dynamic/relocation section {name} "
+                f"(type={section['type']})"
+            )
+        elif name in dynamic_names or name.startswith((".rel.", ".rela.")):
+            failures.append(f"{prefix}: has dynamic/relocation section {name}")
+    got = elf.sections.get(".got")
+    entries = 0
+    if got is not None:
+        addr = got["addr"]
+        offset = got["offset"]
+        size = got["size"]
+        if size == 0 or size % 8 != 0:
+            failures.append(
+                f"{prefix}: .got size {size} is not a positive multiple of 8"
+            )
+        if offset + size > len(data):
+            failures.append(f"{prefix}: .got extends past the end of the file")
+        else:
+            hosts = [
+                segment
+                for segment in elf.segments
+                if segment.vaddr <= addr and addr + size <= segment.vaddr + segment.filesz
+            ]
+            if not hosts:
+                failures.append(
+                    f"{prefix}: .got [0x{addr:x}, 0x{addr + size:x}) is not wholly "
+                    "inside a file-backed PT_LOAD segment"
+                )
+            elif not any(
+                (segment.flags & PF_R)
+                and not (segment.flags & PF_W)
+                and not (segment.flags & PF_X)
+                for segment in hosts
+            ):
+                failures.append(
+                    f"{prefix}: .got is not in a read-only, non-executable PT_LOAD segment"
+                )
+            usable = size - (size % 8)
+            for index in range(0, usable, 8):
+                entry = struct.unpack_from("<Q", data, offset + index)[0]
+                entries += 1
+                if entry == 0:
+                    failures.append(f"{prefix}: .got[{index // 8}] is zero")
+                elif not any(
+                    segment.vaddr <= entry < segment.vaddr + segment.memsz
+                    for segment in elf.segments
+                ):
+                    failures.append(
+                        f"{prefix}: .got[{index // 8}]=0x{entry:016x} is outside "
+                        "every mapped PT_LOAD segment of the same ELF"
+                    )
+    return failures, entries
 
 
 LOAD_RE = re.compile(
@@ -307,19 +402,72 @@ def check_log_text(
     return failures, summary, load_counts
 
 
+def check_static_elfs(paths: list[str]) -> int:
+    print("host static ELF check")
+    failures: list[str] = []
+    total_entries = 0
+    got_elfs = 0
+    for path in paths:
+        label = os.path.basename(path)
+        problems, entries = check_static_user_elf(label, path)
+        total_entries += entries
+        if entries:
+            got_elfs += 1
+        if problems:
+            failures.extend(problems)
+            for problem in problems:
+                print(f"  [FAIL] {problem}")
+        else:
+            print(
+                f"  ok     {path}: static ET_EXEC, no dynamic relocations, "
+                f"got_entries={entries}"
+            )
+    if failures:
+        print(f"HOST STATIC ELF CHECK: FAIL ({len(failures)} failed check(s))")
+        return 1
+    print(
+        f"HOST STATIC ELF CHECK: PASS (elfs={len(paths)}, "
+        f"got_elfs={got_elfs}, got_entries={total_entries})"
+    )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--log", required=True)
+    parser.add_argument("--log")
     parser.add_argument(
         "--elf",
         action="append",
-        required=True,
+        default=[],
         metavar="LABEL=PATH",
         help="embedded ELF label used in kernel logs and its host file path",
     )
+    parser.add_argument(
+        "--static-elf",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="check one static user ELF for dynamic relocations and mapped GOT entries",
+    )
     args = parser.parse_args()
+    status = 0
+    if args.static_elf:
+        status = check_static_elfs(args.static_elf)
+        if status != 0:
+            return status
+    if not args.log and not args.elf:
+        if args.static_elf:
+            return 0
+        print(
+            "error: --log and --elf are required unless --static-elf is used",
+            file=sys.stderr,
+        )
+        return 2
+    if not args.log or not args.elf:
+        print("error: --log and --elf must be given together", file=sys.stderr)
+        return 2
     specs: dict[str, str] = {}
     for item in args.elf:
         if "=" not in item:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M3D plus Gate 2 boot screen:
+# Acceptance test for Forgeframe milestones M0 through M3E plus Gate 2 boot screen:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -71,6 +71,12 @@
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
+#  19. run the M3E exec-from-disk gate at 256 and 512 MiB with a fresh 64 MiB
+#      scratch disk carrying /disk/bin programs, malformed ELFs and an oversize
+#      ELF (arguments and exit statuses, M2B reason refusals, path/limit errors,
+#      table full, readfile, two concurrent programs, crash containment, no
+#      focused frame/heap leaks), then run the normal-build shell over /disk/bin
+#      and update the kernel-entry-to-shell time in resources.txt.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1238,3 +1244,79 @@ echo ""
 echo "M3D GATE: PASS (256 MiB and 512 MiB cold+warm+host checks+dirty read-only, plus shell /ram /disk)"
 echo ""
 echo "M3D: PASS (VFS, FAT32 write safety, 64 MiB scratch workflow and shell commands)"
+
+# ---------------------------------------------------------------------------
+# Milestone 3E: exec from disk. Each gate run gets a fresh 64 MiB FAT32
+# scratch image with the host-staged /disk/bin directory (two valid user ELFs,
+# readme.txt, nine M2B malformed ELF fixtures and a 262145-byte oversize ELF).
+# The normal-build shell is then driven over /disk/bin, including a crashing
+# child program whose death must not restart or kill the shell, and the
+# kernel-entry-to-shell marker time is written to resources.txt.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M3E exec from disk gate: build the dedicated image =="
+if ! ./scripts/build.sh --m3e-gate; then
+    echo "M3E GATE: FAIL (image build)"
+    exit 1
+fi
+if ! ./scripts/build.sh > build/logs/m3e-normal-build.log 2>&1; then
+    echo "M3E GATE: FAIL (normal build for the shell check)"
+    exit 1
+fi
+
+echo ""
+echo "== M3E host check: static user ELFs (no dynamic relocations, mapped GOT entries) =="
+STATIC_ELF_ARGS=()
+for elf in build/user/*.elf; do
+    STATIC_ELF_ARGS+=(--static-elf "$elf")
+done
+if ! python scripts/elf_check.py "${STATIC_ELF_ARGS[@]}" > build/logs/m3e-static-elf-check.txt 2>&1; then
+    cat build/logs/m3e-static-elf-check.txt
+    echo ""
+    echo "M3E GATE: FAIL (host static ELF check)"
+    exit 1
+fi
+cat build/logs/m3e-static-elf-check.txt
+
+M3E_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M3E gate: $size (fresh scratch, disk programs and refusals) =="
+    python scripts/m3e_test.py \
+        --image build/forgeframe-test-m3e-gate.img \
+        --log-prefix "build/logs/m3e-gate-$size" \
+        --memory "$size" \
+        --scratch "build/logs/m3e-scratch-$size.img" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M3E_FAIL=1
+    fi
+done
+echo ""
+echo "== M3E gate: normal-build shell over /disk/bin (256M) =="
+python scripts/m3e_test.py \
+    --image build/forgeframe-test-m3e-gate.img \
+    --log-prefix build/logs/m3e-shell-256M \
+    --memory 256M \
+    --scratch build/logs/m3e-scratch-shell.img \
+    --shell-image build/forgeframe.img \
+    --skip-gate \
+    --timestamps build/logs/m3e-shell-timestamps.txt \
+    --timeout "$TIMEOUT"
+if [[ $? -ne 0 ]]; then
+    M3E_FAIL=1
+fi
+if [[ -f build/logs/m3e-shell-timestamps.txt ]]; then
+    python scripts/resources.py \
+        --update-shell-timestamps build/logs/m3e-shell-timestamps.txt \
+        --out build/logs/resources.txt || echo "RESOURCE REPORT: WARN (could not update kernel-entry-to-shell time)"
+fi
+if [[ $M3E_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M3E GATE: FAIL (see build/logs/m3e-gate-*.log and build/logs/m3e-shell-*.log)"
+    exit 1
+fi
+echo ""
+echo "M3E GATE: PASS (256 MiB and 512 MiB fresh scratch, plus normal-build shell /disk/bin)"
+echo ""
+echo "M3E: PASS (exec from disk, argument page, refusals, concurrency, crash containment)"

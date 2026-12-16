@@ -37,6 +37,13 @@ use crate::process::{
 };
 use crate::console;
 use crate::process::{CreateError, USER_STACK_TOP};
+
+/// M3E bounded spawn buffers. Single core, interrupts disabled during the
+/// syscall; guarded by the scheduler's non-reentrant syscall path.
+static mut SPAWN_ELF_BUFFER: [u8; process::MAX_SPAWN_FILE_BYTES] =
+    [0u8; process::MAX_SPAWN_FILE_BYTES];
+static mut SPAWN_ARG_PAGE: [u8; process::USER_ARG_PAGE_SIZE] =
+    [0u8; process::USER_ARG_PAGE_SIZE];
 use crate::ramfs;
 use crate::vfs;
 #[cfg(feature = "m2c-gate-test")]
@@ -481,6 +488,11 @@ pub fn history_for(pid: u64) -> Option<RunRecord> {
     }
 }
 
+/// Scratch result for `spawn_configured`. Accesses are serialised because the
+/// scheduler disables interrupts before calling the loader; the ownership of
+/// every frame in `resources` is copied into the target PCB before returning.
+static mut SPAWN_BUILT: process::ProcessImage = process::ProcessImage::EMPTY;
+
 /// Spawn one process from a static ELF64 image through the M2B loader path.
 /// A full table is refused before validation or allocation, with no leak.
 pub fn spawn(
@@ -489,6 +501,20 @@ pub fn spawn(
     elf_label: &'static str,
     case: u64,
     parent_pid: u64,
+) -> Result<u64, SpawnError> {
+    spawn_configured(name, image, elf_label, case, parent_pid, None, 0)
+}
+
+/// M3E spawn path with an optional argument page. The existing internal
+/// callers keep the `spawn` entry point above, with no argument page.
+fn spawn_configured(
+    name: &'static str,
+    image: &[u8],
+    elf_label: &'static str,
+    case: u64,
+    parent_pid: u64,
+    args_page: Option<&[u8; process::USER_ARG_PAGE_SIZE]>,
+    argc: u64,
 ) -> Result<u64, SpawnError> {
     if !INITIALIZED.load(Ordering::SeqCst) {
         return Err(SpawnError::Invariant("scheduler-uninitialised"));
@@ -503,8 +529,9 @@ pub fn spawn(
         cpu::restore_interrupts(flags);
         return Err(SpawnError::TableFull);
     };
-    let built = match process::create_process_image(name, elf_label, image, case, slot) {
-        Ok(built) => built,
+    let built = unsafe { &mut *core::ptr::addr_of_mut!(SPAWN_BUILT) };
+    match process::create_process_image(name, elf_label, image, case, slot, args_page, built) {
+        Ok(()) => {}
         Err(CreateError::Refused(reason)) => {
             kprintln!(
                 "FORGEFRAME: m2c create refused reason=elf-refused code={} max-processes={}",
@@ -526,7 +553,7 @@ pub fn spawn(
             cpu::restore_interrupts(flags);
             return Err(SpawnError::Invariant(reason));
         }
-    };
+    }
     let kstack_top = process::kernel_stack_top(slot);
     let kstack_base = kstack_top - process::PROCESS_KERNEL_STACK_BYTES;
     let Some(hhdm) = crate::limine::hhdm_offset() else {
@@ -560,13 +587,21 @@ pub fn spawn(
             kernel_rsp: kstack_top,
         };
         pcb.saved = TrapFrame::EMPTY;
-        pcb.saved.rdi = case;
+        if args_page.is_some() {
+            pcb.saved.rdi = process::USER_ARG_BASE;
+            pcb.saved.rsi = argc;
+        } else {
+            pcb.saved.rdi = case;
+        }
         pcb.saved.rip = built.entry;
         pcb.saved.cs = gdt::USER_CODE_SELECTOR as u64 | 3;
         pcb.saved.rflags = 0x202;
         pcb.saved.rsp = USER_STACK_TOP - 8;
         pcb.saved.ss = gdt::USER_DATA_SELECTOR as u64 | 3;
     }
+    // Ownership has moved into the target PCB; clear the static scratch copy
+    // so stale frame ids cannot be mistaken for frames still owned by it.
+    built.resources.clear_ownership();
     kprintln!(
         "FORGEFRAME: m2c spawn pid={} name={} elf={} slot={} parent={} state=ready entry=0x{:016x} kernel-stack=0x{:016x}..0x{:016x} scratch-zero={}",
         pid,
@@ -579,8 +614,180 @@ pub fn spawn(
         kstack_top,
         yes_no(stack_zero)
     );
+    if args_page.is_some() {
+        kprintln!(
+            "FORGEFRAME: m3e spawn pid={} parent={} name={} elf={} argc={} bytes={} entry=0x{:016x} live={} occupied={} state=ready",
+            pid,
+            parent_pid,
+            name,
+            elf_label,
+            argc,
+            image.len(),
+            built.entry,
+            live_count(),
+            occupied_count()
+        );
+    }
     cpu::restore_interrupts(flags);
     Ok(pid)
+}
+
+/// Copy and validate the M3E argument vector into the static argument page.
+/// `argc` must already be bounded by `MAX_SPAWN_ARGC`. Strings are raw bytes,
+/// each NUL-terminated; the total byte budget includes terminators.
+fn build_spawn_arg_page(
+    root: u64,
+    argv_ptr: u64,
+    argc: u64,
+) -> Result<(), (u64, &'static str)> {
+    let page = unsafe { &mut *core::ptr::addr_of_mut!(SPAWN_ARG_PAGE) };
+    for byte in page.iter_mut() {
+        *byte = 0;
+    }
+    page[0..8].copy_from_slice(b"FFARGV1\0");
+    page[8..16].copy_from_slice(&argc.to_le_bytes());
+    page[16..24].copy_from_slice(&(process::SPAWN_ARG_HEADER_BYTES as u64).to_le_bytes());
+    let argc = argc as usize;
+    if argc == 0 {
+        return Ok(());
+    }
+    let mut pointer_bytes = [0u8; process::MAX_SPAWN_ARGC * 8];
+    if let Err(_) = process::copy_from_user_in_root(root, &mut pointer_bytes[..argc * 8], argv_ptr) {
+        return Err((process::E_BAD_POINTER, "bad-argument-pointer"));
+    }
+    let strings_base = process::SPAWN_ARG_HEADER_BYTES + argc * process::SPAWN_ARG_ENTRY_BYTES;
+    let mut used = 0usize;
+    for index in 0..argc {
+        let mut arg_ptr_bytes = [0u8; 8];
+        arg_ptr_bytes.copy_from_slice(&pointer_bytes[index * 8..index * 8 + 8]);
+        let arg_ptr = u64::from_le_bytes(arg_ptr_bytes);
+        let entry_offset = process::SPAWN_ARG_HEADER_BYTES + index * process::SPAWN_ARG_ENTRY_BYTES;
+        let string_ptr = process::USER_ARG_BASE + (strings_base + used) as u64;
+        let mut length = 0usize;
+        loop {
+            if used + length >= process::MAX_SPAWN_ARG_BYTES {
+                return Err((process::E_TOO_LARGE, "arg-too-large"));
+            }
+            let Some(address) = arg_ptr.checked_add(length as u64) else {
+                return Err((process::E_BAD_POINTER, "bad-argument-pointer"));
+            };
+            let mut byte = [0u8; 1];
+            if process::copy_from_user_in_root(root, &mut byte, address).is_err() {
+                return Err((process::E_BAD_POINTER, "bad-argument-pointer"));
+            }
+            if byte[0] == 0 {
+                page[strings_base + used + length] = 0;
+                break;
+            }
+            page[strings_base + used + length] = byte[0];
+            length += 1;
+        }
+        page[entry_offset..entry_offset + 8].copy_from_slice(&string_ptr.to_le_bytes());
+        page[entry_offset + 8..entry_offset + 16].copy_from_slice(&(length as u64).to_le_bytes());
+        used += length + 1;
+    }
+    Ok(())
+}
+
+/// M3E syscall: spawn a program from `/disk` as a child of the caller.
+/// No heap allocation and no fork: the ELF is read into a static bounded
+/// buffer and passed through the existing M2B loader.
+pub fn syscall_spawn_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("spawn without a running process");
+    }
+    let pid = pcb_ref(slot).pid;
+    let path_pointer = frame.rdi;
+    let path_length = frame.rsi;
+    let argv_pointer = frame.rdx;
+    let argc = frame.r10;
+    if argc > process::MAX_SPAWN_ARGC as u64 {
+        kprintln!(
+            "FORGEFRAME: m3e spawn refused pid={} path=\"?\" argc={} reason=argc-too-large max={} ret=-12",
+            pid,
+            argc,
+            process::MAX_SPAWN_ARGC
+        );
+        return process::E_TOO_LARGE;
+    }
+    let root = pcb_ref(slot).root;
+    let (cwd, cwd_len) = {
+        let pcb = pcb_ref(slot);
+        (pcb.cwd, pcb.cwd_len)
+    };
+    if let Err((code, reason)) = build_spawn_arg_page(root, argv_pointer, argc) {
+        kprintln!(
+            "FORGEFRAME: m3e spawn refused pid={} path=\"?\" argc={} reason={} ret={}",
+            pid,
+            argc,
+            reason,
+            code as i64
+        );
+        return code;
+    }
+    let elf_pointer = core::ptr::addr_of_mut!(SPAWN_ELF_BUFFER);
+    let elf_buffer = unsafe {
+        core::slice::from_raw_parts_mut(elf_pointer as *mut u8, process::MAX_SPAWN_FILE_BYTES)
+    };
+    let mut normalized_path = [0u8; vfs::MAX_PATH_BYTES];
+    let (size, normalized_len) = match vfs::read_spawn_file(
+        root,
+        pid,
+        &cwd,
+        cwd_len,
+        path_pointer,
+        path_length,
+        elf_buffer,
+        &mut normalized_path,
+    ) {
+        Ok(result) => result,
+        Err((code, _reason)) => return code as u64,
+    };
+    let path = core::str::from_utf8(&normalized_path[..normalized_len]).unwrap_or("?");
+    let image = unsafe { core::slice::from_raw_parts(elf_pointer as *const u8, size) };
+    let arg_page = unsafe { &*core::ptr::addr_of!(SPAWN_ARG_PAGE) };
+    match spawn_configured("disk-program", image, "disk.elf", 0, pid, Some(arg_page), argc) {
+        Ok(child) => child,
+        Err(SpawnError::ElfRefused(reason)) => {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} path=\"{}\" argc={} reason=elf-refused code={} ret=-1",
+                pid,
+                path,
+                argc,
+                reason
+            );
+            process::E_INVALID_ARGUMENT
+        }
+        Err(SpawnError::TableFull) => {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} path=\"{}\" argc={} reason=table-full ret=-11",
+                pid,
+                path,
+                argc
+            );
+            process::E_NO_SPACE
+        }
+        Err(SpawnError::OutOfFrames) => {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} path=\"{}\" argc={} reason=out-of-frames ret=-11",
+                pid,
+                path,
+                argc
+            );
+            process::E_NO_SPACE
+        }
+        Err(SpawnError::Invariant(reason)) => {
+            kprintln!(
+                "FORGEFRAME: m3e spawn refused pid={} path=\"{}\" argc={} reason={} ret=-14",
+                pid,
+                path,
+                argc,
+                reason
+            );
+            process::E_IO
+        }
+    }
 }
 
 /// Test-harness helper: attach a previously spawned child to its parent before

@@ -116,6 +116,12 @@ pub fn supervise() -> SupervisorSummary {
             restarts,
             MAX_SHELL_RESTARTS
         );
+        if launch == 1 {
+            kprintln!(
+                "FORGEFRAME: m3b shell ready pid={} launch=1 scheduled=yes marker=first-shell",
+                pid
+            );
+        }
         sched::run_until_no_live();
         let record = match sched::history_for(pid) {
             Some(record) => record,

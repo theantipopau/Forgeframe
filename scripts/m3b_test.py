@@ -94,6 +94,13 @@ class Guest:
         self.qmp_id = 0
         self.exit_code: int | None = None
         self.timed_out = False
+        self.started = time.monotonic()
+        self.marker_times: dict[str, float] = {}
+        self.timed_markers = (
+            b"FORGEFRAME: kernel entry",
+            b"FORGEFRAME: m3b shell ready",
+            b"forgeframe> ",
+        )
 
         qemu_path = qemu_mod.find_qemu(None)
         ovmf_code = ovmf.find_code(None)
@@ -182,6 +189,12 @@ class Guest:
             data = self.serial.recv(4096)
             if data:
                 self.serial_bytes.extend(data)
+                now = time.monotonic() - self.started
+                text = bytes(self.serial_bytes)
+                for marker in self.timed_markers:
+                    key = marker.decode("ascii")
+                    if key not in self.marker_times and text.find(marker) != -1:
+                        self.marker_times[key] = now
         except socket.timeout:
             pass
         except OSError:

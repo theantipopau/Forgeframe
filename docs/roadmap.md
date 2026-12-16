@@ -1,17 +1,18 @@
 # Roadmap
 
-M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, M2A, M2B, M2C and M3A
-are committed. **M1 is complete.** M2A is `8a53b36`, M2B (static ELF64 loader)
-is `8914296`, M2C (preemptive scheduler and multiple live processes) is
-`57891c7`, and M3A (read-only RAM filesystem) is `4bed792`. **M2 is complete**
-(see `docs/milestone-2c.md`). **M3 is in progress.** M3B (ACPI MADT/IOAPIC
+M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, M2A, M2B, M2C, M3A,
+M3B, M3C, M3D and M3E are committed. **M1 is complete.** M2A is `8a53b36`, M2B
+(static ELF64 loader) is `8914296`, M2C (preemptive scheduler and multiple live
+processes) is `57891c7`, and M3A (read-only RAM filesystem) is `4bed792`.
+**M2 is complete** (see `docs/milestone-2c.md`). M3B (ACPI MADT/IOAPIC
 interrupt routing, COM1/PS2 console input and a built-in shell with restart
 supervisor) is committed as `163e11d`, and the Gate 2 real-logo boot screen is
 committed as `df4cd19`. M3C (PCI enumeration and modern virtio-blk,
 `975bfa6`) is committed. M3D (VFS and FAT32 on virtio-blk) is implemented,
 verified at 256 MiB and 512 MiB and committed as `e09a672` (see
-`docs/milestone-3d.md`). M3E (exec from disk) is next before M4; M4 to M8 are
-**planned**.
+`docs/milestone-3d.md`). M3E (exec from disk) is implemented, verified at
+256 MiB and 512 MiB and committed with the M3 completion change (see
+`docs/milestone-3e.md`); **M3 is complete.** M4 to M8 are **planned**.
 
 ## M0 - First boot (done)
 
@@ -280,13 +281,13 @@ M1 is split so each part can be proven before the next one depends on it.
   the M6 server edition service supervisor. See `docs/milestone-3b.md`.
 - M3C (third slice, committed): PCI enumeration with MCFG ECAM/legacy fallback and modern virtio-blk. See `docs/milestone-3c.md`.
 - M3D (committed as `e09a672`): VFS and FAT32 on virtio-blk, with `/`, `/ram` and `/disk` mounts, 64 MiB documented scratch disk, fixed timestamps, untrusted-volume validation, syscalls 10..16 and shell file commands. See `docs/milestone-3d.md`.
-- M3E (planned, before M4): exec from disk. Load an ELF64 program from `/disk` with an argument page. M3E must complete before M4 starts.
+- M3E (done): exec from disk. Syscall 17 `spawn` loads an ELF64 program from `/disk` through the M2B loader with a read-only argument page, clean refusals, shell `/disk/bin` lookup, readable kill statuses, crash containment, concurrency and no leaks. `.got` stays in the read-only `PT_LOAD` segment and a host check verifies static user ELFs have no dynamic relocations and mapped GOT entries. See `docs/milestone-3e.md`.
 
 ## M4 - Desktop slice (planned)
 
-M3E (exec from disk) must complete before M4 starts. Resource targets for this
-milestone are in [`charter.md`](charter.md); they are unverified targets, not
-claims. The design direction and process model are in
+M3E (exec from disk) is verified, so M4 can start with M4A. Resource targets
+for this milestone are in [`charter.md`](charter.md); they are unverified
+targets, not claims. The design direction and process model are in
 [`design-language.md`](design-language.md) and
 [`adr-0003-compositor-and-toolkit.md`](adr-0003-compositor-and-toolkit.md).
 
@@ -379,22 +380,20 @@ for the next deadline so an idle system sleeps without periodic ticks.
 
 ## Recommended next task
 
-**M3D is committed as `e09a672`; next is M3E, exec from
-disk.** M3D adds the VFS (`/`, `/ram`, `/disk`) and FAT32 on modern virtio-blk:
-mount/read/write, directory entries, file creation, untrusted-volume
-validation, clean unmount, fixed 1980-01-01 00:00:00 timestamps, syscalls
-10..16 and the shell file commands. The scratch disk is a documented 64 MiB
-FAT32 image, readable and writable with standard Windows tools; inspect it with
-7-Zip (`scripts/m3d_test.py` runs cold, warm, dirty and shell checks). Raw
-block access stays behind kernel filesystem syscalls; normal processes never
-receive raw disk access. See `docs/milestone-3d.md`.
+**M4A is next: the user-space framebuffer compositor and window model.** M3E
+is committed and M3 is complete: syscall 17 `spawn` loads an ELF64 program from
+`/disk` through the M2B loader with a read-only argument page, bounded paths
+and arguments, clean refusals, `/disk/bin` shell lookup, readable kill
+statuses, crash containment, concurrent programs and no leaks. See
+`docs/milestone-3e.md`.
 
-M3E loads an ELF64 program from `/disk` with an argument page. Keep the M2B ELF
-loader as the only process-creation path; `exec`, pipes, redirection and
-environment variables stay out of scope until argument-page and program-loading
-designs exist.
+M4A starts the desktop slice described in this roadmap and in
+[`adr-0003-compositor-and-toolkit.md`](adr-0003-compositor-and-toolkit.md):
+one shared buffer per app, no cross-app pixel or input access, window chrome
+and placement with rounded corners, title bars, move/resize constraints and
+damage-tracked redraw. Tickless idle remains part of M4.
 
-Reason: M3D completes the Windows-readable persistent filesystem dependency for
-the VM slice and the host-visible scratch disk workflow. Generalising the M3B
-restart supervisor into the M6 service supervisor belongs with the M6 server
-edition, after storage and networking exist.
+Reason: M3E completes the M3 interactive VM slice, and the compositor is the
+foundation for every later desktop, toolkit and app-suite milestone. Generalising
+the M3B restart supervisor into the M6 service supervisor belongs with the M6
+server edition, after storage and networking exist.

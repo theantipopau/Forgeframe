@@ -33,6 +33,18 @@ path = "src/m3c.rs"
 name = "forgeframe-m3d"
 path = "src/m3d.rs"
 
+[[bin]]
+name = "forgeframe-m3e-args"
+path = "src/m3e_args.rs"
+
+[[bin]]
+name = "forgeframe-m3e-read"
+path = "src/m3e_read.rs"
+
+[[bin]]
+name = "forgeframe-m3e"
+path = "src/m3e.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

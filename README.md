@@ -32,7 +32,7 @@ tests and how to send changes.
 | M0 | First boot | **Done** | Freestanding kernel, Limine, UEFI image, serial report, boot screen, smoke test with negative control |
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
-| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem done (`4bed792`); M3B interrupt routing, console input and built-in shell done (`163e11d`); real-logo boot screen done (`df4cd19`); M3C PCI enumeration and modern virtio-blk done (`975bfa6`); M3D VFS and FAT32 on virtio-blk done (`e09a672`); M3E exec from disk next |
+| M3 | Interactive VM | **Done** | M3A read-only RAM filesystem done (`4bed792`); M3B interrupt routing, console input and built-in shell done (`163e11d`); real-logo boot screen done (`df4cd19`); M3C PCI enumeration and modern virtio-blk done (`975bfa6`); M3D VFS and FAT32 on virtio-blk done (`e09a672`); M3E exec from disk done |
 | M4 | Desktop slice | **Planned** | Tickless idle and the desktop work split into M4A to M4E below |
 | M4A | Compositor and window model | **Planned** | User-space framebuffer compositor, shared app buffers, window chrome and placement |
 | M4B | Input | **Planned** | Mouse pointer, click-to-focus, keyboard focus and Windows-familiar shortcuts |
@@ -48,10 +48,13 @@ M2 is complete: M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`). M3A
 (`4bed792`) and M3B (`163e11d`) are committed, and the real-logo boot screen is
 committed as its own change (`df4cd19`). M3C (PCI enumeration and modern
 virtio-blk) is committed as `975bfa6`. M3D (VFS and FAT32 on virtio-blk) is
-committed as `e09a672` after verification at 256 and 512 MiB.
+committed as `e09a672` after verification at 256 and 512 MiB. M3E (exec from
+disk) is implemented, verified at 256 and 512 MiB and committed; **M3 is
+complete**, and M4A is next.
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),
+[`docs/milestone-3e.md`](docs/milestone-3e.md),
 [`docs/boot-screen.md`](docs/boot-screen.md) and [`docs/roadmap.md`](docs/roadmap.md)
 for the full plan.
 
@@ -126,6 +129,12 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   `/disk`, persists files across cold and warm boots, and host checks read the
   image with 7-Zip and verify contents, fixed timestamps and FAT consistency
   with `scripts/fat32_check.py`.
+- **Programs from disk:** `SYS_SPAWN` loads an ELF64 from `/disk` through the
+  M2B loader with a read-only argument page, and the shell runs a non-built-in
+  name from `/disk/bin`, waits for it and prints `exit status N` for a normal
+  non-zero exit or `killed: <reason>` for a killed child. Malformed, oversize
+  and disallowed paths are refused cleanly; a crashing disk program kills only
+  itself and the shell survives.
 
 ### Detailed evidence
 
@@ -203,6 +212,29 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   checks hashes, contents, timestamps and FAT consistency on the host, and the
   normal-build shell is exercised over `/ram` and `/disk`. See
   [`docs/milestone-3d.md`](docs/milestone-3d.md).
+- **Exec from disk (M3E):** syscall 17
+  `spawn(path, len, argv_ptr, argc)` reads an ELF64 from `/disk` into a bounded
+  `262144`-byte kernel buffer and reuses the M2B validator and loader. The
+  argument page is mapped read-only/NX/user at `0x7fd000..0x7fe000` below the
+  stack guard with limits of 8 arguments and 2048 bytes including terminators;
+  over-limit returns `-12`. Missing files (`-5`), directories (`-9`),
+  non-`/disk` paths including `/ram` (`-3`), bad paths/pointers (`-1`/`-2`),
+  oversize files (`-12`), malformed ELFs with M2B reason codes (`-1`), I/O
+  errors (`-14`) and a full process table (`-11`) are refused cleanly with no
+  fault or leak. `scripts/m3e_test.py` stages `args`, `readfile`, a readme,
+  nine malformed ELF fixtures (including one overlapping the argument page)
+  and an oversize ELF into `/disk/bin`; gate runs pass 64/64 checks at 256 and
+  512 MiB with 24/24 kernel driver checks over five waves, two concurrent disk
+  programs, crash containment, path/argument limits and frame/heap/table
+  baseline equality. The normal-build shell check drives `/disk/bin` (`args`,
+  `readfile`, missing commands, `../args` refusal, `cd /disk/bin`, a crashing
+  program), records zero supervisor restarts and unchanged `mem` baselines,
+  and passes 22/22 checks. A host check rejects user ELFs with dynamic
+  relocations or a GOT entry outside a mapped segment of the same ELF; `.got`
+  stays in the read-only `PT_LOAD` segment because compiler-builtin calls need
+  it even with `relocation-model=static`. The crash check expects the shell to
+  print `killed: divide-error` instead of a raw hex status. See
+  [`docs/milestone-3e.md`](docs/milestone-3e.md).
 - **Real-logo boot screen:** `scripts/logo_asset.py` converts the brand source
   PNGs at build time using only the Python standard library into a palette plus
   RLE blob with alpha kept (51,804 bytes, within the 150 KiB stripped-kernel
@@ -255,7 +287,7 @@ program that crashes kills only its own process.
 flowchart LR
     M0[M0 First boot<br/>Done] --> M1[M1 Kernel foundations<br/>Done]
     M1 --> M2[M2 User mode<br/>Done]
-    M2 --> M3[M3 Interactive VM<br/>In progress]
+    M2 --> M3[M3 Interactive VM<br/>Done]
     M3 --> M4[M4 Desktop slice<br/>Planned]
     M4 --> M5[M5 Networking and storage<br/>Planned]
     M5 --> M6[M6 Server edition<br/>Planned]
@@ -268,12 +300,13 @@ flowchart LR
 These figures come from `build/logs/resources.txt`, recorded by
 `scripts/test.sh` in a 256 MiB QEMU TCG run. They are **QEMU measurements, not
 hardware results**, and they do not verify a charter target. The current run
-includes the M3D VFS/FAT32 code committed as `e09a672`; the logo budget rows
-keep the committed Gate 2 measurement.
+includes the committed M3E exec-from-disk code; the logo budget rows keep the
+committed Gate 2 measurement.
 
 | Measurement | Value |
 | --- | --- |
-| Kernel ELF, test build (`qemu-test-exit`) | 2,526,408 bytes |
+| Kernel ELF, test build (`qemu-test-exit`) | 2,583,440 bytes |
+| Stripped release kernel ELF (M3E, committed) | 476,568 bytes |
 | Stripped release kernel ELF (M3D, committed `e09a672`) | 460,064 bytes |
 | Stripped release kernel ELF (M3C, committed `975bfa6`) | 363,624 bytes |
 | Stripped release kernel ELF after logo (Gate 2 commit `df4cd19`) | 330,840 bytes |
@@ -281,17 +314,19 @@ keep the committed Gate 2 measurement.
 | Stripped release kernel delta for logo (Gate 2 measurement) | 44,072 bytes (budget 153,600; within budget at `df4cd19`) |
 | M3C stripped release delta (beyond Gate 2) | 32,784 bytes (363,624 - 330,840) |
 | M3D stripped release delta (beyond M3C) | 96,440 bytes (460,064 - 363,624) |
-| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 173,296 bytes; the logo budget was a Gate 2 measurement, while later slices add kernel code |
+| M3E stripped release delta (beyond M3D) | 16,504 bytes (476,568 - 460,064) |
+| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 189,800 bytes; the logo budget was a Gate 2 measurement, while later slices add kernel code |
 | Embedded boot logo data | 51,804 bytes (mark 19,810, wordmark 31,982) |
 | Boot image | 34,603,008 bytes (33 MiB) |
-| Files on ESP | 2,932,553 bytes |
+| Files on ESP | 2,989,585 bytes |
 | `BOOTX64.EFI` (Limine) | 405,504 bytes |
 | `limine.conf` | 641 bytes |
-| Frames allocated at `BOOT COMPLETE` | 47 |
-| Frames free / total at 256 MiB | 51,132 / 56,446 |
+| Frames allocated at `BOOT COMPLETE` | 46 |
+| Frames free / total at 256 MiB | 51,051 / 56,446 |
 | Heap mapped / in use at `BOOT COMPLETE` | 0 / 0 bytes |
-| Kernel entry to `BOOT COMPLETE` | 0.094 s approximate under QEMU TCG |
-| Host wall time to `BOOT COMPLETE` | 4.047 s approximate, includes OVMF |
+| Kernel entry to `BOOT COMPLETE` | 0.109 s approximate under QEMU TCG |
+| Host wall time to `BOOT COMPLETE` | 4.312 s approximate, includes OVMF |
+| Kernel entry to shell ready (normal image) | 0.265 s approximate under QEMU TCG |
 
 ## Quick start
 
@@ -321,7 +356,7 @@ scripts/run.sh
 # Boot headless
 scripts/run.sh --headless
 
-# Full acceptance suite: M0 through M3D, negative controls and x2APIC -cpu max
+# Full acceptance suite: M0 through M3E, negative controls and x2APIC -cpu max
 scripts/test.sh
 
 # M3D VFS/FAT32 gate only (fresh 64 MiB scratch disk, cold/warm/dirty checks)
@@ -377,8 +412,9 @@ kernel/                 freestanding no_std Rust kernel crate
   src/m3b_tests.rs      M3B interrupt/console/shell gate
   src/m3c_tests.rs      M3C MCFG fixtures, PCI/virtio-blk gate and NO-LEAK check
   src/m3d_tests.rs      M3D VFS/FAT32 gate and NO-LEAK check
+  src/m3e_tests.rs      M3E exec-from-disk gate, waves and NO-LEAK check
   src/arch/...          x86_64 primitives
-user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell, m3c gate, m3d gate)
+user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell, m3c gate, m3d gate, m3e gate, disk args/readfile)
   ramfs/                M3A read-only source files (image generated by host script)
 boot/limine.conf        Limine configuration
 scripts/                fetch, build, run, test, image, gate and logo_asset.py scripts
@@ -428,7 +464,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
   [`docs/milestone-3a.md`](docs/milestone-3a.md),
   [`docs/milestone-3b.md`](docs/milestone-3b.md),
   [`docs/milestone-3c.md`](docs/milestone-3c.md),
-  [`docs/milestone-3d.md`](docs/milestone-3d.md).
+  [`docs/milestone-3d.md`](docs/milestone-3d.md),
+  [`docs/milestone-3e.md`](docs/milestone-3e.md).
 
 ## Brand assets
 

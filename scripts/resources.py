@@ -75,15 +75,80 @@ def read_timestamps(path: str) -> dict[str, float]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--smoke-log", required=True)
-    parser.add_argument("--timestamps", required=True)
-    parser.add_argument("--elf", required=True)
+    parser.add_argument("--smoke-log")
+    parser.add_argument("--timestamps")
+    parser.add_argument("--elf")
     parser.add_argument("--stripped-elf", default=None)
     parser.add_argument("--logo-manifest", default="build/generated/boot_logo.txt")
-    parser.add_argument("--image", required=True)
+    parser.add_argument("--image")
     parser.add_argument("--memory", default="256M")
     parser.add_argument("--out", required=True)
+    parser.add_argument(
+        "--update-shell-timestamps",
+        default=None,
+        help="update only the kernel-entry-to-shell line in an existing report",
+    )
     args = parser.parse_args()
+
+    if args.update_shell_timestamps:
+        stamps = read_timestamps(args.update_shell_timestamps)
+        entry = stamps.get(KERNEL_ENTRY)
+        ready = stamps.get("FORGEFRAME: m3b shell ready")
+        delta = None if entry is None or ready is None else ready - entry
+        if delta is None:
+            line = (
+                "kernel-entry-to-shell-seconds=unknown approximate-under-qemu-tcg=yes "
+                "basis=marker-difference markers=\"FORGEFRAME: kernel entry\"->\"FORGEFRAME: m3b shell ready\" "
+                "image=normal source=shell-timestamps-missing"
+            )
+        else:
+            line = (
+                f"kernel-entry-to-shell-seconds={delta:.3f} approximate-under-qemu-tcg=yes "
+                "basis=marker-difference markers=\"FORGEFRAME: kernel entry\"->\"FORGEFRAME: m3b shell ready\" "
+                "image=normal source=shell-timestamps host-poll-interval-ms=20"
+            )
+        try:
+            with open(args.out, "r", encoding="utf-8", errors="replace") as handle:
+                existing = handle.read().splitlines()
+        except OSError:
+            existing = [
+                "# Forgeframe resource report: recorded by scripts/test.sh on every run.",
+                f"generated-utc={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
+            ]
+        replaced = False
+        updated = []
+        for existing_line in existing:
+            if existing_line.startswith("kernel-entry-to-shell-seconds="):
+                updated.append(line)
+                replaced = True
+            else:
+                updated.append(existing_line)
+        if not replaced:
+            updated.append(line)
+        report_text = "\n".join(updated) + "\n"
+        try:
+            out_dir = os.path.dirname(os.path.abspath(args.out))
+            os.makedirs(out_dir, exist_ok=True)
+            with open(args.out, "w", encoding="utf-8") as handle:
+                handle.write(report_text)
+        except OSError as error:
+            print(f"error: could not write {args.out}: {error}", file=sys.stderr)
+            return 1
+        print(line)
+        return 0
+
+    missing_required = [
+        name
+        for name, value in (
+            ("--smoke-log", args.smoke_log),
+            ("--timestamps", args.timestamps),
+            ("--elf", args.elf),
+            ("--image", args.image),
+        )
+        if not value
+    ]
+    if missing_required:
+        parser.error("the following arguments are required: " + ", ".join(missing_required))
 
     log = read_text(args.smoke_log)
     # Sizes describe the build that this run booted. If the smoke boot never
@@ -176,6 +241,11 @@ def main() -> int:
     lines.append(
         f"kernel-entry-to-boot-complete-seconds={seconds(delta)} "
         "approximate-under-qemu-tcg=yes basis=marker-difference"
+    )
+    lines.append(
+        "kernel-entry-to-shell-seconds=unknown approximate-under-qemu-tcg=yes "
+        "basis=marker-difference markers=\"FORGEFRAME: kernel entry\"->\"FORGEFRAME: m3b shell ready\" "
+        "image=normal source=not-measured-yet"
     )
 
     report = "\n".join(lines) + "\n"

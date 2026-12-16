@@ -26,6 +26,8 @@ pub const SYS_RENAME: u64 = 13;
 pub const SYS_FSYNC: u64 = 14;
 pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
+/// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
+pub const SYS_SPAWN: u64 = 17;
 /// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
 /// exists only in the M3C gate kernel image.
 pub const SYS_BLOCK: u64 = 0x7F00;
@@ -280,6 +282,23 @@ pub unsafe fn syscall4(number: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
 pub fn block_raw(operation: u64, lba: u64, count: u64, pointer: u64) -> i64 {
     // SAFETY: the kernel validates every argument before touching memory.
     unsafe { syscall4(SYS_BLOCK, operation, lba, count, pointer) as i64 }
+}
+
+/// Raw M3E spawn call. `path` is not NUL-terminated; `argv` points to an
+/// array of `argc` little-endian u64 pointers, each to a NUL-terminated string.
+pub fn spawn_raw(path_ptr: u64, path_len: u64, argv_ptr: u64, argc: u64) -> i64 {
+    // SAFETY: the kernel validates every user pointer and argument limit.
+    unsafe { syscall4(SYS_SPAWN, path_ptr, path_len, argv_ptr, argc) as i64 }
+}
+
+/// Convenience wrapper for a live path slice and a live argv pointer array.
+pub fn spawn(path: &[u8], argv: &[u64]) -> i64 {
+    spawn_raw(
+        path.as_ptr() as u64,
+        path.len() as u64,
+        argv.as_ptr() as u64,
+        argv.len() as u64,
+    )
 }
 
 pub fn exit(status: u64) -> ! {

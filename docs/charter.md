@@ -24,7 +24,7 @@ date.
 | Capability | Status | Where it is defined |
 | --- | --- | --- |
 | Rust kernel, isolated ring-3 processes, preemptive scheduler, static ELF64 loader | **Done** | M0 to M2; `docs/milestone-2c.md` |
-| RAM-backed read-only filesystem, keyboard input and a simple shell | **In progress** | M3; `docs/roadmap.md` |
+| RAM-backed read-only filesystem, keyboard input and a simple shell | **Done** | M3; `docs/milestone-3e.md` |
 | Familiar desktop, compositor and shared UI toolkit | **Planned** | M4 |
 | Running as many Windows `.exe` programs as possible through a compatibility layer | **Planned** | M8; [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md) |
 | Windows file formats and network services (NTFS read, SMB client, RDP client) | **Planned** | M8; [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md) |

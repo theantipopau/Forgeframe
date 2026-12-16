@@ -10,7 +10,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 mkdir -p build/user
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -23,6 +23,9 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m3a build/user/m3a.e
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3b build/user/m3b.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3c build/user/m3c.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3d build/user/m3d.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e build/user/m3e.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e-args build/user/m3e-args.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e-read build/user/m3e-read.elf
 python scripts/ramfs_image.py \
     --source-dir user/ramfs \
     --out build/user/ramfs.img \
@@ -33,6 +36,12 @@ python scripts/m2b_fixtures.py \
     --base build/user/user.elf \
     --out-dir build/user/malformed \
     --pack build/user/malformed.pack
+rm -rf build/user/m3e-disk
+python scripts/m3e_fixtures.py \
+    --base build/user/user.elf \
+    --args build/user/m3e-args.elf \
+    --readfile build/user/m3e-read.elf \
+    --out-dir build/user/m3e-disk
 python scripts/fat32_image.py \
     --bad-pack build/user/fat32_bad.pack \
     --bad-manifest build/user/fat32_bad_manifest.txt

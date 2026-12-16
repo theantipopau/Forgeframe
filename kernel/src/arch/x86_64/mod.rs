@@ -81,6 +81,9 @@ pub const QEMU_M3D_EXIT_CODE: u32 = 0x21;
 /// Exit value for the M3D dirty-volume read-only mount probe.
 #[cfg(feature = "m3d-gate-test")]
 pub const QEMU_M3D_DIRTY_EXIT_CODE: u32 = 0x22;
+/// Exit value for a passed M3E exec-from-disk gate. QEMU turns it into status 71.
+#[cfg(feature = "m3e-gate-test")]
+pub const QEMU_M3E_EXIT_CODE: u32 = 0x23;
 
 /// Write one byte to an I/O port.
 ///
@@ -142,7 +145,7 @@ pub unsafe fn outl(port: u16, value: u32) {
 /// # Safety
 /// Same contract as [`inb`].
 #[inline]
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test"))]
 pub unsafe fn inl(port: u16) -> u32 {
     let value: u32;
     // SAFETY: `in` reads DX into EAX. No memory is accessed, no flags change.

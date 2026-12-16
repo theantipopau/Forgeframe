@@ -297,8 +297,9 @@ fn parse_phdr(
 /// Validate an ELF64 image as untrusted input.
 ///
 /// Rejects with a stable code from [`reason`] before the caller allocates any
-/// frames. `reserved_start..reserved_end` is the user stack and guard window;
-/// no mapped segment page may overlap it.
+/// frames. `reserved_start..reserved_end` is the reserved user window; since
+/// M3E callers pass the argument page base, it covers the argument page, the
+/// stack guard and the user stack. No mapped segment page may overlap it.
 pub fn validate(
     image: &[u8],
     reserved_start: u64,
