@@ -320,6 +320,17 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
         }
     }
 
+    // Resource baseline for scripts/test.sh: the M1B allocator state at the
+    // end of boot, after the page tables and the kernel stack are allocated.
+    if let Some(stats) = memory::frames::stats() {
+        kprintln!(
+            "FORGEFRAME: resources at-boot-complete frames-allocated={} frames-free={} frames-total={} consistent={} source=m1b-allocator",
+            stats.allocated,
+            stats.free,
+            stats.total,
+            if stats.consistent { "yes" } else { "no" }
+        );
+    }
     kprintln!("FORGEFRAME: BOOT COMPLETE");
     run_exception_test();
     finish()

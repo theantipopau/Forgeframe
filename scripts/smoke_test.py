@@ -70,6 +70,10 @@ def main() -> int:
         "--memory", default=qemu_mod.MEMORY, help="guest RAM (default: %(default)s)"
     )
     parser.add_argument("--keep-vars", action="store_true", help="keep the temporary OVMF vars file")
+    parser.add_argument(
+        "--timestamps",
+        help="write approximate first-seen host times of expected markers to this file",
+    )
     args = parser.parse_args()
 
     qemu_path = qemu_mod.find_qemu(args.qemu)
@@ -114,6 +118,8 @@ def main() -> int:
     print(f"  log     {args.log}")
     print(f"  timeout {args.timeout:.0f}s")
     print(f"  expect  {len(expect)} marker(s), exit status {args.exit_code}")
+    if args.timestamps:
+        print(f"  stamps  {args.timestamps}")
 
     # QEMU's own diagnostics go to a file: a full pipe could stall the VM, and
     # these lines are the first thing to look at when the guest never boots.
@@ -130,6 +136,7 @@ def main() -> int:
     started = time.monotonic()
     deadline = started + args.timeout
     seen: set[str] = set()
+    seen_at: dict[str, float] = {}
     forbidden_hit: list[str] = []
     timed_out = False
 
@@ -139,9 +146,12 @@ def main() -> int:
                 text = handle.read()
         except FileNotFoundError:
             return
+        now = time.monotonic() - started
         for marker in expect:
             if marker in text:
                 seen.add(marker)
+                if marker not in seen_at:
+                    seen_at[marker] = now
         for marker in forbid:
             if marker in text and marker not in forbidden_hit:
                 forbidden_hit.append(marker)
@@ -156,7 +166,7 @@ def main() -> int:
         if time.monotonic() > deadline:
             timed_out = True
             break
-        time.sleep(0.2)
+        time.sleep(0.05)
 
     elapsed = time.monotonic() - started
     exit_code = process.poll()
@@ -170,6 +180,16 @@ def main() -> int:
 
     scan()
     stderr_handle.close()
+    if args.timestamps:
+        stamp_dir = os.path.dirname(os.path.abspath(args.timestamps))
+        os.makedirs(stamp_dir, exist_ok=True)
+        with open(args.timestamps, "w", encoding="utf-8") as handle:
+            handle.write("# approximate host wall time from QEMU launch, in seconds\n")
+            handle.write("# host poll interval 50 ms; includes OVMF boot; QEMU TCG\n")
+            handle.write("# seconds\tmarker\n")
+            for marker in expect:
+                if marker in seen_at:
+                    handle.write(f"{seen_at[marker]:.3f}\t{marker}\n")
     try:
         with open(stderr_path, "r", encoding="utf-8", errors="replace") as handle:
             qemu_stderr = handle.read().strip()

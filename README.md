@@ -8,7 +8,10 @@ Forgeframe is an independent desktop operating system. It boots its own kernel
 and will run its own user processes, services, and desktop shell. It is not a
 Linux distribution, not a Windows shell replacement, and not a mock-up.
 
-## Milestones 0 through 1F (1F implemented, not committed)
+The product charter and resource targets (all unverified) are in
+[`docs/charter.md`](docs/charter.md).
+
+## Milestones 0 through 1F
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -209,12 +212,18 @@ approximate under TCG.
 
 Then it boots the two M1F images. `scripts/stack_test.py --kind overflow`
 requires the recursive stack overflow to arrive as #DF on IST1, labelled
-`"kernel stack overflow"`, with CR2 and the saved RSP inside the guard page and
-exit status 35. `--kind load` requires the deep legal stack use to span 5 APIC
+`"kernel stack overflow"`, with CR2 (the fault address) inside the guard page
+and exit status 35. `--kind load` requires the deep legal stack use to span 5 APIC
 ticks with at least 16 KiB of headroom above the guard, no fault, and exit
 status 51, at 256 MiB and 512 MiB. The normal boot must show the switch from
 the Limine boot stack to the kernel stack, and the APIC walk must show the
 higher-half page with PCD+PWT+NX and `identity-mapped=no`.
+
+Every run also records a resource baseline in `build/logs/resources.txt`: the
+kernel ELF and test image sizes in bytes, the frames allocated at
+`BOOT COMPLETE` from the M1B allocator, and the approximate host times of the
+`kernel entry` and `BOOT COMPLETE` serial markers under QEMU TCG. The suite
+records these values and does not gate on them.
 
 ## Boot flow
 
@@ -375,7 +384,8 @@ The kernel links no external crates.
 M1A (exception handling) is committed as `eec3719`. M1B (4 KiB physical frames)
 is committed as `795f28f`. M1C (kernel page tables) is committed as `4ff0397`.
 M1D (the 8259/PIT timer) is committed as `5b50380`. M1E (the local APIC timer)
-is implemented and verified in the working tree but **not committed**. The app
-strategy is in [`docs/app-strategy.md`](docs/app-strategy.md); the rest of M1-M6
-is in [`docs/roadmap.md`](docs/roadmap.md), and the next step is a guarded
-kernel stack for interrupts.
+is committed as `1c8c37c`. M1F (guarded kernel stack and higher-half APIC
+mapping) is committed as `5157253`. The app strategy is in
+[`docs/app-strategy.md`](docs/app-strategy.md); the product charter is in
+[`docs/charter.md`](docs/charter.md); the rest of M1-M6 is in
+[`docs/roadmap.md`](docs/roadmap.md). The next step is the x2APIC timer path.

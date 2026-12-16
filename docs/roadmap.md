@@ -1,8 +1,7 @@
 # Roadmap
 
-M0, M1A, M1B, M1C, M1D, and M1E are committed. M1F is implemented and verified
-in the working tree but **not committed**, awaiting review. Everything from M2
-onward is documented, not built, and does not start without approval.
+M0, M1A, M1B, M1C, M1D, M1E, and M1F are committed. Everything from M2 onward
+is documented, not built, and does not start without approval.
 
 ## M0 - First boot (done)
 
@@ -103,7 +102,7 @@ M1 is split so each part can be proven before the next one depends on it.
 - Tick gate at 256 and 512 MiB plus a masked negative control.
 - See `docs/milestone-1e.md`.
 
-### M1F - Guarded kernel stack and higher-half APIC mapping (implemented, uncommitted)
+### M1F - Guarded kernel stack and higher-half APIC mapping (committed as `5157253`)
 
 - Kernel execution leaves the Limine boot stack for a 64 KiB stack allocated
   from M1B frames, mapped RW NX in the higher half with an unmapped guard page
@@ -131,6 +130,10 @@ M1 is split so each part can be proven before the next one depends on it.
 - ELF loader for a static user binary.
 - A small syscall ABI (`exit`, `write`, `read`, `mmap`-like, `yield`).
 - A user process that faults without taking down the kernel.
+- A scheduler that picks the next runnable process and switches its address
+  space and kernel stack.
+- Tickless idle: program the timer only for the next deadline, so an idle
+  system sleeps.
 
 ## M3 - Interactive VM
 
@@ -141,6 +144,9 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## M4 - Desktop slice
 
+- Resource targets for this milestone are in [`charter.md`](charter.md); they
+  are unverified targets, not claims.
+- One shared UI toolkit and theme for all apps.
 - User-space compositor, two independent windows, keyboard focus.
 - Taskbar, app launcher, clock.
 - Basic file manager: open a folder, switch windows, copy a file. rustyfiles
@@ -170,12 +176,12 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**Review and commit M1F, then add the x2APIC timer path.** A modern test machine
-may hand the kernel over in x2APIC mode, and the current APIC timer fails closed
-in that case because x2APIC has no MMIO page and x2APIC to xAPIC is an illegal
-transition. The startup code already detects the mode and refuses safely; the
-missing piece is an MSR-based timer path, a gate that runs it under `-cpu max`,
-and a rule that never attempts the illegal transition.
+**Add the x2APIC timer path.** A modern test machine may hand the kernel over
+in x2APIC mode, and the current APIC timer fails closed in that case because
+x2APIC has no MMIO page and x2APIC to xAPIC is an illegal transition. The
+startup code already detects the mode and refuses safely; the missing piece is
+an MSR-based timer path, a gate that runs it under `-cpu max`, and a rule that
+never attempts the illegal transition.
 
 Reason: the heap can wait until a real caller needs it. Without x2APIC support,
 the M5 hardware bring-up can fail at boot on the target machine before any of

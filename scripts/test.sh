@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Milestones 0, 1A, 1B, and 1C:
+# Acceptance test for Forgeframe milestones M0 through M1F:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -15,7 +15,9 @@
 #   7. run the M1E APIC timer gate at 256 and 512 MiB and its masked control,
 #   8. run the M1F stack gates: the overflow image must report a kernel stack
 #      overflow on IST1, and the deep legal load must advance ticks at 256 and
-#      512 MiB.
+#      512 MiB,
+#   9. record a resource baseline to build/logs/resources.txt on every run,
+#      including early failures. These numbers are recorded, not gated.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,9 +27,33 @@ TIMEOUT="${TIMEOUT:-120}"
 IMAGE="build/forgeframe-test.img"
 mkdir -p build/logs
 
+# Start every run with no stale report or smoke logs: the resource report must
+# describe this run only.
+rm -f build/logs/resources.txt build/logs/smoke.log build/logs/smoke-timestamps.txt
+
+# Resource report: recorded on every run, never a pass/fail gate yet. Call it
+# right after the smoke boot, or before any early exit, while the kernel ELF
+# and the test image are still the ones built at the top of the run.
+record_resources() {
+    echo ""
+    echo "== resource report: record baseline values, do not gate on them =="
+    if python scripts/resources.py \
+        --smoke-log build/logs/smoke.log \
+        --timestamps build/logs/smoke-timestamps.txt \
+        --elf kernel/target/x86_64-unknown-none/release/forgeframe-kernel \
+        --image "$IMAGE" \
+        --memory 256M \
+        --out build/logs/resources.txt; then
+        echo "RESOURCE REPORT: RECORDED (build/logs/resources.txt; values are not gated)"
+    else
+        echo "RESOURCE REPORT: WARN (could not record build/logs/resources.txt; the suite continues)"
+    fi
+}
+
 ./scripts/build.sh --test
 if [[ $? -ne 0 ]]; then
     echo "BUILD: FAIL"
+    record_resources
     exit 1
 fi
 
@@ -52,6 +78,7 @@ python scripts/smoke_test.py \
     "${EXPECT[@]}" \
     --image "$IMAGE" \
     --log build/logs/smoke.log \
+    --timestamps build/logs/smoke-timestamps.txt \
     --timeout "$TIMEOUT"
 POSITIVE=$?
 
@@ -60,6 +87,7 @@ if [[ $POSITIVE -ne 0 ]]; then
     echo "BUILD: PASS"
     echo "POSITIVE CONTROL: FAIL (see build/logs/smoke.log)"
     echo "SMOKE TEST: FAIL"
+    record_resources
     exit 1
 fi
 
@@ -76,6 +104,7 @@ POSITIVE_512=$?
 if [[ $POSITIVE_512 -ne 0 ]]; then
     echo ""
     echo "SMOKE TEST: FAIL (512 MiB boot, see build/logs/smoke-512M.log)"
+    record_resources
     exit 1
 fi
 
@@ -92,12 +121,14 @@ NEGATIVE=$?
 echo ""
 if [[ $NEGATIVE -eq 0 ]]; then
     echo "NEGATIVE CONTROL: FAIL (harness accepted a boot with a missing marker)"
+    record_resources
     exit 1
 fi
 
 if ! grep -q "FORGEFRAME: BOOT COMPLETE" build/logs/negative-control.log; then
     echo "NEGATIVE CONTROL: INVALID (the boot never reached the kernel, so the"
     echo "                          failure did not test the marker check)"
+    record_resources
     exit 1
 fi
 
@@ -105,6 +136,8 @@ echo "NEGATIVE CONTROL: PASS (harness rejected the missing marker, and the"
 echo "                        same log shows a real boot to BOOT COMPLETE)"
 echo ""
 echo "SMOKE TEST: PASS"
+
+record_resources
 
 # ---------------------------------------------------------------------------
 # Milestone 1A: real exception delivery. Each kind has its own image so a
