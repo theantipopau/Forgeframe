@@ -1,14 +1,11 @@
-# Process and syscall plan
+# Process and syscall model
 
-M2B is implemented and verified (uncommitted): one isolated ring-3 process at a
-time, per-process page tables, a guarded user stack and process kernel stack,
-a static ELF64 loader (untrusted validation, `PT_LOAD` mapping with W^X, zeroed
-frames before mapping, stable refusal codes), the `exit` and `write` syscalls,
-SMEP/SMAP, and ring-3 fault containment. M2A is committed as `26982da`.
-Details and evidence are in `docs/milestone-2a.md` and `docs/milestone-2b.md`.
-The remaining M2 items (the rest of the syscall surface, scheduler, and process
-lifecycle) are still a plan, not implemented code. The plan exists so later M2
-work keeps the same boundaries.
+Status: M2 is complete. M2A (`26982da`), M2B (`8c63981`) and M2C (uncommitted
+by request) are implemented and verified at 256 MiB and 512 MiB. M2C provides a
+single-core preemptive round-robin scheduler with multiple live processes; the
+M2B static ELF64 loader remains the only process creation path. Details and
+evidence are in `docs/milestone-2a.md`, `docs/milestone-2b.md` and
+`docs/milestone-2c.md`.
 
 ## Address spaces
 
@@ -24,55 +21,119 @@ work keeps the same boundaries.
   mapping. Teardown returns frames to the allocator without zeroing them again;
   the next allocation zeroes a frame before it is mapped, so stale contents
   cannot leak across processes. The M2B zeroing gate proves the fill and scan
-  processes reused the same six physical user frames.
+  processes reused the same six physical user frames; M2C's no-leak waves reuse
+  frame sets across 31 scheduled processes without leaks.
 - A guard page sits below each user stack so overflow faults instead of
   corrupting adjacent memory.
+- Each process has a guarded 16 KiB supervisor kernel stack in PML4 index 510.
+  Slots are at a 64 KiB stride (one guard page below, four mapped RW NX pages);
+  slot 0 keeps the M2A/M2B addresses. On every switch CR3, the kernel stack and
+  TSS.rsp0 change together with IF=0.
 - `SMEP` is enabled in M2A before the first process; `SMAP` is enabled when the
-  CPU supports it. The kernel never dereferences a user pointer directly: it
-  validates every pointer by walking the user map and copies through bounded
-  kernel buffers with explicit copy-in/copy-out helpers (`STAC`/`CLAC`).
+  CPU supports it. All user access goes through validated copies: `copy_from_user`
+  validates the active root and uses kernel buffers with `STAC`/`CLAC`;
+  `copy_to_user_in_root` validates writable user pages in a chosen process root
+  and writes through the HHDM physical alias, which also works from the
+  scheduler's kernel root.
+
+## Process table and scheduler
+
+- Bounded static table: `MAX_PROCESSES = 8`. Creating a ninth process is refused
+  before ELF validation or allocation (`reason=table-full`) with frames and heap
+  unchanged. There is no heap allocation in interrupt context; the heap stays at
+  its baseline because process management uses static PCBs and static buffers.
+- Each PCB holds pid, state (`Ready`, `Running`, `Blocked`, `Zombie`), parent
+  pid, page-table root, guarded kernel stack, saved register frame
+  (`TrapFrame`), saved FPU/SSE state, per-process syscall state, exit status and
+  accounting counters.
+- Pids are allocated monotonically and skip any pid still present in the table,
+  including zombies, so a pid is not reused while a zombie exists.
+- `TIME_SLICE_TICKS = 2` on the APIC vector-64 timer (nominal 100 Hz, about
+  20 ms). The timer handler increments the tick atomic, sends EOI, then saves
+  the interrupted user frame and `FXSAVE` state, marks the process `Ready`, and
+  switches to the scheduler on the main kernel stack with the kernel CR3. It
+  prints nothing and allocates nothing.
+- The scheduler loop runs outside interrupt context with IF=0: it completes
+  pending waits, reaps deferred zombies/orphans, picks the next `Ready` slot in
+  round-robin order, and launches it. Launch sets TSS.rsp0 (read back), GS
+  syscall state, CR3, RSP and the trap frame together, restores FPU state, and
+  `iretq`s to ring 3 with IF restored from saved RFLAGS. If only blocked
+  processes exist it executes `hlt` until the next interrupt. A normal boot
+  with no live processes enters the scheduler-owned `idle_forever` loop, which
+  executes `hlt` with IF enabled until the next tick; the M2C gate observes the
+  same idle halt path with a bounded tick count instead of sleeping forever.
+- FPU/SSE state uses FXSAVE/FXRSTOR (512-byte 16-byte-aligned area), not XSAVE.
+  New processes start clean: all zero except `FCW=0x037F`, `FTW=0`, and
+  `MXCSR=0x1F80`. The `x86_64-unknown-none` build target reports `fxsr` and no
+  `sse`/`sse2`, so kernel Rust code emits no SSE instructions; disassembly of
+  the M2C kernel shows only FXSAVE/FXRSTOR state instructions and no SSE data
+  instructions.
+- Per-process syscall state: `SyscallState { user_rsp, kernel_rsp }` is selected
+  through `swapgs` and the GS base (`IA32_KERNEL_GS_BASE = &pcb.syscall_state`
+  before every launch). SYSCALL stores user RSP at `gs:0` and loads the process
+  kernel stack from `gs:8`; SYSRET restores it. No global holds a saved user
+  RSP. Interrupts are never re-enabled inside a syscall: `IA32_FMASK` clears IF
+  on entry and all handlers keep IF clear. A switched-out process resumes via
+  `iretq`, which restores IF from its saved user RFLAGS; the idle loop enables
+  IF only around `hlt`.
 
 ## Process lifecycle
 
-1. `create`: M2B validates one embedded static ELF64 into a fresh address
-   space, maps its `PT_LOAD` pages and stack, runs that one process at a time.
-   Loading from the RAM filesystem (M3), multiple runnable processes, and
-   argument pages come later.
-2. `run`: the scheduler switches CR3 and the kernel stack.
-3. `block`: waiting for input, a timer, or a child.
-4. `exit`: the process closes its address space; the exit status is kept for the
-   parent.
-5. `reap`: the parent collects the status; an orphan is reaped by the shell.
+1. `create`: the M2B validator checks one embedded static ELF64 before any
+   allocation; the shared builder then builds a fresh address space, maps ELF
+   segments, stack, guarded kernel stack and page tables, and installs a PCB.
+2. `run`: the scheduler launches the chosen process, switching CR3, kernel
+   stack, TSS.rsp0 and GS syscall state together.
+3. `block`: `wait(pid, status_ptr)` blocks a parent on a live child; if the
+   child is already a zombie, `wait` copies the status out, reaps the child and
+   returns immediately without blocking. `yield` verifies return 0, gives up the
+   remainder of the slice, increments its yield count and becomes `Ready` again.
+   A new spawn while a zombie exists gets a distinct pid because pid allocation
+   skips every occupied table entry, including zombies.
+4. `exit` / fault: the process becomes a `Zombie` with its status kept; normal
+   exit stores the raw status, a ring-3 fault stores
+   `CRASH_STATUS_BASE | reason_code` (base `0x4000_0000_0000_0000`,
+   divide-error code 7). A process never frees the kernel stack it is running
+   on.
+5. `reap`: the parent's `wait` reaps a zombie child through the validated
+   copy-out helper (blocked parent status is written into its saved RAX by the
+   scheduler loop; child status is copied to its validated pointer). Any zombie
+   whose parent is 0 or dead is reaped by the kernel as an orphan. Frame,
+   page-table and kernel-stack freeing always happens outside interrupt context
+   on the kernel root.
 
 M2 uses one thread per process. Kernel threads are not exposed. This is a
 deliberate limit, recorded so it is not mistaken for an oversight.
 
-## Syscall ABI (first version)
+## Syscall ABI (M2 version)
 
-- x86_64 `syscall`/`sysret`, with the kernel swapping to a per-process kernel
-  stack from the TSS.
+- x86_64 `syscall`/`sysret`; SYSCALL loads CS/SS from `IA32_STAR`, clears
+  IF/DF/TF/AC via `IA32_FMASK`, and enters `IA32_LSTAR`. The entry stub
+  `swapgs`s to the process `SyscallState`, saves the user RSP there, and loads
+  the process kernel RSP before touching memory.
 - Number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
 - Return value in `rax`: non-negative result, or a negative error code from a
   small fixed set (`-1` invalid argument, `-2` bad pointer, `-3` not permitted,
   `-4` would block).
 - No user pointer is dereferenced before validation. Copy-in and copy-out happen
-  through kernel buffers.
+  through kernel buffers or the validated HHDM copy-out helper.
 
-Initial surface, deliberately small:
+Implemented surface:
 
-| Number | Call | Purpose |
+| Number | Call | Status |
 | --- | --- | --- |
-| 0 | `exit(status)` | Terminate the calling process |
-| 1 | `write(fd, buf, len)` | Write to stdout or a handle |
-| 2 | `read(fd, buf, len)` | Read from stdin or a handle |
-| 3 | `yield()` | Give up the CPU |
-| 4 | `wait(pid, status)` | Reap a child |
-| 5 | `map(size, prot)` | Anonymous private mapping |
+| 0 | `exit(status)` | implemented (M2A; scheduler-aware M2C zombie status) |
+| 1 | `write(fd, buf, len)` | implemented (M2A/M2B; fd 1 serial, fixed 256-byte buffer) |
+| 2 | `read(fd, buf, len)` | planned (M3 file/console slice) |
+| 3 | `yield()` | implemented (M2C) |
+| 4 | `wait(pid, status_ptr)` | implemented (M2C); `-2` bad status pointer, `-3` non-child |
+| 5 | `map(size, prot)` | planned (later memory slice) |
 
-Anything else waits until a real user needs it. The shell, the file manager, and
-the compositor use this same surface; none of them gets a privileged shortcut.
+Anything else is refused with `-1` (`E_INVALID_ARGUMENT`). The shell, file
+manager and compositor will use this same surface; none gets a privileged
+shortcut.
 
-## Isolation proof
+## Fault containment proof
 
 M2 is complete only when a user program can be made to fail in each of these
 ways and only that process dies, with a reason printed:
@@ -82,10 +143,12 @@ ways and only that process dies, with a reason printed:
 3. divide by zero,
 4. exhaust its own stack into the guard page.
 
-The kernel prints the fault kind, the address, and the process id, then reaps
-the process and keeps running. M2B re-verifies all four cases with the test
-program loaded from the embedded ELF, plus a `.rodata` write and a jump into
-`.data` that each kill only their process.
+The kernel prints the fault kind, address, and process id, marks only that
+process a killed zombie, and keeps running. M2B re-verifies all four cases from
+the embedded ELF, plus a `.rodata` write and a jump into `.data`. M2C proves
+that a divide-by-zero process crashes while another process continues running
+and exits normally, and that the crash status is returned to a waiting parent
+as `0x4000000000000007`.
 
 ## What M0 and M1 must preserve
 
@@ -95,11 +158,10 @@ program loaded from the embedded ELF, plus a `.rodata` write and a jump into
   page below it, the local APIC page is at `0xffffffffa0000000`, not identity
   mapped (M1F), and the 16 MiB kernel heap window is
   `0xffffffffb0000000..0xffffffffb1000000` with an unmapped guard page at
-  `0xffffffffaffff000..0xffffffffb0000000` (M1G). The heap is kernel-only; user
-  allocation is out of scope for M1G. No kernel mapping may return to the lower
-  half.
+  `0xffffffffaffff000..0xffffffffb0000000` (M1G). No kernel mapping may return
+  to the lower half.
 - Syscall entry must be able to run without relying on the user stack.
-- The exception path reports a fault and halts (M1A, done). M2A adds the
-  ring-3 recovery path: a fault whose saved CS is ring 3 kills only that
-  process, tears down its address space, and returns to the kernel. A ring-0
-  fault still halts with the existing report.
+- A ring-0 fault still halts with the existing diagnostic report. A ring-3
+  fault kills only the faulting process; M2C turns it into a zombie with a crash
+  status and defers its teardown to the scheduler loop outside interrupt
+  context.

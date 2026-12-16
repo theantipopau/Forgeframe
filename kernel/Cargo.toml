@@ -75,6 +75,10 @@ m2a-neg-kernel-user-bit = ["qemu-test-exit"]
 # ELF, the data/bss/stack and W^X cases, the zeroing fill/scan pair and a final
 # no-leak check. Never enable this for an image meant for hardware.
 m2b-gate-test = ["qemu-test-exit"]
+# Milestone 2C preemptive scheduler gate. Runs the multi-process gate image
+# (fairness, fault containment, wait/exit, FPU isolation, syscall stack
+# safety, table-full refusal, orphan reaping, idle hlt and no leaks).
+m2c-gate-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

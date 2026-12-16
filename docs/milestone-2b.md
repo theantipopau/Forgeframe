@@ -1,11 +1,27 @@
 # Milestone 2B: static ELF64 loader
 
-Status: implemented and verified at 256 MiB and 512 MiB. M2B is committed
-locally; nothing was pushed. M2B is single-core, one process at a time, with no
-scheduler. Gate 1 (M2A) is committed as
-`26982da43ce5811c468df2f23e481d3e6ece1deb`; the full `scripts/test.sh` suite
+Status: implemented, verified at 256 MiB and 512 MiB, and committed locally as
+`8c63981fc1f252af78477686da7c7093023cebd6` (`feat(kernel): add M2B static ELF64
+loader`) after the Gate 1 fixes below. Nothing was pushed. M2B is single-core,
+one process at a time, with no scheduler (M2C adds the scheduler on top; see
+`docs/milestone-2c.md`). Gate 1 (M2A) is committed as
+`26982da43ce5811c468df2f23e481d3e6ece1deb`. The full `scripts/test.sh` suite
 before the M2B commit passed with zero compiler warnings
 (`build/logs/m2b-commit-test.log`).
+
+## Gate 1 fixes in the M2B commit
+
+- The ELF entry rule is split into two stable reason codes:
+  `entry-outside-segments` when `e_entry` is outside every `PT_LOAD`'s
+  `p_vaddr..p_vaddr+p_memsz`, and `entry-not-executable` when it lies inside a
+  `PT_LOAD` but none containing it has `PF_X`. Validation checks containment
+  first, the fixture table expects both codes, and the malformed suite still
+  has 33 fixtures.
+- Zeroing policy is explicit in this document and in code: allocation zeroes
+  every mapped frame before use; **teardown only frees frames and does not
+  zero them again**.
+- `scripts/test.sh` passed with zero warnings and M2B was committed locally as
+  one commit (`8c63981`); nothing was pushed.
 
 M2B replaces the flat-binary path with a loader for static, non-PIE ELF64
 `ET_EXEC` x86_64 user programs at the fixed lower-half address `0x400000`.
@@ -195,7 +211,7 @@ themselves.
 | Flat path retired | PASS | `scripts/flat_binary.py` deleted; no flat-binary code or build path remains |
 | M0/M1/M2A regression gates, including x2APIC `-cpu max` | PASS | full `scripts/test.sh`, log `build/logs/m2b-final-test.log` |
 | Full suite zero warnings | PASS | `grep -c 'warning:' build/logs/m2b-final-test.log` = 0 |
-| Commit M2B | NOT RUN | left uncommitted by request |
+| Commit M2B | PASS | local commit `8c63981fc1f252af78477686da7c7093023cebd6` `feat(kernel): add M2B static ELF64 loader`; nothing pushed |
 | Push | NOT RUN | not performed |
 
 ### Real serial excerpts (256 MiB gate log)
@@ -337,7 +353,10 @@ scheduler, argument pages and new syscalls are not part of M2B. One process
 runs at a time. The test programs are embedded in the kernel; no filesystem
 loader is involved. The flat-binary path is retired and removed.
 
-## Recommended M2C slice: scheduler and multiple live processes
+## Recommended M2C slice: scheduler and multiple live processes (implemented)
+
+M2C is now implemented and verified; the design, changed files, commands and
+evidence are in `docs/milestone-2c.md`. The original recommendation follows.
 
 M2B now gives a validated, W^X, zeroed ELF load into the M2A address-space
 builder with a real entry point and fault isolation. The next useful dependency

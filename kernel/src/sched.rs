@@ -1,0 +1,1142 @@
+//! Milestone 2C: single-core preemptive round-robin scheduler.
+//!
+//! The scheduler owns a bounded static process table of eight control blocks.
+//! Each block holds pid, state (ready, running, blocked, zombie), parent pid,
+//! CR3 root, per-slot guarded kernel stack, saved user trap frame, saved
+//! FXSAVE FPU/SSE area and exit status. No heap allocation occurs in the timer
+//! handler or anywhere in interrupt context.
+//!
+//! The APIC timer delivers vector 64. Every [`TIME_SLICE_TICKS`] ticks while a
+//! user process is running, the handler saves the interrupted frame and FPU
+//! state and returns to the scheduler loop on the main kernel stack. The loop
+//! completes pending waits, reaps orphaned zombies outside interrupt context,
+//! picks the next ready process in round-robin order, and launches it by
+//! switching CR3, the per-process kernel stack, TSS.rsp0 and the GS syscall
+//! state together. The user RSP lives in the process's own `SyscallState`,
+//! selected by `swapgs` in the SYSCALL stub; there is no global user RSP.
+//!
+//! Syscalls never enable interrupts: IF is cleared by IA32_FMASK on SYSCALL
+//! entry and stays clear through the handler. A blocking, yielding or exiting
+//! syscall switches to this loop; the next ring-3 entry restores IF=1 from that
+//! process's saved RFLAGS. The scheduler-owned idle task (`idle_forever` for a
+//! normal boot with no live processes, and the bounded gate observer) sets IF
+//! only around `hlt`; when only blocked processes remain, the scheduler loop
+//! itself halts the CPU with IF enabled instead of spinning.
+#![cfg_attr(not(feature = "m2c-gate-test"), allow(dead_code))]
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::arch::x86_64::idt::TrapFrame;
+use crate::arch::x86_64::{cpu, gdt, halt_forever, paging};
+use crate::fpu::FpuState;
+use crate::heap;
+use crate::kprintln;
+use crate::process::{
+    self, ProcessResources, SyscallFrame, SyscallState, E_BAD_POINTER, E_NOT_PERMITTED,
+};
+#[cfg(feature = "m2c-gate-test")]
+use crate::process::{CreateError, USER_STACK_TOP};
+#[cfg(feature = "m2c-gate-test")]
+use crate::timer;
+
+/// Documented maximum live/zombie processes in the table.
+pub const MAX_PROCESSES: usize = 8;
+/// Documented preemptive time slice. At the configured 100 Hz APIC tick this
+/// is about 20 ms per slice.
+pub const TIME_SLICE_TICKS: u64 = 2;
+/// Fairness tolerance used by the M2C gate: slice count and run-tick count
+/// must differ by no more than these bounds for equal busy-loop workloads.
+/// Two slices allow a one-slice finish skew plus one boundary slice; six ticks
+/// allow the two-slice window plus up to two ticks in a final partial slice.
+#[cfg(feature = "m2c-gate-test")]
+pub const FAIRNESS_SLICE_TOLERANCE: u64 = 2;
+#[cfg(feature = "m2c-gate-test")]
+pub const FAIRNESS_TICK_TOLERANCE: u64 = 6;
+
+const NO_SLOT: usize = usize::MAX;
+const HISTORY_SIZE: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    Empty,
+    Ready,
+    Running,
+    Blocked,
+    Zombie,
+}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct Pcb {
+    state: ProcessState,
+    pid: u64,
+    parent_pid: u64,
+    name: &'static str,
+    root: u64,
+    kernel_stack_top: u64,
+    saved: TrapFrame,
+    fpu: FpuState,
+    syscall_state: SyscallState,
+    resources: ProcessResources,
+    waiting_pid: u64,
+    waiting_status_ptr: u64,
+    pending_wait_child: u64,
+    exit_status: u64,
+    killed: bool,
+    kill_reason: &'static str,
+    slices: u64,
+    run_ticks: u64,
+    slice_used: u64,
+    preemptions: u64,
+    yields: u64,
+    wait_blocks: u64,
+    syscalls: u64,
+}
+
+impl Pcb {
+    const EMPTY: Self = Self {
+        state: ProcessState::Empty,
+        pid: 0,
+        parent_pid: 0,
+        name: "",
+        root: 0,
+        kernel_stack_top: 0,
+        saved: TrapFrame::EMPTY,
+        fpu: FpuState::clean(),
+        syscall_state: SyscallState {
+            user_rsp: 0,
+            kernel_rsp: 0,
+        },
+        resources: ProcessResources::empty(),
+        waiting_pid: 0,
+        waiting_status_ptr: 0,
+        pending_wait_child: 0,
+        exit_status: 0,
+        killed: false,
+        kill_reason: "",
+        slices: 0,
+        run_ticks: 0,
+        slice_used: 0,
+        preemptions: 0,
+        yields: 0,
+        wait_blocks: 0,
+        syscalls: 0,
+    };
+}
+
+/// One completed process record, retained for gate checks and fairness figures.
+#[derive(Clone, Copy)]
+pub struct RunRecord {
+    pub pid: u64,
+    pub status: u64,
+    pub killed: bool,
+    pub kill_reason: &'static str,
+    pub slices: u64,
+    pub run_ticks: u64,
+    pub preemptions: u64,
+    pub yields: u64,
+    pub wait_blocks: u64,
+    pub syscalls: u64,
+    pub reaped_reason: &'static str,
+}
+
+impl RunRecord {
+    const EMPTY: Self = Self {
+        pid: 0,
+        status: 0,
+        killed: false,
+        kill_reason: "",
+        slices: 0,
+        run_ticks: 0,
+        preemptions: 0,
+        yields: 0,
+        wait_blocks: 0,
+        syscalls: 0,
+        reaped_reason: "",
+    };
+}
+
+#[cfg(feature = "m2c-gate-test")]
+pub enum SpawnError {
+    TableFull,
+    OutOfFrames,
+    ElfRefused(&'static str),
+    Invariant(&'static str),
+}
+
+static mut PROCS: [Pcb; MAX_PROCESSES] = [Pcb::EMPTY; MAX_PROCESSES];
+static mut CURRENT_SLOT: usize = NO_SLOT;
+static mut LAST_SLOT: usize = NO_SLOT;
+static mut HISTORY: [RunRecord; HISTORY_SIZE] = [RunRecord::EMPTY; HISTORY_SIZE];
+static mut HISTORY_NEXT: usize = 0;
+
+/// Main scheduler stack pointer saved by `forgeframe_run_scheduled_context`.
+#[no_mangle]
+static mut FORGEFRAME_SCHED_RSP: u64 = 0;
+/// Kernel page-table root restored by `forgeframe_enter_scheduler`.
+#[no_mangle]
+static mut FORGEFRAME_SCHED_KERNEL_CR3: u64 = 0;
+
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static TOTAL_SWITCHES: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+core::arch::global_asm!(
+    r#"
+    .section .text._m2c_sched, "ax"
+
+    /* Launch one saved user context from the scheduler main stack.
+     * rdi = pointer to the saved TrapFrame, rsi = process CR3 root,
+     * rdx = process kernel stack top. Saves the scheduler's callee-saved
+     * registers and stack pointer, switches CR3, builds the 176-byte trap
+     * frame on the selected kernel stack, restores all user registers and
+     * returns to ring 3 with iretq. */
+    .global forgeframe_run_scheduled_context
+forgeframe_run_scheduled_context:
+    cli
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + FORGEFRAME_SCHED_RSP], rsp
+    mov rbx, rdi
+    mov cr3, rsi
+    mov rsp, rdx
+    sub rsp, 176
+    mov rdi, rsp
+    mov rsi, rbx
+    mov rcx, 22
+    cld
+    rep movsq
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rbx
+    pop rdx
+    pop rcx
+    pop rax
+    add rsp, 16
+    iretq
+
+    /* Leave the current process's kernel stack (after its context was saved)
+     * and return to the scheduler loop on the main kernel stack. The main
+     * stack is mapped in every process root; CR3 then switches to the kernel
+     * root before any reaping. */
+    .global forgeframe_enter_scheduler
+forgeframe_enter_scheduler:
+    cli
+    mov rsp, [rip + FORGEFRAME_SCHED_RSP]
+    mov rax, [rip + FORGEFRAME_SCHED_KERNEL_CR3]
+    mov cr3, rax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+    "#
+);
+
+extern "C" {
+    fn forgeframe_run_scheduled_context(
+        frame: *const TrapFrame,
+        root: u64,
+        kernel_stack_top: u64,
+    );
+    fn forgeframe_enter_scheduler() -> !;
+}
+
+fn pcb_ref(slot: usize) -> &'static Pcb {
+    // SAFETY: slot is checked by callers; single core, accesses happen with
+    // interrupts disabled or from the only active context.
+    unsafe { &(*core::ptr::addr_of!(PROCS))[slot] }
+}
+
+fn pcb_mut(slot: usize) -> &'static mut Pcb {
+    // SAFETY: as `pcb_ref`, and callers hold exclusive single-core access.
+    unsafe { &mut (*core::ptr::addr_of_mut!(PROCS))[slot] }
+}
+
+fn write_volatile_u64(pointer: *mut u64, value: u64) {
+    // SAFETY: single core; the assembly reads these words only while IF=0.
+    unsafe { core::ptr::write_volatile(pointer, value) }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+fn kernel_stack_frames_are_zero(resources: &ProcessResources, hhdm: u64) -> bool {
+    for frame in &resources.kernel_stack_frames {
+        if *frame == 0 {
+            return false;
+        }
+        let base = hhdm + *frame;
+        for offset in (0..4096u64).step_by(8) {
+            // SAFETY: managed frame allocated to this process's kernel stack is
+            // mapped writable in the HHDM, 8-byte aligned, and no process runs
+            // on it yet when spawn checks the freshly zeroed stack.
+            if unsafe { core::ptr::read_volatile((base + offset) as *const u64) } != 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn fatal(what: &str) -> ! {
+    kprintln!("FORGEFRAME: FATAL: m2c {}", what);
+    halt_forever()
+}
+
+fn slot_for_pid(pid: u64) -> Option<usize> {
+    if pid == 0 {
+        return None;
+    }
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state != ProcessState::Empty && pcb.pid == pid {
+            return Some(slot);
+        }
+    }
+    None
+}
+
+/// True while a pid exists in the table, including ready, running, blocked
+/// and zombie entries. Pid allocation skips every such value.
+pub fn pid_in_use(pid: u64) -> bool {
+    slot_for_pid(pid).is_some()
+}
+
+fn free_slot() -> Option<usize> {
+    for slot in 0..MAX_PROCESSES {
+        if pcb_ref(slot).state == ProcessState::Empty {
+            return Some(slot);
+        }
+    }
+    None
+}
+
+pub fn current_pid() -> Option<u64> {
+    let slot = unsafe { *core::ptr::addr_of!(CURRENT_SLOT) };
+    if slot < MAX_PROCESSES && pcb_ref(slot).state == ProcessState::Running {
+        Some(pcb_ref(slot).pid)
+    } else {
+        None
+    }
+}
+
+pub fn current_root() -> Option<u64> {
+    let slot = unsafe { *core::ptr::addr_of!(CURRENT_SLOT) };
+    if slot < MAX_PROCESSES && pcb_ref(slot).state == ProcessState::Running {
+        Some(pcb_ref(slot).root)
+    } else {
+        None
+    }
+}
+
+fn current_slot() -> usize {
+    unsafe { *core::ptr::addr_of!(CURRENT_SLOT) }
+}
+
+fn set_current_slot(slot: usize) {
+    // SAFETY: single core, IF clear at every call site.
+    unsafe { *core::ptr::addr_of_mut!(CURRENT_SLOT) = slot; }
+}
+
+pub fn live_count() -> u64 {
+    let mut count = 0;
+    for slot in 0..MAX_PROCESSES {
+        match pcb_ref(slot).state {
+            ProcessState::Ready | ProcessState::Running | ProcessState::Blocked => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
+pub fn zombie_count() -> u64 {
+    let mut count = 0;
+    for slot in 0..MAX_PROCESSES {
+        if pcb_ref(slot).state == ProcessState::Zombie {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[cfg(feature = "m2c-gate-test")]
+pub fn occupied_count() -> u64 {
+    let mut count = 0;
+    for slot in 0..MAX_PROCESSES {
+        if pcb_ref(slot).state != ProcessState::Empty {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Initialise the scheduler once, after process init and the kernel heap.
+pub fn init() -> bool {
+    if INITIALIZED.load(Ordering::SeqCst) {
+        kprintln!("FORGEFRAME: FATAL: m2c scheduler init called twice");
+        return false;
+    }
+    let Some(kernel_root) = paging::kernel_root() else {
+        kprintln!("FORGEFRAME: FATAL: m2c scheduler needs the kernel page-table root");
+        return false;
+    };
+    write_volatile_u64(
+        core::ptr::addr_of_mut!(FORGEFRAME_SCHED_KERNEL_CR3),
+        kernel_root,
+    );
+    let clean_ok = crate::fpu::clean_constants_ok();
+    kprintln!(
+        "FORGEFRAME: m2c scheduler init max-processes={} time-slice-ticks={} policy=preemptive-round-robin timer=apic-vector-64 fpu=fxsave fpu-area-bytes=512 fpu-clean=fwc=0x037f,mxcsr=0x1f80 fpu-clean-ok={} kernel-sse=not-used target=x86_64-unknown-none syscall-rsp=per-process-gs reaping=outside-interrupt",
+        MAX_PROCESSES,
+        TIME_SLICE_TICKS,
+        yes_no(clean_ok)
+    );
+    if !clean_ok {
+        kprintln!("FORGEFRAME: FATAL: m2c clean FPU state constants are wrong");
+        return false;
+    }
+    INITIALIZED.store(true, Ordering::SeqCst);
+    true
+}
+
+fn history_record(record: RunRecord) {
+    // SAFETY: single core; called from the scheduler loop/reap path with IF=0.
+    unsafe {
+        let next = *core::ptr::addr_of!(HISTORY_NEXT);
+        (*core::ptr::addr_of_mut!(HISTORY))[next % HISTORY_SIZE] = record;
+        *core::ptr::addr_of_mut!(HISTORY_NEXT) = next.wrapping_add(1);
+    }
+}
+
+#[cfg(feature = "m2c-gate-test")]
+pub fn history_for(pid: u64) -> Option<RunRecord> {
+    // SAFETY: single core read; gate queries after the scheduler loop stops.
+    unsafe {
+        let array = &*core::ptr::addr_of!(HISTORY);
+        let next = *core::ptr::addr_of!(HISTORY_NEXT);
+        let limit = next.min(HISTORY_SIZE);
+        for index in 0..limit {
+            let record = array[(next.wrapping_sub(1 + index)) % HISTORY_SIZE];
+            if record.pid == pid {
+                return Some(record);
+            }
+        }
+        None
+    }
+}
+
+/// Spawn one process from a static ELF64 image through the M2B loader path.
+/// A full table is refused before validation or allocation, with no leak.
+#[cfg(feature = "m2c-gate-test")]
+pub fn spawn(
+    name: &'static str,
+    image: &[u8],
+    elf_label: &'static str,
+    case: u64,
+    parent_pid: u64,
+) -> Result<u64, SpawnError> {
+    if !INITIALIZED.load(Ordering::SeqCst) {
+        return Err(SpawnError::Invariant("scheduler-uninitialised"));
+    }
+    let flags = cpu::read_rflags();
+    cpu::disable_interrupts();
+    let Some(slot) = free_slot() else {
+        kprintln!(
+            "FORGEFRAME: m2c create refused reason=table-full max-processes={} frames-unchanged=yes heap-unchanged=yes",
+            MAX_PROCESSES
+        );
+        cpu::restore_interrupts(flags);
+        return Err(SpawnError::TableFull);
+    };
+    let built = match process::create_process_image(name, elf_label, image, case, slot) {
+        Ok(built) => built,
+        Err(CreateError::Refused(reason)) => {
+            kprintln!(
+                "FORGEFRAME: m2c create refused reason=elf-refused code={} max-processes={}",
+                reason,
+                MAX_PROCESSES
+            );
+            cpu::restore_interrupts(flags);
+            return Err(SpawnError::ElfRefused(reason));
+        }
+        Err(CreateError::OutOfFrames) => {
+            cpu::restore_interrupts(flags);
+            return Err(SpawnError::OutOfFrames);
+        }
+        Err(CreateError::MapFailed(_)) => {
+            cpu::restore_interrupts(flags);
+            return Err(SpawnError::OutOfFrames);
+        }
+        Err(CreateError::Invariant(reason)) => {
+            cpu::restore_interrupts(flags);
+            return Err(SpawnError::Invariant(reason));
+        }
+    };
+    let kstack_top = process::kernel_stack_top(slot);
+    let kstack_base = kstack_top - process::PROCESS_KERNEL_STACK_BYTES;
+    let Some(hhdm) = crate::limine::hhdm_offset() else {
+        let _ = process::release_resources(&built.resources);
+        cpu::restore_interrupts(flags);
+        return Err(SpawnError::Invariant("no-hhdm"));
+    };
+    let stack_zero = kernel_stack_frames_are_zero(&built.resources, hhdm);
+    if !stack_zero {
+        let _ = process::release_resources(&built.resources);
+        kprintln!(
+            "FORGEFRAME: m2c create refused reason=scratch-not-zero max-processes={}",
+            MAX_PROCESSES
+        );
+        cpu::restore_interrupts(flags);
+        return Err(SpawnError::Invariant("scratch-not-zero"));
+    }
+    let pid = built.pid;
+    {
+        let pcb = pcb_mut(slot);
+        *pcb = Pcb::EMPTY;
+        pcb.state = ProcessState::Ready;
+        pcb.pid = pid;
+        pcb.parent_pid = parent_pid;
+        pcb.name = name;
+        pcb.root = built.root;
+        pcb.kernel_stack_top = kstack_top;
+        pcb.resources = built.resources;
+        pcb.syscall_state = SyscallState {
+            user_rsp: 0,
+            kernel_rsp: kstack_top,
+        };
+        pcb.saved = TrapFrame::EMPTY;
+        pcb.saved.rdi = case;
+        pcb.saved.rip = built.entry;
+        pcb.saved.cs = gdt::USER_CODE_SELECTOR as u64 | 3;
+        pcb.saved.rflags = 0x202;
+        pcb.saved.rsp = USER_STACK_TOP - 8;
+        pcb.saved.ss = gdt::USER_DATA_SELECTOR as u64 | 3;
+    }
+    kprintln!(
+        "FORGEFRAME: m2c spawn pid={} name={} elf={} slot={} parent={} state=ready entry=0x{:016x} kernel-stack=0x{:016x}..0x{:016x} scratch-zero={}",
+        pid,
+        name,
+        elf_label,
+        slot,
+        parent_pid,
+        built.entry,
+        kstack_base,
+        kstack_top,
+        yes_no(stack_zero)
+    );
+    cpu::restore_interrupts(flags);
+    Ok(pid)
+}
+
+/// Test-harness helper: attach a previously spawned child to its parent before
+/// the scheduler starts running processes.
+#[cfg(feature = "m2c-gate-test")]
+pub fn set_parent(child_pid: u64, parent_pid: u64) -> bool {
+    let flags = cpu::read_rflags();
+    cpu::disable_interrupts();
+    let Some(slot) = slot_for_pid(child_pid) else {
+        cpu::restore_interrupts(flags);
+        return false;
+    };
+    pcb_mut(slot).parent_pid = parent_pid;
+    cpu::restore_interrupts(flags);
+    true
+}
+
+/// Test-harness helper: update the initial argument of a process that has not
+/// run yet. Returns false once the process has been scheduled.
+#[cfg(feature = "m2c-gate-test")]
+pub fn set_initial_argument(pid: u64, argument: u64) -> bool {
+    let flags = cpu::read_rflags();
+    cpu::disable_interrupts();
+    let Some(slot) = slot_for_pid(pid) else {
+        cpu::restore_interrupts(flags);
+        return false;
+    };
+    let pcb = pcb_mut(slot);
+    if pcb.slices != 0 || pcb.state != ProcessState::Ready {
+        cpu::restore_interrupts(flags);
+        return false;
+    }
+    pcb.saved.rdi = argument;
+    cpu::restore_interrupts(flags);
+    true
+}
+
+fn enter_scheduler() -> ! {
+    set_current_slot(NO_SLOT);
+    // SAFETY: scheduler loop is suspended on the saved main stack; IF=0; the
+    // calling context has already saved the process state and FPU area.
+    unsafe { forgeframe_enter_scheduler() }
+}
+
+fn save_syscall_context(frame: &SyscallFrame, user_rsp: u64, return_rax: u64) -> TrapFrame {
+    let mut saved = TrapFrame::EMPTY;
+    saved.r15 = frame.r15;
+    saved.r14 = frame.r14;
+    saved.r13 = frame.r13;
+    saved.r12 = frame.r12;
+    saved.r11 = frame.r11;
+    saved.r10 = frame.r10;
+    saved.r9 = frame.r9;
+    saved.r8 = frame.r8;
+    saved.rdi = frame.rdi;
+    saved.rsi = frame.rsi;
+    saved.rbp = frame.rbp;
+    saved.rbx = frame.rbx;
+    saved.rdx = frame.rdx;
+    saved.rcx = frame.rcx;
+    saved.rax = return_rax;
+    saved.rip = frame.rcx;
+    saved.cs = gdt::USER_CODE_SELECTOR as u64 | 3;
+    saved.rflags = frame.r11;
+    saved.rsp = user_rsp;
+    saved.ss = gdt::USER_DATA_SELECTOR as u64 | 3;
+    saved
+}
+
+fn save_current_syscall_context(frame: &SyscallFrame, return_rax: u64) {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        return;
+    }
+    let user_rsp = pcb_ref(slot).syscall_state.user_rsp;
+    let saved = save_syscall_context(frame, user_rsp, return_rax);
+    let pcb = pcb_mut(slot);
+    pcb.saved = saved;
+    // SAFETY: this process's own 16-byte-aligned FPU area, IF=0, CPL0.
+    unsafe { pcb.fpu.save() };
+}
+
+pub fn note_syscall() {
+    let slot = current_slot();
+    if slot < MAX_PROCESSES {
+        pcb_mut(slot).syscalls += 1;
+    }
+}
+
+/// Timer tick hook called from the APIC/PIC tick path while IF=0 and the heap
+/// interrupt-context flag is set. It prints nothing and allocates nothing.
+pub fn on_timer_tick(frame: *mut TrapFrame) {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES || pcb_ref(slot).state != ProcessState::Running {
+        return;
+    }
+    if frame.is_null() {
+        return;
+    }
+    // SAFETY: the IRQ stub passes the live 176-byte trap frame on the stack.
+    let trap = unsafe { &*frame };
+    if trap.cs & 3 != 3 {
+        return;
+    }
+    let preempt = {
+        let pcb = pcb_mut(slot);
+        pcb.run_ticks += 1;
+        pcb.slice_used += 1;
+        if pcb.slice_used >= TIME_SLICE_TICKS {
+            pcb.saved = *trap;
+            // SAFETY: current process's FPU area, IF=0, CPL0.
+            unsafe { pcb.fpu.save() };
+            pcb.state = ProcessState::Ready;
+            pcb.slice_used = 0;
+            pcb.preemptions += 1;
+            true
+        } else {
+            false
+        }
+    };
+    if preempt {
+        // The scheduler loop runs outside interrupt context and may reap.
+        heap::leave_interrupt_context();
+        enter_scheduler();
+    }
+}
+
+pub fn syscall_yield_current(frame: &SyscallFrame) -> ! {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("yield without a running process");
+    }
+    save_current_syscall_context(frame, 0);
+    let pcb = pcb_mut(slot);
+    pcb.state = ProcessState::Ready;
+    pcb.slice_used = 0;
+    pcb.yields += 1;
+    enter_scheduler()
+}
+
+fn copy_status_out(parent_root: u64, pointer: u64, status: u64) -> Result<(), &'static str> {
+    process::copy_to_user_in_root(parent_root, pointer, &status.to_le_bytes())
+}
+
+fn record_and_reap(slot: usize, reason: &'static str) {
+    if slot >= MAX_PROCESSES || pcb_ref(slot).state != ProcessState::Zombie {
+        fatal("reap called for a non-zombie slot");
+    }
+    if current_slot() == slot {
+        fatal("process attempted to reap its own running slot");
+    }
+    let outside_interrupt = !heap::in_interrupt_context();
+    if !outside_interrupt {
+        kprintln!(
+            "FORGEFRAME: FATAL: m2c reap attempted inside interrupt context pid={}",
+            pcb_ref(slot).pid
+        );
+        halt_forever();
+    }
+    let snapshot = *pcb_ref(slot);
+    if !snapshot.killed {
+        kprintln!(
+            "FORGEFRAME: m2a process exit pid={} name={} status={}",
+            snapshot.pid,
+            snapshot.name,
+            snapshot.exit_status
+        );
+    } else {
+        kprintln!(
+            "FORGEFRAME: m2a process killed pid={} name={} reason={}",
+            snapshot.pid,
+            snapshot.name,
+            snapshot.kill_reason
+        );
+    }
+    let (freed, failed) = process::release_resources(&snapshot.resources);
+    history_record(RunRecord {
+        pid: snapshot.pid,
+        status: snapshot.exit_status,
+        killed: snapshot.killed,
+        kill_reason: snapshot.kill_reason,
+        slices: snapshot.slices,
+        run_ticks: snapshot.run_ticks,
+        preemptions: snapshot.preemptions,
+        yields: snapshot.yields,
+        wait_blocks: snapshot.wait_blocks,
+        syscalls: snapshot.syscalls,
+        reaped_reason: reason,
+    });
+    if !snapshot.killed {
+        kprintln!(
+            "FORGEFRAME: m2c stats pid={} name={} status=0x{:x} slices={} run-ticks={} preemptions={} yields={} wait-blocks={} syscalls={} reaped={}",
+            snapshot.pid,
+            snapshot.name,
+            snapshot.exit_status,
+            snapshot.slices,
+            snapshot.run_ticks,
+            snapshot.preemptions,
+            snapshot.yields,
+            snapshot.wait_blocks,
+            snapshot.syscalls,
+            reason
+        );
+    } else {
+        kprintln!(
+            "FORGEFRAME: m2c stats pid={} name={} status=0x{:x} killed=yes reason={} slices={} run-ticks={} preemptions={} yields={} wait-blocks={} syscalls={} reaped={}",
+            snapshot.pid,
+            snapshot.name,
+            snapshot.exit_status,
+            snapshot.kill_reason,
+            snapshot.slices,
+            snapshot.run_ticks,
+            snapshot.preemptions,
+            snapshot.yields,
+            snapshot.wait_blocks,
+            snapshot.syscalls,
+            reason
+        );
+    }
+    process::log_process_teardown(snapshot.pid, &snapshot.resources, freed, failed);
+    kprintln!(
+        "FORGEFRAME: m2c reap pid={} name={} reason={} status=0x{:x} freed-frames={} failed={} outside-interrupt={}",
+        snapshot.pid,
+        snapshot.name,
+        reason,
+        snapshot.exit_status,
+        freed,
+        failed,
+        yes_no(outside_interrupt)
+    );
+    if failed != 0 {
+        kprintln!(
+            "FORGEFRAME: FATAL: m2c reap failed to free {} frame(s) pid={}",
+            failed,
+            snapshot.pid
+        );
+        halt_forever();
+    }
+    let pcb = pcb_mut(slot);
+    *pcb = Pcb::EMPTY;
+}
+
+fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
+    let pid = pcb_ref(slot).pid;
+    let parent_pid = pcb_ref(slot).parent_pid;
+    {
+        let pcb = pcb_mut(slot);
+        pcb.state = ProcessState::Zombie;
+        pcb.exit_status = status;
+        pcb.killed = killed;
+        pcb.kill_reason = reason;
+        pcb.waiting_pid = 0;
+        pcb.waiting_status_ptr = 0;
+        pcb.pending_wait_child = 0;
+    }
+    // Children of an exiting process become orphans; the kernel reaps them.
+    for child in 0..MAX_PROCESSES {
+        if child == slot {
+            continue;
+        }
+        let child_pcb = pcb_ref(child);
+        if child_pcb.state != ProcessState::Empty && child_pcb.parent_pid == pid {
+            pcb_mut(child).parent_pid = 0;
+        }
+    }
+    // Wake a parent blocked in wait on this child.
+    if parent_pid != 0 {
+        if let Some(parent) = slot_for_pid(parent_pid) {
+            let parent_pcb = pcb_mut(parent);
+            if parent_pcb.state == ProcessState::Blocked && parent_pcb.waiting_pid == pid {
+                parent_pcb.pending_wait_child = pid;
+                parent_pcb.state = ProcessState::Ready;
+            }
+        }
+    }
+}
+
+pub fn syscall_exit_current(status: u64) -> ! {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("exit without a running process");
+    }
+    mark_zombie(slot, status, false, "");
+    enter_scheduler()
+}
+
+pub fn kill_current_scheduled(reason: &'static str) -> ! {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("kill without a running process");
+    }
+    mark_zombie(slot, process::kill_status(reason), true, reason);
+    enter_scheduler()
+}
+
+pub fn syscall_wait_current(frame: &SyscallFrame) -> u64 {
+    let parent_slot = current_slot();
+    if parent_slot >= MAX_PROCESSES {
+        fatal("wait without a running process");
+    }
+    let parent_pid = pcb_ref(parent_slot).pid;
+    let target_pid = frame.rdi;
+    let status_ptr = frame.rsi;
+    let Some(child_slot) = slot_for_pid(target_pid) else {
+        kprintln!(
+            "FORGEFRAME: m2c wait refused parent={} target={} reason=not-child ret=-3 immediate=yes",
+            parent_pid,
+            target_pid
+        );
+        return E_NOT_PERMITTED;
+    };
+    if target_pid == parent_pid || pcb_ref(child_slot).parent_pid != parent_pid {
+        kprintln!(
+            "FORGEFRAME: m2c wait refused parent={} target={} reason=not-child ret=-3 immediate=yes",
+            parent_pid,
+            target_pid
+        );
+        return E_NOT_PERMITTED;
+    }
+    let parent_root = pcb_ref(parent_slot).root;
+    if let Err(reason) = process::validate_user_write(parent_root, status_ptr, 8) {
+        kprintln!(
+            "FORGEFRAME: m2c wait refused parent={} target={} reason={} ret=-2 immediate=yes",
+            parent_pid,
+            target_pid,
+            reason
+        );
+        return E_BAD_POINTER;
+    }
+    if pcb_ref(child_slot).state == ProcessState::Zombie {
+        let status = pcb_ref(child_slot).exit_status;
+        let result = match copy_status_out(parent_root, status_ptr, status) {
+            Ok(()) => {
+                kprintln!(
+                    "FORGEFRAME: m2c wait complete parent={} child={} status=0x{:x} result=0x{:x} ptr=0x{:016x} path=immediate copy=ok",
+                    parent_pid,
+                    target_pid,
+                    status,
+                    status,
+                    status_ptr
+                );
+                record_and_reap(child_slot, "wait");
+                status
+            }
+            Err(reason) => {
+                kprintln!(
+                    "FORGEFRAME: m2c wait copy failed parent={} child={} reason={} ret=-2",
+                    parent_pid,
+                    target_pid,
+                    reason
+                );
+                E_BAD_POINTER
+            }
+        };
+        return result;
+    }
+    save_current_syscall_context(frame, 0);
+    let parent = pcb_mut(parent_slot);
+    parent.state = ProcessState::Blocked;
+    parent.waiting_pid = target_pid;
+    parent.waiting_status_ptr = status_ptr;
+    parent.wait_blocks += 1;
+    enter_scheduler()
+}
+
+fn complete_pending_wait(parent_slot: usize) {
+    let child_pid = pcb_ref(parent_slot).pending_wait_child;
+    let parent_pid = pcb_ref(parent_slot).pid;
+    let Some(child_slot) = slot_for_pid(child_pid) else {
+        // Defensive: child is gone; complete with an error rather than hang.
+        let pcb = pcb_mut(parent_slot);
+        pcb.pending_wait_child = 0;
+        pcb.waiting_pid = 0;
+        pcb.waiting_status_ptr = 0;
+        pcb.saved.rax = E_NOT_PERMITTED;
+        return;
+    };
+    if pcb_ref(child_slot).state != ProcessState::Zombie {
+        return;
+    }
+    let status = pcb_ref(child_slot).exit_status;
+    let status_ptr = pcb_ref(parent_slot).waiting_status_ptr;
+    let parent_root = pcb_ref(parent_slot).root;
+    match copy_status_out(parent_root, status_ptr, status) {
+        Ok(()) => {
+            kprintln!(
+                "FORGEFRAME: m2c wait complete parent={} child={} status=0x{:x} result=0x{:x} ptr=0x{:016x} path=blocked copy=ok",
+                parent_pid,
+                child_pid,
+                status,
+                status,
+                status_ptr
+            );
+            record_and_reap(child_slot, "wait");
+            let pcb = pcb_mut(parent_slot);
+            pcb.saved.rax = status;
+            pcb.pending_wait_child = 0;
+            pcb.waiting_pid = 0;
+            pcb.waiting_status_ptr = 0;
+        }
+        Err(reason) => {
+            kprintln!(
+                "FORGEFRAME: FATAL: m2c wait copy failed parent={} child={} reason={}",
+                parent_pid,
+                child_pid,
+                reason
+            );
+            halt_forever();
+        }
+    }
+}
+
+fn parent_alive(parent_pid: u64) -> bool {
+    if parent_pid == 0 {
+        return false;
+    }
+    match slot_for_pid(parent_pid) {
+        Some(slot) => matches!(
+            pcb_ref(slot).state,
+            ProcessState::Ready | ProcessState::Running | ProcessState::Blocked
+        ),
+        None => false,
+    }
+}
+
+fn reap_deferred() {
+    // First finish any wait whose child has become a zombie and woke its parent.
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::Ready && pcb.pending_wait_child != 0 {
+            complete_pending_wait(slot);
+        }
+    }
+    // Reap orphaned zombies now that the CPU is off every process stack and on
+    // the kernel root, outside interrupt context.
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::Zombie && !parent_alive(pcb.parent_pid) {
+            record_and_reap(slot, "orphan");
+        }
+    }
+    // A parent may have exited after its last scan; one more wait pass handles
+    // a parent that was woken while reaping an unrelated orphan.
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::Ready && pcb.pending_wait_child != 0 {
+            complete_pending_wait(slot);
+        }
+    }
+}
+
+fn pick_ready() -> Option<usize> {
+    let last = unsafe { *core::ptr::addr_of!(LAST_SLOT) };
+    let start = if last == NO_SLOT { 0 } else { (last + 1) % MAX_PROCESSES };
+    for offset in 0..MAX_PROCESSES {
+        let slot = (start + offset) % MAX_PROCESSES;
+        if pcb_ref(slot).state == ProcessState::Ready {
+            return Some(slot);
+        }
+    }
+    None
+}
+
+fn launch_slot(slot: usize) {
+    let pcb = pcb_mut(slot);
+    pcb.state = ProcessState::Running;
+    pcb.slice_used = 0;
+    pcb.slices += 1;
+    let kernel_stack_top = pcb.kernel_stack_top;
+    let root = pcb.root;
+    let frame_pointer = core::ptr::addr_of!(pcb.saved);
+    let syscall_state_pointer = core::ptr::addr_of!(pcb.syscall_state) as u64;
+    let fpu_pointer = core::ptr::addr_of!(pcb.fpu);
+    // Keep the per-process kernel stack top current for the SYSCALL stub even
+    // if this process last switched away inside a blocking syscall.
+    pcb.syscall_state.kernel_rsp = kernel_stack_top;
+
+    set_current_slot(slot);
+    unsafe {
+        *core::ptr::addr_of_mut!(LAST_SLOT) = slot;
+    }
+    TOTAL_SWITCHES.fetch_add(1, Ordering::Relaxed);
+
+    // CR3, the kernel stack and TSS.rsp0 switch together with IF clear: the
+    // assembly switches CR3 and RSP before any memory access on the new stack,
+    // and TSS.rsp0 was set to this process's guarded stack top just above.
+    gdt::set_rsp0(kernel_stack_top);
+    if gdt::rsp0() != kernel_stack_top {
+        fatal("TSS rsp0 did not match the selected kernel stack");
+    }
+    process::set_user_gs_state(syscall_state_pointer);
+    // SAFETY: this process's own FXSAVE area, IF=0, CPL0, kernel does not use
+    // SSE between this restore and the iretq into ring 3.
+    unsafe { (*fpu_pointer).restore() };
+    // SAFETY: the saved frame is in the shared kernel half, the selected root
+    // maps the shared kernel code/data and its own kernel stack, and IF=0.
+    unsafe {
+        forgeframe_run_scheduled_context(frame_pointer, root, kernel_stack_top)
+    };
+    // On return, forgeframe_enter_scheduler restored the kernel root and the
+    // scheduler stack. CURRENT_SLOT is NO_SLOT until the next launch.
+}
+
+fn idle_halt_once() {
+    // SAFETY: all IDT gates and timer sources are ready; the scheduler loop
+    // has no half-updated state while halted. STI takes effect after HLT.
+    unsafe {
+        cpu::enable_interrupts();
+        cpu::hlt();
+    }
+    cpu::disable_interrupts();
+}
+
+fn scheduler_loop(stop_live_at_most: Option<u64>) {
+    if !INITIALIZED.load(Ordering::SeqCst) {
+        fatal("scheduler used before init");
+    }
+    cpu::disable_interrupts();
+    loop {
+        reap_deferred();
+        if let Some(limit) = stop_live_at_most {
+            if live_count() <= limit {
+                return;
+            }
+        }
+        if let Some(slot) = pick_ready() {
+            launch_slot(slot);
+            continue;
+        }
+        if live_count() == 0 {
+            // Reap any last orphan left by the final process.
+            reap_deferred();
+            if live_count() == 0 && zombie_count() == 0 {
+                // The system is idle: the next round-robin search starts at
+                // slot 0 rather than an old cursor from a recycled slot.
+                unsafe {
+                    *core::ptr::addr_of_mut!(LAST_SLOT) = NO_SLOT;
+                }
+                return;
+            }
+            continue;
+        }
+        // Only blocked processes remain. Sleep until the next interrupt, then
+        // re-check; a system with nothing ready never spins.
+        idle_halt_once();
+    }
+}
+
+/// Run ready processes round robin until there are no live processes left.
+/// All reaping and wait completion happen here, outside interrupt context.
+pub fn run_until_no_live() {
+    scheduler_loop(None);
+}
+
+/// Gate helper: run the scheduler until at most `limit` live processes remain,
+/// leaving zombies in place so the gate can inspect them before more spawns.
+#[cfg(feature = "m2c-gate-test")]
+pub fn run_until_live_at_most(limit: u64) {
+    scheduler_loop(Some(limit));
+}
+
+/// Scheduler-owned idle task for a normal boot with no live processes: halt
+/// with interrupts enabled until the next interrupt, so timer ticks still
+/// advance and the CPU does not spin. No allocation or logging happens here.
+#[allow(dead_code)]
+pub fn idle_forever() -> ! {
+    loop {
+        idle_halt_once();
+    }
+}
+
+/// Idle task probe used by the M2C gate after every live process is gone: halt
+/// with interrupts enabled until at least `min_ticks` timer ticks arrive.
+#[cfg(feature = "m2c-gate-test")]
+pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
+    cpu::disable_interrupts();
+    let before = timer::ticks();
+    let mut halts = 0u64;
+    loop {
+        idle_halt_once();
+        halts += 1;
+        let after = timer::ticks();
+        if after.saturating_sub(before) >= min_ticks {
+            return (before, after, halts);
+        }
+    }
+}
+
+#[cfg(feature = "m2c-gate-test")]
+pub fn total_switches() -> u64 {
+    TOTAL_SWITCHES.load(Ordering::Relaxed)
+}
+

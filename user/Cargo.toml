@@ -13,6 +13,10 @@ path = "src/main.rs"
 name = "forgeframe-hello"
 path = "src/hello.rs"
 
+[[bin]]
+name = "forgeframe-m2c"
+path = "src/m2c.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

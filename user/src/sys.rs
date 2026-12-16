@@ -1,7 +1,8 @@
-//! Shared syscall helpers for the M2B user programs.
+//! Shared syscall helpers for the M2B/M2C user programs.
 //!
-//! Only the M2A syscall surface exists: exit(status) and write(fd, buf, len).
-//! The kernel validates every user pointer before copying.
+//! M2C syscall surface: exit(status), write(fd, buf, len), yield() and
+//! wait(pid, status_ptr). The kernel validates every user pointer before
+//! copying and returns the documented negative error codes.
 
 #![allow(dead_code)]
 
@@ -9,6 +10,8 @@ use core::arch::asm;
 
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
+pub const SYS_YIELD: u64 = 3;
+pub const SYS_WAIT: u64 = 4;
 
 #[inline(always)]
 pub unsafe fn syscall3(number: u64, a0: u64, a1: u64, a2: u64) -> u64 {
@@ -37,6 +40,16 @@ pub fn write_bytes(ptr: u64, len: u64) -> i64 {
 pub fn write(fd: u64, bytes: &[u8]) -> i64 {
     // SAFETY: `bytes` is a live user pointer and the kernel validates it.
     unsafe { syscall3(SYS_WRITE, fd, bytes.as_ptr() as u64, bytes.len() as u64) as i64 }
+}
+
+pub fn yield_now() -> i64 {
+    // SAFETY: yield takes no arguments; the kernel returns 0 after rescheduling.
+    unsafe { syscall3(SYS_YIELD, 0, 0, 0) as i64 }
+}
+
+pub fn wait(pid: u64, status_ptr: u64) -> i64 {
+    // SAFETY: the kernel validates `status_ptr` before writing through it.
+    unsafe { syscall3(SYS_WAIT, pid, status_ptr, 0) as i64 }
 }
 
 pub fn exit(status: u64) -> ! {

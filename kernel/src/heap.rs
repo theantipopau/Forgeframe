@@ -256,6 +256,13 @@ fn inside_interrupt_context() -> bool {
     IN_INTERRUPT.load(Ordering::SeqCst)
 }
 
+/// Read-only interrupt-context state for evidence logs (reaping must observe
+/// this as false). Used by the M2C scheduler gate; earlier images never reap.
+#[cfg_attr(not(feature = "m2c-gate-test"), allow(dead_code))]
+pub fn in_interrupt_context() -> bool {
+    inside_interrupt_context()
+}
+
 fn refuse_interrupt(operation: &'static str, size: usize, align: usize) -> ! {
     kprintln!(
         "FORGEFRAME: FATAL: heap {} refused reason=interrupt-context context=interrupt-handler size={} align={} (interrupt handlers never allocate or free)",

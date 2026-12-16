@@ -8,7 +8,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 mkdir -p build/user
-rm -f build/user/hello.elf build/user/user.elf build/user/malformed.pack
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/malformed.pack
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -16,6 +16,7 @@ rm -f build/user/hello.elf build/user/user.elf build/user/malformed.pack
 )
 cp build/user-target/x86_64-unknown-none/release/forgeframe-hello build/user/hello.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-user build/user/user.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m2c build/user/m2c.elf
 python scripts/m2b_fixtures.py \
     --base build/user/user.elf \
     --out-dir build/user/malformed \

@@ -384,6 +384,11 @@ pub const EFER_NXE: u64 = 1 << 11;
 /// Write Protect in CR0: supervisor writes honour read-only pages.
 pub const CR0_WP: u64 = 1 << 16;
 
+/// IA32_GS_BASE: current GS base.
+pub const IA32_GS_BASE: u32 = 0xC000_0101;
+/// IA32_KERNEL_GS_BASE: base swapped in by `swapgs` on SYSCALL entry.
+pub const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+
 /// Read one model-specific register.
 pub fn read_msr(msr: u32) -> u64 {
     let low: u32;

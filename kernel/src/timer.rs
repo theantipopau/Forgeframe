@@ -71,7 +71,8 @@ static PIC_STRAY: AtomicU64 = AtomicU64::new(0);
     feature = "m1e-masked-test",
     feature = "m1f-stack-load-test",
     feature = "m2a-gate-test",
-    feature = "m2b-gate-test"
+    feature = "m2b-gate-test",
+    feature = "m2c-gate-test"
 ))]
 #[inline]
 pub fn ticks() -> u64 {
@@ -178,12 +179,20 @@ pub fn action(vector: u64, primary_isr: u8, secondary_isr: u8) -> Action {
 
 /// The C entry point the IRQ stub calls.
 ///
-/// The stub has already saved every general-purpose register and pushed a
-/// uniform 56-byte frame, so this function may clobber caller-saved registers
-/// freely. It must return normally: the stub restores the interrupted context
-/// and executes `iretq`.
+/// The stub has already saved every general-purpose register and pushed the
+/// 176-byte `TrapFrame` (15 registers, vector, error code, hardware frame),
+/// passing its address in RDI. This function may clobber caller-saved
+/// registers freely. It returns normally unless the timer hook preempts the
+/// current ring-3 process, in which case the scheduler resumes on the main
+/// kernel stack instead of returning through this stub.
 #[no_mangle]
-pub extern "C" fn forgeframe_irq_dispatch(vector: u64) {
+pub extern "C" fn forgeframe_irq_dispatch(frame: *mut crate::arch::x86_64::idt::TrapFrame) {
+    let vector = if frame.is_null() {
+        0
+    } else {
+        // SAFETY: the stub built the frame on the current stack before calling.
+        unsafe { (*frame).vector }
+    };
     // M1G: an interrupt context must never allocate. The flag is checked by
     // the heap allocator, which fails closed with a clear FATAL line instead
     // of taking its critical section inside the handler.
@@ -192,6 +201,16 @@ pub extern "C" fn forgeframe_irq_dispatch(vector: u64) {
     pic_dispatch(vector);
     #[cfg(not(feature = "legacy-pic-timer"))]
     apic_dispatch(vector);
+    #[cfg(not(feature = "legacy-pic-timer"))]
+    let is_tick = vector == lapic::TICK_VECTOR;
+    #[cfg(feature = "legacy-pic-timer")]
+    let is_tick = vector == IRQ0_VECTOR;
+    if is_tick {
+        // EOI and the tick increment happened above; the hook saves the frame
+        // and FPU state and switches only after TIME_SLICE_TICKS. It allocates
+        // and prints nothing, and leaves interrupt context itself if it switches.
+        crate::sched::on_timer_tick(frame);
+    }
     crate::heap::leave_interrupt_context();
 }
 

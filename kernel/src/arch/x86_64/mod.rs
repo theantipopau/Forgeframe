@@ -66,6 +66,9 @@ pub const QEMU_M2A_EXIT_CODE: u32 = 0x1B;
 /// Exit value for a passed M2B ELF-loader gate. QEMU turns it into status 57.
 #[cfg(feature = "m2b-gate-test")]
 pub const QEMU_M2B_EXIT_CODE: u32 = 0x1C;
+/// Exit value for a passed M2C scheduler gate. QEMU turns it into status 59.
+#[cfg(feature = "m2c-gate-test")]
+pub const QEMU_M2C_EXIT_CODE: u32 = 0x1D;
 
 /// Write one byte to an I/O port.
 ///
@@ -131,17 +134,6 @@ pub unsafe fn outl(port: u16, value: u32) {
 /// again.
 pub fn halt_forever() -> ! {
     cpu::disable_interrupts();
-    loop {
-        cpu::hlt();
-    }
-}
-
-/// Sleep until the next interrupt, forever. This is the idle loop at the end of
-/// a normal boot: interrupts are enabled, so each timer tick wakes the CPU and
-/// the loop halts again. It burns no cycles between ticks. Test images exit
-/// before the idle loop, so it is compiled only for a hardware-shaped image.
-#[cfg(not(feature = "qemu-test-exit"))]
-pub fn idle_forever() -> ! {
     loop {
         cpu::hlt();
     }

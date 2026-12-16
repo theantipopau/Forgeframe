@@ -49,6 +49,75 @@ use crate::kprintln;
 use super::cpu::{self, TablePointer};
 use super::gdt::{self, KERNEL_CODE_SELECTOR};
 
+/// One saved interrupt frame, exactly as `irq_common` leaves it at the call to
+/// the Rust dispatcher. The CPU frame is at offsets 136..176; the 15 general
+/// registers are at offsets 0..120; vector and error code are at 120 and 128.
+/// The layout is also reused as the saved user context in each process control
+/// block, so the offsets are part of the scheduler ABI.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TrapFrame {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rbp: u64,
+    pub rbx: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rax: u64,
+    pub vector: u64,
+    pub error_code: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+const _: () = {
+    assert!(size_of::<TrapFrame>() == 176);
+    assert!(core::mem::offset_of!(TrapFrame, vector) == 120);
+    assert!(core::mem::offset_of!(TrapFrame, rip) == 136);
+    assert!(core::mem::offset_of!(TrapFrame, cs) == 144);
+    assert!(core::mem::offset_of!(TrapFrame, rflags) == 152);
+    assert!(core::mem::offset_of!(TrapFrame, rsp) == 160);
+    assert!(core::mem::offset_of!(TrapFrame, ss) == 168);
+};
+
+impl TrapFrame {
+    pub const EMPTY: Self = Self {
+        r15: 0,
+        r14: 0,
+        r13: 0,
+        r12: 0,
+        r11: 0,
+        r10: 0,
+        r9: 0,
+        r8: 0,
+        rdi: 0,
+        rsi: 0,
+        rbp: 0,
+        rbx: 0,
+        rdx: 0,
+        rcx: 0,
+        rax: 0,
+        vector: 0,
+        error_code: 0,
+        rip: 0,
+        cs: 0,
+        rflags: 0,
+        rsp: 0,
+        ss: 0,
+    };
+}
+
 /// One 16-byte IDT gate.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -230,7 +299,7 @@ global_asm!(
         push r13
         push r14
         push r15
-        mov rdi, [rsp + 120]
+        mov rdi, rsp
         call forgeframe_irq_dispatch
         pop r15
         pop r14

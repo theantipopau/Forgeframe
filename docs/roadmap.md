@@ -1,9 +1,11 @@
 # Roadmap
 
-M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, and M2A are committed.
-M1 is complete and M2A is `26982da`. M2B (static ELF64 loader) is implemented
-and verified at 256 MiB and 512 MiB, left uncommitted by request. Everything
-after M2B is documented, not built, and does not start without approval.
+M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, M2A and M2B are
+committed. M1 is complete; M2A is `26982da` and M2B (static ELF64 loader) is
+`8c63981`. M2C (preemptive scheduler and multiple live processes) is
+implemented and verified at 256 MiB and 512 MiB. **M2 is complete** (see
+`docs/milestone-2c.md`). M3 is documented, not built, and does not start
+without approval.
 
 ## M0 - First boot (done)
 
@@ -181,7 +183,7 @@ M1 is split so each part can be proven before the next one depends on it.
   two mapping-invariant negative controls. Existing M0/M1 gates still pass.
 - See `docs/milestone-2a.md`.
 
-### M2B - Static ELF64 loader (implemented, verified, uncommitted)
+### M2B - Static ELF64 loader (implemented, verified, committed as `8c63981`)
 
 - Static, non-PIE ELF64 x86_64 `ET_EXEC` user programs at the fixed lower-half
   address `0x400000`, built in-repo (`hello.elf` and `user.elf`) and embedded in
@@ -208,14 +210,49 @@ M1 is split so each part can be proven before the next one depends on it.
   x2APIC on `-cpu max`.
 - See `docs/milestone-2b.md`.
 
-### Remaining M2 work (planned)
+### M2C - Preemptive scheduler and multiple processes (implemented, verified, uncommitted)
 
-- The rest of the syscall ABI (`read`, `mmap`-like, `yield`, `wait`).
-- A scheduler that picks the next runnable process and switches its address
-  space and kernel stack (M2C).
-- Process lifecycle (`block`, `reap`, parent/child status).
+- Single core, static bounded process table of 8 PCBs with pid, state
+  (`Ready`/`Running`/`Blocked`/`Zombie`), parent pid, CR3 root, guarded per-slot
+  kernel stack, saved register context, saved FPU/SSE state, per-process syscall
+  state and exit status; pid allocation never reuses a live zombie pid; ninth
+  creation is refused with no frame or heap leak.
+- Preemptive round robin driven by the APIC vector-64 timer with a documented
+  two-tick slice (about 20 ms at nominal 100 Hz). CR3, kernel stack and TSS.rsp0
+  switch together with IF=0; the M2B ELF loader stays the only creation path.
+- FXSAVE/FXRSTOR 512-byte areas (not XSAVE) with documented clean FPU state
+  (`FCW=0x037f`, `FTW=0`, `MXCSR=0x1f80`, zero XMM). Kernel target has `fxsr`
+  and no `sse`/`sse2`; disassembly shows no SSE data instructions.
+- Per-process saved user RSP in `SyscallState` through GS/`swapgs`; interrupts
+  are never enabled inside a syscall, and the idle loop enables IF only around
+  `hlt`.
+- `yield()` and `wait(pid, status_ptr)` with validated copy-out and documented
+  errors (`-2` bad pointer, `-3` non-child immediate); exit and ring-3 fault
+  become a zombie with status (`CRASH_STATUS_BASE | code` for crashes); frames,
+  page tables and kernel stacks are freed only outside interrupt context and
+  never on a running stack; orphans are reaped by the kernel. `wait` has both
+  blocked-parent and immediate-zombie paths; a spawn while a zombie exists gets
+  a distinct pid, and explicit `yield` returns 0, increments the yield count and
+  makes progress.
+- Idle task runs `hlt` when nothing is ready (`sched::idle_forever` for a normal
+  boot, bounded gate observer for the test), and the scheduler loop halts while
+  only blocked processes remain; timer ticks still advance while sleeping.
+- Real 256 MiB and 512 MiB gates: 95/95 checks over 31 scheduled processes and 12
+  waves plus the idle probe: fair slices/ticks for two non-yielding busy
+  processes within documented tolerance, fault containment, wait normal/crash/
+  immediate/non-child/bad-pointer, spawn during zombie with distinct pid,
+  explicit yield, FPU isolation across XMM0..15 and distinct MXCSR over many
+  preemptions, 8002 write calls each in two deep-stack writers with canaries
+  intact, table-full refusal, orphan reaping, idle hlt ticks, and no frame/heap
+  leaks after every wave. All M0/M1/M2A/M2B gates and x2APIC `-cpu max` still
+  pass. See `docs/milestone-2c.md`.
+
+### Remaining M2 items after M2C
+
+- `read` and anonymous `map` syscalls are planned for M3 and later slices.
 - Tickless idle: program the timer only for the next deadline, so an idle
-  system sleeps.
+  system sleeps without periodic ticks; the M2C idle task halts with periodic
+  ticks still advancing.
 
 ## M3 - Interactive VM
 
@@ -258,17 +295,17 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**M2C: scheduler and multiple live processes.** Add a bounded process table and
-per-process control blocks; keep each process's page-table root, guarded kernel
-stack and user context; add a timer-driven scheduler that switches CR3 and the
-kernel stack between runnable processes; add `yield` and `wait` (and the
-lifecycle needed to keep exit status for a parent) without changing the M2B
-ELF validation or the one-process ELF loading path. Start with two embedded
-ELF processes and prove that a fault or exit in one leaves the other running,
-then add the remaining syscall surface and tickless idle.
+**M3A: RAM-backed read-only filesystem with `open`, `read` and `close`.** Embed
+a small read-only file image (manifest + file bytes) in the kernel, add a
+validated user copy-out `read` syscall, and prove a user program can open, read
+and close files while invalid descriptors and bad pointers return documented
+errors with no frame or heap leaks. Keep the M2B ELF loader as the only process
+creation path and do not add a keyboard driver, writable disk, shell or fork yet.
 
-Reason: M2B now loads real static ELF64 programs one at a time with validated
-segments, W^X and zeroed frames. The next dependency for an interactive system
-is more than one live process, which needs a scheduler and process lifecycle;
-it does not need a filesystem yet because the ELF images can stay embedded.
-The x2APIC timer path remains a separate task after M2 for M5 hardware bring-up.
+Reason: M2C completes the process model (multiple live processes, preemption,
+`yield`, `wait`, reaping and idle hlt). The next dependency for an interactive
+system is a file interface that a shell and a future program loader can use.
+A read-only RAM filesystem is small, testable and does not disturb the ELF
+loader or scheduler. Follow it with keyboard/serial input and a shell, then
+loading ELFs from the filesystem once `exec`/argument pages are designed. The
+x2APIC timer path remains a separate task for M5 hardware bring-up.

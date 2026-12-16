@@ -3,8 +3,9 @@
 //! The bootloader (Limine, UEFI x86_64) loads this ELF, sets up a stack and a
 //! higher-half direct map, then jumps to `_start`. This kernel:
 //!
-//!   1. enables SSE (Limine may leave `CR0.EM`/`CR4.OSFXSR` in a state that
-//!      faults on SSE, and LLVM is allowed to use SSE),
+//!   1. clears `CR0.EM`/`CR0.TS` and sets `CR4.OSFXSR`/`CR4.OSXMMEXCPT` so
+//!      user SSE and FXSAVE/FXRSTOR work (the kernel target itself emits no
+//!      SSE instructions),
 //!   2. initialises COM1 and reports every boot fact on serial,
 //!   3. confirms the Limine base revision it asked for was honoured,
 //!   4. installs a kernel-owned GDT, TSS, and IDT (Milestone 1A), with a
@@ -23,9 +24,9 @@
 //! 11. draws an original boot screen if a supported framebuffer exists,
 //! 12. prints `BOOT COMPLETE` and sleeps in `hlt` until the next timer tick.
 //!
-//! There is no scheduler and no user mode. The timer handler only increments an
-//! atomic. Exception handlers report to COM1 and stop the CPU; they do not
-//! recover.
+//! Ring-3 processes and the M2C round-robin scheduler live in `process.rs` and
+//! `sched.rs`; the timer hook only preempts a running user process. Ring-0
+//! faults report to COM1 and stop the CPU; ring-3 faults are contained.
 
 #![no_std]
 #![no_main]
@@ -84,9 +85,13 @@ mod limine;
 mod m2a_tests;
 #[cfg(feature = "m2b-gate-test")]
 mod m2b_tests;
+#[cfg(feature = "m2c-gate-test")]
+mod m2c_tests;
 mod memory;
 mod panic_handler;
 mod process;
+mod fpu;
+mod sched;
 mod serial;
 mod timer;
 
@@ -126,10 +131,12 @@ const _: () = {
         + cfg!(feature = "m2a-neg-user-bit") as u8
         + cfg!(feature = "m2a-neg-kernel-user-bit") as u8;
     let m2b = cfg!(feature = "m2b-gate-test") as u8;
+    let m2c = cfg!(feature = "m2c-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * m1e;
     assert!(
-        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b <= 1 && legacy_conflict == 0,
+        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c <= 1
+            && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
 };
@@ -367,6 +374,13 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     if !process::init() {
         halt_forever();
     }
+    #[cfg(feature = "m2c-gate-test")]
+    {
+        if !sched::init() {
+            halt_forever();
+        }
+        m2c_tests::record_baseline();
+    }
     #[cfg(feature = "m2a-gate-test")]
     m2a_tests::record_baseline();
     #[cfg(feature = "m2b-gate-test")]
@@ -376,6 +390,8 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     m2a_tests::run_gate();
     #[cfg(feature = "m2b-gate-test")]
     m2b_tests::run_gate();
+    #[cfg(feature = "m2c-gate-test")]
+    m2c_tests::run_gate();
 
     // Resource baseline for scripts/test.sh: the M1B allocator state and the
     // M1G heap state at the end of boot.
@@ -407,8 +423,8 @@ fn finish() -> ! {
 
 #[cfg(not(feature = "qemu-test-exit"))]
 fn finish() -> ! {
-    kprintln!("FORGEFRAME: idle (hlt until the next timer interrupt; no scheduler yet)");
-    arch::x86_64::idle_forever()
+    kprintln!("FORGEFRAME: idle (scheduler idle task: hlt with interrupts enabled until the next timer interrupt)");
+    crate::sched::idle_forever()
 }
 
 // The exception tests run only after a complete normal boot, so the same image
@@ -528,6 +544,11 @@ fn run_exception_test() {
     m2b_tests::finish_gate()
 }
 
+#[cfg(feature = "m2c-gate-test")]
+fn run_exception_test() {
+    m2c_tests::finish_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -557,6 +578,7 @@ fn run_exception_test() {
     feature = "m2a-gate-test",
     feature = "m2a-neg-user-bit",
     feature = "m2a-neg-kernel-user-bit",
-    feature = "m2b-gate-test"
+    feature = "m2b-gate-test",
+    feature = "m2c-gate-test"
 )))]
 fn run_exception_test() {}

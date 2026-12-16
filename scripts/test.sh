@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M2B:
+# Acceptance test for Forgeframe milestones M0 through M2C:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -31,7 +31,14 @@
 #      host-side independent ELF parse of logged segments, zero frame/heap
 #      leaks), then negative controls on the host ELF checker so a mutated
 #      segment permission or page range must fail it,
-#  12. record a resource baseline to build/logs/resources.txt on every run,
+#  12. run the M2C preemptive scheduler gate at 256 and 512 MiB (fairness of
+#      two non-yielding busy processes, fault containment, wait normal/crash/
+#      immediate/non-child/bad-pointer, explicit yield accounting, spawn while
+#      a zombie exists with a distinct pid, FPU/SSE isolation across many
+#      preemptions, syscall stack safety, table-full refusal, orphan reaping,
+#      idle hlt with ticks advancing, no frame/heap leaks, and host target-check
+#      that the kernel build has fxsr but no sse/sse2),
+#  13. record a resource baseline to build/logs/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -910,3 +917,39 @@ fi
 echo "M2B HOST CHECK NEGATIVE CONTROL: PASS (a wrong logged segment page range fails the host ELF check)"
 echo ""
 echo "M2B: PASS (static ELF64 loader gates, 256 MiB and 512 MiB)"
+
+# ---------------------------------------------------------------------------
+# Milestone 2C: single-core preemptive round-robin scheduler and multiple live
+# processes. The gate image embeds m2c.elf through the same M2B ELF loader and
+# runs fairness, fault containment, wait/exit/reap, FPU isolation, syscall
+# stack safety, table-full refusal, orphan reaping, idle hlt and leak checks.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M2C scheduler and multi-process gate: build the dedicated image =="
+if ! ./scripts/build.sh --m2c-gate; then
+    echo "M2C GATE: FAIL (image build)"
+    exit 1
+fi
+
+M2C_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M2C scheduler gate: $size =="
+    python scripts/m2c_test.py \
+        --image build/forgeframe-test-m2c-gate.img \
+        --log "build/logs/m2c-gate-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M2C_FAIL=1
+    fi
+done
+if [[ $M2C_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M2C GATE: FAIL (see build/logs/m2c-gate-*.log)"
+    exit 1
+fi
+echo ""
+echo "M2C GATE: PASS (256 MiB and 512 MiB)"
+echo ""
+echo "M2C: PASS (scheduler and multiple live processes, 256 MiB and 512 MiB)"

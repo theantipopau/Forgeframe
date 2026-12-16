@@ -11,7 +11,7 @@ Linux distribution, not a Windows shell replacement, and not a mock-up.
 The product charter and resource targets (all unverified) are in
 [`docs/charter.md`](docs/charter.md).
 
-## Milestones 0 through 2B
+## Milestones 0 through 2C
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -97,6 +97,20 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
   scan process that finds zero markers in the same reused physical frames;
   and an independent host ELF parser checks the kernel's logged segment
   addresses, sizes and permissions,
+- runs the M2C gate image before `BOOT COMPLETE`: a single-core preemptive
+  round-robin scheduler with a bounded eight-entry process table, two-tick
+  slices on the APIC timer, per-process guarded kernel stacks, saved register
+  frames and FXSAVE/FXRSTOR FPU/SSE state (clean new-process state; kernel
+  target has `fxsr` and no SSE), per-process syscall user RSP through GS and
+  `swapgs`, and CR3/kernel-stack/TSS.rsp0 switched together; `yield` and
+  `wait(pid, status_ptr)` with validated copy-out and documented errors;
+  zombie status kept until `wait`, kernel reaping of orphans, and all frame,
+  page-table and kernel-stack frees outside interrupt context; the gate proves
+  fair progress for two non-yielding busy processes, fault containment, wait
+  normal/crash/non-child/bad-pointer, XMM0..15 + MXCSR isolation across many
+  preemptions, 8002 write syscalls from two deep-stack writers with intact
+  canaries, table-full refusal with no leak, orphan reaping, idle `hlt` with
+  ticks advancing, and no frame/heap leaks,
 - prints `FORGEFRAME: BOOT COMPLETE` and sleeps in `hlt` until the next timer
   tick.
 
@@ -126,8 +140,9 @@ Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md),
 [`docs/milestone-1e.md`](docs/milestone-1e.md),
 [`docs/milestone-1f.md`](docs/milestone-1f.md),
 [`docs/milestone-1g.md`](docs/milestone-1g.md),
-[`docs/milestone-2a.md`](docs/milestone-2a.md), and
-[`docs/milestone-2b.md`](docs/milestone-2b.md).
+[`docs/milestone-2a.md`](docs/milestone-2a.md),
+[`docs/milestone-2b.md`](docs/milestone-2b.md), and
+[`docs/milestone-2c.md`](docs/milestone-2c.md).
 
 ## Prerequisites
 
@@ -243,6 +258,12 @@ python scripts/m2b_test.py --kind gate \
 python scripts/elf_check.py --log build/logs/m2b-gate-256M.log \
     --elf hello.elf=build/user/hello.elf --elf user.elf=build/user/user.elf
 
+# 4j. M2C preemptive scheduler and multi-process gate
+scripts/build.sh --m2c-gate
+python scripts/m2c_test.py \
+    --image build/forgeframe-test-m2c-gate.img \
+    --log build/logs/m2c-gate-256M.log --memory 256M --timeout 120
+
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
 ```
@@ -349,7 +370,8 @@ purpose (a user page without the user bit, and a kernel page with the user
 bit); each must print a clear `FATAL` line before the timeout and must not
 print `M2A PASS`.
 
-It also boots the M2B static ELF64 loader image at 256 MiB and 512 MiB.
+It also boots the M2B static ELF64 loader image and the M2C scheduler image at
+256 MiB and 512 MiB.
 `scripts/m2b_test.py` requires the embedded ELF files and malformed pack to be
 parsed independently by `scripts/elf_check.py`, every load and segment log to
 match the parsed ELF entry, file size, page count, extent, sizes, flags and
@@ -391,9 +413,11 @@ missing input becomes `unknown`.
    APIC timer (or the legacy 8259/PIT path when built with `legacy-pic-timer`),
    enables interrupts, draws the boot screen, enables SMEP/SMAP and the M2A
    syscall MSRs, validates and loads the embedded static ELF64 `hello.elf` into
-   ring 3, tears it down, prints `BOOT COMPLETE`, and sleeps in `hlt` (or asks
-   QEMU to exit in a test build; the M2A and M2B gate images run their extra
-   cases before `BOOT COMPLETE`).
+   ring 3, tears it down, prints `BOOT COMPLETE`, and enters the scheduler idle
+   task (`hlt` with interrupts enabled until the next tick) in a normal boot, or
+   asks QEMU to exit in a test build. The M2A, M2B and M2C gate images run their
+   extra cases before `BOOT COMPLETE`; the M2C image initialises the scheduler
+   and drives preemptive multi-process waves.
 
 The image is built by `scripts/mkimage.py`: a raw 33 MiB disk with an MBR and a
 FAT16 EFI System Partition. It is written directly because `xorriso` and
@@ -406,8 +430,8 @@ README.md
 imgs/                   brand assets (banner, marks, wordmark, app icon)
 kernel/                 freestanding kernel crate (no_std, Rust alloc on in-tree heap)
   Cargo.toml            one binary; test-only features (test exit, one per M1A,
-                        M1C, M1F, M1G, M2A or M2B test, one for the M1B/M1E
-                        gates); at most one test per image
+                        M1C, M1F, M1G, M2A, M2B or M2C test, one for the
+                        M1B/M1E gates); at most one test per image
   rust-toolchain.toml   Rust 1.100.0 + x86_64-unknown-none
   linker.ld             higher-half layout, .limine_requests section
   .cargo/config.toml    target flags (static, kernel code model, link script)
@@ -427,12 +451,18 @@ kernel/                 freestanding kernel crate (no_std, Rust alloc on in-tree
   src/m1f_tests.rs      M1F stack overflow and deep legal load tests
   src/m1g_tests.rs      M1G heap gate and negative controls
   src/elf.rs            M2B untrusted static ELF64 validator and PT_LOAD loader
-  src/process.rs        M2A/M2B process address space, ring-3 boundary, syscalls, teardown
+  src/process.rs        M2A/M2B/M2C address space, guarded stacks, ring-3 boundary,
+                        syscalls (GS/RSP state, yield, wait), teardown
+  src/fpu.rs            M2C FXSAVE/FXRSTOR area and documented clean FPU state
+  src/sched.rs          M2C bounded process table, preemptive round robin,
+                        context-switch asm, zombie/orphan reaping, idle hlt
   src/m2a_tests.rs      M2A isolation gate and invariant negative controls
   src/m2b_tests.rs      M2B ELF loader gate: malformed suite, ELF cases, zeroing, no-leak
-  src/timer.rs          tick source selection, IRQ dispatch, EOI, sti
+  src/m2c_tests.rs      M2C scheduler/multi-process gate waves and no-leak checks
+  src/timer.rs          tick source selection, IRQ dispatch, EOI, sti,
+                        scheduler tick hook with trap frame
 user/                   static non-PIE ELF64 ET_EXEC programs built at fixed 0x400000
-                        (hello.elf and user.elf, no_std, in-repo)
+                        (hello.elf, user.elf and m2c.elf, no_std, in-repo)
   src/arch/x86_64/      port I/O, hlt/sti, test exit, GDT/TSS/IDT, fault reports,
                         page-table walk, builder and CR3 switch, guard stack,
                         8259, PIT and the local APIC timer
@@ -452,8 +482,9 @@ scripts/
   m2a_test.py           M2A user-process gate and mapping negative controls
   m2b_test.py           M2B static ELF64 loader gate and host-check assertions
   m2b_fixtures.py       generate the 33 malformed ELF fixtures and embedded pack
+  m2c_test.py           M2C scheduler gate, serial assertions and no-SSE target check
   elf_check.py          independent host ELF64 parser and segment-log checker
-  build-user.sh         build hello.elf and user.elf, then the malformed fixtures
+  build-user.sh         build hello.elf, user.elf and m2c.elf, then the malformed fixtures
   x2apic_test.py        x2APIC to disabled transition on an x2APIC CPU model
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
@@ -465,7 +496,7 @@ docs/
   dependencies.md
   app-strategy.md       Rust std target, winit/softbuffer, curated app suite (plan)
   appsuite_plan.md      longer app-suite and licensing draft (plan)
-  process-model.md      process model and M2A/M2B design; remaining M2 plan
+  process-model.md      process model and M2A/M2B/M2C design; after-M2 plan
   hardware-observability.md  what "better" means for devices and timing (M5, not built)
   milestone-0.md
   milestone-1a.md       exception handling: design, gates, real fault output
@@ -477,6 +508,8 @@ docs/
   milestone-1g.md       kernel heap: window, classes, poison, interrupt rules
   milestone-2a.md       first isolated ring-3 process, syscalls, fault containment
   milestone-2b.md       static ELF64 loader, validation, zeroing, ELF gates
+  milestone-2c.md       preemptive scheduler, multiple live processes, yield/wait,
+                        FPU/SSE isolation, lifecycle, idle hlt, fairness gates
   roadmap.md
 ```
 
@@ -498,17 +531,27 @@ docs/
   memory; the HHDM offset and the memory map are still Limine's. There is no
   per-user allocation, per-CPU cache, or SMP support; out-of-memory is a panic
   stop.
-- **Timer interrupts only.** The default build takes the tick from the local
-  APIC timer on vector 64; the 8259/PIT path is kept behind `legacy-pic-timer`.
-  The handler counts ticks and sends EOI; nothing waits on the count yet, so
-  there is no sleep API, no scheduler, no filesystem, no persistence, no input,
-  and no networking. M2B has one ring-3 process at a time and no second live
-  process or scheduler: two static ELF64 programs are embedded in the kernel
-  and loaded one at a time (no filesystem, dynamic linking, PIE or ASLR). The
-  kernel sleeps in `hlt` and wakes on each tick. One CPU only.
+- **Single-core scheduler and timer interrupts.** The default build takes the
+  tick from the local APIC timer on vector 64; the 8259/PIT path is kept behind
+  `legacy-pic-timer`. M2C adds a single-core preemptive round-robin scheduler
+  with a documented bounded table of 8 PCBs and a two-tick slice (about 20 ms at
+  nominal 100 Hz). Each process has its own page-table root, guarded 16 KiB
+  kernel stack, saved trap frame, FXSAVE/FXRSTOR FPU/SSE area and per-process
+  GS syscall state; CR3, kernel stack and TSS.rsp0 switch together. `yield`
+  gives up the rest of a slice; `wait(pid, status_ptr)` blocks for a child and
+  reaps it (with documented `-2`/`-3` errors); exit/fault becomes a zombie whose
+  cleanup happens outside interrupt context; orphans are reaped by the kernel.
+  The scheduler idle task halts in `hlt` with interrupts enabled when nothing is
+  runnable and timer ticks still advance. Normal M2A/M2B gate images still load
+  their embedded static ELF64 programs one at a time and M2C gates drive the
+  concurrent waves. There is still no SMP, priority scheduling, tickless idle,
+  filesystem, persistence, keyboard/input, shell, sleep/timer syscall, signal,
+  fork, dynamic linking, PIE, ASLR or networking. One CPU only.
 - **Ring-0 exceptions are diagnostic only.** A ring-0 #PF, #GP, or #DF reports
   and stops the CPU. M2B ring-3 faults kill only the process and return to the
-  kernel. The kernel runs on a 64 KiB guarded kernel stack in the higher half;
+  kernel; a scheduled M2C ring-3 fault becomes a zombie with a crash status
+  (`0x4000_0000_0000_0000 | reason`) and is reaped by the scheduler outside
+  interrupt context. The kernel runs on a 64 KiB guarded kernel stack in the higher half;
   #DF and NMI have their own 16 KiB IST stacks with guard pages; a double fault
   is labelled "kernel stack overflow" only when CR2 is in the kernel-stack
   guard page and the saved RSP is in `guard-base .. stack-base + 64 bytes`.
@@ -567,10 +610,11 @@ M1D (the 8259/PIT timer) is committed as `5b50380`. M1E (the local APIC timer)
 is committed as `1c8c37c`. M1F (guarded kernel stack and higher-half APIC
 mapping) is committed as `5157253`. M1G (the kernel heap) is committed as
 `175bec7` and M1 is complete. M2A (first isolated user process) is committed as
-`26982da`. M2B (static ELF64 loader) is implemented and verified at 256 MiB and
-512 MiB, left uncommitted by request. The app strategy is in
+`26982da`. M2B (static ELF64 loader) is committed locally as `8c63981` after
+its Gate 1 fixes. M2C (preemptive scheduler and multiple live processes) is
+implemented and verified at 256 MiB and 512 MiB. **M2 is complete.** The app
+strategy is in
 [`docs/app-strategy.md`](docs/app-strategy.md); the product charter is in
 [`docs/charter.md`](docs/charter.md); the rest of M1-M6 is in
-[`docs/roadmap.md`](docs/roadmap.md). The recommended next M2 slice is M2C: a
-scheduler and multiple live processes using the M2B ELF loader, the M2A
-process page-table builder, ring-3 boundary, and fault containment.
+[`docs/roadmap.md`](docs/roadmap.md). The recommended first M3 slice is M3A: a
+RAM-backed read-only filesystem with `open`, `read` and `close`.
