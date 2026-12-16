@@ -1,0 +1,62 @@
+# Dependencies
+
+Everything below is pinned. `scripts/fetch-deps.sh` downloads the archives into
+`tools/` (gitignored) and checks the hashes recorded here. No dependency is
+installed system-wide.
+
+## Build and test dependencies
+
+| Dependency | Version | Licence | Used for | What it provides |
+| --- | --- | --- | --- | --- |
+| Rust toolchain | 1.100.0, pinned by `kernel/rust-toolchain.toml` | MIT OR Apache-2.0 | Compiling the kernel | `rustc`, `cargo`, `rust-lld` |
+| `x86_64-unknown-none` target | ships with 1.100.0 | MIT OR Apache-2.0 | Kernel target | `core` for a freestanding x86_64 target; no `std`, no `alloc` |
+| Limine | 12.11.3 (`limine-binary.zip`, sha256 `e441f2c36038c3f59077f3ca0c4f1c67b90044353fad091d1ea2781f40d85cdd`) | BSD-2-Clause | Booting the kernel | `BOOTX64.EFI` (UEFI x86_64 loader) and the boot protocol implementation |
+| OVMF (edk2 via `rust-osdev/ovmf-prebuilt`) | `edk2-stable202611-r1` (`-bin.tar.xz`, sha256 `b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554`) | BSD-2-Clause-Patent | UEFI firmware in the VM | `x64/code.fd` (3,653,632 bytes) and `x64/vars.fd` (540,672 bytes) |
+| QEMU for Windows x86_64 | 10.2.0, build `20251224` (`qemu-w64-setup-20251224.exe`, sha512 `f37d9ee8f498879b7ca92a9959d30ce7971f9894f584de574f2ac6f5ba925a7265e9d8556d0f56bc75e4e384fc7cac6baed78a89c2e42cdbef109724f01ec16c`) | GPL-2.0 | Running the VM | `qemu-system-x86_64.exe`, BIOS/VGA ROMs, `isa-debug-exit` |
+| Python | 3.12 (host) | PSF-2.0 | Image builder, smoke test, screenshot tool | `scripts/*.py` need no third-party packages |
+| 7-Zip | host install | LGPL-2.1-or-later | Unpacking the QEMU installer and the OVMF archive | Never invoked by the kernel or the image itself |
+| Git Bash (MSYS2) | host install | GPL-2.0-or-later | Shell for the scripts | Bash, `curl`, `sha256sum`, `unzip` |
+
+The kernel links **no external crates**. The only Rust dependency is `core`,
+which ships with the pinned toolchain.
+
+## Verification environment
+
+Recorded for reproducibility; these are the versions used for the M0 evidence in
+`docs/milestone-0.md`:
+
+- Host: Windows 11 (10.0.26300), x86_64. Shell: Git Bash.
+- QEMU: `QEMU emulator version 10.2.0 (v10.2.0-12105-g0f12d445bd)`, `accel=tcg`.
+- OVMF: `edk2-stable202611-r1` (code + vars above).
+- QEMU machine: `pc` (i440fx), 256 MiB RAM, 1 vCPU, VGA, IDE disk.
+- No hardware acceleration is required. `--accel whpx` is accepted by the
+  scripts but was **not** used for the recorded results.
+
+## Environment findings that affect the setup
+
+These cost real debugging time, so they are recorded rather than hidden.
+
+1. **The QEMU Windows package ships no OVMF variable-store template.** Its
+   firmware descriptor points at `edk2-i386-vars.fd`, which does not exist in
+   the package, and booting with blank (0xFF-filled) flash makes the firmware
+   assert in `VariableNonVolatile.c(228)` (`VariableStore->Size ==
+   VariableStoreLength`) and stop with no screen output. Forgeframe therefore
+   uses the matched `code.fd` + `vars.fd` pair from `ovmf-prebuilt` (same edk2
+   release family, same 3,653,632/540,672 byte split). The firmware's own
+   `-debugcon` output is what identified the assertion.
+2. **A release-candidate QEMU build failed to start.** With the 20261201 build,
+   the bundled `SDL2.dll` (2.32.74) fails its DLL initialisation on this Windows
+   build (`STATUS_DLL_INIT_FAILED`), and every `qemu-system-*` binary exits at
+   load time. The stable 10.2.0 package (SDL2 2.32.10) starts normally, so that
+   package is pinned instead of patching a DLL.
+3. **No `xorriso` or `mtools` on the host**, so a FAT16 EFI System Partition
+   image is written directly by `scripts/mkimage.py` instead of an ISO.
+
+## Not used
+
+- No GRUB, no systemd-boot, no UEFI shell.
+- No Linux kernel, no Windows kernel components, no Windows binaries in the
+  boot path.
+- No third-party Rust crates.
+- No fonts, icons, sounds, or images from other operating systems. The 5x7 glyphs
+  in `kernel/src/framebuffer.rs` are defined as data in this repository.
