@@ -234,14 +234,16 @@ static REQUESTS_END: [u64; 2] = [0xadc0_e053_1bb1_0d03, 0x9572_709f_3176_4c62];
 // with interrupts disabled. No code mutates these structures afterwards.
 // ---------------------------------------------------------------------------
 
-/// Returns the base revision tag as `(honoured, loaded_revision)`.
+/// Returns the base revision tag as `(honoured, revision_word)`.
 ///
 /// `honoured` is true when Limine set the tag's third word to 0, which means it
-/// implements the base revision this kernel requested.
+/// implements the base revision this kernel requested. `revision_word` is that
+/// same word: 0 on success, otherwise the revision the bootloader reports. The
+/// tag's magic words are fixed constants and never carry the answer.
 pub fn base_revision() -> (bool, u64) {
     // SAFETY: read-only access to a request the bootloader has finished writing.
     let tag = unsafe { &*core::ptr::addr_of!(BASE_REVISION_TAG) };
-    (tag.revision == 0, tag.magic[1])
+    (tag.revision == 0, tag.revision)
 }
 
 /// The first framebuffer, or `None` if the bootloader provided none.

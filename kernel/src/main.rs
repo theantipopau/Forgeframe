@@ -78,7 +78,7 @@ pub extern "C" fn kernel_main() -> ! {
         kprintln!("FORGEFRAME: serial COM1 initialised (loopback self-test FAILED)");
     }
 
-    let (honoured, loaded_revision) = limine::base_revision();
+    let (honoured, reported_revision) = limine::base_revision();
     if honoured {
         kprintln!(
             "FORGEFRAME: limine base revision {} requested, honoured",
@@ -87,9 +87,9 @@ pub extern "C" fn kernel_main() -> ! {
     } else {
         // The protocol requires the executable to refuse this case.
         kprintln!(
-            "FORGEFRAME: FATAL: limine base revision {} not honoured (bootloader used {})",
+            "FORGEFRAME: FATAL: limine base revision {} not honoured (bootloader reports {})",
             limine::BASE_REVISION,
-            loaded_revision
+            reported_revision
         );
         halt_forever();
     }
