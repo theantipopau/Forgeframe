@@ -32,6 +32,7 @@ python scripts/ramfs_image.py \
     --hash-out build/user/ramfs_hashes.txt \
     --bad-pack build/user/ramfs_bad.pack \
     --bad-manifest build/user/ramfs_bad_manifest.txt
+rm -rf build/user/malformed
 python scripts/m2b_fixtures.py \
     --base build/user/user.elf \
     --out-dir build/user/malformed \

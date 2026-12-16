@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 
 PT_LOAD = 1
 PT_DYNAMIC = 2
+PT_INTERP = 3
 SHT_RELA = 4
 SHT_DYNAMIC = 6
 SHT_REL = 9
@@ -31,6 +32,17 @@ PF_X = 1
 PF_W = 2
 PF_R = 4
 PAGE_SIZE = 4096
+ELF_HEADER_SIZE = 64
+PHDR_SIZE = 56
+SHDR_SIZE = 64
+MAX_PROGRAM_HEADERS = 32
+MAX_LOAD_SEGMENTS = 8
+MAX_LOAD_PAGES = 64
+MAX_LOAD_BYTES = MAX_LOAD_PAGES * PAGE_SIZE
+USER_ADDRESS_LIMIT = 0x0000_8000_0000_0000
+USER_ARG_BASE = 0x7F_D000
+USER_STACK_TOP = 0x80_0000
+U64_MAX = (1 << 64) - 1
 
 
 @dataclass
@@ -103,46 +115,139 @@ def _parse_sections(data: bytes) -> dict[str, dict[str, int]]:
 
 
 def load_elf(label: str, path: str) -> ExpectedElf:
+    """Parse and validate one ELF64 file with the same rules as kernel/src/elf.rs.
+
+    The kernel validator is the reference: every check it performs before
+    mapping is repeated here so the host checker can never accept a file the
+    kernel would refuse.
+    """
     with open(path, "rb") as handle:
         data = handle.read()
-    if len(data) < 64 or data[:4] != b"\x7fELF":
+    if len(data) < ELF_HEADER_SIZE:
+        raise ValueError(f"{path}: file too small for an ELF64 header")
+    if data[:4] != b"\x7fELF":
         raise ValueError(f"{path}: not an ELF file")
-    if data[4] != 2 or data[5] != 1 or data[6] != 1:
-        raise ValueError(f"{path}: not little-endian ELF64 version 1")
+    if data[4] != 2:
+        raise ValueError(f"{path}: not ELF64 (class 2)")
+    if data[5] != 1:
+        raise ValueError(f"{path}: not little-endian (data 1)")
+    if data[6] != 1:
+        raise ValueError(f"{path}: bad ELF identification version")
     e_type, e_machine, e_version = struct.unpack_from("<HHI", data, 16)
-    if (e_type, e_machine, e_version) != (2, 62, 1):
-        raise ValueError(f"{path}: not static ET_EXEC x86_64 version 1")
+    if e_type != 2:
+        raise ValueError(f"{path}: not ET_EXEC (type 2)")
+    if e_machine != 62:
+        raise ValueError(f"{path}: not x86_64 (machine 62)")
+    if e_version != 1:
+        raise ValueError(f"{path}: bad ELF version")
     e_entry, e_phoff = struct.unpack_from("<QQ", data, 24)
     e_ehsize, e_phentsize, e_phnum = struct.unpack_from("<HHH", data, 52)
-    if e_ehsize != 64 or e_phentsize != 56:
-        raise ValueError(f"{path}: unexpected ELF64 header sizes")
-    if e_phoff + e_phnum * e_phentsize > len(data):
+    e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
+    if e_ehsize != ELF_HEADER_SIZE:
+        raise ValueError(f"{path}: unexpected ELF header size {e_ehsize}")
+    if e_phentsize != PHDR_SIZE:
+        raise ValueError(f"{path}: unexpected program header size {e_phentsize}")
+    if e_shnum != 0:
+        if e_shentsize != SHDR_SIZE:
+            raise ValueError(f"{path}: unexpected section header size {e_shentsize}")
+    elif e_shentsize not in (0, SHDR_SIZE):
+        raise ValueError(
+            f"{path}: section header size {e_shentsize} invalid when e_shnum is 0"
+        )
+    if e_phnum > MAX_PROGRAM_HEADERS:
+        raise ValueError(
+            f"{path}: {e_phnum} program headers exceeds limit {MAX_PROGRAM_HEADERS}"
+        )
+    table_size = e_phnum * e_phentsize
+    table_end = e_phoff + table_size
+    if table_end > U64_MAX:
+        raise ValueError(f"{path}: program header table overflows 64-bit offset")
+    if table_end > len(data):
         raise ValueError(f"{path}: program header table outside file")
     segments: list[ExpectedSegment] = []
     program_types: list[int] = []
+    total_pages = 0
     for index in range(e_phnum):
         fields = struct.unpack_from(
             "<IIQQQQQQ", data, e_phoff + index * e_phentsize
         )
-        p_type, p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, _p_align = fields
+        p_type, p_flags, p_offset, p_vaddr, _p_paddr, p_filesz, p_memsz, p_align = fields
         program_types.append(p_type)
+        if p_type == PT_INTERP:
+            raise ValueError(f"{path}: has a PT_INTERP program header")
+        if p_type == PT_DYNAMIC:
+            raise ValueError(f"{path}: has a PT_DYNAMIC program header")
         if p_type != PT_LOAD:
             continue
+        if len(segments) == MAX_LOAD_SEGMENTS:
+            raise ValueError(
+                f"{path}: more than {MAX_LOAD_SEGMENTS} PT_LOAD segments"
+            )
         write = bool(p_flags & PF_W)
         execute = bool(p_flags & PF_X)
         if write and execute:
             raise ValueError(f"{path}: writable and executable PT_LOAD segment")
-        if not (p_flags & PF_R):
-            raise ValueError(f"{path}: PT_LOAD segment is not readable")
+        if p_flags not in (PF_R, PF_R | PF_X, PF_R | PF_W):
+            raise ValueError(
+                f"{path}: PT_LOAD segment flags 0x{p_flags:x} are not R, RX or RW"
+            )
+        if p_memsz == 0:
+            raise ValueError(f"{path}: PT_LOAD segment has p_memsz 0")
+        if p_filesz > p_memsz:
+            raise ValueError(
+                f"{path}: PT_LOAD segment p_filesz {p_filesz} > p_memsz {p_memsz}"
+            )
+        file_end = p_offset + p_filesz
+        if file_end > U64_MAX:
+            raise ValueError(f"{path}: PT_LOAD segment offset+filesz overflows")
+        if file_end > len(data):
+            raise ValueError(f"{path}: PT_LOAD segment extends past end of file")
+        vaddr_end = p_vaddr + p_memsz
+        if vaddr_end > U64_MAX:
+            raise ValueError(f"{path}: PT_LOAD segment vaddr+memsz overflows")
+        if p_vaddr >= USER_ADDRESS_LIMIT or vaddr_end > USER_ADDRESS_LIMIT:
+            raise ValueError(
+                f"{path}: PT_LOAD segment [0x{p_vaddr:x}, 0x{vaddr_end:x}) "
+                "is outside the user address half"
+            )
+        if p_align > 1:
+            if p_align & (p_align - 1) != 0:
+                raise ValueError(
+                    f"{path}: PT_LOAD segment alignment 0x{p_align:x} is not a power of two"
+                )
+            if p_vaddr % p_align != p_offset % p_align:
+                raise ValueError(
+                    f"{path}: PT_LOAD segment vaddr 0x{p_vaddr:x} and offset "
+                    f"0x{p_offset:x} are not congruent modulo alignment 0x{p_align:x}"
+                )
+        page_start = p_vaddr & ~(PAGE_SIZE - 1)
+        page_end_raw = vaddr_end + (PAGE_SIZE - 1)
+        if page_end_raw > U64_MAX:
+            raise ValueError(f"{path}: PT_LOAD segment page end overflows")
+        page_end = page_end_raw & ~(PAGE_SIZE - 1)
+        pages = (page_end - page_start) // PAGE_SIZE
+        total_pages += pages
+        if total_pages > MAX_LOAD_PAGES or total_pages * PAGE_SIZE > MAX_LOAD_BYTES:
+            raise ValueError(
+                f"{path}: PT_LOAD pages {total_pages} exceed limit {MAX_LOAD_PAGES}"
+            )
+        if page_start < USER_STACK_TOP and USER_ARG_BASE < page_end:
+            raise ValueError(
+                f"{path}: PT_LOAD segment pages [0x{page_start:x}, 0x{page_end:x}) "
+                "overlap the reserved user argument/stack window"
+            )
+        for existing in segments:
+            if page_start < existing.page_end and existing.page_start < page_end:
+                raise ValueError(
+                    f"{path}: PT_LOAD segment pages [0x{page_start:x}, 0x{page_end:x}) "
+                    f"overlap segment {existing.index} "
+                    f"[0x{existing.page_start:x}, 0x{existing.page_end:x})"
+                )
         perms = (
             ("r" if p_flags & PF_R else "-")
             + ("w" if write else "-")
             + ("x" if execute else "-")
         )
-        end = p_vaddr + p_memsz
-        page_start = p_vaddr & ~(PAGE_SIZE - 1)
-        page_end = (end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1)
-        pages = (page_end - page_start) // PAGE_SIZE
         segments.append(
             ExpectedSegment(
                 index=len(segments),
@@ -159,6 +264,21 @@ def load_elf(label: str, path: str) -> ExpectedElf:
         )
     if not segments:
         raise ValueError(f"{path}: no PT_LOAD segments")
+    entry_inside = any(
+        segment.vaddr <= e_entry < segment.vaddr + segment.memsz
+        for segment in segments
+    )
+    if not entry_inside:
+        raise ValueError(f"{path}: entry point 0x{e_entry:x} is outside every PT_LOAD segment")
+    entry_executable = any(
+        (segment.flags & PF_X)
+        and segment.vaddr <= e_entry < segment.vaddr + segment.memsz
+        for segment in segments
+    )
+    if not entry_executable:
+        raise ValueError(
+            f"{path}: entry point 0x{e_entry:x} is not inside an executable PT_LOAD segment"
+        )
     return ExpectedElf(
         label=label,
         path=path,

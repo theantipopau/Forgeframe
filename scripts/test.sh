@@ -950,6 +950,47 @@ if ! grep -q "HOST ELF CHECK: FAIL" build/logs/m2b-negative-vaddr.txt; then
     exit 1
 fi
 echo "M2B HOST CHECK NEGATIVE CONTROL: PASS (a wrong logged segment page range fails the host ELF check)"
+
+echo ""
+echo "== M2B host ELF checker: every malformed fixture must be rejected =="
+HOST_MALFORMED_FAIL=0
+HOST_MALFORMED_COUNT=0
+for elf in build/user/malformed/*.elf; do
+    HOST_MALFORMED_COUNT=$((HOST_MALFORMED_COUNT + 1))
+    if python scripts/elf_check.py --static-elf "$elf" \
+        > build/logs/host-malformed-check.txt 2>&1; then
+        echo "HOST ELF MALFORMED CHECK: FAIL (accepted $(basename "$elf"))"
+        HOST_MALFORMED_FAIL=1
+    elif ! grep -q "HOST STATIC ELF CHECK: FAIL" build/logs/host-malformed-check.txt; then
+        echo "HOST ELF MALFORMED CHECK: INVALID (checker did not report FAIL for $(basename "$elf"))"
+        HOST_MALFORMED_FAIL=1
+    fi
+done
+if [[ $HOST_MALFORMED_COUNT -lt 36 ]]; then
+    echo "HOST ELF MALFORMED CHECK: FAIL (only $HOST_MALFORMED_COUNT fixtures found)"
+    HOST_MALFORMED_FAIL=1
+fi
+FILESZ_FIXTURE=$(ls build/user/malformed/*-segment-filesz-gt-memsz.elf 2>/dev/null | head -1)
+if [[ -z "$FILESZ_FIXTURE" ]]; then
+    echo "HOST ELF MALFORMED CHECK: FAIL (p_filesz > p_memsz fixture missing)"
+    HOST_MALFORMED_FAIL=1
+elif python scripts/elf_check.py \
+    --log build/logs/m2b-gate-256M.log \
+    --elf "bad=$FILESZ_FIXTURE" \
+    > build/logs/host-malformed-load.txt 2>&1; then
+    echo "HOST ELF MALFORMED CHECK: FAIL (load_elf accepted p_filesz > p_memsz)"
+    HOST_MALFORMED_FAIL=1
+fi
+if ! grep -q "HOST ELF CHECK: FAIL" build/logs/host-malformed-load.txt; then
+    echo "HOST ELF MALFORMED CHECK: INVALID (load_elf path did not report FAIL)"
+    HOST_MALFORMED_FAIL=1
+fi
+if [[ $HOST_MALFORMED_FAIL -ne 0 ]]; then
+    echo ""
+    echo "HOST ELF MALFORMED CHECK: FAIL (see build/logs/host-malformed-check.txt)"
+    exit 1
+fi
+echo "HOST ELF MALFORMED CHECK: PASS (rejected $HOST_MALFORMED_COUNT malformed fixtures, including p_filesz > p_memsz)"
 echo ""
 echo "M2B: PASS (static ELF64 loader gates, 256 MiB and 512 MiB)"
 
@@ -1101,6 +1142,65 @@ echo ""
 echo "GATE 2: PASS (real logo at 1280x800, integer downscale=2 at 800x600, malformed fixtures in M3B gate)"
 echo ""
 echo "BOOT SCREEN: PASS (real logo, scaling and fallback fixtures)"
+
+# ---------------------------------------------------------------------------
+# Font compiler negative checks: non-UTF-8 source must report the file and
+# byte offset and exit 1 with no traceback; an unreadable/missing source must
+# report the file and exit 1 with no traceback.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== font compiler negative checks: non-UTF-8 and unreadable source =="
+FONT_NEG_FAIL=0
+printf 'glyph U+0041\n\x80' > build/logs/font-bad-utf8.txt
+python scripts/font_asset.py \
+    --source build/logs/font-bad-utf8.txt \
+    --out build/logs/font-bad.bin \
+    --manifest build/logs/font-bad.txt \
+    --specimen build/logs/font-bad.png \
+    > build/logs/font-bad-utf8.out 2> build/logs/font-bad-utf8.err
+FONT_BAD_STATUS=$?
+if [[ $FONT_BAD_STATUS -ne 1 ]]; then
+    echo "FONT NEGATIVE CHECK: FAIL (non-UTF-8 source exit=$FONT_BAD_STATUS, expected 1)"
+    FONT_NEG_FAIL=1
+fi
+if ! grep -q "build/logs/font-bad-utf8.txt" build/logs/font-bad-utf8.err || \
+    ! grep -q "byte offset 13" build/logs/font-bad-utf8.err; then
+    echo "FONT NEGATIVE CHECK: FAIL (non-UTF-8 error lacks file or byte offset 13)"
+    cat build/logs/font-bad-utf8.err
+    FONT_NEG_FAIL=1
+fi
+if grep -q "Traceback" build/logs/font-bad-utf8.err; then
+    echo "FONT NEGATIVE CHECK: FAIL (non-UTF-8 source printed a traceback)"
+    FONT_NEG_FAIL=1
+fi
+rm -f build/logs/font-missing-source.txt
+python scripts/font_asset.py \
+    --source build/logs/font-missing-source.txt \
+    --out build/logs/font-missing.bin \
+    --manifest build/logs/font-missing.txt \
+    --specimen build/logs/font-missing.png \
+    > build/logs/font-missing.out 2> build/logs/font-missing.err
+FONT_MISSING_STATUS=$?
+if [[ $FONT_MISSING_STATUS -ne 1 ]]; then
+    echo "FONT NEGATIVE CHECK: FAIL (missing source exit=$FONT_MISSING_STATUS, expected 1)"
+    FONT_NEG_FAIL=1
+fi
+if ! grep -q "build/logs/font-missing-source.txt" build/logs/font-missing.err || \
+    ! grep -q "cannot read source" build/logs/font-missing.err; then
+    echo "FONT NEGATIVE CHECK: FAIL (unreadable source error lacks file or reason)"
+    cat build/logs/font-missing.err
+    FONT_NEG_FAIL=1
+fi
+if grep -q "Traceback" build/logs/font-missing.err; then
+    echo "FONT NEGATIVE CHECK: FAIL (unreadable source printed a traceback)"
+    FONT_NEG_FAIL=1
+fi
+if [[ $FONT_NEG_FAIL -ne 0 ]]; then
+    echo ""
+    echo "FONT NEGATIVE CHECK: FAIL"
+    exit 1
+fi
+echo "FONT NEGATIVE CHECK: PASS (non-UTF-8 byte offset 13 and missing source exit 1 with no traceback)"
 
 # ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no

@@ -164,6 +164,8 @@ def build_fixtures(base: bytes) -> list[tuple[str, str, bytes]]:
     if elf.e_shnum != 0:
         b = empty(); _put_u16(b, 58, 63)
         add("bad-shentsize", "bad-shentsize", b)
+    b = empty(); _put_u16(b, 60, 0); _put_u16(b, 58, 63)
+    add("bad-shentsize-noshdr", "bad-shentsize", b)
     add("file-too-small", "file-too-small", base[:32])
 
     # --- Program header table bounds and arithmetic -------------------------
@@ -260,12 +262,21 @@ def build_fixtures(base: bytes) -> list[tuple[str, str, bytes]]:
     add("segment-overlaps-stack", "overlaps-user-stack", b)
 
     b = empty()
+    set_ph(b, first, "vaddr", 0x007F_D000)
+    set_ph(b, first, "align", 0x1000)
+    add("segment-overlaps-arg", "overlaps-user-stack", b)
+
+    b = empty()
     set_ph(b, first, "flags", PF_R | PF_W | PF_X)
     add("segment-wx", "segment-wx", b)
 
     b = empty()
     set_ph(b, first, "flags", PF_X)
     add("segment-invalid-flags", "segment-invalid-flags", b)
+
+    b = empty()
+    set_ph(b, first, "flags", PF_R | 0x10)
+    add("segment-flags-extra", "segment-invalid-flags", b)
 
     b = empty()
     set_ph(b, first, "filesz", 0)

@@ -18,7 +18,8 @@ Outputs:
   * fonts/console/specimen.png        specimen sheet with every glyph and a
     sample shell session.
 
-Exit status: 0 ok, 1 validation error, 2 usage/I-O error.
+Exit status: 0 ok, 1 validation error (including non-UTF-8 or unreadable
+source), 2 usage/output I-O error.
 """
 
 from __future__ import annotations
@@ -51,8 +52,18 @@ class FontError(Exception):
 
 
 def parse_source(path: str) -> dict[int, list[str]]:
-    with open(path, "r", encoding="utf-8", newline="") as handle:
-        lines = handle.read().splitlines()
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except OSError as error:
+        raise FontError(f"cannot read source: {error}") from None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise FontError(
+            f"invalid UTF-8 at byte offset {error.start}: {error.reason}"
+        ) from None
+    lines = text.splitlines()
     glyphs: dict[int, list[str]] = {}
     current: int | None = None
     rows: list[str] = []
@@ -320,9 +331,6 @@ def main() -> int:
 
     try:
         glyphs = parse_source(args.source)
-    except OSError as error:
-        print(f"error: cannot read {args.source}: {error}", file=sys.stderr)
-        return 2
     except FontError as error:
         print(f"error: {args.source}: {error}", file=sys.stderr)
         return 1

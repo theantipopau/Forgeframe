@@ -57,8 +57,9 @@ creates it in the repository, add it to `.gitignore` and do not commit it.
 ## First-use checks (2026-12-16)
 
 Run on the pre-merge `main` tree with temporary tooling outside the repository.
-Findings are summarised below and in the handoff; **no finding was fixed** in
-this skill-setup step.
+Findings are summarised below and in the handoff. The two host-side findings
+were fixed in the Gate 2 follow-up commit; the Semgrep subprocess matches were
+reviewed as false positives (reasons below).
 
 ### Static analysis (Trail of Bits `static-analysis` workflow)
 
@@ -72,13 +73,14 @@ this skill-setup step.
   and Apiiro `malicious-code-ruleset` (94 files). SARIF merged in temp: 460
   results.
 - **High / Medium:** none.
-- **Low (host-side, triaged false positive):** six
+- **Low (host-side, reviewed false positive):** six
   `python.lang.security.audit.dangerous-subprocess-use-tainted-env-args`
   results in local test tooling: `scripts/exception_test.py:537`,
   `scripts/frame_test.py:561`, `scripts/screenshot.py:193`,
   `scripts/smoke_test.py:130`, `scripts/stack_test.py:409`,
   `scripts/x2apic_test.py:88`. These scripts pass local CLI/build arguments to
-  subprocesses; they do not process untrusted external input.
+  subprocesses; they do not process untrusted external input. Per-match
+  reasons are recorded in the Gate 2 follow-up section below.
 - **Informational (rule noise):** 444 note-level
   `rust.lang.security.unsafe-usage.unsafe-usage` matches across 57 files. The
   rule flags any `unsafe` token in kernel/user code and does not check the
@@ -90,6 +92,50 @@ this skill-setup step.
   (`kernel/src/fat32.rs:343`, `kernel/src/m3b_tests.rs:346`,
   `kernel/src/m3d_tests.rs:511`, `scripts/build.sh:78`,
   `scripts/m3d_test.py:547`, `scripts/m3d_test.py:735`).
+
+### Gate 2 follow-up fixes (2026-12-17)
+
+- `scripts/elf_check.py` `load_elf` now mirrors `kernel/src/elf.rs` rule by
+  rule: header identity and sizes, the `e_shnum`/`e_shentsize` rule, the
+  32-program-header limit, program-header table bounds, refusal of `PT_INTERP`
+  and `PT_DYNAMIC`, exact `PT_LOAD` flags (R, RX or RW), non-zero `p_memsz`,
+  `p_filesz <= p_memsz`, file bounds, `p_vaddr + p_memsz` overflow and user-half
+  limit, power-of-two alignment and congruence, the 64-page total limit, the
+  reserved user argument/stack window, segment page overlap, the 8-segment
+  limit, and the entry point being inside an executable segment.
+  `check_static_user_elf` calls `load_elf`, so it rejects the same files.
+  Fixtures added to `scripts/m2b_fixtures.py`: `bad-shentsize-noshdr`,
+  `segment-overlaps-arg` and `segment-flags-extra`; `scripts/test.sh` requires
+  the host checker to reject every malformed fixture and checks `load_elf`
+  directly on the `p_filesz > p_memsz` fixture.
+- `scripts/font_asset.py` reads source bytes and decodes UTF-8 explicitly. A
+  non-UTF-8 source prints `error: <file>: invalid UTF-8 at byte offset N: ...`
+  and exits 1; an unreadable or missing source prints
+  `error: <file>: cannot read source: ...` and exits 1; neither prints a
+  traceback. `scripts/test.sh` adds negative checks for a non-UTF-8 source
+  (byte offset 13) and a missing source.
+- Six Semgrep `python.lang.security.audit.dangerous-subprocess-use-tainted-env-args`
+  matches reviewed as false positives, with the reason for each:
+  - `scripts/exception_test.py:537` — `subprocess.run(marker_command)` runs the
+    local `scripts/smoke_test.py` with a list built from the fixed script path,
+    argparse image/log paths and constant marker strings; no untrusted external
+    input reaches the command.
+  - `scripts/frame_test.py:561` — `subprocess.run(command)` runs the local
+    `scripts/smoke_test.py` with argparse image/log paths and fixed marker
+    strings; no untrusted external input reaches the command.
+  - `scripts/screenshot.py:193` — `subprocess.Popen(command, ...)` starts local
+    QEMU with `qemu_mod.guest_arguments` built from CLI image/disk paths, fixed
+    resolution and local temp files; no untrusted external input reaches the
+    command.
+  - `scripts/smoke_test.py:130` — `subprocess.Popen(command, ...)` starts local
+    QEMU with a list built from argparse image/log paths and fixed QEMU flags;
+    no untrusted external input reaches the command.
+  - `scripts/stack_test.py:409` — `subprocess.run(command)` runs the local
+    `scripts/smoke_test.py` with argparse image/log paths and fixed marker
+    strings; no untrusted external input reaches the command.
+  - `scripts/x2apic_test.py:88` — `subprocess.Popen(command, ...)` starts local
+    QEMU with fixed image/log paths, a CPU model from the CLI and fixed QEMU
+    flags; no untrusted external input reaches the command.
 
 ### Host fuzzing / property pass
 
