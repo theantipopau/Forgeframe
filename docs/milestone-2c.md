@@ -2,7 +2,7 @@
 
 Status: implemented and verified at 256 MiB and 512 MiB. **M2 is complete.**
 The preceding Gate 1 commit is M2B at
-`8c63981fc1f252af78477686da7c7093023cebd6` (`feat(kernel): add M2B static ELF64
+`89142965140b0d725d6161a03b5968e3599ae4b0` (`feat(kernel): add M2B static ELF64
 loader`).
 
 M2C adds a single-core, preemptive round-robin scheduler, a bounded static
@@ -318,7 +318,7 @@ All twelve waves reported `free-equal=yes`, `heap-equal=yes`, `live=0`,
 | --- | --- | --- |
 | Gate 1: M2B entry-reason split, fixture table and zeroing doc | PASS | `entry-outside-segments` / `entry-not-executable` separate codes; `docs/milestone-2b.md` states allocation zeroes, teardown frees only; 33 fixtures pass |
 | Gate 1: `scripts/test.sh` before M2B commit, 0 warnings | PASS | `build/logs/m2b-commit-test.log` |
-| Gate 1: local M2B commit | PASS | `8c63981fc1f252af78477686da7c7093023cebd6` `feat(kernel): add M2B static ELF64 loader`; nothing pushed |
+| Gate 1: local M2B commit | PASS | `89142965140b0d725d6161a03b5968e3599ae4b0` `feat(kernel): add M2B static ELF64 loader`; nothing pushed |
 | M2C build with 0 warnings | PASS | `./scripts/build.sh --m2c-gate`, `build/logs/m2c-build.log` |
 | Fairness and non-yielding progress | PASS | 256 MiB diff 0 slices / 0 ticks; 512 MiB diff 1 slice / 3 ticks; both yields=0; both completion markers |
 | Fault containment | PASS | survivor status 0, killed=no; crasher ring-3 divide-error killed, crash status `0x4000000000000007`; kernel alive |
@@ -342,13 +342,13 @@ All twelve waves reported `free-equal=yes`, `heap-equal=yes`, `live=0`,
 | M2B gate and host negative controls | PASS | full `scripts/test.sh` exited 0, 256/512 MiB and both host-checker controls |
 | x2APIC `-cpu max` gate | PASS | full `scripts/test.sh` exited 0, log `build/logs/m2c-final-test.log` |
 | Full suite zero warnings | PASS | `grep -c 'warning:' build/logs/m2c-final-test.log` = 0; TEST_EXIT=0 |
-| Commit M2C | PASS | committed locally as `b96811b`; nothing pushed |
+| Commit M2C | PASS | committed locally as `57891c7`; nothing pushed |
 | Push | NOT RUN | not performed |
 
 ## Is M2 complete?
 
-Yes. M2A (first isolated user process, committed `26982da`), M2B (static ELF64
-loader, committed locally `8c63981`) and M2C (preemptive round-robin scheduler,
+Yes. M2A (first isolated user process, committed `8a53b36`), M2B (static ELF64
+loader, committed locally `8914296`) and M2C (preemptive round-robin scheduler,
 multiple live processes, `yield`, `wait`, FPU isolation, lifecycle/reaping and
 idle hlt, verified at 256 and 512 MiB) are implemented and verified. The
 remaining syscall surface planned for later milestones (`read`, anonymous

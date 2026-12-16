@@ -604,13 +604,13 @@ The kernel links no external crates.
 
 ## Roadmap
 
-M1A (exception handling) is committed as `eec3719`. M1B (4 KiB physical frames)
-is committed as `795f28f`. M1C (kernel page tables) is committed as `4ff0397`.
-M1D (the 8259/PIT timer) is committed as `5b50380`. M1E (the local APIC timer)
-is committed as `1c8c37c`. M1F (guarded kernel stack and higher-half APIC
-mapping) is committed as `5157253`. M1G (the kernel heap) is committed as
-`175bec7` and M1 is complete. M2A (first isolated user process) is committed as
-`26982da`. M2B (static ELF64 loader) is committed locally as `8c63981` after
+M1A (exception handling) is committed as `f4fd0d2`. M1B (4 KiB physical frames)
+is committed as `1d6c7f5`. M1C (kernel page tables) is committed as `388dc74`.
+M1D (the 8259/PIT timer) is committed as `a7137c8`. M1E (the local APIC timer)
+is committed as `a0596d6`. M1F (guarded kernel stack and higher-half APIC
+mapping) is committed as `fe9f2f8`. M1G (the kernel heap) is committed as
+`a36ee11` and M1 is complete. M2A (first isolated user process) is committed as
+`8a53b36`. M2B (static ELF64 loader) is committed locally as `8914296` after
 its Gate 1 fixes. M2C (preemptive scheduler and multiple live processes) is
 implemented and verified at 256 MiB and 512 MiB. **M2 is complete.** The app
 strategy is in

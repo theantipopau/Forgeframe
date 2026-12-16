@@ -8,7 +8,7 @@ no scheduler, no user mode, no host change, no commit.
 
 ## Baseline before any edit
 
-`scripts/test.sh` on `e072039` passed with a clean tree: positive control 6/6
+`scripts/test.sh` on `9399074` passed with a clean tree: positive control 6/6
 markers and QEMU exit 33, negative control rejected a marker that cannot appear
 while the same serial log reached `BOOT COMPLETE`. The run is in
 `build/logs/m0-baseline.txt` (gitignored, not part of the record).
@@ -183,7 +183,7 @@ port with status 35; a normal image halts with `IF` clear.
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
-| M0 baseline passed before edits | **PASS** | `scripts/test.sh` exit 0 at `e072039` |
+| M0 baseline passed before edits | **PASS** | `scripts/test.sh` exit 0 at `9399074` |
 | All six feature sets build with no warnings | **PASS** | normal, `qemu-test-exit`, and each `m1a-{pf,gp,df,rsp}-test` |
 | Normal boot keeps the M0 markers and exits 33 | **PASS** | `RESULT: PASS`; 6/6 markers in the M0 control |
 | Readiness marker follows active GDT/TSS/IDT | **PASS** | `sgdt`/`sidt`/`str` read-backs printed before `EXCEPTION READY` |
@@ -368,7 +368,7 @@ window was visible, because this session cannot see the host screen.
 - Stack overflow detection of any kind: there is no guard page and no canary.
 - Bare metal, Secure Boot, multiple CPUs, and the visual window.
 
-## Later status (M1C, 2026-12-14, committed `4ff0397`)
+## Later status (M1C, 2026-12-14, committed `388dc74`)
 
 This record describes the M1A commit. M1C has since moved the IST stack into its
 own page-aligned `.ist_stack` region and left the page directly below it

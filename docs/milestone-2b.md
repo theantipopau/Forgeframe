@@ -1,11 +1,11 @@
 # Milestone 2B: static ELF64 loader
 
 Status: implemented, verified at 256 MiB and 512 MiB, and committed locally as
-`8c63981fc1f252af78477686da7c7093023cebd6` (`feat(kernel): add M2B static ELF64
+`89142965140b0d725d6161a03b5968e3599ae4b0` (`feat(kernel): add M2B static ELF64
 loader`) after the Gate 1 fixes below. Nothing was pushed. M2B is single-core,
 one process at a time, with no scheduler (M2C adds the scheduler on top; see
 `docs/milestone-2c.md`). Gate 1 (M2A) is committed as
-`26982da43ce5811c468df2f23e481d3e6ece1deb`. The full `scripts/test.sh` suite
+`8a53b369418b04f5c5033af39fb27d485f6720af`. The full `scripts/test.sh` suite
 before the M2B commit passed with zero compiler warnings
 (`build/logs/m2b-commit-test.log`).
 
@@ -21,7 +21,7 @@ before the M2B commit passed with zero compiler warnings
   every mapped frame before use; **teardown only frees frames and does not
   zero them again**.
 - `scripts/test.sh` passed with zero warnings and M2B was committed locally as
-  one commit (`8c63981`); nothing was pushed.
+  one commit (`8914296`); nothing was pushed.
 
 M2B replaces the flat-binary path with a loader for static, non-PIE ELF64
 `ET_EXEC` x86_64 user programs at the fixed lower-half address `0x400000`.
@@ -199,7 +199,7 @@ themselves.
 
 | gate | status | evidence |
 | --- | --- | --- |
-| Gate 1: M2A `scripts/test.sh` and local commit | PASS | commit `26982da43ce5811c468df2f23e481d3e6ece1deb`, full suite log `build/logs/m2a-commit-test.log`, 0 warnings |
+| Gate 1: M2A `scripts/test.sh` and local commit | PASS | commit `8a53b369418b04f5c5033af39fb27d485f6720af`, full suite log `build/logs/m2a-commit-test.log`, 0 warnings |
 | M2B build with 0 warnings | PASS | `scripts/build.sh --m2b-gate`, full suite log `build/logs/m2b-commit-test.log` |
 | M2B gate at 256 MiB | PASS | `M2B PASS checks=16/16`, exit 57, log `build/logs/m2b-gate-256M.log` |
 | M2B gate at 512 MiB | PASS | `M2B PASS checks=16/16`, exit 57, log `build/logs/m2b-gate-512M.log` |
@@ -211,7 +211,7 @@ themselves.
 | Flat path retired | PASS | `scripts/flat_binary.py` deleted; no flat-binary code or build path remains |
 | M0/M1/M2A regression gates, including x2APIC `-cpu max` | PASS | full `scripts/test.sh`, log `build/logs/m2b-final-test.log` |
 | Full suite zero warnings | PASS | `grep -c 'warning:' build/logs/m2b-final-test.log` = 0 |
-| Commit M2B | PASS | local commit `8c63981fc1f252af78477686da7c7093023cebd6` `feat(kernel): add M2B static ELF64 loader`; nothing pushed |
+| Commit M2B | PASS | local commit `89142965140b0d725d6161a03b5968e3599ae4b0` `feat(kernel): add M2B static ELF64 loader`; nothing pushed |
 | Push | NOT RUN | not performed |
 
 ### Real serial excerpts (256 MiB gate log)

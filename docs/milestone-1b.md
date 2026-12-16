@@ -7,11 +7,11 @@ hardware was used.
 Scope: a single-core allocator for 4 KiB physical frames. Limine's `CR3` and
 mappings are untouched. There are no kernel page tables, no kernel heap, no
 reclaim of bootloader memory, and no user mode. This slice was recorded before
-its commit and is now committed as `795f28f`.
+its commit and is now committed as `1d6c7f5`.
 
 ## Baseline
 
-`scripts/test.sh` passed at `eec3719` (M1A): M0 smoke test, three permanent
+`scripts/test.sh` passed at `f4fd0d2` (M1A): M0 smoke test, three permanent
 negative controls, real #PF/#GP/#DF/#UD images with per-vector assertions, and
 four value negative controls. That suite still passes with the allocator in the
 boot path; see the gate table below.

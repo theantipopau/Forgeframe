@@ -1,9 +1,9 @@
 # Roadmap
 
 M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, M2A, M2B and M2C are
-committed. **M1 is complete.** M2A is `26982da`, M2B (static ELF64 loader) is
-`8c63981`, and M2C (preemptive scheduler and multiple live processes) is
-`b96811b`. **M2 is complete** (see `docs/milestone-2c.md`). **M3 is in
+committed. **M1 is complete.** M2A is `8a53b36`, M2B (static ELF64 loader) is
+`8914296`, and M2C (preemptive scheduler and multiple live processes) is
+`57891c7`. **M2 is complete** (see `docs/milestone-2c.md`). **M3 is in
 progress.** M4 to M8 are **planned**.
 
 ## M0 - First boot (done)
@@ -30,7 +30,7 @@ M1 is split so each part can be proven before the next one depends on it.
   status, and the timeout.
 - See `docs/milestone-1a.md`. There is no guard page and no recovery path.
 
-### M1B - Physical frames (done, `795f28f`)
+### M1B - Physical frames (done, `1d6c7f5`)
 
 - 4 KiB frame allocation from Limine `USABLE` ranges only. Bootloader and ACPI
   reclaimable memory is **not** reclaimed, so the boot stack, Limine's page
@@ -50,7 +50,7 @@ M1 is split so each part can be proven before the next one depends on it.
   the counts from the raw memory map. `CR3` is not changed.
 - See `docs/milestone-1b.md`. M1C starts from this commit.
 
-### M1C - Kernel page tables (done, `4ff0397`)
+### M1C - Kernel page tables (done, `388dc74`)
 
 - Kernel-owned page tables built from M1B frames, with `CR3` switched to them.
 - Kernel sections mapped by linker symbol: `.text` read+execute, `.rodata`
@@ -67,7 +67,7 @@ M1 is split so each part can be proven before the next one depends on it.
   the M1B allocator gate still passes on the new tables.
 - See `docs/milestone-1c.md`. M1D builds on this commit.
 
-### M1D - Timer (committed as `5b50380`)
+### M1D - Timer (committed as `a7137c8`)
 
 - The 8259 PICs remapped to vectors 32..47, with every line masked except IRQ0
   and the mask read back from both controllers.
@@ -87,7 +87,7 @@ M1 is split so each part can be proven before the next one depends on it.
   QEMU CPU model.
 - See `docs/milestone-1d.md`.
 
-### M1E - Local APIC timer (committed as `1c8c37c`)
+### M1E - Local APIC timer (committed as `a0596d6`)
 
 - The APIC MMIO page is mapped uncached and NX at the `IA32_APIC_BASE` address,
   and its frame is reserved before the allocator admits anything.
@@ -105,7 +105,7 @@ M1 is split so each part can be proven before the next one depends on it.
 - Tick gate at 256 and 512 MiB plus a masked negative control.
 - See `docs/milestone-1e.md`.
 
-### M1F - Guarded kernel stack and higher-half APIC mapping (committed as `5157253`)
+### M1F - Guarded kernel stack and higher-half APIC mapping (committed as `fe9f2f8`)
 
 - Kernel execution leaves the Limine boot stack for a 64 KiB stack allocated
   from M1B frames, mapped RW NX in the higher half with an unmapped guard page
@@ -155,7 +155,7 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## M2 - User mode
 
-### M2A - First isolated user process (implemented, verified, committed as `26982da`)
+### M2A - First isolated user process (implemented, verified, committed as `8a53b36`)
 
 - One process at a time on one core, with a per-process page-table root sharing
   the supervisor-only kernel higher half and mapping only lower-half user RX
@@ -182,7 +182,7 @@ M1 is split so each part can be proven before the next one depends on it.
   two mapping-invariant negative controls. Existing M0/M1 gates still pass.
 - See `docs/milestone-2a.md`.
 
-### M2B - Static ELF64 loader (implemented, verified, committed as `8c63981`)
+### M2B - Static ELF64 loader (implemented, verified, committed as `8914296`)
 
 - Static, non-PIE ELF64 x86_64 `ET_EXEC` user programs at the fixed lower-half
   address `0x400000`, built in-repo (`hello.elf` and `user.elf`) and embedded in
@@ -209,7 +209,7 @@ M1 is split so each part can be proven before the next one depends on it.
   x2APIC on `-cpu max`.
 - See `docs/milestone-2b.md`.
 
-### M2C - Preemptive scheduler and multiple processes (done, committed as `b96811b`)
+### M2C - Preemptive scheduler and multiple processes (done, committed as `57891c7`)
 
 - Single core, static bounded process table of 8 PCBs with pid, state
   (`Ready`/`Running`/`Blocked`/`Zombie`), parent pid, CR3 root, guarded per-slot

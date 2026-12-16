@@ -1,6 +1,6 @@
 # Milestone 1E: the local APIC timer
 
-Status: committed as `1c8c37c`. M1F later moved the APIC page to the higher
+Status: committed as `a0596d6`. M1F later moved the APIC page to the higher
 half; see `docs/milestone-1f.md`.
 
 M1D took its tick from the 8259 PIC and the PIT. M1E moves the tick to the

@@ -1,6 +1,6 @@
 # Process and syscall model
 
-Status: M2 is complete. M2A (`26982da`), M2B (`8c63981`) and M2C (`b96811b`)
+Status: M2 is complete. M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`)
 are implemented and verified at 256 MiB and 512 MiB. M2C provides a
 single-core preemptive round-robin scheduler with multiple live processes; the
 M2B static ELF64 loader remains the only process creation path. Details and
