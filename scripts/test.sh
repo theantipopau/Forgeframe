@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M1G:
+# Acceptance test for Forgeframe milestones M0 through M2A:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -20,7 +20,12 @@
 #      pages, alignments, exhaustion and recovery), then its negative controls:
 #      timer-handler allocation refused, poison use-after-free detected, and a
 #      clear out-of-memory panic at the cap,
-#  10. record a resource baseline to build/logs/resources.txt on every run,
+#  10. run the M2A isolated user-process gate at 256 and 512 MiB (hello, four
+#      isolation cases, bad pointers, non-canonical SYSRET refusal, ring-3
+#      timer loop, zero frame/heap leaks), then its two negative controls at
+#      both sizes: a user page without the user bit and a kernel page with the
+#      user bit must both fail clearly with a FATAL line, not time out,
+#  11. record a resource baseline to build/logs/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -742,3 +747,68 @@ if [[ $? -ne 0 ]]; then
     echo "M1G HEAP OOM PANIC: FAIL (see build/logs/heap-oom-panic.log)"
     exit 1
 fi
+
+# ---------------------------------------------------------------------------
+# Milestone 2A: the first isolated ring-3 user process. One flat embedded user
+# binary, one process at a time, per-process page tables with a guarded user
+# stack and guarded kernel stack. The gate runs hello, the four isolation
+# cases, bad pointers, the forced non-canonical SYSRET return and a ring-3
+# timer loop in one boot, then proves no frames or heap bytes leaked. Both
+# negative controls break one address-space invariant and must fail clearly.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M2A user process: build the dedicated image =="
+if ! ./scripts/build.sh --m2a-gate; then
+    echo "M2A GATE: FAIL (image build)"
+    exit 1
+fi
+
+M2A_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M2A user process gate: $size =="
+    python scripts/m2a_test.py \
+        --kind gate \
+        --image build/forgeframe-test-m2a-gate.img \
+        --log "build/logs/m2a-gate-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M2A_FAIL=1
+    fi
+done
+if [[ $M2A_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M2A GATE: FAIL (see build/logs/m2a-gate-*.log)"
+    exit 1
+fi
+echo ""
+echo "M2A GATE: PASS (256 MiB and 512 MiB)"
+
+for kind in neg-user-bit neg-kernel-user-bit; do
+    echo ""
+    echo "== M2A negative control $kind: build the dedicated image =="
+    if ! ./scripts/build.sh "--m2a-$kind"; then
+        echo "M2A NEGATIVE ${kind^^}: FAIL (image build)"
+        exit 1
+    fi
+    for size in 256M 512M; do
+        echo ""
+        echo "== M2A negative control $kind: $size =="
+        python scripts/m2a_test.py \
+            --kind "$kind" \
+            --image "build/forgeframe-test-m2a-$kind.img" \
+            --log "build/logs/m2a-$kind-$size.log" \
+            --memory "$size" \
+            --timeout 45
+        if [[ $? -ne 0 ]]; then
+            echo ""
+            echo "M2A NEGATIVE ${kind^^}: FAIL (see build/logs/m2a-$kind-$size.log)"
+            exit 1
+        fi
+    done
+done
+echo ""
+echo "M2A NEGATIVE CONTROLS: PASS (user bit and kernel user bit violations caught at 256 MiB and 512 MiB)"
+echo ""
+echo "M2A: PASS (all isolated user-process gates, 256 MiB and 512 MiB)"

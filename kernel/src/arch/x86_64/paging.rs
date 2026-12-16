@@ -13,10 +13,28 @@
 //! table frames are claimed in the allocator, so `free` rejects them even if a
 //! caller has their physical address.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use super::{cpu, gdt, stack};
 use crate::kprintln;
 use crate::limine::{self, memmap_type};
 use crate::memory::frames;
+
+/// First address above the lower half. User addresses are strictly below it.
+pub const USER_ADDRESS_LIMIT: u64 = 0x0000_8000_0000_0000;
+
+/// Physical root of the kernel page tables installed by M1C.
+static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
+
+/// The active kernel page-table root, once M1C has installed it.
+pub fn kernel_root() -> Option<u64> {
+    let root = KERNEL_ROOT.load(Ordering::SeqCst);
+    if root == 0 {
+        None
+    } else {
+        Some(root)
+    }
+}
 
 /// Four-level root, for M1C.
 const PML4_SHIFT: u32 = 39;
@@ -99,7 +117,7 @@ impl Mapping {
 /// Limine may enable 5-level paging, but this kernel is built for 4-level
 /// translation and QEMU's `pc` machine uses it. A 5-level linear address would
 /// need a different walk; it is reported as not walked instead of guessed.
-fn is_canonical(address: u64) -> bool {
+pub fn is_canonical(address: u64) -> bool {
     let sign = (address >> 47) & 1;
     let upper = address >> 48;
     (sign == 1 && upper == 0xffff) || (sign == 0 && upper == 0)
@@ -1254,6 +1272,322 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
         old_cr3,
         new_cr3
     );
+    KERNEL_ROOT.store(new_cr3, Ordering::SeqCst);
     kprintln!("FORGEFRAME: m1c page tables active (kernel-owned, NX and WP on)");
     true
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 2A: per-process page tables.
+// ---------------------------------------------------------------------------
+
+/// PML4 index reserved for the per-process kernel stack. The kernel root must
+/// leave it absent; every process maps its private guarded kernel stack there.
+pub const PROCESS_STACK_PML4_INDEX: u64 = 510;
+/// Upper bound on page-table frames a process may allocate. A process uses at
+/// most eight for code, user stack and the guarded kernel stack.
+pub const MAX_PROCESS_TABLES: usize = 16;
+
+/// One process address space.
+///
+/// The root shares the kernel higher-half PML4 entries (supervisor-only) and
+/// owns the lower half plus the private process-kernel-stack PML4 slot. Every
+/// table frame is allocated from M1B and tracked here, but **not** claimed as
+/// kernel-owned: teardown returns all of them to the frame allocator.
+pub struct ProcessTables {
+    hhdm: u64,
+    root: u64,
+    tables: [u64; MAX_PROCESS_TABLES],
+    table_count: usize,
+}
+
+impl ProcessTables {
+    /// Create a fresh process root that shares the kernel upper half.
+    ///
+    /// # Safety
+    /// Must run on one core with interrupts disabled, after M1C published the
+    /// kernel root and with the direct map covering every allocated frame.
+    pub unsafe fn new_process(hhdm: u64, kernel_root: u64) -> Option<Self> {
+        let root = frames::alloc_frame()?;
+        // SAFETY: the frame is newly allocated to this process, its HHDM alias
+        // is present and writable, and nothing else references it yet.
+        unsafe {
+            core::ptr::write_bytes((hhdm + root) as *mut u8, 0, 4096);
+        }
+        let mut tables = Self {
+            hhdm,
+            root,
+            tables: [0; MAX_PROCESS_TABLES],
+            table_count: 0,
+        };
+        tables.tables[0] = root;
+        tables.table_count = 1;
+
+        // Copy only the kernel higher half. The lower half stays empty for user
+        // mappings; index 510 is left for the private guarded process stack.
+        for index in 256..512u64 {
+            // SAFETY: kernel_root and the new root are page-table frames mapped
+            // by the HHDM; index < 512 stays inside the root page.
+            let source = unsafe { read_physical_u64(hhdm, kernel_root + index * 8) };
+            if source & PRESENT != 0 && source & USER != 0 {
+                kprintln!(
+                    "FORGEFRAME: FATAL: m2a kernel root PML4 entry {} has the user bit set",
+                    index
+                );
+                let _ = frames::free_frame(root);
+                return None;
+            }
+            if index == PROCESS_STACK_PML4_INDEX && source & PRESENT != 0 {
+                kprintln!(
+                    "FORGEFRAME: FATAL: m2a kernel root already uses the process stack PML4 slot {}",
+                    index
+                );
+                let _ = frames::free_frame(root);
+                return None;
+            }
+            // SAFETY: `root` is ours and index < 512, so the slot is inside it.
+            unsafe {
+                write_physical_u64(hhdm, root + index * 8, source);
+            }
+        }
+        Some(tables)
+    }
+
+    fn allocate_table(&mut self) -> Option<u64> {
+        if self.table_count == MAX_PROCESS_TABLES {
+            return None;
+        }
+        let physical = frames::alloc_frame()?;
+        // SAFETY: the frame is newly allocated to this builder, mapped writable
+        // through the direct map, and has no other user. Zeroing is required
+        // before it becomes a page-table page.
+        unsafe {
+            core::ptr::write_bytes((self.hhdm + physical) as *mut u8, 0, 4096);
+        }
+        self.tables[self.table_count] = physical;
+        self.table_count += 1;
+        Some(physical)
+    }
+
+    fn follow_child(&mut self, table: u64, index: u64, user: bool) -> Option<u64> {
+        let slot = table + index * 8;
+        // SAFETY: `table` is a process table frame and index < 512.
+        let entry = unsafe { read_physical_u64(self.hhdm, slot) };
+        if entry & PRESENT == 0 {
+            let child = self.allocate_table()?;
+            let mut flags = PRESENT | WRITABLE;
+            if user {
+                flags |= USER;
+            }
+            // SAFETY: `slot` is inside `table`, owned by this builder.
+            unsafe { write_physical_u64(self.hhdm, slot, child | flags) };
+            return Some(child);
+        }
+        if entry & PAGE_SIZE != 0 {
+            return None;
+        }
+        if (entry & USER != 0) != user {
+            return None;
+        }
+        Some(entry & ADDRESS_MASK)
+    }
+
+    /// Map one 4 KiB page and verify it through this process root.
+    ///
+    /// The writable+executable combination is refused before any table changes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn map_4k(
+        &mut self,
+        virt: u64,
+        phys: u64,
+        writable: bool,
+        no_execute: bool,
+        user: bool,
+    ) -> bool {
+        if virt & 0xfff != 0 || phys & 0xfff != 0 || !is_canonical(virt) {
+            return false;
+        }
+        if writable && !no_execute {
+            return false;
+        }
+        let pml4 = (virt >> PML4_SHIFT) & 0x1ff;
+        if !user && pml4 >= 256 && pml4 != PROCESS_STACK_PML4_INDEX {
+            // Only the private higher-half stack slot may be mapped supervisor
+            // in a process root. Shared kernel PML4 entries must never be
+            // modified. Lower-half supervisor mappings exist only for the
+            // explicit negative-control image and are rejected by the
+            // invariant walker before any process can run.
+            return false;
+        }
+        let Some(mut table) = self.follow_child(self.root, pml4, user) else {
+            return false;
+        };
+        for shift in [PDPT_SHIFT, PD_SHIFT] {
+            let index = (virt >> shift) & 0x1ff;
+            let Some(child) = self.follow_child(table, index, user) else {
+                return false;
+            };
+            table = child;
+        }
+        let slot = table + ((virt >> PT_SHIFT) & 0x1ff) * 8;
+        // SAFETY: `slot` is the physical leaf slot in a table this builder owns.
+        let old = unsafe { read_physical_u64(self.hhdm, slot) };
+        let mut bits = PRESENT;
+        if writable {
+            bits |= WRITABLE;
+        }
+        if no_execute {
+            bits |= NO_EXECUTE;
+        }
+        if user {
+            bits |= USER;
+        }
+        let new = phys | bits;
+        if old & PRESENT != 0 {
+            return old == new;
+        }
+        // SAFETY: as above; the leaf slot is writable through the HHDM.
+        unsafe { write_physical_u64(self.hhdm, slot, new) };
+        let mapping = probe_from(self.root, virt, Some(self.hhdm));
+        mapping.walked
+            && mapping.mapped
+            && mapping.physical == phys
+            && mapping.writable == writable
+            && mapping.no_execute == no_execute
+            && mapping.user == user
+    }
+
+    pub fn root(&self) -> u64 {
+        self.root
+    }
+
+    pub fn table_frames(&self) -> &[u64] {
+        &self.tables[..self.table_count]
+    }
+
+    pub fn table_frame_count(&self) -> usize {
+        self.table_count
+    }
+
+    /// Walk every present entry and prove the M2A address-space invariants.
+    ///
+    /// * lower half: every present entry has the user bit at every level and
+    ///   only 4 KiB leaves are used;
+    /// * upper half: every present entry is supervisor-only (no user bit);
+    /// * no leaf is writable and executable at once.
+    pub fn verify_invariants(&self) -> Result<(), &'static str> {
+        for index in 0..512u64 {
+            let in_upper = index >= 256;
+            // SAFETY: root is a page-table frame and index < 512.
+            let entry = unsafe { read_physical_u64(self.hhdm, self.root + index * 8) };
+            if entry & PRESENT == 0 {
+                continue;
+            }
+            if in_upper && entry & USER != 0 {
+                return Err("kernel-page-with-user-bit");
+            }
+            if !in_upper && entry & USER == 0 {
+                return Err("user-page-without-user-bit");
+            }
+            if entry & PAGE_SIZE != 0 {
+                if !in_upper {
+                    return Err("lower-half-large-page");
+                }
+                if entry & WRITABLE != 0 && entry & NO_EXECUTE == 0 {
+                    return Err("writable-executable-page");
+                }
+                continue;
+            }
+            self.check_tree(entry & ADDRESS_MASK, 3, in_upper)?;
+        }
+        Ok(())
+    }
+
+    fn check_tree(&self, table: u64, level: u32, in_upper: bool) -> Result<(), &'static str> {
+        for index in 0..512u64 {
+            // SAFETY: `table` is a table frame reachable from this root.
+            let entry = unsafe { read_physical_u64(self.hhdm, table + index * 8) };
+            if entry & PRESENT == 0 {
+                continue;
+            }
+            if in_upper && entry & USER != 0 {
+                return Err("kernel-page-with-user-bit");
+            }
+            if !in_upper && entry & USER == 0 {
+                return Err("user-page-without-user-bit");
+            }
+            if entry & PAGE_SIZE != 0 {
+                if !in_upper {
+                    return Err("lower-half-large-page");
+                }
+                if entry & WRITABLE != 0 && entry & NO_EXECUTE == 0 {
+                    return Err("writable-executable-page");
+                }
+                continue;
+            }
+            if level == 1 {
+                if entry & WRITABLE != 0 && entry & NO_EXECUTE == 0 {
+                    return Err("writable-executable-page");
+                }
+            } else {
+                self.check_tree(entry & ADDRESS_MASK, level - 1, in_upper)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Count present 4 KiB leaf pages in the lower half of this process.
+    pub fn lower_leaf_pages(&self) -> Result<u32, &'static str> {
+        let mut count = 0u32;
+        for index in 0..256u64 {
+            // SAFETY: root is a page-table frame and index < 256.
+            let entry = unsafe { read_physical_u64(self.hhdm, self.root + index * 8) };
+            if entry & PRESENT == 0 {
+                continue;
+            }
+            if entry & PAGE_SIZE != 0 {
+                return Err("lower-half-large-page");
+            }
+            count_lower_tree(self.hhdm, entry & ADDRESS_MASK, 3, &mut count)?;
+        }
+        Ok(count)
+    }
+}
+
+fn count_lower_tree(
+    hhdm: u64,
+    table: u64,
+    level: u32,
+    count: &mut u32,
+) -> Result<(), &'static str> {
+    for index in 0..512u64 {
+        // SAFETY: `table` is reachable from the process root and index < 512.
+        let entry = unsafe { read_physical_u64(hhdm, table + index * 8) };
+        if entry & PRESENT == 0 {
+            continue;
+        }
+        if entry & PAGE_SIZE != 0 {
+            return Err("lower-half-large-page");
+        }
+        if entry & USER == 0 {
+            return Err("user-page-without-user-bit");
+        }
+        if level == 1 {
+            *count += 1;
+        } else {
+            count_lower_tree(hhdm, entry & ADDRESS_MASK, level - 1, count)?;
+        }
+    }
+    Ok(())
+}
+
+/// Write one 64-bit page-table entry at a physical address through the HHDM.
+///
+/// # Safety
+/// `hhdm` must map physical memory and `physical` must be a writable, aligned
+/// page-table slot owned by the caller.
+unsafe fn write_physical_u64(hhdm: u64, physical: u64, value: u64) {
+    let pointer = (hhdm + physical) as *mut u64;
+    // SAFETY: see the function contract.
+    unsafe { core::ptr::write_volatile(pointer, value) }
 }

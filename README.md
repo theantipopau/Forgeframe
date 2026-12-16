@@ -11,7 +11,7 @@ Linux distribution, not a Windows shell replacement, and not a mock-up.
 The product charter and resource targets (all unverified) are in
 [`docs/charter.md`](docs/charter.md).
 
-## Milestones 0 through 1G
+## Milestones 0 through 2A
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -60,17 +60,39 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
   increments an atomic and writes the EOI register,
 - draws an original Forgeframe boot screen into the bootloader framebuffer,
   honouring the reported pitch and channel masks,
+- enables SMEP (and SMAP when the CPU supports it), programs
+  `IA32_STAR`/`LSTAR`/`FMASK` and `EFER.SCE` with read-back, builds a fresh
+  process page table that shares the supervisor kernel higher half and maps
+  only RX user code at `0x400000`, one RW NX user stack page at `0x7ff000`
+  with an unmapped guard page below it, a guarded process kernel stack in
+  PML4 slot 510, and nothing else, then enters ring 3 through `iretq`,
+- runs the embedded tiny `no_std` flat user program (hello case): ring 3 calls
+  `write(1, ...)` through `SYSCALL` with the entry stub switching to the
+  process kernel stack, prints `FORGEFRAME: m2a user hello`, calls
+  `exit(0)`, and the kernel logs the exit status, tears down all 15 process
+  frames and continues boot,
+- runs the M2A gate image before `BOOT COMPLETE`: four isolation cases
+  (unmapped write, jump to a kernel address, divide by zero, user stack guard
+  overflow) each kill only their process with a logged reason, bad write
+  pointers and an unknown syscall return errors without a kernel fault, a
+  forced non-canonical RCX is refused before `SYSRET`, a ring-3 busy loop
+  advances timer ticks and exits 0, and free frames plus heap in-use bytes
+  return to the pre-process baseline,
 - prints `FORGEFRAME: BOOT COMPLETE` and sleeps in `hlt` until the next timer
-tick.
+  tick.
 
-A real page fault, general protection fault, or double fault now prints the
-vector, error code, faulting RIP, handler stack, and (for #PF) CR2 to COM1, then
-stops the CPU. A headless test boots each fault in its own image and asserts
-those values. There is no recovery: a fault is a diagnostic stop. An allocation
-that reaches the cap or runs out of memory returns null, prints a heap-specific
-`heap out of memory: allocation size=... returned null ...` report, and raises a
-clear panic over serial (`FORGEFRAME: PANIC`, `memory allocation of N bytes
-failed`) instead of corrupting memory or silently resetting.
+A ring-3 fault now prints its kind, vector, error code, RIP, address and
+source, reason, CS, and process id, kills only that process, frees its address
+space, kernel stack, and page-table frames, and returns to the kernel so boot
+continues. A ring-0 page fault, general protection fault, or double fault still
+prints the vector, error code, faulting RIP, handler stack, and (for #PF) CR2 to
+COM1, then stops the CPU; that diagnostic stop is unchanged. A headless test
+boots each ring-0 fault in its own image and asserts those values. An
+allocation that reaches the cap or runs out of memory returns null, prints a
+heap-specific `heap out of memory: allocation size=... returned null ...`
+report, and raises a clear panic over serial (`FORGEFRAME: PANIC`, `memory
+allocation of N bytes failed`) instead of corrupting memory or silently
+resetting.
 
 A headless smoke test boots the image through OVMF, captures the serial log,
 enforces a timeout, and requires the kernel markers plus a deliberate kernel
@@ -83,8 +105,9 @@ Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md),
 [`docs/milestone-1c.md`](docs/milestone-1c.md),
 [`docs/milestone-1d.md`](docs/milestone-1d.md),
 [`docs/milestone-1e.md`](docs/milestone-1e.md),
-[`docs/milestone-1f.md`](docs/milestone-1f.md), and
-[`docs/milestone-1g.md`](docs/milestone-1g.md).
+[`docs/milestone-1f.md`](docs/milestone-1f.md),
+[`docs/milestone-1g.md`](docs/milestone-1g.md), and
+[`docs/milestone-2a.md`](docs/milestone-2a.md).
 
 ## Prerequisites
 
@@ -178,6 +201,20 @@ python scripts/heap_test.py --kind oom-panic \
     --image build/forgeframe-test-heap-oom-panic.img \
     --log build/logs/heap-oom-panic.log --timeout 45
 
+# 4h. M2A isolated user-process gate and its negative controls
+scripts/build.sh --m2a-gate
+python scripts/m2a_test.py --kind gate \
+    --image build/forgeframe-test-m2a-gate.img \
+    --log build/logs/m2a-gate-256M.log --memory 256M --timeout 120
+scripts/build.sh --m2a-neg-user-bit
+python scripts/m2a_test.py --kind neg-user-bit \
+    --image build/forgeframe-test-m2a-neg-user-bit.img \
+    --log build/logs/m2a-neg-user-bit-256M.log --memory 256M --timeout 45
+scripts/build.sh --m2a-neg-kernel-user-bit
+python scripts/m2a_test.py --kind neg-kernel-user-bit \
+    --image build/forgeframe-test-m2a-neg-kernel-user-bit.img \
+    --log build/logs/m2a-neg-kernel-user-bit-256M.log --memory 256M --timeout 45
+
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
 ```
@@ -189,7 +226,9 @@ test-only `qemu-test-exit` feature).
 
 Optional local speed-up: `ACCEL=whpx scripts/run.sh` (or
 `python scripts/smoke_test.py --accel whpx ...`). The recorded results use the
-portable TCG baseline.
+portable TCG baseline. The test and run VM request `-cpu qemu64,+smep,+smap`
+because the plain `qemu64` model hides SMEP/SMAP and M2A fails closed without
+SMEP; the x2APIC gate still passes `-cpu max` explicitly.
 
 ## What the test enforces
 
@@ -267,6 +306,20 @@ check (`reason=poison-corrupted`), and `Box::new` at the cap printing a
 heap-specific out-of-memory report and clear `PANIC` (`memory allocation of N
 bytes failed`).
 
+Then it boots the M2A user-process image at 256 MiB and 512 MiB.
+`scripts/m2a_test.py` requires SMEP and SMAP enabled with explicit copy
+helpers, the documented `STAR`/`LSTAR`/`FMASK` read-back, hello's serial write
+and status 0 before `BOOT COMPLETE`, four isolation processes killed with the
+right fault kind, address, and reason while the kernel continues, rejected bad
+write pointers and an unknown syscall with no kernel fault, a forced
+non-canonical RCX refused before `SYSRET` without a ring-0 fault, a ring-3 busy
+loop with ticks advancing and exit 0, all eight processes tearing down with
+`failed=0`, free frames and heap in-use bytes equal to the pre-process
+baseline, and no ring-0 `EXCEPTION!`, `PANIC`, or `FATAL` line. Two negative
+controls at both sizes break the address-space invariants on purpose (a user
+page without the user bit, and a kernel page with the user bit); each must
+print a clear `FATAL` line before the timeout and must not print `M2A PASS`.
+
 Every run also records a resource baseline in `build/logs/resources.txt`: the
 kernel ELF (test build) and test image sizes in bytes, the bytes of the files
 on the ESP, the size of a separate stripped release kernel ELF (no test
@@ -291,8 +344,10 @@ missing input becomes `unknown`.
    trampoline that never returns to the Limine stack. The continuation verifies
    the heap guard and window and publishes the M1G kernel heap, starts the local
    APIC timer (or the legacy 8259/PIT path when built with `legacy-pic-timer`),
-   enables interrupts, draws the boot screen, prints `BOOT COMPLETE`, and sleeps
-   in `hlt` (or asks QEMU to exit in a test build).
+   enables interrupts, draws the boot screen, enables SMEP/SMAP and the M2A
+   syscall MSRs, runs the embedded ring-3 hello program, tears it down, prints
+   `BOOT COMPLETE`, and sleeps in `hlt` (or asks QEMU to exit in a test build;
+   the M2A gate image runs its extra isolation cases before `BOOT COMPLETE`).
 
 The image is built by `scripts/mkimage.py`: a raw 33 MiB disk with an MBR and a
 FAT16 EFI System Partition. It is written directly because `xorriso` and
@@ -305,8 +360,8 @@ README.md
 imgs/                   brand assets (banner, marks, wordmark, app icon)
 kernel/                 freestanding kernel crate (no_std, Rust alloc on in-tree heap)
   Cargo.toml            one binary; test-only features (test exit, one per M1A,
-                        M1C, M1F or M1G test, one for the M1B/M1E gates); at
-                        most one test per image
+                        M1C, M1F, M1G or M2A test, one for the M1B/M1E gates);
+                        at most one test per image
   rust-toolchain.toml   Rust 1.100.0 + x86_64-unknown-none
   linker.ld             higher-half layout, .limine_requests section
   .cargo/config.toml    target flags (static, kernel code model, link script)
@@ -325,7 +380,10 @@ kernel/                 freestanding kernel crate (no_std, Rust alloc on in-tree
   src/m1e_tests.rs      M1E APIC tick gate and its masked negative control
   src/m1f_tests.rs      M1F stack overflow and deep legal load tests
   src/m1g_tests.rs      M1G heap gate and negative controls
+  src/process.rs        M2A process address space, ring-3 boundary, syscalls, teardown
+  src/m2a_tests.rs      M2A isolation gate and invariant negative controls
   src/timer.rs          tick source selection, IRQ dispatch, EOI, sti
+user/                   tiny no_std flat user program built at fixed 0x400000
   src/arch/x86_64/      port I/O, hlt/sti, test exit, GDT/TSS/IDT, fault reports,
                         page-table walk, builder and CR3 switch, guard stack,
                         8259, PIT and the local APIC timer
@@ -342,6 +400,9 @@ scripts/
   apic_timer_test.py    APIC timer gate: calibration, EOI, masks, and the masked control
   stack_test.py         M1F gates: stack overflow report and deep legal stack load
   heap_test.py          M1G heap gate and negative controls
+  m2a_test.py           M2A user-process gate and mapping negative controls
+  build-user.sh         build the user program and extract the flat binary
+  flat_binary.py        validate the user flat binary layout
   x2apic_test.py        x2APIC to disabled transition on an x2APIC CPU model
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
@@ -353,7 +414,7 @@ docs/
   dependencies.md
   app-strategy.md       Rust std target, winit/softbuffer, curated app suite (plan)
   appsuite_plan.md      longer app-suite and licensing draft (plan)
-  process-model.md      plan for user processes and the syscall surface (M2, not built)
+  process-model.md      process model and M2A design; remaining M2 plan
   hardware-observability.md  what "better" means for devices and timing (M5, not built)
   milestone-0.md
   milestone-1a.md       exception handling: design, gates, real fault output
@@ -363,6 +424,7 @@ docs/
   milestone-1e.md       local APIC timer: SVR enable, calibration, tick gate
   milestone-1f.md       guarded kernel stack, NMI IST, higher-half APIC mapping
   milestone-1g.md       kernel heap: window, classes, poison, interrupt rules
+  milestone-2a.md       first isolated ring-3 process, syscalls, fault containment
   roadmap.md
 ```
 
@@ -387,16 +449,18 @@ docs/
 - **Timer interrupts only.** The default build takes the tick from the local
   APIC timer on vector 64; the 8259/PIT path is kept behind `legacy-pic-timer`.
   The handler counts ticks and sends EOI; nothing waits on the count yet, so
-  there is no sleep API, no scheduler, no user mode, no filesystem, no
-  persistence, no input, and no networking. The kernel sleeps in `hlt` and wakes
-  on each tick. One CPU only.
-- **Exceptions are diagnostic only.** #PF, #GP, and #DF report and stop the CPU;
-  there is no recovery. The kernel runs on a 64 KiB guarded kernel stack in the
-  higher half; #DF and NMI have their own 16 KiB IST stacks with guard pages;
-  a double fault is labelled "kernel stack overflow" only when CR2 is in the
-  kernel-stack guard page and the saved RSP is in
-  `guard-base .. stack-base + 64 bytes`. The Limine boot stack is no longer
-  used but is not reclaimed.
+  there is no sleep API, no scheduler, no filesystem, no persistence, no input,
+  and no networking. M2A has one ring-3 process at a time, no second live
+  process, and no ELF loader: the embedded flat binary is selected by a case
+  number in RDI. The kernel sleeps in `hlt` and wakes on each tick. One CPU
+  only.
+- **Ring-0 exceptions are diagnostic only.** A ring-0 #PF, #GP, or #DF reports
+  and stops the CPU. M2A ring-3 faults kill only the process and return to the
+  kernel. The kernel runs on a 64 KiB guarded kernel stack in the higher half;
+  #DF and NMI have their own 16 KiB IST stacks with guard pages; a double fault
+  is labelled "kernel stack overflow" only when CR2 is in the kernel-stack
+  guard page and the saved RSP is in `guard-base .. stack-base + 64 bytes`.
+  The Limine boot stack is no longer used but is not reclaimed.
 - **The windowed path was started, not seen.** In the Milestone 1A session
   `scripts/run.sh` booted to `BOOT COMPLETE` with no SDL or video error, but no
   window was observed. Do not read this README as evidence that the GUI window
@@ -449,10 +513,11 @@ M1A (exception handling) is committed as `eec3719`. M1B (4 KiB physical frames)
 is committed as `795f28f`. M1C (kernel page tables) is committed as `4ff0397`.
 M1D (the 8259/PIT timer) is committed as `5b50380`. M1E (the local APIC timer)
 is committed as `1c8c37c`. M1F (guarded kernel stack and higher-half APIC
-mapping) is committed as `5157253`. M1G (the kernel heap) is committed and M1
-is complete. The app strategy is in
+mapping) is committed as `5157253`. M1G (the kernel heap) is committed as
+`175bec7` and M1 is complete. M2A (first isolated user process) is implemented
+and verified at 256 MiB and 512 MiB, left uncommitted. The app strategy is in
 [`docs/app-strategy.md`](docs/app-strategy.md); the product charter is in
 [`docs/charter.md`](docs/charter.md); the rest of M1-M6 is in
-[`docs/roadmap.md`](docs/roadmap.md). The next step is the first M2 slice:
-isolated per-process page tables and a minimal ring-3 process with fault
-containment.
+[`docs/roadmap.md`](docs/roadmap.md). The recommended next M2 slice is M2B: a
+static ELF64 loader using the M2A process page-table builder, ring-3 boundary,
+and fault containment.

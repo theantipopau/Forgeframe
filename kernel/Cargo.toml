@@ -63,6 +63,13 @@ m1g-heap-test = ["qemu-test-exit"]
 m1g-irq-alloc-test = ["qemu-test-exit"]
 m1g-uaf-test = ["qemu-test-exit"]
 m1g-oom-panic-test = ["qemu-test-exit"]
+# Milestone 2A user-mode gates. `m2a-gate-test` runs hello, the isolation proof,
+# bad-pointer validation, non-canonical SYSRET refusal and a timer-in-ring3
+# busy loop in one boot. The two negative controls deliberately break a user
+# mapping invariant and require the gate to fail clearly. One per image.
+m2a-gate-test = ["qemu-test-exit"]
+m2a-neg-user-bit = ["qemu-test-exit"]
+m2a-neg-kernel-user-bit = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

@@ -5,6 +5,7 @@
 //! do with the values.
 
 use core::arch::asm;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// A descriptor-table register value, as `sgdt`/`sidt` report it.
 ///
@@ -278,8 +279,106 @@ pub unsafe fn write_cr0(value: u64) {
     }
 }
 
+pub fn read_cr4() -> u64 {
+    let value: u64;
+    // SAFETY: read-only control-register access at CPL0.
+    unsafe {
+        asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+/// Write CR4.
+///
+/// # Safety
+/// The caller must preserve required bits and must not set a bit the CPU does
+/// not support.
+pub unsafe fn write_cr4(value: u64) {
+    // SAFETY: raw control-register write; the caller owns the bit choice.
+    unsafe {
+        asm!("mov cr4, {value}", value = in(reg) value, options(nostack, preserves_flags));
+    }
+}
+
+/// Supervisor Mode Execution Prevention in CR4: kernel fetches from user pages fault.
+pub const CR4_SMEP: u64 = 1 << 20;
+/// Supervisor Mode Access Prevention in CR4: kernel data access to user pages faults
+/// unless AC is set by STAC.
+pub const CR4_SMAP: u64 = 1 << 21;
+
+static SMAP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// True when SMAP was enabled and user copies must bracket with STAC/CLAC.
+pub fn smap_enabled() -> bool {
+    SMAP_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// State after enabling SMEP/SMAP, for the boot report.
+#[derive(Clone, Copy)]
+pub struct SmepSmapState {
+    pub smep_supported: bool,
+    pub smap_supported: bool,
+    pub smep_enabled: bool,
+    pub smap_enabled: bool,
+}
+
+/// True when CPUID leaf 7 subleaf 0 reports the requested EBX bit.
+fn cpuid_7_ebx_bit(bit: u32) -> bool {
+    let max_leaf = core::arch::x86_64::__cpuid(0).eax;
+    if max_leaf < 7 {
+        return false;
+    }
+    core::arch::x86_64::__cpuid_count(7, 0).ebx & (1 << bit) != 0
+}
+
+/// Enable SMEP and, when the CPU reports it, SMAP.
+///
+/// All user memory data reads and writes go through the explicit copy-in and
+/// copy-out helpers in `process.rs`, which bracket with STAC/CLAC when SMAP is
+/// active. Only supported bits are set; both are read back from CR4.
+pub fn enable_smep_smap() -> SmepSmapState {
+    let smep_supported = cpuid_7_ebx_bit(7);
+    let smap_supported = cpuid_7_ebx_bit(20);
+    let mut cr4 = read_cr4();
+    if smep_supported {
+        cr4 |= CR4_SMEP;
+    }
+    if smap_supported {
+        cr4 |= CR4_SMAP;
+    }
+    // SAFETY: only bits CPUID reports as supported are set; other CR4 bits are
+    // preserved. This runs at CPL0 before any user process starts.
+    unsafe { write_cr4(cr4) };
+    let after = read_cr4();
+    let smep_enabled = after & CR4_SMEP != 0;
+    let smap_enabled = after & CR4_SMAP != 0;
+    SMAP_ACTIVE.store(smap_enabled, Ordering::SeqCst);
+    SmepSmapState {
+        smep_supported,
+        smap_supported,
+        smep_enabled,
+        smap_enabled,
+    }
+}
+
+/// Set EFLAGS.AC so SMAP allows supervisor access to user pages during a copy.
+#[inline]
+pub fn stac() {
+    // SAFETY: CPL0 instruction, used only around validated user copies.
+    unsafe { asm!("stac", options(nomem, nostack, preserves_flags)) };
+}
+
+/// Clear EFLAGS.AC so SMAP blocks accidental supervisor access to user pages.
+#[inline]
+pub fn clac() {
+    // SAFETY: CPL0 instruction; clears the temporary SMAP bypass.
+    unsafe { asm!("clac", options(nomem, nostack, preserves_flags)) };
+}
+
 /// Extended Feature Enable Register (EFER).
 pub const EFER_MSR: u32 = 0xC000_0080;
+/// System Call Extensions in EFER: enables SYSCALL/SYSRET.
+pub const EFER_SCE: u64 = 1 << 0;
 /// No-Execute Enable in EFER.
 pub const EFER_NXE: u64 = 1 << 11;
 /// Write Protect in CR0: supervisor writes honour read-only pages.

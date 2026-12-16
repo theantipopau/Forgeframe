@@ -1,8 +1,9 @@
 # Roadmap
 
 M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, and the Gate 1 fixes are committed. M1
-is complete. Everything from M2 onward is documented, not built, and does not
-start without approval.
+is complete. M2A (first isolated user process) is implemented and verified at
+256 MiB and 512 MiB, left uncommitted by request. Everything after M2A is
+documented, not built, and does not start without approval.
 
 ## M0 - First boot (done)
 
@@ -153,12 +154,41 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## M2 - User mode
 
-- Isolated address spaces per process.
-- ELF loader for a static user binary.
-- A small syscall ABI (`exit`, `write`, `read`, `mmap`-like, `yield`).
-- A user process that faults without taking down the kernel.
+### M2A - First isolated user process (implemented, verified, uncommitted)
+
+- One process at a time on one core, with a per-process page-table root sharing
+  the supervisor-only kernel higher half and mapping only lower-half user RX
+  code, one RW NX user stack with an unmapped guard below it, and a guarded
+  private supervisor kernel stack in PML4 slot 510. W^X is enforced.
+- Tiny `no_std` flat user binary at `0x400000`, built in-repo and embedded in
+  the kernel; the ELF loader remains M2B.
+- Ring-3 GDT descriptors in SYSRET order (`0x18` user data, `0x20` user code),
+  documented `IA32_STAR`/`LSTAR`/`FMASK`, an entry stub that swaps to the
+  process kernel stack before anything else, and a pre-SYSRET check of saved
+  RCX (canonical and user-half) that kills the process instead of raising a
+  ring-0 `#GP`.
+- SMEP enabled; SMAP enabled when supported; all user access goes through
+  explicit validated copies with `STAC`/`CLAC`. TSS.rsp0 points at the guarded
+  process kernel stack.
+- Syscalls `exit(status)` and `write(fd, buf, len)` only (fd 1 serial, fixed
+  256-byte kernel buffer, documented `-1`/`-2`/`-3` errors, unknown number
+  returns `-1`).
+- Ring-3 faults print kind, address, pid, and reason, kill only that process,
+  and return to the kernel; ring-0 faults still halt. Teardown frees every
+  user page, kernel stack page, and page-table frame.
+- Real 256 MiB and 512 MiB gates for hello, four isolation cases, bad pointers,
+  non-canonical SYSRET refusal, ring-3 timer ticks, zero frame/heap leaks, and
+  two mapping-invariant negative controls. Existing M0/M1 gates still pass.
+- See `docs/milestone-2a.md`.
+
+### Remaining M2 work (planned)
+
+- M2B: ELF loader for a static user binary (ELF64 `PT_LOAD` mapping with W^X
+  and entry from `e_entry`), still one live process at a time.
+- The rest of the syscall ABI (`read`, `mmap`-like, `yield`, `wait`).
 - A scheduler that picks the next runnable process and switches its address
   space and kernel stack.
+- Process lifecycle (`block`, `reap`, parent/child status).
 - Tickless idle: program the timer only for the next deadline, so an idle
   system sleeps.
 
@@ -203,15 +233,14 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**First M2 slice: isolated per-process page tables and a minimal ring-3
-process.** Give one user process its own lower-half address space with the
-kernel higher half shared, a guarded per-process kernel stack selected on
-entry, and the `exit`/`write` syscalls. Then prove each user fault (unmapped
-write, jump to a kernel address, divide by zero, stack guard overflow) kills
-only that process and prints a reason while the kernel keeps running.
+**M2B: static ELF loader.** Replace the embedded flat binary with an ELF64
+loader for `x86_64`: validate the header and program headers, map `PT_LOAD`
+segments through the M2A process page-table builder with W^X, set the entry
+from `e_entry`, and keep the same guarded stack, syscall boundary, fault
+containment, and single-process rule.
 
-Reason: every other M2 item (scheduler, ELF loader, shell, compositor) depends
-on separate address spaces and a safe ring-3 entry and exit boundary. Proving
-fault containment first gives the scheduler a safe thing to switch between.
-The x2APIC timer path remains a prerequisite for M5 hardware bring-up; it is
-still a separate task after M2 has its first slice.
+Reason: M2A proved the address space, ring-3 boundary, syscalls, and fault
+containment with one flat binary. The ELF loader is the next dependency for a
+real user program and later scheduler, and it does not need filesystem or
+multi-process support yet. The x2APIC timer path remains a separate task after
+M2 for M5 hardware bring-up.

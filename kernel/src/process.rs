@@ -1,0 +1,1030 @@
+//! Milestone 2A: the first isolated user process.
+//!
+//! One process at a time, single core, no scheduler. Each process gets a fresh
+//! page-table root that shares the kernel higher half (supervisor-only) and maps
+//! only:
+//!
+//! | virtual range | bytes | mapping |
+//! | --- | --- | --- |
+//! | `0x0000_0000_0040_0000..` | code image | RX, user |
+//! | `0x0000_0000_007f_f000..0x0000_0000_0080_0000` | 4 KiB user stack | RW NX, user |
+//! | `0x0000_0000_007f_e000..0x0000_0000_007f_f000` | 4 KiB user stack guard | never mapped |
+//! | `0xffff_ff00_0000_0000..0xffff_ff00_0000_1000` | 4 KiB process stack guard | never mapped |
+//! | `0xffff_ff00_0000_1000..0xffff_ff00_0000_5000` | 16 KiB process kernel stack | RW NX, supervisor |
+//!
+//! The user program is a tiny no_std flat binary linked at 0x400000 and
+//! embedded in the kernel (`build/user/user.bin`). An ELF loader is M2B.
+//!
+//! # Ring 3 boundary
+//!
+//! GDT order: null, kernel code 0x08, kernel data 0x10, user data 0x18, user
+//! code 0x20, TSS 0x28. SYSRET loads SS = STAR[63:48]+8 and CS =
+//! STAR[63:48]+16, so the user descriptors are in that order and
+//! `IA32_STAR = 0x0010_0008_0000_0000` (kernel CS 0x08, user base 0x10):
+//!
+//! * `IA32_STAR[47:32] = 0x08` -> SYSCALL loads CS=0x08, SS=0x10.
+//! * `IA32_STAR[63:48] = 0x10` -> SYSRET loads SS=0x18|3 (0x1b) and CS=0x20|3
+//!   (0x23).
+//! * `IA32_LSTAR` is the physical address of `forgeframe_syscall_entry`.
+//! * `IA32_FMASK = 0x0004_0700` clears IF (bit 9), DF (bit 10), TF (bit 8) and
+//!   AC (bit 18) on every SYSCALL entry.
+//!
+//! The entry stub switches to the process kernel stack before enabling
+//! interrupts or touching user memory. On a single core the user RSP is saved
+//! with one atomic `xchg rsp, [FORGEFRAME_SYSCALL_KERNEL_RSP]`: the exchange
+//! writes the user RSP into the static word and loads the pre-set process
+//! kernel stack top. IF is clear for the whole handler, so no interrupt can
+//! observe or overwrite that word. Before `sysretq` the same exchange restores
+//! the user RSP and puts the kernel stack top back for the next call.
+//!
+//! Before SYSRET the dispatcher checks that the saved return RIP in RCX is
+//! canonical and below [`paging::USER_ADDRESS_LIMIT`]. If not, it never executes
+//! SYSRET: it prints the refusal, kills the process, and returns to the kernel.
+//! Intel defines SYSRET with a non-canonical RCX as #GP in ring 0, which would
+//! fault the kernel instead of returning to ring 3.
+//!
+//! # Fault containment and teardown
+//!
+//! A ring-3 fault runs on TSS.rsp0 (the process kernel stack). The exception
+//! dispatcher recognises saved CS RPL 3, prints the fault kind, address and pid,
+//! records the kill reason, and resumes the saved kernel continuation. The
+//! process address space, user pages, page-table pages and guarded kernel stack
+//! are then returned to the frame allocator. Ring-0 faults keep the existing
+//! diagnostic halt path.
+//!
+//! # SMEP and SMAP
+//!
+//! SMEP is enabled and verified before any process runs. SMAP is enabled when
+//! CPUID reports it. All explicit reads and writes of user memory go through
+//! `copy_from_user` and `copy_to_user`, which validate the range against the
+//! process page tables and bracket the copy with STAC/CLAC.
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use crate::arch::x86_64::exceptions::{vector_name, ExceptionFrame};
+use crate::arch::x86_64::{cpu, gdt, halt_forever, paging};
+use crate::kprintln;
+use crate::limine;
+use crate::memory::frames;
+use crate::serial;
+
+/// Lower-half address of the flat user binary.
+pub const USER_CODE_BASE: u64 = 0x0040_0000;
+/// User stack page: one writable, non-executable page.
+pub const USER_STACK_BASE: u64 = 0x7f_f000;
+/// One past the last byte of the user stack.
+pub const USER_STACK_TOP: u64 = 0x80_0000;
+/// Unmapped user stack guard page, directly below the stack.
+pub const USER_STACK_GUARD_START: u64 = USER_STACK_BASE - 4096;
+/// One past the last byte of the user stack guard.
+pub const USER_STACK_GUARD_END: u64 = USER_STACK_BASE;
+
+/// Private higher-half process kernel stack window (PML4 index 510).
+pub const PROCESS_KERNEL_STACK_GUARD_START: u64 = 0xffff_ff00_0000_0000;
+pub const PROCESS_KERNEL_STACK_BASE: u64 = 0xffff_ff00_0000_1000;
+pub const PROCESS_KERNEL_STACK_PAGES: u64 = 4;
+pub const PROCESS_KERNEL_STACK_BYTES: u64 = PROCESS_KERNEL_STACK_PAGES * 4096;
+pub const PROCESS_KERNEL_STACK_TOP: u64 =
+    PROCESS_KERNEL_STACK_BASE + PROCESS_KERNEL_STACK_BYTES;
+
+// Syscall ABI (docs/process-model.md).
+pub const SYS_EXIT: u64 = 0;
+pub const SYS_WRITE: u64 = 1;
+pub const E_INVALID_ARGUMENT: u64 = (-1i64) as u64;
+pub const E_BAD_POINTER: u64 = (-2i64) as u64;
+pub const E_NOT_PERMITTED: u64 = (-3i64) as u64;
+pub const MAX_WRITE_BYTES: usize = 256;
+
+// Syscall MSRs and documented values.
+pub const IA32_STAR: u32 = 0xC000_0081;
+pub const IA32_LSTAR: u32 = 0xC000_0082;
+pub const IA32_FMASK: u32 = 0xC000_0084;
+/// Kernel CS in bits 47:32, user base 0x10 in bits 63:48.
+pub const STAR_VALUE: u64 = (0x10u64 << 48) | (0x08u64 << 32);
+/// IF (1<<9), DF (1<<10), TF (1<<8), AC (1<<18) cleared on SYSCALL entry.
+pub const FMASK_VALUE: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18);
+/// Test-only non-canonical return address forced into saved RCX.
+pub const NONCANONICAL_RETURN: u64 = 0x0000_8000_0000_0000;
+
+const MAX_USER_CODE_PAGES: usize = 16;
+const MAX_USER_FRAMES: usize = MAX_USER_CODE_PAGES + 1;
+
+/// The embedded flat binary built from `user/` by `scripts/build-user.sh`.
+static USER_PROGRAM: &[u8] = include_bytes!("../../build/user/user.bin");
+
+const _: () = {
+    assert!(USER_CODE_BASE == 0x400000);
+    assert!(USER_STACK_BASE == 0x7ff000);
+    assert!(USER_STACK_TOP == 0x800000);
+    assert!(USER_STACK_GUARD_START + 4096 == USER_STACK_BASE);
+    assert!(PROCESS_KERNEL_STACK_GUARD_START + 4096 == PROCESS_KERNEL_STACK_BASE);
+    assert!(PROCESS_KERNEL_STACK_TOP - PROCESS_KERNEL_STACK_BASE == 16 * 1024);
+    assert!(((STAR_VALUE >> 48) & 0xffff) + 16 == gdt::USER_CODE_SELECTOR as u64);
+    assert!(((STAR_VALUE >> 48) & 0xffff) + 8 == gdt::USER_DATA_SELECTOR as u64);
+    assert!(((STAR_VALUE >> 32) & 0xffff) == gdt::KERNEL_CODE_SELECTOR as u64);
+    assert!(FMASK_VALUE == 0x0004_0700);
+    assert!(MAX_USER_FRAMES <= 17);
+};
+
+/// The user RSP / kernel stack top swap word used by the SYSCALL stub.
+#[no_mangle]
+static mut FORGEFRAME_SYSCALL_KERNEL_RSP: u64 = 0;
+/// Saved main-kernel RSP used to resume after a user process exits or faults.
+#[no_mangle]
+static mut FORGEFRAME_KERNEL_RESUME_RSP: u64 = 0;
+
+/// One syscall frame, exactly as `forgeframe_syscall_entry` pushes it.
+#[repr(C)]
+#[allow(dead_code)]
+pub struct SyscallFrame {
+    pad: u64,
+    r15: u64,
+    r14: u64,
+    r13: u64,
+    r12: u64,
+    rbp: u64,
+    rbx: u64,
+    rax: u64,
+    rdi: u64,
+    rsi: u64,
+    rdx: u64,
+    r10: u64,
+    r8: u64,
+    r9: u64,
+    rcx: u64,
+    r11: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<SyscallFrame>() == 128);
+const _: () = assert!(core::mem::offset_of!(SyscallFrame, rax) == 56);
+const _: () = assert!(core::mem::offset_of!(SyscallFrame, rcx) == 112);
+
+core::arch::global_asm!(
+    r#"
+    .section .text._m2a_user, "ax"
+
+    /* Enter ring 3. rdi = entry RIP, rsi = user RSP, rdx = user argument.
+     * Callee-saved registers and the current kernel RSP are saved so the
+     * process exit/fault path can resume the Rust caller on the main kernel
+     * stack. The iretq frame returns to user CS 0x23, SS 0x1b with IF=1. */
+    .global forgeframe_enter_user
+forgeframe_enter_user:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + FORGEFRAME_KERNEL_RESUME_RSP], rsp
+    push 0x1b
+    push rsi
+    push 0x202
+    push 0x23
+    push rdi
+    mov rdi, rdx
+    xor eax, eax
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor ebp, ebp
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+
+    /* Resume the saved kernel continuation with the result in RAX. Never
+     * returns to this assembly frame; it returns from forgeframe_enter_user. */
+    .global forgeframe_resume_kernel
+forgeframe_resume_kernel:
+    mov rax, rdi
+    mov rsp, [rip + FORGEFRAME_KERNEL_RESUME_RSP]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+    /* SYSCALL entry. IA32_FMASK has already cleared IF, DF, TF and AC.
+     * The atomic exchange saves the user RSP into kernel memory and loads the
+     * pre-set process kernel stack top before any other state is touched. */
+    .global forgeframe_syscall_entry
+forgeframe_syscall_entry:
+    xchg rsp, [rip + FORGEFRAME_SYSCALL_KERNEL_RSP]
+    cld
+    push r11
+    push rcx
+    push r9
+    push r8
+    push r10
+    push rdx
+    push rsi
+    push rdi
+    push rax
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov rdi, rsp
+    call forgeframe_syscall_dispatch
+    mov [rsp + 56], rax
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    pop rax
+    pop rdi
+    pop rsi
+    pop rdx
+    pop r10
+    pop r8
+    pop r9
+    pop rcx
+    pop r11
+    /* Restore user RSP and leave the kernel stack top for the next call. */
+    xchg rsp, [rip + FORGEFRAME_SYSCALL_KERNEL_RSP]
+    sysretq
+    "#
+);
+
+extern "C" {
+    fn forgeframe_enter_user(entry: u64, user_rsp: u64, argument: u64) -> u64;
+    fn forgeframe_resume_kernel(value: u64) -> !;
+    fn forgeframe_syscall_entry();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Exited(u64),
+    Killed(&'static str),
+}
+
+pub struct ProcessResult {
+    pub pid: u64,
+    pub name: &'static str,
+    pub outcome: Outcome,
+}
+
+struct CurrentProcess {
+    pid: u64,
+    root: u64,
+    inject_noncanonical_return: bool,
+    outcome: Option<Outcome>,
+}
+
+static mut CURRENT: CurrentProcess = CurrentProcess {
+    pid: 0,
+    root: 0,
+    inject_noncanonical_return: false,
+    outcome: None,
+};
+
+static NEXT_PID: AtomicU64 = AtomicU64::new(1);
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+fn fatal(what: &str) -> ! {
+    kprintln!("FORGEFRAME: FATAL: m2a {}", what);
+    halt_forever()
+}
+
+fn current() -> &'static CurrentProcess {
+    // SAFETY: single core; mutations happen only with interrupts disabled in
+    // process setup/teardown, syscall entry (FMASK clears IF) or a ring-3 fault
+    // handler (interrupt gate cleared IF).
+    unsafe { &*core::ptr::addr_of!(CURRENT) }
+}
+
+fn current_mut() -> &'static mut CurrentProcess {
+    // SAFETY: as `current`.
+    unsafe { &mut *core::ptr::addr_of_mut!(CURRENT) }
+}
+
+fn set_syscall_kernel_rsp(value: u64) {
+    // SAFETY: single core, interrupts disabled. The assembly stub reads this
+    // word with an atomic exchange; volatile keeps this Rust write ordered.
+    unsafe {
+        core::ptr::write_volatile(
+            core::ptr::addr_of_mut!(FORGEFRAME_SYSCALL_KERNEL_RSP),
+            value,
+        );
+    }
+}
+
+fn resume_kernel(value: u64) -> ! {
+    // SAFETY: the caller is in the user exit/fault path on the process kernel
+    // stack; the saved main-kernel RSP is valid and maps in the active root.
+    unsafe { forgeframe_resume_kernel(value) }
+}
+
+/// Initialise user mode once: enable SMEP/SMAP, program STAR/LSTAR/FMASK and
+/// EFER.SCE, and prove every value by read-back.
+pub fn init() -> bool {
+    if INITIALIZED.load(Ordering::SeqCst) {
+        kprintln!("FORGEFRAME: FATAL: m2a process init called twice");
+        return false;
+    }
+    if limine::hhdm_offset().is_none() || paging::kernel_root().is_none() {
+        kprintln!("FORGEFRAME: FATAL: m2a process init needs M1C kernel root and HHDM");
+        return false;
+    }
+
+    let isolation = cpu::enable_smep_smap();
+    kprintln!(
+        "FORGEFRAME: m2a cpu smep-supported={} smep-enabled={} smap-supported={} smap-enabled={} copy-helpers=explicit",
+        yes_no(isolation.smep_supported),
+        yes_no(isolation.smep_enabled),
+        yes_no(isolation.smap_supported),
+        yes_no(isolation.smap_enabled)
+    );
+    if !isolation.smep_enabled {
+        kprintln!("FORGEFRAME: FATAL: m2a SMEP could not be enabled");
+        return false;
+    }
+    if !isolation.smap_enabled {
+        kprintln!(
+            "FORGEFRAME: m2a note SMAP is not available on this CPU; explicit copy-in/copy-out helpers remain in use and SMAP is the next hardening step on a supporting CPU"
+        );
+    }
+
+    let lstar = forgeframe_syscall_entry as *const () as usize as u64;
+    let efer = cpu::read_msr(cpu::EFER_MSR);
+    // SAFETY: EFER.NXE is already set by M1C; OR in SCE only. STAR/LSTAR/FMASK
+    // are programmed once at CPL0 before any process exists.
+    unsafe {
+        cpu::write_msr(cpu::EFER_MSR, efer | cpu::EFER_SCE);
+        cpu::write_msr(IA32_STAR, STAR_VALUE);
+        cpu::write_msr(IA32_LSTAR, lstar);
+        cpu::write_msr(IA32_FMASK, FMASK_VALUE);
+    }
+    let efer_after = cpu::read_msr(cpu::EFER_MSR);
+    let star_after = cpu::read_msr(IA32_STAR);
+    let lstar_after = cpu::read_msr(IA32_LSTAR);
+    let fmask_after = cpu::read_msr(IA32_FMASK);
+    let ok = efer_after & cpu::EFER_SCE != 0
+        && star_after == STAR_VALUE
+        && lstar_after == lstar
+        && fmask_after == FMASK_VALUE;
+    kprintln!(
+        "FORGEFRAME: m2a syscall msr star=0x{:016x} lstar=0x{:016x} fmask=0x{:08x} clears=IF,DF,TF,AC efer-sce={} readback={}",
+        star_after,
+        lstar_after,
+        fmask_after,
+        yes_no(efer_after & cpu::EFER_SCE != 0),
+        yes_no(ok)
+    );
+    if !ok {
+        kprintln!("FORGEFRAME: FATAL: m2a syscall MSR read-back failed");
+        return false;
+    }
+    INITIALIZED.store(true, Ordering::SeqCst);
+    true
+}
+
+/// Validate a user pointer and length against the current process mappings.
+///
+/// Rejects overflow, kernel or non-canonical addresses, ranges leaving the
+/// lower half, and any page that is absent or supervisor-only. Returns the
+/// documented reason string for logging; callers map it to E_BAD_POINTER.
+fn validate_user_range(pointer: u64, length: u64) -> Result<(), &'static str> {
+    if length == 0 {
+        return Ok(());
+    }
+    let Some(end) = pointer.checked_add(length) else {
+        return Err("pointer-overflow");
+    };
+    if pointer >= paging::USER_ADDRESS_LIMIT {
+        return Err("kernel-address");
+    }
+    if !paging::is_canonical(pointer) {
+        return Err("non-canonical-address");
+    }
+    if end > paging::USER_ADDRESS_LIMIT {
+        return Err("range-leaves-user-half");
+    }
+    let Some(hhdm) = limine::hhdm_offset() else {
+        return Err("no-direct-map");
+    };
+    let root = current().root;
+    let last = end - 1;
+    let mut page = pointer & !0xfff;
+    loop {
+        let mapping = paging::probe_from(root, page, Some(hhdm));
+        if !mapping.walked || !mapping.mapped {
+            return Err("unmapped-range");
+        }
+        if !mapping.user {
+            return Err("supervisor-page");
+        }
+        if page >= (last & !0xfff) {
+            break;
+        }
+        page += 4096;
+    }
+    Ok(())
+}
+
+/// Copy `dst.len()` bytes from a validated user address into a kernel buffer.
+fn copy_from_user(dst: &mut [u8], source: u64) -> Result<(), &'static str> {
+    validate_user_range(source, dst.len() as u64)?;
+    let smap = cpu::smap_enabled();
+    if smap {
+        cpu::stac();
+    }
+    for (index, slot) in dst.iter_mut().enumerate() {
+        // SAFETY: every page of `source..source+len` was validated above as a
+        // mapped user page, and SMAP is bypassed only for this bounded copy.
+        *slot = unsafe { core::ptr::read_volatile((source + index as u64) as *const u8) };
+    }
+    if smap {
+        cpu::clac();
+    }
+    Ok(())
+}
+
+/// Copy `source.len()` bytes from a kernel buffer to a validated user address.
+fn copy_to_user(destination: u64, source: &[u8]) -> Result<(), &'static str> {
+    validate_user_range(destination, source.len() as u64)?;
+    let smap = cpu::smap_enabled();
+    if smap {
+        cpu::stac();
+    }
+    for (index, byte) in source.iter().enumerate() {
+        // SAFETY: every destination page was validated above as a mapped user
+        // page, and SMAP is bypassed only for this bounded copy.
+        unsafe {
+            core::ptr::write_volatile((destination + index as u64) as *mut u8, *byte);
+        }
+    }
+    if smap {
+        cpu::clac();
+    }
+    Ok(())
+}
+
+fn syscall_write(fd: u64, pointer: u64, length: u64) -> u64 {
+    let pid = current().pid;
+    if fd != 1 {
+        kprintln!(
+            "FORGEFRAME: m2a syscall write refused pid={} reason=bad-fd fd={} ret=-3",
+            pid,
+            fd
+        );
+        return E_NOT_PERMITTED;
+    }
+    if length > MAX_WRITE_BYTES as u64 {
+        kprintln!(
+            "FORGEFRAME: m2a syscall write refused pid={} reason=length-too-large len={} max={} ret=-1",
+            pid,
+            length,
+            MAX_WRITE_BYTES
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    let mut buffer = [0u8; MAX_WRITE_BYTES];
+    let slice = &mut buffer[..length as usize];
+    if let Err(reason) = copy_from_user(slice, pointer) {
+        kprintln!(
+            "FORGEFRAME: m2a syscall write refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            reason,
+            pointer,
+            length
+        );
+        return E_BAD_POINTER;
+    }
+    for byte in slice.iter() {
+        serial::write_byte(*byte);
+    }
+    length
+}
+
+fn syscall_exit(status: u64) -> ! {
+    current_mut().outcome = Some(Outcome::Exited(status));
+    resume_kernel(0)
+}
+
+/// Rust side of SYSCALL.
+///
+/// Runs on the process kernel stack with IF clear. It validates all user
+/// pointers, copies through the fixed kernel buffer, and checks the saved
+/// return RIP in RCX immediately before returning to the assembly stub for
+/// SYSRET. A bad return address kills only this process.
+#[no_mangle]
+pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
+    // SAFETY: the assembly stub pushed a 128-byte aligned frame on the process
+    // kernel stack and passes its address; interrupts are disabled.
+    let frame = unsafe { &mut *frame };
+    let number = frame.rax;
+    let result = match number {
+        SYS_EXIT => syscall_exit(frame.rdi),
+        SYS_WRITE => syscall_write(frame.rdi, frame.rsi, frame.rdx),
+        _ => {
+            kprintln!(
+                "FORGEFRAME: m2a syscall unknown pid={} number={} ret=-1",
+                current().pid,
+                number
+            );
+            E_INVALID_ARGUMENT
+        }
+    };
+
+    // Test-only injection: force a non-canonical saved RCX so the return path
+    // check is exercised by a real SYSCALL/SYSRET attempt.
+    if current().inject_noncanonical_return {
+        frame.rcx = NONCANONICAL_RETURN;
+    }
+
+    // Last check before the stub restores registers and executes SYSRET.
+    let return_rip = frame.rcx;
+    let canonical = paging::is_canonical(return_rip);
+    let user_half = return_rip < paging::USER_ADDRESS_LIMIT;
+    if !canonical || !user_half {
+        let pid = current().pid;
+        let reason = if !canonical {
+            "noncanonical-return"
+        } else {
+            "kernel-return"
+        };
+        kprintln!(
+            "FORGEFRAME: m2a SYSRET refused pid={} rc=0x{:016x} canonical={} user-half={} action=kill-process reason={} (Intel SYSRET would raise #GP in ring 0)",
+            pid,
+            return_rip,
+            yes_no(canonical),
+            yes_no(user_half),
+            reason
+        );
+        current_mut().outcome = Some(Outcome::Killed(reason));
+        resume_kernel(0);
+    }
+    result
+}
+
+/// Print one ring-3 fault, mark the process killed, and resume the kernel.
+///
+/// Never returns to the user program. The kernel tears down the address space
+/// after the main kernel stack is active again.
+pub fn handle_user_fault(frame: &ExceptionFrame, cr2_capture: u64) -> ! {
+    let current = current_mut();
+    let pid = current.pid;
+    let vector = frame.vector;
+    let is_page_fault = vector == 14;
+    let name = vector_name(vector);
+    let address = if is_page_fault && cr2_capture != u64::MAX {
+        cr2_capture
+    } else {
+        frame.rip
+    };
+    let source = if is_page_fault && cr2_capture != u64::MAX {
+        "cr2"
+    } else {
+        "rip"
+    };
+    let error = frame.error_code;
+    let reason = if is_page_fault {
+        if address >= USER_STACK_GUARD_START && address < USER_STACK_GUARD_END {
+            "user-stack-guard"
+        } else if address >= paging::USER_ADDRESS_LIMIT {
+            "kernel-address"
+        } else if error & 1 == 0 && error & 2 != 0 {
+            "unmapped-write"
+        } else if error & 1 == 0 {
+            "unmapped-access"
+        } else if error & 16 != 0 {
+            "user-fetch-denied"
+        } else if error & 2 != 0 {
+            "user-write-denied"
+        } else {
+            "page-fault"
+        }
+    } else if vector == 0 {
+        "divide-error"
+    } else {
+        name
+    };
+    kprintln!(
+        "FORGEFRAME: m2a user fault pid={} kind={} vector={} error=0x{:016x} rip=0x{:016x} address=0x{:016x} address-source={} reason={} cs=0x{:04x}",
+        pid,
+        name,
+        vector,
+        error,
+        frame.rip,
+        address,
+        source,
+        reason,
+        frame.cs & 0xffff
+    );
+    current.outcome = Some(Outcome::Killed(reason));
+    crate::heap::leave_interrupt_context();
+    resume_kernel(0)
+}
+
+fn alloc_zeroed_frame(hhdm: u64) -> u64 {
+    let Some(frame) = frames::alloc_frame() else {
+        fatal("frame allocator ran out while building a process");
+    };
+    // SAFETY: fresh frame owned by this process; HHDM covers managed frames.
+    unsafe {
+        core::ptr::write_bytes((hhdm + frame) as *mut u8, 0, 4096);
+    }
+    frame
+}
+
+fn map_process_page(
+    tables: &mut paging::ProcessTables,
+    virt: u64,
+    phys: u64,
+    writable: bool,
+    no_execute: bool,
+    user: bool,
+    what: &str,
+) {
+    if !tables.map_4k(virt, phys, writable, no_execute, user) {
+        kprintln!(
+            "FORGEFRAME: FATAL: m2a could not map {} virt=0x{:016x} phys=0x{:x} w={} nx={} user={}",
+            what,
+            virt,
+            phys,
+            yes_no(writable),
+            yes_no(no_execute),
+            yes_no(user)
+        );
+        halt_forever();
+    }
+}
+
+/// Create, run and tear down one user process. One process at a time.
+pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool) -> ProcessResult {
+    if !INITIALIZED.load(Ordering::SeqCst) {
+        fatal("process subsystem is not initialised");
+    }
+    let Some(hhdm) = limine::hhdm_offset() else {
+        fatal("no HHDM offset");
+    };
+    let Some(kernel_root) = paging::kernel_root() else {
+        fatal("no kernel page-table root");
+    };
+    if USER_PROGRAM.is_empty() || USER_PROGRAM.len() > MAX_USER_CODE_PAGES * 4096 {
+        fatal("embedded user binary size is invalid");
+    }
+    let code_pages = (USER_PROGRAM.len() + 4095) / 4096;
+    let pid = NEXT_PID.fetch_add(1, Ordering::SeqCst);
+    kprintln!(
+        "FORGEFRAME: m2a process create pid={} name={} case={}",
+        pid,
+        name,
+        case
+    );
+
+    let saved_flags = cpu::read_rflags();
+    cpu::disable_interrupts();
+
+    // SAFETY: single core, interrupts disabled, frame allocator published and
+    // kernel root installed. The new process root shares the kernel upper half.
+    let Some(mut tables) = (unsafe { paging::ProcessTables::new_process(hhdm, kernel_root) }) else {
+        fatal("could not create the process page-table root");
+    };
+    let mut user_frames = [0u64; MAX_USER_FRAMES];
+    let mut user_frame_count = 0usize;
+
+    // Code pages, RX and user-accessible. W^X is enforced in map_4k.
+    for page_index in 0..code_pages {
+        let frame = alloc_zeroed_frame(hhdm);
+        let virt = USER_CODE_BASE + (page_index as u64) * 4096;
+        let offset = page_index * 4096;
+        let end = core::cmp::min(offset + 4096, USER_PROGRAM.len());
+        let bytes = &USER_PROGRAM[offset..end];
+        // SAFETY: the frame is owned by this process and mapped by the HHDM.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                (hhdm + frame) as *mut u8,
+                bytes.len(),
+            );
+        }
+        map_process_page(
+            &mut tables,
+            virt,
+            frame,
+            false,
+            false,
+            true,
+            "user-code",
+        );
+        user_frames[user_frame_count] = frame;
+        user_frame_count += 1;
+    }
+
+    // One writable, non-executable user stack page.
+    let stack_frame = alloc_zeroed_frame(hhdm);
+    map_process_page(
+        &mut tables,
+        USER_STACK_BASE,
+        stack_frame,
+        true,
+        true,
+        true,
+        "user-stack",
+    );
+    user_frames[user_frame_count] = stack_frame;
+    user_frame_count += 1;
+
+    // Guarded per-process kernel stack (higher half, supervisor-only).
+    let mut kernel_stack_frames = [0u64; PROCESS_KERNEL_STACK_PAGES as usize];
+    for index in 0..PROCESS_KERNEL_STACK_PAGES as usize {
+        let frame = alloc_zeroed_frame(hhdm);
+        let virt = PROCESS_KERNEL_STACK_BASE + index as u64 * 4096;
+        map_process_page(
+            &mut tables,
+            virt,
+            frame,
+            true,
+            true,
+            false,
+            "process-kernel-stack",
+        );
+        kernel_stack_frames[index] = frame;
+    }
+
+    // Both guards must be walked and absent through this process root.
+    for (label, guard) in [
+        ("user-stack-guard", USER_STACK_GUARD_START),
+        ("kernel-stack-guard", PROCESS_KERNEL_STACK_GUARD_START),
+    ] {
+        let mapping = paging::probe_from(tables.root(), guard, Some(hhdm));
+        if !mapping.walked || mapping.mapped {
+            kprintln!(
+                "FORGEFRAME: FATAL: m2a {} 0x{:016x} walked={} present={}",
+                label,
+                guard,
+                yes_no(mapping.walked),
+                yes_no(mapping.mapped)
+            );
+            halt_forever();
+        }
+    }
+
+    if let Err(reason) = tables.verify_invariants() {
+        kprintln!(
+            "FORGEFRAME: FATAL: m2a address-space invariant failed pid={} reason={}",
+            pid,
+            reason
+        );
+        halt_forever();
+    }
+    let lower_pages = match tables.lower_leaf_pages() {
+        Ok(count) => count,
+        Err(reason) => {
+            kprintln!(
+                "FORGEFRAME: FATAL: m2a lower-half page walk failed pid={} reason={}",
+                pid,
+                reason
+            );
+            halt_forever();
+        }
+    };
+    if lower_pages as usize != code_pages + 1 {
+        kprintln!(
+            "FORGEFRAME: FATAL: m2a process has {} lower-half pages, expected {} (code {} + stack 1)",
+            lower_pages,
+            code_pages + 1,
+            code_pages
+        );
+        halt_forever();
+    }
+
+    let code_end = USER_CODE_BASE + (code_pages as u64) * 4096;
+    let code_map = paging::probe_from(tables.root(), USER_CODE_BASE, Some(hhdm));
+    let stack_map = paging::probe_from(tables.root(), USER_STACK_BASE, Some(hhdm));
+    let kernel_stack_map =
+        paging::probe_from(tables.root(), PROCESS_KERNEL_STACK_BASE, Some(hhdm));
+    let code_ok = code_map.walked
+        && code_map.mapped
+        && code_map.user
+        && !code_map.writable
+        && !code_map.no_execute;
+    let stack_ok = stack_map.walked
+        && stack_map.mapped
+        && stack_map.user
+        && stack_map.writable
+        && stack_map.no_execute;
+    let kernel_stack_ok = kernel_stack_map.walked
+        && kernel_stack_map.mapped
+        && !kernel_stack_map.user
+        && kernel_stack_map.writable
+        && kernel_stack_map.no_execute;
+    if !code_ok || !stack_ok || !kernel_stack_ok {
+        kprintln!(
+            "FORGEFRAME: FATAL: m2a process mapping permissions pid={} code-ok={} stack-ok={} kernel-stack-ok={}",
+            pid,
+            yes_no(code_ok),
+            yes_no(stack_ok),
+            yes_no(kernel_stack_ok)
+        );
+        halt_forever();
+    }
+    kprintln!(
+        "FORGEFRAME: m2a address space pid={} root=0x{:x} code=0x{:016x}..0x{:016x} pages={} perms=rx-user stack=0x{:016x}..0x{:016x} perms=rw-nx-user guard=0x{:016x}..0x{:016x} present=no kernel-stack=0x{:016x}..0x{:016x} pages={} perms=rw-nx-supervisor guard=0x{:016x}..0x{:016x} present=no lower-pages={} table-frames={} user-frames={} kernel-stack-frames={} w-x=ok",
+        pid,
+        tables.root(),
+        USER_CODE_BASE,
+        code_end,
+        code_pages,
+        USER_STACK_BASE,
+        USER_STACK_TOP,
+        USER_STACK_GUARD_START,
+        USER_STACK_GUARD_END,
+        PROCESS_KERNEL_STACK_BASE,
+        PROCESS_KERNEL_STACK_TOP,
+        PROCESS_KERNEL_STACK_PAGES,
+        PROCESS_KERNEL_STACK_GUARD_START,
+        PROCESS_KERNEL_STACK_BASE,
+        lower_pages,
+        tables.table_frame_count(),
+        user_frame_count,
+        PROCESS_KERNEL_STACK_PAGES
+    );
+
+    *current_mut() = CurrentProcess {
+        pid,
+        root: tables.root(),
+        inject_noncanonical_return,
+        outcome: None,
+    };
+
+    // TSS.rsp0 catches ring-3 interrupts and faults on the guarded kernel stack.
+    // The SYSCALL stub uses the same stack top through its swap word.
+    gdt::set_rsp0(PROCESS_KERNEL_STACK_TOP);
+    if gdt::rsp0() != PROCESS_KERNEL_STACK_TOP {
+        fatal("TSS rsp0 read-back failed");
+    }
+    set_syscall_kernel_rsp(PROCESS_KERNEL_STACK_TOP);
+
+    // SAFETY: every mapping used by the kernel after this switch is in the
+    // shared supervisor half; the process root was built and verified above.
+    unsafe { cpu::write_cr3(tables.root()) };
+    if cpu::read_cr3() != tables.root() {
+        fatal("process CR3 did not become active");
+    }
+
+    // Exercise the explicit copy-out helper and seed the return slot at the
+    // initial user RSP. SMAP, when active, requires STAC/CLAC around this copy.
+    if let Err(reason) = copy_to_user(USER_STACK_TOP - 8, &[0u8; 8]) {
+        kprintln!(
+            "FORGEFRAME: FATAL: m2a copy_to_user seed failed pid={} reason={}",
+            pid,
+            reason
+        );
+        halt_forever();
+    }
+
+    // The kernel stack in the iret frame is the main kernel stack saved by
+    // forgeframe_enter_user. Interrupts stay disabled in ring 0 until iretq
+    // loads user RFLAGS with IF=1; the timer can then fire in ring 3 on TSS.rsp0.
+    // SAFETY: entry address, user stack and argument are the verified process
+    // layout, and the saved kernel continuation is on the main kernel stack.
+    let _resume_value = unsafe {
+        forgeframe_enter_user(USER_CODE_BASE, USER_STACK_TOP - 8, case)
+    };
+
+    // Back on the main kernel stack. Switch to the kernel root before freeing
+    // any process table or data frame.
+    // SAFETY: the kernel root maps the running kernel stack and code.
+    unsafe { cpu::write_cr3(kernel_root) };
+    if cpu::read_cr3() != kernel_root {
+        fatal("kernel CR3 did not restore after process");
+    }
+    cpu::disable_interrupts();
+    gdt::set_rsp0(0);
+    set_syscall_kernel_rsp(0);
+
+    let outcome = match current().outcome {
+        Some(outcome) => outcome,
+        None => fatal("process returned to the kernel without an exit or fault"),
+    };
+    match outcome {
+        Outcome::Exited(status) => {
+            kprintln!(
+                "FORGEFRAME: m2a process exit pid={} name={} status={}",
+                pid,
+                name,
+                status
+            );
+        }
+        Outcome::Killed(reason) => {
+            kprintln!(
+                "FORGEFRAME: m2a process killed pid={} name={} reason={}",
+                pid,
+                name,
+                reason
+            );
+        }
+    }
+
+    // Tear down: return every user page, process kernel stack page and
+    // page-table page to the frame allocator. Interrupts are disabled, the
+    // kernel root is active, and no reference to these frames remains.
+    let mut freed = 0u64;
+    let mut failed = 0u64;
+    let mut free_one = |frame: u64| {
+        match frames::free_frame(frame) {
+            Ok(()) => freed += 1,
+            Err(_) => failed += 1,
+        }
+    };
+    for frame in &user_frames[..user_frame_count] {
+        free_one(*frame);
+    }
+    for frame in &kernel_stack_frames {
+        free_one(*frame);
+    }
+    for frame in tables.table_frames() {
+        free_one(*frame);
+    }
+    let freed_frames = freed;
+    let failed_frames = failed;
+    let table_count = tables.table_frame_count();
+
+    *current_mut() = CurrentProcess {
+        pid: 0,
+        root: 0,
+        inject_noncanonical_return: false,
+        outcome: None,
+    };
+    let free_after = frames::stats().map(|stats| stats.free).unwrap_or(0);
+    kprintln!(
+        "FORGEFRAME: m2a process teardown pid={} freed-frames={} user-frames={} kernel-stack-frames={} table-frames={} failed={} frames-free={}",
+        pid,
+        freed_frames,
+        user_frame_count,
+        PROCESS_KERNEL_STACK_PAGES,
+        table_count,
+        failed_frames,
+        free_after
+    );
+    if failed_frames != 0 {
+        kprintln!(
+            "FORGEFRAME: FATAL: m2a teardown failed to free {} frame(s) pid={}",
+            failed_frames,
+            pid
+        );
+        halt_forever();
+    }
+
+    cpu::restore_interrupts(saved_flags);
+    ProcessResult { pid, name, outcome }
+}
+
+/// Normal boot: run the embedded hello program once, prove status 0, and return
+/// to the kernel so boot can continue to BOOT COMPLETE.
+pub fn run_hello() {
+    let result = run_user("hello", 0, false);
+    match result.outcome {
+        Outcome::Exited(0) => {
+            kprintln!(
+                "FORGEFRAME: m2a hello PASS pid={} name={} status=0 continued-to-kernel=yes",
+                result.pid,
+                result.name
+            );
+        }
+        other => {
+            let status = match other {
+                Outcome::Exited(code) => code,
+                Outcome::Killed(reason) => {
+                    kprintln!(
+                        "FORGEFRAME: FATAL: m2a hello killed pid={} reason={}",
+                        result.pid,
+                        reason
+                    );
+                    halt_forever();
+                }
+            };
+            kprintln!(
+                "FORGEFRAME: FATAL: m2a hello exited with status {} pid={}",
+                status,
+                result.pid
+            );
+            halt_forever();
+        }
+    }
+}

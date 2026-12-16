@@ -103,6 +103,13 @@ pub extern "C" fn forgeframe_exception_dispatch(
     // returned; the pointer is 8-byte aligned because the CPU pushes 8-byte
     // values. The frame is never written here.
     let frame = unsafe { &*frame };
+    // M2A fault containment: a fault whose saved CS is ring 3 kills only the
+    // current user process. The handler prints the fault, returns to the saved
+    // kernel continuation, and the kernel tears down that process. Ring-0
+    // faults keep the existing diagnostic halt path below.
+    if frame.cs & 3 == 3 {
+        crate::process::handle_user_fault(frame, cr2_capture);
+    }
     let vector = frame.vector;
     let name = vector_name(vector);
     let is_page_fault = vector == 14;
@@ -299,7 +306,7 @@ fn finish() -> ! {
     halt_forever()
 }
 
-fn vector_name(vector: u64) -> &'static str {
+pub fn vector_name(vector: u64) -> &'static str {
     match vector {
         0 => "divide-error",
         1 => "debug",

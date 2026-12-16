@@ -18,10 +18,14 @@
 //! | 0     | 0x00     | null                              |
 //! | 1     | 0x08     | kernel code, 64-bit, DPL0         |
 //! | 2     | 0x10     | kernel data, DPL0                 |
-//! | 3..4  | 0x18     | 64-bit TSS (takes two descriptors) |
+//! | 3     | 0x18     | user data, DPL3                   |
+//! | 4     | 0x20     | user code, 64-bit, DPL3           |
+//! | 5..6  | 0x28     | 64-bit TSS (takes two descriptors) |
 //!
-//! There is no user-mode code or data descriptor: this slice has no CPL3, so
-//! `rsp0` in the TSS is never used. `rsp0` is left at 0 and the log says so.
+//! M2A adds the user descriptors in the order SYSRET requires: user data
+//! directly before user code, so `IA32_STAR[63:48] = 0x10` makes SYSRET load
+//! SS = 0x18|3 and CS = 0x20|3. The TSS `rsp0` is set to the current process
+//! kernel stack top before entering ring 3 and cleared during teardown.
 //!
 //! Each IST stack lives in its own page-aligned linker region: `.ist_stack` and
 //! `.nmi_stack` are 16 KiB each, base and top are 4 KiB aligned, and the page
@@ -39,8 +43,10 @@ use super::cpu::{self, TablePointer};
 use super::paging;
 
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
-const KERNEL_DATA_SELECTOR: u16 = 0x10;
-pub const TSS_SELECTOR: u16 = 0x18;
+pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
+pub const USER_DATA_SELECTOR: u16 = 0x18;
+pub const USER_CODE_SELECTOR: u16 = 0x20;
+pub const TSS_SELECTOR: u16 = 0x28;
 
 /// IST slot used by vector 8 (double fault). IST1 is index 1; the TSS stores it
 /// at `ist[0]`.
@@ -51,7 +57,7 @@ pub const DOUBLE_FAULT_IST_INDEX: u8 = 1;
 /// frame, and a #DF caused by a bad NMI stack cannot loop on the same stack.
 pub const NMI_IST_INDEX: u8 = 2;
 
-const GDT_ENTRY_COUNT: usize = 5;
+const GDT_ENTRY_COUNT: usize = 7;
 const IST_STACK_SIZE: usize = 16 * 1024;
 /// Pattern for the write/read-back probe. "FORGEFRA" in ASCII, little endian.
 const IST_PROBE: u64 = 0x4152_4645_4752_4f46;
@@ -237,9 +243,11 @@ pub unsafe fn install() -> bool {
         (*gdt)[0] = 0;
         (*gdt)[1] = CODE_DESCRIPTOR;
         (*gdt)[2] = DATA_DESCRIPTOR;
+        (*gdt)[3] = USER_DATA_DESCRIPTOR;
+        (*gdt)[4] = USER_CODE_DESCRIPTOR;
         let [tss_low, tss_high] = tss_descriptor(tss as u64);
-        (*gdt)[3] = tss_low;
-        (*gdt)[4] = tss_high;
+        (*gdt)[5] = tss_low;
+        (*gdt)[6] = tss_high;
 
         let pointer = TablePointer::new(
             (GDT_ENTRY_COUNT * size_of::<u64>() - 1) as u16,
@@ -352,7 +360,7 @@ unsafe fn reload_segments() {
 fn verify_registers() -> bool {
     let gdtr = cpu::read_gdtr();
     let gdt_expected = core::ptr::addr_of!(GDT) as u64;
-    let gdt_ok = gdtr.base() == gdt_expected && gdtr.limit() == 39;
+    let gdt_ok = gdtr.base() == gdt_expected && gdtr.limit() == 55;
     kprintln!(
         "FORGEFRAME: gdt installed ({} descriptors) read-back base=0x{:016x} limit=0x{:x} match={}",
         GDT_ENTRY_COUNT,
@@ -375,7 +383,7 @@ fn verify_registers() -> bool {
         && tss_ist2 == nmi_top()
         && tss_ist1 != tss_ist2;
     kprintln!(
-        "FORGEFRAME: tss installed task-register=0x{:04x} expected=0x{:04x} match={} rsp0=0 (no user mode) ist1=0x{:016x} ist2=0x{:016x} read-back={}",
+        "FORGEFRAME: tss installed task-register=0x{:04x} expected=0x{:04x} match={} rsp0=0 (set per process in M2A) ist1=0x{:016x} ist2=0x{:016x} read-back={}",
         tr,
         TSS_SELECTOR,
         yes_no(tr == TSS_SELECTOR),
@@ -445,11 +453,16 @@ fn probe_stack_write(base: u64) -> bool {
     }
 }
 
-// The two normal descriptors. Bits: access 0x9A = present, DPL0, code,
-/// readable; 0x92 = present, DPL0, data, writable. Flags 0xA for code (long
-/// mode) and 0xC for data (4 KiB granularity, 32-bit default).
+// The two normal kernel descriptors. Bits: access 0x9A = present, DPL0, code,
+// readable; 0x92 = present, DPL0, data, writable. Flags 0xA for code (long
+// mode) and 0xC for data (4 KiB granularity, 32-bit default).
 const CODE_DESCRIPTOR: u64 = 0x00af_9a00_0000_ffff;
 const DATA_DESCRIPTOR: u64 = 0x00cf_9200_0000_ffff;
+
+// User descriptors: access 0xFA = present, DPL3, code, readable; 0xF2 =
+// present, DPL3, data, writable. Same flags as the kernel descriptors.
+const USER_CODE_DESCRIPTOR: u64 = 0x00af_fa00_0000_ffff;
+const USER_DATA_DESCRIPTOR: u64 = 0x00cf_f200_0000_ffff;
 
 /// Build the two GDT slots of a 64-bit TSS descriptor (type 0x9, present).
 fn tss_descriptor(base: u64) -> [u64; 2] {
@@ -469,5 +482,24 @@ fn yes_no(value: bool) -> &'static str {
         "yes"
     } else {
         "no"
+    }
+}
+
+/// Set the TSS ring-0 stack pointer used when ring 3 traps into the kernel.
+pub fn set_rsp0(value: u64) {
+    // SAFETY: single core, CPL0. `rsp0` is at offset 4 in the packed TSS; an
+    // unaligned write keeps the architecture-defined layout.
+    unsafe {
+        let pointer = (tss_base() + core::mem::offset_of!(TaskStateSegment, rsp0) as u64) as *mut u64;
+        core::ptr::write_unaligned(pointer, value);
+    }
+}
+
+/// Read back the TSS ring-0 stack pointer.
+pub fn rsp0() -> u64 {
+    // SAFETY: as `set_rsp0`; single-core read of the live TSS field.
+    unsafe {
+        let pointer = (tss_base() + core::mem::offset_of!(TaskStateSegment, rsp0) as u64) as *const u64;
+        core::ptr::read_unaligned(pointer)
     }
 }

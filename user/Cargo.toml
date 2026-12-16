@@ -1,0 +1,17 @@
+[package]
+name = "forgeframe-user"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Forgeframe Milestone 2A tiny no_std user test program (flat binary at 0x400000)"
+
+[[bin]]
+name = "forgeframe-user"
+path = "src/main.rs"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = false
+strip = "symbols"
+overflow-checks = true

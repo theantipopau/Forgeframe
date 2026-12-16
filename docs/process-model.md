@@ -1,8 +1,12 @@
 # Process and syscall plan
 
-This is a plan for M2, not implemented code. M1 still has a single ring-0
-execution context and no syscalls; M1G adds a kernel-only heap. The plan exists
-now because M1's memory and exception work must not close the door on it.
+M2A is implemented and verified (uncommitted): one isolated ring-3 process at a
+time, per-process page tables, a guarded user stack and process kernel stack,
+the `exit` and `write` syscalls, SMEP/SMAP, and ring-3 fault containment.
+Details and evidence are in `docs/milestone-2a.md`. The remaining M2 items
+(ELF loader, the rest of the syscall surface, scheduler, and process lifecycle)
+are still a plan, not implemented code. The plan exists so later M2 work keeps
+the same boundaries.
 
 ## Address spaces
 
@@ -12,9 +16,10 @@ now because M1's memory and exception work must not close the door on it.
 - User pages are never writable and executable at the same time.
 - A guard page sits below each user stack so overflow faults instead of
   corrupting adjacent memory.
-- `SMAP` and `SMEP` are enabled once M1 can prove it does not access user memory
-  accidentally. Until then, the kernel validates every user pointer by walking
-  the user map, not by trusting the address.
+- `SMEP` is enabled in M2A before the first process; `SMAP` is enabled when the
+  CPU supports it. The kernel never dereferences a user pointer directly: it
+  validates every pointer by walking the user map and copies through bounded
+  kernel buffers with explicit copy-in/copy-out helpers (`STAC`/`CLAC`).
 
 ## Process lifecycle
 
@@ -79,5 +84,7 @@ the process and keeps running.
   allocation is out of scope for M1G. No kernel mapping may return to the lower
   half.
 - Syscall entry must be able to run without relying on the user stack.
-- The exception path reports a fault and halts (M1A, done). Recovering a user
-  fault and reaping only that process is part of M2 (see `docs/roadmap.md`).
+- The exception path reports a fault and halts (M1A, done). M2A adds the
+  ring-3 recovery path: a fault whose saved CS is ring 3 kills only that
+  process, tears down its address space, and returns to the kernel. A ring-0
+  fault still halts with the existing report.

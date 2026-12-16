@@ -23,6 +23,9 @@
 #   scripts/build.sh --heap-irq-alloc   -> build/forgeframe-test-heap-irq-alloc.img
 #   scripts/build.sh --heap-uaf         -> build/forgeframe-test-heap-uaf.img
 #   scripts/build.sh --heap-oom-panic   -> build/forgeframe-test-heap-oom-panic.img
+#   scripts/build.sh --m2a-gate         -> build/forgeframe-test-m2a-gate.img
+#   scripts/build.sh --m2a-neg-user-bit -> build/forgeframe-test-m2a-neg-user-bit.img
+#   scripts/build.sh --m2a-neg-kernel-user-bit -> build/forgeframe-test-m2a-neg-kernel-user-bit.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
 # exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
@@ -30,7 +33,8 @@
 # fixture and real-map gate. A timer image compiles the M1D tick gate, or its
 # IRQ0-masked negative control. A heap image compiles the M1G heap gate or one of
 # its negative controls (interrupt-context allocation, poison use-after-free,
-# out-of-memory panic).
+# out-of-memory panic). An M2A image compiles the isolated user-process gate or
+# one of its address-space invariant negative controls.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -52,7 +56,10 @@ HEAP=0
 HEAP_IRQ_ALLOC=0
 HEAP_UAF=0
 HEAP_OOM_PANIC=0
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+M2A_GATE=0
+M2A_NEG_USER_BIT=0
+M2A_NEG_KERNEL_USER_BIT=0
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -69,6 +76,9 @@ while [[ $# -gt 0 ]]; do
         --heap-irq-alloc) HEAP_IRQ_ALLOC=1 ;;
         --heap-uaf) HEAP_UAF=1 ;;
         --heap-oom-panic) HEAP_OOM_PANIC=1 ;;
+        --m2a-gate) M2A_GATE=1 ;;
+        --m2a-neg-user-bit) M2A_NEG_USER_BIT=1 ;;
+        --m2a-neg-kernel-user-bit) M2A_NEG_KERNEL_USER_BIT=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
@@ -85,9 +95,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --exception" >&2
     exit 2
 fi
 
@@ -154,6 +164,18 @@ elif [[ $HEAP_OOM_PANIC -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-heap-oom-panic.img"
     FEATURES=(--features qemu-test-exit,m1g-oom-panic-test)
+elif [[ $M2A_GATE -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m2a-gate.img"
+    FEATURES=(--features qemu-test-exit,m2a-gate-test)
+elif [[ $M2A_NEG_USER_BIT -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m2a-neg-user-bit.img"
+    FEATURES=(--features qemu-test-exit,m2a-neg-user-bit)
+elif [[ $M2A_NEG_KERNEL_USER_BIT -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m2a-neg-kernel-user-bit.img"
+    FEATURES=(--features qemu-test-exit,m2a-neg-kernel-user-bit)
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)
@@ -174,6 +196,12 @@ if [[ ! -f "$LIMINE" ]]; then
 fi
 if [[ $missing -ne 0 ]]; then
     exit 2
+fi
+
+echo "== user program (no_std flat binary at 0x400000) =="
+if ! ./scripts/build-user.sh; then
+    echo "error: user program build failed" >&2
+    exit 1
 fi
 
 echo "== cargo build (x86_64-unknown-none, release) =="

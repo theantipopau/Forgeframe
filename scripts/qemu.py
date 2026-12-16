@@ -18,6 +18,10 @@ import shutil
 MACHINE = "pc"
 MEMORY = "256M"
 SMP = "1"
+# The default qemu64 model hides SMEP/SMAP. M2A enables SMEP (and SMAP when
+# available) and fails closed without it, so the test VM requests the two
+# features explicitly. x2apic_test.py passes --cpu max instead.
+DEFAULT_CPU = "qemu64,+smep,+smap"
 TEST_EXIT_DEVICE = ("-device", "isa-debug-exit,iobase=0xf4,iosize=0x04")
 
 
@@ -71,8 +75,7 @@ def guest_arguments(
         "-monitor", "none",
         "-no-reboot",
     ]
-    if cpu:
-        arguments += ["-cpu", cpu]
+    arguments += ["-cpu", cpu or DEFAULT_CPU]
     if qmp_port is not None:
         arguments += ["-qmp", f"tcp:127.0.0.1:{qmp_port},server=on,wait=off"]
     if test_exit:

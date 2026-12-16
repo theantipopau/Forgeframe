@@ -65,6 +65,7 @@ exec "$QEMU" \
     -machine "pc,accel=$ACCEL" \
     -m 256M \
     -smp 1 \
+    -cpu "qemu64,+smep,+smap" \
     -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" \
     -drive "if=pflash,format=raw,file=build/ovmf-vars.fd" \
     -drive "file=$IMAGE,format=raw,media=disk,if=ide,index=0" \

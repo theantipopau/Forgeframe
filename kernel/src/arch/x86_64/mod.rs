@@ -59,6 +59,10 @@ pub const QEMU_STACK_LOAD_EXIT_CODE: u32 = 0x19;
 #[cfg(feature = "m1g-heap-test")]
 pub const QEMU_HEAP_EXIT_CODE: u32 = 0x1A;
 
+/// Exit value for a passed M2A user-mode gate. QEMU turns it into status 55.
+#[cfg(feature = "m2a-gate-test")]
+pub const QEMU_M2A_EXIT_CODE: u32 = 0x1B;
+
 /// Write one byte to an I/O port.
 ///
 /// # Safety

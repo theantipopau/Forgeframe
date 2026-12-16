@@ -1,0 +1,11 @@
+# Build configuration for the tiny M2A user program. Run cargo from user/ so
+# this file and rust-toolchain.toml are picked up. scripts/build-user.sh does it.
+
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "link-arg=-Tlinker.ld",
+    "-C", "relocation-model=static",
+    "-C", "code-model=small",
+    "-C", "link-arg=--build-id=none",
+    "-C", "link-arg=-zmax-page-size=0x1000",
+]
