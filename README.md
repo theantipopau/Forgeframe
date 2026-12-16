@@ -6,7 +6,7 @@ Forgeframe is an independent desktop operating system. It boots its own kernel
 and will run its own user processes, services, and desktop shell. It is not a
 Linux distribution, not a Windows shell replacement, and not a mock-up.
 
-## Milestone 0: first boot (complete)
+## Milestones 0 and 1A (complete)
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -15,18 +15,27 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
   (with a loopback self-test),
 - confirms that the bootloader honoured the requested Limine protocol base
   revision,
-- reports the bootloader memory map: 32 entries and 202 MiB usable in the test
-  VM, labelled as bootloader data because no allocator exists yet,
+- installs its own GDT, TSS, and IDT, with a dedicated 16 KiB IST stack for the
+  double fault, and verifies the tables by reading them back,
+- reports the bootloader memory map: 34 entries and 202 MiB usable in the
+  recorded 1A run (the entry count moves with the image size), labelled as
+  bootloader data because no allocator exists yet,
 - draws an original Forgeframe boot screen into the bootloader framebuffer,
   honouring the reported pitch and channel masks,
 - prints `FORGEFRAME: BOOT COMPLETE` and halts.
+
+A real page fault, general protection fault, or double fault now prints the
+vector, error code, faulting RIP, handler stack, and (for #PF) CR2 to COM1, then
+stops the CPU. A headless test boots each fault in its own image and asserts
+those values. There is no recovery: a fault is a diagnostic stop.
 
 A headless smoke test boots the image through OVMF, captures the serial log,
 enforces a timeout, and requires the kernel markers plus a deliberate kernel
 exit. Its negative control is part of the test run: the same boot with one
 impossible marker must fail.
 
-Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md).
+Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md) and
+[`docs/milestone-1a.md`](docs/milestone-1a.md).
 
 ## Prerequisites
 
@@ -60,8 +69,14 @@ scripts/run.sh
 # 3b. Same, without a window
 scripts/run.sh --headless
 
-# 4. Acceptance test: build the test image, boot it headless, run the negative control
+# 4. Acceptance test: M0 smoke test and negative control, then one real #PF,
+#    #GP, #DF, and #UD image with per-vector assertions
 scripts/test.sh
+
+# 4b. Build and boot a single exception test image (pf, gp, df, or rsp)
+scripts/build.sh --exception pf
+python scripts/exception_test.py --kind pf --image build/forgeframe-test-pf.img \
+    --log build/logs/exception-pf.log
 
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
@@ -91,6 +106,14 @@ never appear and requires the harness to fail, while checking that the same log
 shows a real boot to `BOOT COMPLETE`. That is the negative control for the
 marker check itself.
 
+Finally it builds one image per exception test. Each image boots normally, then
+faults on purpose. `scripts/exception_test.py` asserts the vector, the error
+code, the faulting RIP, the handler stack region, and, for #PF, that CR2 equals
+the address the kernel verified unmapped. The `rsp` image faults with a known,
+deliberately unaligned RSP and requires the handler's value to equal the one the
+fault site recorded immediately before the fault. A fault with the wrong vector
+or an unexpected exit status fails the run.
+
 ## Boot flow
 
 1. OVMF reads the MBR, finds the EFI System Partition (type `0xEF`), and loads
@@ -98,8 +121,9 @@ marker check itself.
 2. Limine reads `\EFI\BOOT\limine.conf`, loads `\FORGE\KERNEL.ELF`, fills in the
    requested protocol structures, exits boot services, and jumps to `_start`.
 3. `_start` enables SSE, aligns the stack, and calls `kernel_main` (Rust).
-4. `kernel_main` reports on serial, draws the boot screen, prints `BOOT COMPLETE`,
-   and halts (or asks QEMU to exit in a test build).
+4. `kernel_main` installs the GDT, TSS, and IDT, reads them back, verifies the
+   double-fault stack, reports on serial, draws the boot screen, prints
+   `BOOT COMPLETE`, and halts (or asks QEMU to exit in a test build).
 
 The image is built by `scripts/mkimage.py`: a raw 33 MiB disk with an MBR and a
 FAT16 EFI System Partition. It is written directly because `xorriso` and
@@ -110,7 +134,8 @@ FAT16 EFI System Partition. It is written directly because `xorriso` and
 ```
 README.md
 kernel/                 freestanding kernel crate (no_std, no alloc)
-  Cargo.toml            one binary, one optional feature (qemu-test-exit)
+  Cargo.toml            one binary; four test-only features (test exit, one per
+                        exception test); at most one exception test per image
   rust-toolchain.toml   Rust 1.100.0 + x86_64-unknown-none
   linker.ld             higher-half layout, .limine_requests section
   .cargo/config.toml    target flags (static, kernel code model, link script)
@@ -120,7 +145,9 @@ kernel/                 freestanding kernel crate (no_std, no alloc)
   src/framebuffer.rs    boot screen, 5x7 glyph data defined here
   src/serial.rs         16550 COM1 driver and kprint!/kprintln!
   src/panic_handler.rs  panic marker and halt
-  src/arch/x86_64/      port I/O, hlt, test exit
+  src/exception_tests.rs  M1A fault-injection tests (test images only)
+  src/arch/x86_64/      port I/O, hlt, test exit, GDT/TSS/IDT, fault reports,
+                        page-table walk
 boot/limine.conf        bootloader configuration
 scripts/
   fetch-deps.sh         download and verify pinned tools
@@ -128,6 +155,7 @@ scripts/
   test.sh               acceptance test with negative control
   run.sh                launch QEMU (window or --headless)
   smoke_test.py         headless boot harness (markers, timeout, exit status)
+  exception_test.py     per-vector assertions on one exception test log
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
   qemu.py               the one definition of the test VM (machine, firmware, disk)
@@ -139,6 +167,7 @@ docs/
   process-model.md      plan for user processes and the syscall surface (M2, not built)
   hardware-observability.md  what "better" means for devices and timing (M5, not built)
   milestone-0.md
+  milestone-1a.md       exception handling: design, gates, real fault output
   roadmap.md
 ```
 
@@ -153,11 +182,15 @@ docs/
   no page allocator, and no kernel page table of its own; the kernel runs on the
   bootloader's page tables and higher-half direct map.
 - **No interrupts, no scheduler, no user mode, no filesystem, no persistence,
-  no input, no networking.** The kernel halts after the boot report. One CPU
-  only.
-- **The windowed path was not verified in this session.** The same QEMU
-  arguments were exercised headless (`scripts/run.sh --headless` and the smoke
-  test). Do not read this README as evidence that the GUI window appears.
+  no input, no networking.** Hardware interrupts stay disabled (`IF` clear). The
+  kernel halts after the boot report. One CPU only.
+- **Exceptions are diagnostic only.** #PF, #GP, and #DF report and stop the CPU;
+  there is no recovery and no paging of any kind yet. The double-fault stack has
+  **no guard page**, and the page tables are still Limine's.
+- **The windowed path was started, not seen.** In the Milestone 1A session
+  `scripts/run.sh` booted to `BOOT COMPLETE` with no SDL or video error, but no
+  window was observed. Do not read this README as evidence that the GUI window
+  appears.
 - **Windows-hosted scripts.** `fetch-deps.sh` uses the 7-Zip path and the Windows
   QEMU build. The Rust, image, and Python steps are portable, but the fetch and
   launch scripts assume this host layout.
@@ -174,5 +207,6 @@ The kernel links no external crates.
 
 ## Roadmap
 
-M1-M6 are documented in [`docs/roadmap.md`](docs/roadmap.md) and are **not**
-implemented. M1 does not start without approval.
+M1A (exception handling) is done; the rest of M1-M6 is documented in
+[`docs/roadmap.md`](docs/roadmap.md) and is **not** implemented. The next slice
+(M1B, a physical frame allocator) does not start without approval.

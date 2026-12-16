@@ -1,9 +1,16 @@
-//! x86_64 primitives: port I/O, serial port, CPU halt, QEMU test exit.
+//! x86_64 primitives: port I/O, serial port, CPU halt, QEMU test exit, and the
+//! exception-handling setup introduced in Milestone 1A.
 //!
-//! This module is deliberately mechanical. It contains no policy and no state,
-//! so it is easy to audit.
+//! This module is deliberately mechanical. It contains no policy and almost no
+//! state, so it is easy to audit.
 
 use core::arch::asm;
+
+pub mod cpu;
+pub mod exceptions;
+pub mod gdt;
+pub mod idt;
+pub mod paging;
 
 /// COM1 base port (16550-compatible UART).
 pub const COM1: u16 = 0x3F8;
@@ -11,6 +18,12 @@ pub const COM1: u16 = 0x3F8;
 /// Port of the QEMU `isa-debug-exit` device (test builds only).
 #[cfg(feature = "qemu-test-exit")]
 pub const QEMU_TEST_EXIT_PORT: u16 = 0xF4;
+
+/// Exit value for a reported exception. QEMU turns it into status 35, which is
+/// different from the normal boot exit (status 33) so a harness cannot mistake
+/// one path for the other.
+#[cfg(feature = "qemu-test-exit")]
+pub const QEMU_EXCEPTION_EXIT_CODE: u32 = 0x11;
 
 /// Write one byte to an I/O port.
 ///
@@ -71,8 +84,8 @@ pub unsafe fn outl(port: u16, value: u32) {
 /// Stop the CPU forever.
 ///
 /// Interrupts stay disabled (Limine enters the kernel with `IF` clear and this
-/// kernel does not install an interrupt controller yet), so `hlt` returns only
-/// on NMI or SMI; the loop handles that by halting again.
+/// kernel never sets it), so `hlt` returns only on NMI or SMI; the loop handles
+/// that by halting again.
 pub fn halt_forever() -> ! {
     loop {
         // SAFETY: `hlt` with interrupts disabled only parks the CPU. It does

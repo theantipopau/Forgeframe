@@ -15,6 +15,13 @@ default = []
 # can observe a deliberate kernel exit instead of killing a hung VM.
 # Never enable this for an image that is meant to run on real hardware.
 qemu-test-exit = []
+# Milestone 1A exception-delivery tests. Each one builds a dedicated image that
+# boots normally and then faults on purpose; every one implies the exit device.
+# Build at most one per image (main.rs rejects two).
+m1a-pf-test = ["qemu-test-exit"]
+m1a-gp-test = ["qemu-test-exit"]
+m1a-df-test = ["qemu-test-exit"]
+m1a-rsp-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

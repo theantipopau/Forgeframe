@@ -43,8 +43,9 @@ FORBIDDEN = (
     "FORGEFRAME: FATAL",
 )
 
-# The kernel writes 0x10 to the isa-debug-exit port; QEMU exits with
-# (value << 1) | 1 = 33.
+# The normal boot writes 0x10 to the isa-debug-exit port; QEMU exits with
+# (value << 1) | 1 = 33. An exception test writes 0x11 and exits with 35, so
+# `--exit-code` lets one harness check both without confusing the two paths.
 EXPECTED_EXIT_CODE = 33
 
 
@@ -53,6 +54,12 @@ def main() -> int:
     parser.add_argument("--image", required=True)
     parser.add_argument("--log", default="build/logs/smoke.log")
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument(
+        "--exit-code",
+        type=int,
+        default=EXPECTED_EXIT_CODE,
+        help="QEMU exit status the kernel must request (default: 33 = normal boot)",
+    )
     parser.add_argument("--expect", action="append", default=[])
     parser.add_argument("--forbid", action="append", default=[])
     parser.add_argument("--qemu")
@@ -102,7 +109,7 @@ def main() -> int:
     print(f"  image   {args.image}")
     print(f"  log     {args.log}")
     print(f"  timeout {args.timeout:.0f}s")
-    print(f"  expect  {len(expect)} marker(s)")
+    print(f"  expect  {len(expect)} marker(s), exit status {args.exit_code}")
 
     # QEMU's own diagnostics go to a file: a full pipe could stall the VM, and
     # these lines are the first thing to look at when the guest never boots.
@@ -166,7 +173,7 @@ def main() -> int:
         qemu_stderr = ""
 
     print("")
-    if exit_code == EXPECTED_EXIT_CODE:
+    if exit_code == args.exit_code:
         print(f"  qemu exit status {exit_code} (kernel requested the test exit)")
     else:
         print(f"  qemu exit status {exit_code}")
@@ -185,9 +192,9 @@ def main() -> int:
     if timed_out:
         passed = False
         print(f"  [TIMEOUT] no clean exit within {args.timeout:.0f}s")
-    if exit_code != EXPECTED_EXIT_CODE and not timed_out:
+    if exit_code != args.exit_code and not timed_out:
         passed = False
-        print(f"  [BAD EXIT] expected {EXPECTED_EXIT_CODE}, got {exit_code}")
+        print(f"  [BAD EXIT] expected {args.exit_code}, got {exit_code}")
 
     if not passed and qemu_stderr:
         print("")

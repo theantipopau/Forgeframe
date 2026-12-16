@@ -1,4 +1,4 @@
-//! Forgeframe OS kernel, Milestone 0: first boot.
+//! Forgeframe OS kernel, Milestones 0 and 1A.
 //!
 //! The bootloader (Limine, UEFI x86_64) loads this ELF, sets up a stack and a
 //! higher-half direct map, then jumps to `_start`. This kernel:
@@ -7,27 +7,47 @@
 //!      faults on SSE, and LLVM is allowed to use SSE),
 //!   2. initialises COM1 and reports every boot fact on serial,
 //!   3. confirms the Limine base revision it asked for was honoured,
-//!   4. reports the bootloader memory map (entry count and usable total),
-//!   5. draws an original boot screen if a supported framebuffer exists,
-//!   6. prints `BOOT COMPLETE` and halts.
+//!   4. installs a kernel-owned GDT, TSS, and IDT (Milestone 1A), with a
+//!      dedicated IST stack for the double fault,
+//!   5. reports the bootloader memory map (entry count and usable total),
+//!   6. draws an original boot screen if a supported framebuffer exists,
+//!   7. prints `BOOT COMPLETE` and halts.
 //!
-//! There is no allocator, no interrupt handler, no scheduler, and no user mode.
-//! Those are Milestone 1 and later.
+//! There is no allocator, no page table of this kernel, no timer, no scheduler,
+//! and no user mode. Hardware interrupts stay disabled. Exception handlers
+//! report to COM1 and stop the CPU; they do not recover.
 
 #![no_std]
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod arch;
+#[cfg(any(
+    feature = "m1a-pf-test",
+    feature = "m1a-gp-test",
+    feature = "m1a-df-test",
+    feature = "m1a-rsp-test"
+))]
+mod exception_tests;
 mod framebuffer;
 mod limine;
 mod memory;
 mod panic_handler;
 mod serial;
 
-use arch::x86_64::halt_forever;
+use arch::x86_64::{gdt, halt_forever, idt};
 
-// Entry trampoline. This is the only hand-written assembly in Milestone 0 and
+// One exception test per image: each test ends in a fault, so two could never
+// both run. Fail the build instead of producing an image that skips one.
+const _: () = {
+    let enabled = cfg!(feature = "m1a-pf-test") as u8
+        + cfg!(feature = "m1a-gp-test") as u8
+        + cfg!(feature = "m1a-df-test") as u8
+        + cfg!(feature = "m1a-rsp-test") as u8;
+    assert!(enabled <= 1, "build one M1A exception test at a time");
+};
+
+// Entry trampoline. This is the only hand-written assembly in the boot path and
 // it stays deliberately small:
 //
 //   * `cld` makes the string direction flag explicit (the protocol clears it).
@@ -94,10 +114,40 @@ pub extern "C" fn kernel_main() -> ! {
         halt_forever();
     }
 
-    match limine::hhdm_offset() {
+    // Install exception handling before any bootloader pointer is dereferenced.
+    // After this point a bad pointer produces a report instead of a silent
+    // triple fault and a VM reset.
+    //
+    // SAFETY: `kernel_main` runs once, on the boot stack, at CPL0, with
+    // interrupts disabled, and this is the only call site of both functions.
+    unsafe {
+        if !gdt::install() {
+            kprintln!("FORGEFRAME: FATAL: kernel GDT/TSS/IST failed its read-back or write probe");
+            halt_forever();
+        }
+        if !idt::init() {
+            kprintln!("FORGEFRAME: FATAL: kernel IDT failed its read-back");
+            halt_forever();
+        }
+    }
+
+    let hhdm = limine::hhdm_offset();
+    match hhdm {
         Some(offset) => kprintln!("FORGEFRAME: hhdm offset=0x{:016x}", offset),
         None => kprintln!("FORGEFRAME: hhdm unavailable from bootloader"),
     }
+
+    if !gdt::verify_boot_mapping(hhdm) {
+        kprintln!("FORGEFRAME: FATAL: the page-table walk contradicts the IST write probe");
+        halt_forever();
+    }
+
+    // The readiness marker comes after the read-backs, not after the intent to
+    // install. If this line appears, the CPU is using the tables built above.
+    kprintln!(
+        "FORGEFRAME: EXCEPTION READY (vectors 0..31, double fault on ist{}, interrupts disabled)",
+        gdt::DOUBLE_FAULT_IST_INDEX
+    );
 
     let usable_bytes = match memory::report() {
         Some(bytes) => bytes,
@@ -147,9 +197,8 @@ pub extern "C" fn kernel_main() -> ! {
         }
     }
 
-    // Milestone 0 has no scheduler and installs no interrupt handlers, so the
-    // kernel exits the boot path here. The boot screen stays on screen.
     kprintln!("FORGEFRAME: BOOT COMPLETE");
+    run_exception_test();
     finish()
 }
 
@@ -164,6 +213,37 @@ fn finish() -> ! {
 
 #[cfg(not(feature = "qemu-test-exit"))]
 fn finish() -> ! {
-    kprintln!("FORGEFRAME: halting (no interrupts or scheduler in Milestone 0)");
+    kprintln!("FORGEFRAME: halting (no interrupts or scheduler yet)");
     halt_forever()
 }
+
+// The exception tests run only after a complete normal boot, so the same image
+// proves the M0 path still works. A normal image compiles the empty version.
+
+#[cfg(feature = "m1a-pf-test")]
+fn run_exception_test() {
+    exception_tests::page_fault()
+}
+
+#[cfg(feature = "m1a-gp-test")]
+fn run_exception_test() {
+    exception_tests::general_protection()
+}
+
+#[cfg(feature = "m1a-df-test")]
+fn run_exception_test() {
+    exception_tests::double_fault()
+}
+
+#[cfg(feature = "m1a-rsp-test")]
+fn run_exception_test() {
+    exception_tests::saved_rsp()
+}
+
+#[cfg(not(any(
+    feature = "m1a-pf-test",
+    feature = "m1a-gp-test",
+    feature = "m1a-df-test",
+    feature = "m1a-rsp-test"
+)))]
+fn run_exception_test() {}

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Milestone 0 acceptance test:
+# Acceptance test for Milestones 0 and 1A:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF and require the kernel markers plus a clean exit,
 #   3. run the same boot again with one marker that can never appear and
 #      require the harness to FAIL. The second run must still show a real boot,
-#      so the failure proves the marker check works, not that the VM was dead.
+#      so the failure proves the marker check works, not that the VM was dead,
+#   4. build one image per exception test and require a real #PF, #GP, and #DF
+#      with the reported vector, error code, CR2 (where meaningful), faulting
+#      RIP, and handler stack (see scripts/exception_test.py).
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -72,3 +75,96 @@ echo "NEGATIVE CONTROL: PASS (harness rejected the missing marker, and the"
 echo "                        same log shows a real boot to BOOT COMPLETE)"
 echo ""
 echo "SMOKE TEST: PASS"
+
+# ---------------------------------------------------------------------------
+# Milestone 1A: real exception delivery. Each kind has its own image so a
+# fault cannot end the normal boot path used above.
+# ---------------------------------------------------------------------------
+EXCEPTION_FAIL=0
+for kind in pf gp df rsp; do
+    echo ""
+    echo "== exception $kind: build the dedicated image =="
+    if ! ./scripts/build.sh --exception "$kind"; then
+        echo "EXCEPTION ${kind^^}: FAIL (image build)"
+        EXCEPTION_FAIL=1
+        continue
+    fi
+
+    echo ""
+    echo "== exception $kind: run and assert =="
+    python scripts/exception_test.py \
+        --kind "$kind" \
+        --image "build/forgeframe-test-$kind.img" \
+        --log "build/logs/exception-$kind.log" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        EXCEPTION_FAIL=1
+    fi
+done
+
+if [[ $EXCEPTION_FAIL -ne 0 ]]; then
+    echo ""
+    echo "EXCEPTION TESTS: FAIL (see build/logs/exception-*.log)"
+    exit 1
+fi
+
+# Negative controls for the per-vector assertions: a #PF log must not satisfy
+# the #GP gate. Without this, a checker that always passed would go unnoticed.
+echo ""
+echo "== exception negative control: the GP gate must reject the #PF log =="
+if python scripts/exception_test.py --kind gp --log-only \
+    --log build/logs/exception-pf.log \
+    > build/logs/exception-negative-control.log 2>&1; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #GP gate accepted a #PF log)"
+    exit 1
+fi
+echo "EXCEPTION NEGATIVE CONTROL: PASS (a #PF log does not satisfy the #GP gate)"
+
+# Negative controls for the value assertions themselves: add 0x1000 to one
+# parsed value in a copy of a real log and require the gate to reject it. A
+# comparison that regressed to comparing a value with itself would pass the
+# gates above but fail here.
+mutate_hex() {  # <log> <key> <delta> <out>
+    python -c 'import re,sys; t=open(sys.argv[1]).read(); n=re.sub(r"(%s=0x)([0-9a-f]{16})" % sys.argv[2], lambda m: m.group(1)+format(int(m.group(2),16)+int(sys.argv[3]),"016x"), t, count=1); open(sys.argv[4],"w").write(n); sys.exit(0 if n!=t else 1)' "$1" "$2" "$3" "$4"
+}
+
+echo ""
+echo "== exception negative controls: a mutated value must fail the gate =="
+if ! mutate_hex build/logs/exception-pf.log "EXCEPTION cr2" 4096 build/logs/exception-negative-cr2.log; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the CR2 value)"
+    exit 1
+fi
+if python scripts/exception_test.py --kind pf --log-only \
+    --log build/logs/exception-negative-cr2.log \
+    > build/logs/exception-negative-cr2.txt 2>&1; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #PF gate accepted a wrong CR2)"
+    exit 1
+fi
+echo "EXCEPTION NEGATIVE CONTROL: PASS (a wrong CR2 fails the #PF gate)"
+
+if ! mutate_hex build/logs/exception-df.log "EXCEPTION handler_stack" 4096 build/logs/exception-negative-ist.log; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the #DF handler stack)"
+    exit 1
+fi
+if python scripts/exception_test.py --kind df --log-only \
+    --log build/logs/exception-negative-ist.log \
+    > build/logs/exception-negative-ist.txt 2>&1; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #DF gate accepted a stack outside the IST)"
+    exit 1
+fi
+echo "EXCEPTION NEGATIVE CONTROL: PASS (a #DF handler stack outside the IST fails the gate)"
+
+if ! mutate_hex build/logs/exception-rsp.log "EXCEPTION interrupted_rsp" 16 build/logs/exception-negative-rsp.log; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the saved-RSP value)"
+    exit 1
+fi
+if python scripts/exception_test.py --kind rsp --log-only \
+    --log build/logs/exception-negative-rsp.log \
+    > build/logs/exception-negative-rsp.txt 2>&1; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (the saved-RSP gate accepted a wrong RSP)"
+    exit 1
+fi
+echo "EXCEPTION NEGATIVE CONTROL: PASS (a wrong saved RSP fails the regression gate)"
+
+echo ""
+echo "EXCEPTION TESTS: PASS (pf, gp, df, rsp)"

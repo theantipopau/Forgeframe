@@ -1,7 +1,8 @@
 # Roadmap
 
-Document only. Nothing in M1-M6 is implemented in this tree, and M1 does not
-start without approval.
+Document only. M1A (exception handling) is the only slice built so far;
+everything else in M1-M6 is not implemented, and the next slice does not start
+without approval.
 
 ## M0 - First boot (done)
 
@@ -11,12 +12,38 @@ See `docs/milestone-0.md`.
 
 ## M1 - Kernel foundations
 
+M1 is split so each part can be proven before the next one depends on it.
+
+### M1A - Exception handling (done)
+
+- Kernel-owned GDT, TSS, and IDT, verified by read-back.
+- `#PF`/`#GP`/`#DF`/`#UD` reported with vector, error code, faulting `RIP`,
+  handler stack, and `CR2` where it is meaningful; double fault on its own IST
+  stack.
+- 64-bit frames are 56 bytes: the CPU pushes `SS:RSP` unconditionally and aligns
+  the push base to 16 bytes, so the interrupted `RSP` is read from its slot and
+  checked against `frame + 56 == RSP & !15`. A saved-RSP regression records the
+  exact pre-fault RSP at a deliberately unaligned address.
+- Negative controls for the marker check, the per-vector assertions, the exit
+  status, and the timeout.
+- See `docs/milestone-1a.md`. There is no guard page and no recovery path.
+
+### M1B - Physical frames (next, not started)
+
 - Physical page allocation over the bootloader memory map (usable +
-  bootloader-reclaimable once reclaimed).
+  bootloader-reclaimable once reclaimed), with the kernel image, tables, IST
+  stack, and framebuffer reserved.
+- An in-kernel self-test and a QEMU test that check the counts against the
+  bootloader map. `CR3` is not changed in this slice.
+
+### M1C - Kernel page tables
+
 - Kernel-owned page tables and a virtual memory map (the kernel currently runs
   on Limine's tables and relies on the bootloader's higher-half direct map).
-- Exception handling: IDT, `#PF`/`#GP`/`#DF` with registers and `CR2` printed,
-  double fault on its own stack.
+- A guard page for the IST stack, which needs this slice.
+
+### M1D - Time
+
 - Timer interrupts (PIT or LAPIC timer) with a monotonic tick.
 - Deterministic tests: in-kernel assertions and a QEMU-driven test mode that
   prints machine-readable results.
@@ -56,13 +83,15 @@ See `docs/milestone-0.md`.
 - Separately evaluate compatibility layers or virtualisation for selected
   Windows applications. No Win32 ABI or driver compatibility is promised.
 
-## Recommended first task for M1
+## Recommended next task
 
-**Make faults observable before adding memory management.** Install an IDT with
-handlers for `#PF`, `#GP`, and `#DF` (double fault on a dedicated IST stack) that
-print the fault address, `RIP`, error code, and `RSP` to serial and halt.
+**M1B: a physical frame allocator, with no change to `CR3`.** Take the usable
+ranges from the bootloader map, reserve the kernel image, the GDT/TSS/IDT, the
+IST stack, the framebuffer, and bootloader memory until it is reclaimed, and
+allocate from a bitmap with an in-kernel self-test plus a QEMU test that checks
+the counts. Keep Limine's page tables for this slice; replacing them is M1C and
+is where the IST guard page becomes possible.
 
-Reason: the frame allocator and the first kernel-owned page tables will be
-debugged through faults. Without a handler, every mistake is a silent triple
-fault and a VM reset, which turns M1 into guesswork. This also matches the
-product goal of diagnosing failures clearly.
+Reason: exception handling (M1A) now makes allocator bugs visible instead of
+silent, so the allocator can be built and proven on its own before the kernel
+owns the page tables.

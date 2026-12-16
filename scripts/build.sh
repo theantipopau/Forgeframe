@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Build the Forgeframe kernel and the UEFI-bootable disk image.
 #
-#   scripts/build.sh          -> build/forgeframe.img       (normal image)
-#   scripts/build.sh --test   -> build/forgeframe-test.img  (adds the QEMU test
-#                                exit device support; never use on hardware)
+#   scripts/build.sh                    -> build/forgeframe.img
+#   scripts/build.sh --test             -> build/forgeframe-test.img
+#   scripts/build.sh --exception pf     -> build/forgeframe-test-pf.img
+#   scripts/build.sh --exception gp     -> build/forgeframe-test-gp.img
+#   scripts/build.sh --exception df     -> build/forgeframe-test-df.img
+#   scripts/build.sh --exception rsp    -> build/forgeframe-test-rsp.img
+#
+# Test images add the QEMU test exit device and are never for hardware. An
+# exception image also compiles one Milestone 1A fault-injection test.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,12 +17,42 @@ cd "$ROOT"
 
 IMAGE="build/forgeframe.img"
 FEATURES=()
-if [[ "${1:-}" == "--test" ]]; then
+TEST=0
+EXCEPTION=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --test) TEST=1 ;;
+        --exception)
+            EXCEPTION="${2:-}"
+            if [[ -z "$EXCEPTION" ]]; then
+                echo "usage: $0 [--test] [--exception pf|gp|df|rsp]" >&2
+                exit 2
+            fi
+            shift
+            ;;
+        *)
+            echo "usage: $0 [--test] [--exception pf|gp|df|rsp]" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+if [[ -n "$EXCEPTION" ]]; then
+    case "$EXCEPTION" in
+        pf|gp|df|rsp) ;;
+        *)
+            echo "error: --exception takes pf, gp, df, or rsp (got '$EXCEPTION')" >&2
+            exit 2
+            ;;
+    esac
+    TEST=1
+    IMAGE="build/forgeframe-test-$EXCEPTION.img"
+    FEATURES=(--features "qemu-test-exit,m1a-$EXCEPTION-test")
+elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)
-elif [[ -n "${1:-}" ]]; then
-    echo "usage: $0 [--test]" >&2
-    exit 2
 fi
 
 missing=0
@@ -58,4 +94,4 @@ python scripts/mkimage.py \
 
 echo ""
 echo "image: $IMAGE"
-echo "boot:  scripts/run.sh $([[ "$IMAGE" == *-test.img ]] && echo '(test image)' || true)"
+echo "boot:  scripts/run.sh $([[ "$IMAGE" == *-test*.img ]] && echo '(test image)' || true)"
