@@ -19,6 +19,10 @@ from datetime import datetime, timezone
 
 KERNEL_ENTRY = "FORGEFRAME: kernel entry"
 BOOT_COMPLETE = "FORGEFRAME: BOOT COMPLETE"
+# Stripped release kernel measured at the M3B commit (163e11d), before the real
+# logo boot screen was added. Used to report the logo size delta on every run.
+M3B_STRIPPED_RELEASE_BYTES = 286768
+LOGO_BUDGET_BYTES = 150 * 1024
 
 
 def read_text(path: str) -> str:
@@ -75,6 +79,7 @@ def main() -> int:
     parser.add_argument("--timestamps", required=True)
     parser.add_argument("--elf", required=True)
     parser.add_argument("--stripped-elf", default=None)
+    parser.add_argument("--logo-manifest", default="build/generated/boot_logo.txt")
     parser.add_argument("--image", required=True)
     parser.add_argument("--memory", default="256M")
     parser.add_argument("--out", required=True)
@@ -92,6 +97,7 @@ def main() -> int:
     # belongs to this run.
     stripped_size = file_size(args.stripped_elf) if args.stripped_elf else None
     manifest = read_manifest(args.image + ".manifest") if smoke_ran else {}
+    logo_manifest = read_manifest(args.logo_manifest) if smoke_ran else {}
     esp_files = manifest.get("esp-files-bytes")
     esp_boot = manifest.get("esp-bootx64-efi-bytes")
     esp_config = manifest.get("esp-limine-conf-bytes")
@@ -125,11 +131,30 @@ def main() -> int:
         f"memory={args.memory}",
         f"kernel-elf-bytes={fmt_size(elf_size)} label=test-build tests-features=qemu-test-exit",
         f"kernel-elf-stripped-release-bytes={fmt_size(stripped_size)} label=release-build tests-features=none stripped=yes",
+        f"kernel-elf-stripped-release-before-logo-bytes={M3B_STRIPPED_RELEASE_BYTES} label=m3b-baseline commit=163e11d",
+        f"kernel-elf-stripped-release-after-logo-bytes={fmt_size(stripped_size)} label=after-logo",
         f"boot-image-bytes={fmt_size(image_size)}",
         f"esp-files-bytes={fmt_size(esp_files)} esp-bootx64-efi-bytes={fmt_size(esp_boot)} "
         f"esp-limine-conf-bytes={fmt_size(esp_config)} esp-kernel-elf-bytes={fmt_size(esp_kernel)} "
         "label=files-on-esp",
     ]
+    logo_data = logo_manifest.get("logo-data-bytes")
+    logo_delta = (
+        stripped_size - M3B_STRIPPED_RELEASE_BYTES
+        if stripped_size is not None
+        else None
+    )
+    logo_within = logo_delta is not None and 0 <= logo_delta <= LOGO_BUDGET_BYTES
+    lines.append(
+        f"logo-data-bytes={fmt_size(logo_data)} label=embedded-boot-logo "
+        f"mark-bytes={fmt_size(logo_manifest.get('logo-mark-encoded-bytes'))} "
+        f"wordmark-bytes={fmt_size(logo_manifest.get('logo-wordmark-encoded-bytes'))}"
+    )
+    lines.append(
+        f"logo-stripped-release-size-delta-bytes={fmt_size(logo_delta)} "
+        f"budget-bytes={LOGO_BUDGET_BYTES} within-budget="
+        f"{'yes' if logo_within else 'no' if logo_delta is not None else 'unknown'}"
+    )
     if frames is None:
         lines.append(
             "frames-allocated-at-boot-complete=unknown source=m1b-allocator"

@@ -1,10 +1,16 @@
-//! Milestone 0 boot screen.
+//! Boot screen.
 //!
-//! This is not the desktop. It draws an original Forgeframe boot screen into the
-//! framebuffer that the bootloader provided, honouring the reported pitch, bits
-//! per pixel, and channel masks. Everything here is plain pixel arithmetic: no
-//! GPU driver, no compositor, no fonts from other systems. The 5x7 glyphs below
-//! were drawn for this project and are stored as row bitmaps.
+//! This is not the desktop. It draws the Forgeframe logo (mark above the
+//! wordmark) into the framebuffer that the bootloader provided, honouring the
+//! reported pitch, bits per pixel, and channel masks. The logo is generated at
+//! build time from the source PNGs in `imgs/` by `scripts/logo_asset.py` as a
+//! palette-plus-RLE stream with alpha, embedded as `build/generated/boot_logo.bin`.
+//!
+//! The embedded logo is untrusted input. Every header, dimension, run, palette
+//! index, and framebuffer write is bounds-checked; malformed data falls back to
+//! the text status line. The existing 5x7 glyph renderer draws the status line
+//! under the logo. All visible pixels are alpha-blended onto the documented
+//! dark background colour [`BACKGROUND`].
 
 use core::fmt::Write as _;
 
@@ -17,13 +23,11 @@ struct Rgb {
     b: u8,
 }
 
-const BACKGROUND_TOP: Rgb = Rgb { r: 0x0c, g: 0x0f, b: 0x14 };
-const BACKGROUND_BOTTOM: Rgb = Rgb { r: 0x13, g: 0x18, b: 0x22 };
-const EMBER: Rgb = Rgb { r: 0xff, g: 0x8a, b: 0x3d };
-const AMBER: Rgb = Rgb { r: 0xff, g: 0xc2, b: 0x57 };
-const STEEL: Rgb = Rgb { r: 0x5c, g: 0x6b, b: 0x82 };
-const TEXT: Rgb = Rgb { r: 0xe8, g: 0xeb, b: 0xf1 };
+/// Documented dark background colour (`#0c0f14`) for the boot screen.
+const BACKGROUND: Rgb = Rgb { r: 0x0c, g: 0x0f, b: 0x14 };
 const MUTED: Rgb = Rgb { r: 0x93, g: 0x9d, b: 0xad };
+#[cfg(not(feature = "qemu-test-exit"))]
+const TEXT: Rgb = Rgb { r: 0xe8, g: 0xeb, b: 0xf1 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PixelKind {
@@ -83,7 +87,9 @@ impl Canvas {
         };
 
         // Each channel must be 1..=8 bits and fit in the pixel.
-        let valid = |m: (u8, u8)| m.0 >= 1 && m.0 <= 8 && (m.1 as u32 + m.0 as u32) <= fb.bpp as u32;
+        let valid = |m: (u8, u8)| {
+            m.0 >= 1 && m.0 <= 8 && (m.1 as u32 + m.0 as u32) <= fb.bpp as u32
+        };
         if !valid((fb.red_mask_size, fb.red_mask_shift))
             || !valid((fb.green_mask_size, fb.green_mask_shift))
             || !valid((fb.blue_mask_size, fb.blue_mask_shift))
@@ -145,6 +151,29 @@ impl Canvas {
         }
     }
 
+    /// Alpha-blend one logo pixel onto the documented background colour.
+    /// Out-of-range coordinates are ignored, so a malformed layout can never
+    /// write outside the canvas.
+    #[inline]
+    fn blend_pixel(&self, x: i64, y: i64, r: u8, g: u8, b: u8, a: u8) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height || a == 0 {
+            return;
+        }
+        let blend = |src: u8, bg: u8| -> u8 {
+            if a == 255 {
+                src
+            } else {
+                ((src as u32 * a as u32 + bg as u32 * (255 - a as u32) + 127) / 255) as u8
+            }
+        };
+        let color = Rgb {
+            r: blend(r, BACKGROUND.r),
+            g: blend(g, BACKGROUND.g),
+            b: blend(b, BACKGROUND.b),
+        };
+        self.store(x, y, self.pack(color));
+    }
+
     fn fill_rect(&self, x: i64, y: i64, w: i64, h: i64, color: Rgb) {
         if w <= 0 || h <= 0 {
             return;
@@ -165,26 +194,8 @@ impl Canvas {
         }
     }
 
-    /// Vertical gradient over the whole screen, one row per step.
-    fn fill_vertical_gradient(&self, top: Rgb, bottom: Rgb) {
-        if self.height <= 0 {
-            return;
-        }
-        let last = (self.height - 1).max(1);
-        let mut y = 0;
-        while y < self.height {
-            let t = y * 255 / last;
-            let mix = |a: u8, b: u8| -> u8 {
-                ((a as i64 * (255 - t) + b as i64 * t) / 255) as u8
-            };
-            let color = Rgb {
-                r: mix(top.r, bottom.r),
-                g: mix(top.g, bottom.g),
-                b: mix(top.b, bottom.b),
-            };
-            self.fill_rect(0, y, self.width, 1, color);
-            y += 1;
-        }
+    fn clear(&self, color: Rgb) {
+        self.fill_rect(0, 0, self.width, self.height, color);
     }
 
     fn draw_text(&self, x: i64, y: i64, text: &str, scale: i64, color: Rgb) {
@@ -240,22 +251,29 @@ fn draw_glyph(canvas: &Canvas, x: i64, y: i64, index: usize, scale: i64, color: 
 }
 
 fn glyph_index(ch: char) -> Option<usize> {
-    let c = ch.to_ascii_uppercase();
-    let index = match c {
-        'A'..='Z' => c as usize - 'A' as usize,
-        '0'..='9' => 26 + (c as usize - '0' as usize),
+    let index = match ch {
+        'A'..='Z' => ch as usize - 'A' as usize,
+        'a'..='z' => 41 + ch as usize - 'a' as usize,
+        '0'..='9' => 26 + ch as usize - '0' as usize,
         ' ' => 36,
         '-' => 37,
         '/' => 38,
         ':' => 39,
         '.' => 40,
+        '>' => 67,
+        '(' => 68,
+        ')' => 69,
+        '_' => 70,
+        '=' => 71,
+        '\'' => 72,
+        '<' => 73,
         _ => return None,
     };
     Some(index)
 }
 
 /// 5x7 glyphs, row-major. Bit 4 is the leftmost pixel: `0b01110` is `.###.`.
-const FONT: [[u8; 7]; 41] = [
+const FONT: [[u8; 7]; 74] = [
     // A
     [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
     // B
@@ -338,6 +356,42 @@ const FONT: [[u8; 7]; 41] = [
     [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
     // .
     [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100],
+    // a-z (lowercase, for the framebuffer shell console)
+    [0b00000, 0b00000, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111],
+    [0b10000, 0b10000, 0b10110, 0b11001, 0b10001, 0b10001, 0b11110],
+    [0b00000, 0b00000, 0b01110, 0b10001, 0b10000, 0b10001, 0b01110],
+    [0b00001, 0b00001, 0b01101, 0b10011, 0b10001, 0b10001, 0b01111],
+    [0b00000, 0b00000, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110],
+    [0b00110, 0b01001, 0b01000, 0b11100, 0b01000, 0b01000, 0b01000],
+    [0b00000, 0b00000, 0b01111, 0b10001, 0b01111, 0b00001, 0b01110],
+    [0b10000, 0b10000, 0b10110, 0b11001, 0b10001, 0b10001, 0b10001],
+    [0b00100, 0b00000, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b00010, 0b00000, 0b00110, 0b00010, 0b00010, 0b10010, 0b01100],
+    [0b10000, 0b10000, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010],
+    [0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b00000, 0b00000, 0b11010, 0b10101, 0b10101, 0b10101, 0b10101],
+    [0b00000, 0b00000, 0b10110, 0b11001, 0b10001, 0b10001, 0b10001],
+    [0b00000, 0b00000, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b00000, 0b00000, 0b11110, 0b10001, 0b10001, 0b11110, 0b10000],
+    [0b00000, 0b00000, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001],
+    [0b00000, 0b00000, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000],
+    [0b00000, 0b00000, 0b01111, 0b10000, 0b01110, 0b00001, 0b11110],
+    [0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110],
+    [0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101],
+    [0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+    [0b00000, 0b00000, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010],
+    [0b00000, 0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001],
+    [0b00000, 0b00000, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110],
+    [0b00000, 0b00000, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111],
+    // > ( ) _ = '
+    [0b10000, 0b01000, 0b00100, 0b00010, 0b00100, 0b01000, 0b10000],
+    [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+    [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+    [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+    [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
+    [0b00100, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000],
+    // <
+    [0b00001, 0b00010, 0b00100, 0b01000, 0b00100, 0b00010, 0b00001],
 ];
 
 /// Fixed-size text line, so boot drawing needs no allocator.
@@ -371,117 +425,222 @@ impl core::fmt::Write for Line {
     }
 }
 
-/// Draw the Milestone 0 boot screen.
-///
-/// Returns `false` if the framebuffer format is unsupported. The caller must
-/// report that as a skipped screen, not as a successful draw.
-pub fn draw_boot_screen(fb: &Framebuffer, usable_mib: u64) -> bool {
-    let Some(canvas) = Canvas::new(fb) else {
-        return false;
-    };
+// ---------------------------------------------------------------------------
+// Embedded boot logo: palette + RLE, alpha-blended onto BACKGROUND.
+// ---------------------------------------------------------------------------
 
-    canvas.fill_vertical_gradient(BACKGROUND_TOP, BACKGROUND_BOTTOM);
+static BOOT_LOGO: &[u8] = include_bytes!("../../build/generated/boot_logo.bin");
 
-    let width = canvas.width;
-    let height = canvas.height;
+const LOGO_MAGIC: &[u8; 8] = b"FFLOGO1\0";
+const LOGO_VERSION: u8 = 1;
+const LOGO_IMAGE_COUNT: u8 = 2;
+const MAX_LOGO_DIMENSION: u32 = 4096;
+const MAX_LOGO_PIXELS: u64 = 1_000_000;
+const MAX_LOGO_DIVISOR: u32 = 8;
 
-    // Scale the wordmark with the screen, then derive the smaller text scale.
-    let title_scale = (width / 170).clamp(3, 14);
-    let small_scale = (title_scale / 3).max(2);
-    let title = "FORGEFRAME";
-    let subtitle = "MILESTONE 0 / FIRST BOOT";
+struct Cursor<'a> {
+    data: &'a [u8],
+    position: usize,
+}
 
-    let title_w = text_width(title, title_scale);
-    let emblem = 8 * title_scale;
-    let emblem_gap = 3 * title_scale;
-    let header_w = emblem + emblem_gap + title_w;
-
-    let subtitle_w = text_width(subtitle, small_scale);
-    let rule_h = (title_scale / 2).max(2);
-    let gap_after_title = 2 * title_scale;
-    let gap_after_rule = 3 * small_scale;
-    let line_step = 11 * small_scale;
-    let info_lines = 4;
-    let header_h = 7 * title_scale;
-    let subtitle_h = 7 * small_scale;
-    let info_h = (info_lines as i64 - 1) * line_step + 7 * small_scale;
-
-    let block_h = header_h
-        + gap_after_title
-        + rule_h
-        + gap_after_rule
-        + subtitle_h
-        + 3 * small_scale
-        + info_h;
-
-    let mut y = ((height - block_h) / 2).max(2 * small_scale);
-    let header_x = (width - header_w) / 2;
-
-    // Emblem: an original ember diamond, one horizontal span per row.
-    let radius = emblem / 2;
-    let centre_x = header_x + radius;
-    let centre_y = y + header_h / 2;
-    let mut dy = -radius;
-    while dy <= radius {
-        let span = radius - dy.abs();
-        canvas.fill_rect(
-            centre_x - span,
-            centre_y + dy,
-            span * 2 + 1,
-            (title_scale / 2).max(1),
-            if dy < 0 { EMBER } else { AMBER },
-        );
-        dy += 1;
+impl<'a> Cursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, position: 0 }
     }
 
-    canvas.draw_text(
-        header_x + emblem + emblem_gap,
-        y,
-        title,
-        title_scale,
-        TEXT,
-    );
+    fn take(&mut self, count: usize) -> Result<&'a [u8], &'static str> {
+        let end = self
+            .position
+            .checked_add(count)
+            .ok_or("logo-truncated")?;
+        if end > self.data.len() {
+            return Err("logo-truncated");
+        }
+        let slice = &self.data[self.position..end];
+        self.position = end;
+        Ok(slice)
+    }
 
-    y += header_h + gap_after_title;
+    fn u8(&mut self) -> Result<u8, &'static str> {
+        Ok(self.take(1)?[0])
+    }
 
-    // Accent rule under the wordmark, fading from ember to steel.
-    let rule_w = header_w;
-    let rule_x = (width - rule_w) / 2;
-    let steps = 32;
-    let step_w = (rule_w / steps).max(1);
-    let mut i = 0;
-    while i < steps {
-        let t = i * 255 / (steps - 1);
-        let mix = |a: u8, b: u8| -> u8 {
-            ((a as i64 * (255 - t) + b as i64 * t) / 255) as u8
+    fn u16(&mut self) -> Result<u16, &'static str> {
+        let bytes = self.take(2)?;
+        Ok((bytes[0] as u16) | ((bytes[1] as u16) << 8))
+    }
+
+    fn u32(&mut self) -> Result<u32, &'static str> {
+        let bytes = self.take(4)?;
+        Ok((bytes[0] as u32)
+            | ((bytes[1] as u32) << 8)
+            | ((bytes[2] as u32) << 16)
+            | ((bytes[3] as u32) << 24))
+    }
+}
+
+struct LogoImage<'a> {
+    width: u32,
+    height: u32,
+    palette: &'a [u8],
+    palette_count: usize,
+    stream: &'a [u8],
+}
+
+struct LogoAssets<'a> {
+    mark: LogoImage<'a>,
+    wordmark: LogoImage<'a>,
+}
+
+impl<'a> LogoImage<'a> {
+    fn pixels(&self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+}
+
+fn parse_logo_image<'a>(cursor: &mut Cursor<'a>) -> Result<LogoImage<'a>, &'static str> {
+    let width = cursor.u16()? as u32;
+    let height = cursor.u16()? as u32;
+    let palette_count = cursor.u16()? as usize;
+    let flags = cursor.u8()?;
+    let reserved = cursor.u8()?;
+    let stream_length = cursor.u32()? as usize;
+    if width == 0
+        || height == 0
+        || width > MAX_LOGO_DIMENSION
+        || height > MAX_LOGO_DIMENSION
+    {
+        return Err("logo-bad-dimensions");
+    }
+    let pixels = width as u64 * height as u64;
+    if pixels > MAX_LOGO_PIXELS {
+        return Err("logo-bad-dimensions");
+    }
+    if palette_count == 0 || palette_count > 256 {
+        return Err("logo-bad-palette");
+    }
+    if flags != 0 || reserved != 0 {
+        return Err("logo-bad-flags");
+    }
+    let palette = cursor.take(palette_count.checked_mul(4).ok_or("logo-truncated")?)?;
+    let stream = cursor.take(stream_length)?;
+    let image = LogoImage { width, height, palette, palette_count, stream };
+    // Validate every run and palette index without writing anywhere.
+    decode_rle(&image, |_, _, _, _, _, _| {})?;
+    Ok(image)
+}
+
+fn parse_logo_blob<'a>(data: &'a [u8]) -> Result<LogoAssets<'a>, &'static str> {
+    let mut cursor = Cursor::new(data);
+    if cursor.take(8)? != LOGO_MAGIC {
+        return Err("logo-bad-magic");
+    }
+    if cursor.u8()? != LOGO_VERSION {
+        return Err("logo-bad-version");
+    }
+    if cursor.u8()? != LOGO_IMAGE_COUNT {
+        return Err("logo-bad-image-count");
+    }
+    if cursor.u16()? != 0 {
+        return Err("logo-bad-reserved");
+    }
+    let mark = parse_logo_image(&mut cursor)?;
+    let wordmark = parse_logo_image(&mut cursor)?;
+    if cursor.position != data.len() {
+        return Err("logo-trailing-data");
+    }
+    Ok(LogoAssets { mark, wordmark })
+}
+
+/// Walk a validated RLE stream. Calls `run(start_pixel, count, r, g, b, a)`
+/// for each run after bounds-checking its palette index and pixel range.
+fn decode_rle(
+    image: &LogoImage<'_>,
+    mut run: impl FnMut(u64, u32, u8, u8, u8, u8),
+) -> Result<(), &'static str> {
+    let total = image.pixels();
+    let stream = image.stream;
+    let mut position = 0usize;
+    let mut pixel = 0u64;
+    while position < stream.len() {
+        let first = stream[position];
+        position += 1;
+        let count: u32 = if first == 0 {
+            return Err("logo-bad-run");
+        } else if first == 255 {
+            if position + 2 > stream.len() {
+                return Err("logo-truncated");
+            }
+            let extended = (stream[position] as u32) | ((stream[position + 1] as u32) << 8);
+            position += 2;
+            if extended == 0 {
+                return Err("logo-bad-run");
+            }
+            extended
+        } else {
+            first as u32
         };
-        canvas.fill_rect(
-            rule_x + i * step_w,
-            y,
-            step_w,
-            rule_h,
-            Rgb {
-                r: mix(EMBER.r, STEEL.r),
-                g: mix(EMBER.g, STEEL.g),
-                b: mix(EMBER.b, STEEL.b),
-            },
-        );
-        i += 1;
+        if position >= stream.len() {
+            return Err("logo-truncated");
+        }
+        let index = stream[position] as usize;
+        position += 1;
+        if index >= image.palette_count {
+            return Err("logo-palette-index");
+        }
+        let end = pixel.checked_add(count as u64).ok_or("logo-run-past-end")?;
+        if end > total {
+            return Err("logo-run-past-end");
+        }
+        let entry = &image.palette[index * 4..index * 4 + 4];
+        run(pixel, count, entry[0], entry[1], entry[2], entry[3]);
+        pixel = end;
     }
+    if pixel != total {
+        return Err("logo-short-image");
+    }
+    Ok(())
+}
 
-    y += rule_h + gap_after_rule;
+fn draw_logo_image(
+    canvas: &Canvas,
+    image: &LogoImage<'_>,
+    origin_x: i64,
+    origin_y: i64,
+    divisor: u32,
+) -> Result<(), &'static str> {
+    let width = image.width;
+    decode_rle(image, |start, count, r, g, b, a| {
+        if a == 0 {
+            return;
+        }
+        let mut offset = 0u32;
+        while offset < count {
+            let position = start + offset as u64;
+            let source_x = (position % width as u64) as u32;
+            let source_y = (position / width as u64) as u32;
+            if source_x % divisor == 0 && source_y % divisor == 0 {
+                let x = origin_x + (source_x / divisor) as i64;
+                let y = origin_y + (source_y / divisor) as i64;
+                // `blend_pixel` bounds-checks the destination write itself.
+                canvas.blend_pixel(x, y, r, g, b, a);
+            }
+            offset += 1;
+        }
+    })
+}
 
-    canvas.draw_text(
-        (width - subtitle_w) / 2,
-        y,
-        subtitle,
-        small_scale,
-        EMBER,
-    );
+// ---------------------------------------------------------------------------
+// Text status line and boot-screen layout.
+// ---------------------------------------------------------------------------
 
-    y += subtitle_h + 3 * small_scale;
-
-    // The information block is centred as a block, with a shared left edge.
+fn build_status_lines(
+    width: i64,
+    height: i64,
+    pitch: i64,
+    bpp: u16,
+    usable_mib: u64,
+) -> [Line; 4] {
     let mut lines: [Line; 4] = [Line::new(), Line::new(), Line::new(), Line::new()];
     let _ = write!(&mut lines[0], "X86_64 / UEFI / LIMINE");
     let _ = write!(
@@ -494,37 +653,640 @@ pub fn draw_boot_screen(fb: &Framebuffer, usable_mib: u64) -> bool {
         "FRAMEBUFFER {}X{} PITCH {} BPP {}",
         width,
         height,
-        canvas.pitch,
-        fb.bpp
+        pitch,
+        bpp
     );
     let _ = write!(&mut lines[3], "SERIAL COM1 ONLINE - KERNEL ENTRY OK");
+    lines
+}
 
-    let mut widest = 0;
-    for text in lines.iter() {
-        widest = widest.max(text_width(text.as_str(), small_scale));
+fn status_scale_for(lines: &[Line; 4], width: i64) -> i64 {
+    let mut widest = 0i64;
+    for line in lines {
+        widest = widest.max(text_width(line.as_str(), 2));
     }
-    let info_x = (width - widest) / 2;
-    for (index, text) in lines.iter().enumerate() {
+    if widest + 16 <= width {
+        2
+    } else {
+        1
+    }
+}
+
+fn status_block_height(scale: i64) -> i64 {
+    // Four lines of 7 rows at an 11-row step.
+    (3 * 11 + 7) * scale
+}
+
+fn draw_status_block(
+    canvas: &Canvas,
+    lines: &[Line; 4],
+    scale: i64,
+    top: i64,
+) {
+    let mut widest = 0i64;
+    for line in lines {
+        widest = widest.max(text_width(line.as_str(), scale));
+    }
+    let left = (canvas.width - widest) / 2;
+    for (index, line) in lines.iter().enumerate() {
         canvas.draw_text(
-            info_x,
-            y + index as i64 * line_step,
-            text.as_str(),
-            small_scale,
+            left,
+            top + index as i64 * 11 * scale,
+            line.as_str(),
+            scale,
             MUTED,
         );
     }
+}
 
-    // Bottom edge: a thin two-tone strip, the same motif as the top rule.
-    let strip_h = (height / 200).max(2);
-    canvas.fill_rect(0, height - strip_h, width / 4, strip_h, EMBER);
-    canvas.fill_rect(width / 4, height - strip_h, width / 4, strip_h, AMBER);
-    canvas.fill_rect(
-        width / 2,
-        height - strip_h,
-        width / 2,
-        strip_h,
-        BACKGROUND_BOTTOM,
+#[derive(Clone, Copy)]
+struct BootLayout {
+    divisor: u32,
+    mark_width: u32,
+    mark_height: u32,
+    wordmark_width: u32,
+    wordmark_height: u32,
+    gap: u32,
+    logo_y: i64,
+    status_y: i64,
+    status_scale: i64,
+}
+
+fn choose_layout(
+    width: i64,
+    height: i64,
+    mark_width: u32,
+    mark_height: u32,
+    wordmark_width: u32,
+    wordmark_height: u32,
+    status_scale: i64,
+) -> Option<BootLayout> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let status_height = status_block_height(status_scale);
+    let status_gap = 28;
+    let mut divisor = 1;
+    while divisor <= MAX_LOGO_DIVISOR {
+        let mark_w = (mark_width / divisor).max(1);
+        let mark_h = (mark_height / divisor).max(1);
+        let word_w = (wordmark_width / divisor).max(1);
+        let word_h = (wordmark_height / divisor).max(1);
+        let gap = (20 / divisor).max(4);
+        let logo_w = mark_w.max(word_w);
+        let logo_h = mark_h
+            .saturating_add(gap)
+            .saturating_add(word_h);
+        let total_h = logo_h as i64 + status_gap + status_height;
+        let fits = (logo_w as i64) + 16 <= width && total_h + 16 <= height;
+        if fits {
+            let logo_y = (height - total_h) / 2;
+            return Some(BootLayout {
+                divisor,
+                mark_width: mark_w,
+                mark_height: mark_h,
+                wordmark_width: word_w,
+                wordmark_height: word_h,
+                gap,
+                logo_y,
+                status_y: logo_y + logo_h as i64 + status_gap,
+                status_scale,
+            });
+        }
+        divisor += 1;
+    }
+    None
+}
+
+/// Result of one boot-screen render, logged by the caller.
+pub enum BootScreenOutcome {
+    Logo {
+        divisor: u32,
+        mark_width: u32,
+        mark_height: u32,
+        wordmark_width: u32,
+        wordmark_height: u32,
+        status_scale: i64,
+    },
+    TextFallback {
+        reason: &'static str,
+    },
+    Unsupported,
+}
+
+/// Render the boot screen into a validated canvas. The logo data is untrusted:
+/// any header, dimension, run, or palette error falls back to the text status
+/// line after filling the screen with `BACKGROUND`.
+fn render_on_canvas(
+    canvas: &Canvas,
+    fb_width: i64,
+    fb_height: i64,
+    pitch: i64,
+    bpp: u16,
+    usable_mib: u64,
+    logo_data: &[u8],
+) -> BootScreenOutcome {
+    canvas.clear(BACKGROUND);
+    let lines = build_status_lines(fb_width, fb_height, pitch, bpp, usable_mib);
+    let status_scale = status_scale_for(&lines, fb_width);
+
+    let draw_text_fallback = |reason: &'static str| -> BootScreenOutcome {
+        canvas.clear(BACKGROUND);
+        let status_height = status_block_height(status_scale);
+        let top = ((canvas.height - status_height) / 2).max(0);
+        draw_status_block(canvas, &lines, status_scale, top);
+        BootScreenOutcome::TextFallback { reason }
+    };
+
+    let assets = match parse_logo_blob(logo_data) {
+        Ok(assets) => assets,
+        Err(reason) => return draw_text_fallback(reason),
+    };
+    let Some(layout) = choose_layout(
+        fb_width,
+        fb_height,
+        assets.mark.width,
+        assets.mark.height,
+        assets.wordmark.width,
+        assets.wordmark.height,
+        status_scale,
+    ) else {
+        return draw_text_fallback("logo-too-small");
+    };
+
+    let mark_x = (fb_width - layout.mark_width as i64) / 2;
+    let word_x = (fb_width - layout.wordmark_width as i64) / 2;
+    let word_y = layout.logo_y + layout.mark_height as i64 + layout.gap as i64;
+    if draw_logo_image(canvas, &assets.mark, mark_x, layout.logo_y, layout.divisor).is_err()
+        || draw_logo_image(canvas, &assets.wordmark, word_x, word_y, layout.divisor).is_err()
+    {
+        return draw_text_fallback("logo-decode-failed");
+    }
+    draw_status_block(canvas, &lines, layout.status_scale, layout.status_y);
+    BootScreenOutcome::Logo {
+        divisor: layout.divisor,
+        mark_width: layout.mark_width,
+        mark_height: layout.mark_height,
+        wordmark_width: layout.wordmark_width,
+        wordmark_height: layout.wordmark_height,
+        status_scale: layout.status_scale,
+    }
+}
+
+/// Draw the boot screen with the embedded logo.
+///
+/// Returns `Unsupported` when the framebuffer format cannot be written safely.
+/// Malformed or oversized logo data returns `TextFallback` with a stable reason.
+pub fn draw_boot_screen(fb: &Framebuffer, usable_mib: u64) -> BootScreenOutcome {
+    let Some(canvas) = Canvas::new(fb) else {
+        return BootScreenOutcome::Unsupported;
+    };
+    render_on_canvas(
+        &canvas,
+        fb.width as i64,
+        fb.height as i64,
+        fb.pitch as i64,
+        fb.bpp,
+        usable_mib,
+        BOOT_LOGO,
+    )
+}
+
+/// Malformed-data fixtures and layout checks for the M3B gate. Each malformed
+/// blob must fall back to the text status line without a fault or an
+/// out-of-bounds write (proved by canaries around a stack canvas).
+#[cfg(feature = "m3b-gate-test")]
+pub fn run_boot_logo_fixtures() -> bool {
+    use crate::kprintln;
+
+    // Two valid 1x1 images, except where the fixture mutates one field.
+    const BAD_RUN_PAST_END: [u8; 48] = [
+        b'F', b'F', b'L', b'O', b'G', b'O', b'1', 0, // magic
+        1, 2, 0, 0, // version, count, reserved
+        1, 0, 1, 0, 1, 0, 0, 0, 2, 0, 0, 0, // image 1: 1x1, 1 palette, stream 2
+        0, 0, 0, 255, // palette
+        1, 0, // one pixel, index 0
+        1, 0, 1, 0, 1, 0, 0, 0, 2, 0, 0, 0, // image 2: 1x1, 1 palette, stream 2
+        0, 0, 0, 255, // palette
+        2, 0, // run of 2 pixels on a 1-pixel image: past the end
+    ];
+    const BAD_DIMENSIONS: [u8; 48] = [
+        b'F', b'F', b'L', b'O', b'G', b'O', b'1', 0,
+        1, 2, 0, 0,
+        0, 0, 1, 0, 1, 0, 0, 0, 2, 0, 0, 0, // width = 0
+        0, 0, 0, 255,
+        1, 0,
+        1, 0, 1, 0, 1, 0, 0, 0, 2, 0, 0, 0,
+        0, 0, 0, 255,
+        1, 0,
+    ];
+
+    let mut tests = [false; 3];
+    let truncated = &BOOT_LOGO[..BOOT_LOGO.len().saturating_sub(8)];
+    let fixtures: [(&'static str, &[u8], &'static str); 3] = [
+        ("truncated", truncated, "logo-truncated"),
+        ("run-past-end", &BAD_RUN_PAST_END, "logo-run-past-end"),
+        ("bad-dimensions", &BAD_DIMENSIONS, "logo-bad-dimensions"),
+    ];
+
+    let width = 64usize;
+    let height = 32usize;
+    let mut buffer = [0xDEAD_BEEFu32; 64 * 32 + 4];
+    let canvas = Canvas {
+        // SAFETY: the slice lives for this whole test and is 4-byte aligned.
+        base: unsafe { buffer.as_mut_ptr().add(2) as *mut u8 },
+        width: width as i64,
+        height: height as i64,
+        pitch: (width * 4) as i64,
+        kind: PixelKind::U32,
+        red: Mask { size: 8, shift: 16 },
+        green: Mask { size: 8, shift: 8 },
+        blue: Mask { size: 8, shift: 0 },
+    };
+    for (index, (name, data, expected)) in fixtures.iter().enumerate() {
+        let outcome = render_on_canvas(
+            &canvas,
+            width as i64,
+            height as i64,
+            (width * 4) as i64,
+            32,
+            201,
+            data,
+        );
+        let actual = match outcome {
+            BootScreenOutcome::TextFallback { reason } => reason,
+            _ => "no-fallback",
+        };
+        let canaries_ok = buffer[0] == 0xDEAD_BEEF
+            && buffer[1] == 0xDEAD_BEEF
+            && buffer[2 + width * height] == 0xDEAD_BEEF
+            && buffer[3 + width * height] == 0xDEAD_BEEF;
+        let filled = buffer[2..2 + width * height]
+            .iter()
+            .all(|pixel| *pixel != 0xDEAD_BEEF);
+        let pass = actual == *expected && canaries_ok && filled;
+        tests[index] = pass;
+        kprintln!(
+            "FORGEFRAME: boot-logo fixture name={} expected={} actual={} fallback=text canaries={} fill={} pass={}",
+            name,
+            expected,
+            actual,
+            if canaries_ok { "ok" } else { "corrupt" },
+            if filled { "ok" } else { "missing" },
+            if pass { "yes" } else { "no" }
+        );
+    }
+
+    // Layout selection: 1280x800 uses the source pixels (divisor 1), 800x600
+    // scales down by 2, and 160x100 is too small even at the maximum divisor.
+    let layout_large = choose_layout(1280, 800, 227, 242, 1064, 163, 2);
+    let layout_small = choose_layout(800, 600, 227, 242, 1064, 163, 2);
+    let layout_tiny = choose_layout(160, 100, 227, 242, 1064, 163, 1);
+    let large_ok = matches!(layout_large, Some(layout) if layout.divisor == 1);
+    let small_ok = matches!(layout_small, Some(layout) if layout.divisor == 2);
+    let tiny_ok = layout_tiny.is_none();
+    kprintln!(
+        "FORGEFRAME: boot-logo layout name=1280x800 downscale={} pass={}",
+        layout_large.map(|l| l.divisor).unwrap_or(0),
+        if large_ok { "yes" } else { "no" }
+    );
+    kprintln!(
+        "FORGEFRAME: boot-logo layout name=800x600 downscale={} pass={}",
+        layout_small.map(|l| l.divisor).unwrap_or(0),
+        if small_ok { "yes" } else { "no" }
+    );
+    kprintln!(
+        "FORGEFRAME: boot-logo layout name=160x100 downscale={} fallback=logo-too-small pass={}",
+        layout_tiny.map(|l| l.divisor).unwrap_or(0),
+        if tiny_ok { "yes" } else { "no" }
     );
 
-    true
+    let passed = tests.iter().filter(|ok| **ok).count();
+    let layout_passed = [large_ok, small_ok, tiny_ok].iter().filter(|ok| **ok).count();
+    let all = passed == tests.len() && layout_passed == 3;
+    kprintln!(
+        "FORGEFRAME: boot-logo fixtures passed={} total={} layout-checks={} total-layout-checks=3 all-safe={}",
+        passed,
+        tests.len(),
+        layout_passed,
+        if all { "yes" } else { "no" }
+    );
+    all
+}
+
+/// Framebuffer shell console. It is armed when the normal build starts the
+/// shell supervisor, becomes visible only after the user supplies console
+/// input (so the boot logo remains until input), and mirrors only user-space
+/// stdout (`SYS_WRITE`). Kernel logs stay on COM1. Fixed-size storage, no
+/// allocator, and all bounds are clamped to the framebuffer.
+#[cfg(not(feature = "qemu-test-exit"))]
+const TERM_MAX_COLS: usize = 96;
+#[cfg(not(feature = "qemu-test-exit"))]
+const TERM_MAX_ROWS: usize = 32;
+
+#[cfg(not(feature = "qemu-test-exit"))]
+#[derive(Clone, Copy)]
+struct TerminalGeometry {
+    scale: i64,
+    cell_w: i64,
+    cell_h: i64,
+    cols: usize,
+    rows: usize,
+    origin_x: i64,
+    origin_y: i64,
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+struct TerminalBuffer {
+    armed: bool,
+    input_seen: bool,
+    active: bool,
+    cols: usize,
+    rows: usize,
+    col: usize,
+    row: usize,
+    escape: u8,
+    grid: [u8; TERM_MAX_COLS * TERM_MAX_ROWS],
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+impl TerminalBuffer {
+    const fn new() -> Self {
+        Self {
+            armed: false,
+            input_seen: false,
+            active: false,
+            cols: 80,
+            rows: 24,
+            col: 0,
+            row: 0,
+            escape: 0,
+            grid: [b' '; TERM_MAX_COLS * TERM_MAX_ROWS],
+        }
+    }
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+static mut TERMINAL: TerminalBuffer = TerminalBuffer::new();
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_mut() -> &'static mut TerminalBuffer {
+    // SAFETY: single core. All callers run with IF=0 in syscall or syscall/shell
+    // context; the terminal is only used from those paths in the normal build.
+    unsafe { &mut *core::ptr::addr_of_mut!(TERMINAL) }
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_geometry(fb: &Framebuffer) -> TerminalGeometry {
+    let width = fb.width as i64;
+    let height = fb.height as i64;
+    let scale = if width >= 1000 && height >= 640 { 2 } else { 1 };
+    let cell_w = 6 * scale;
+    let cell_h = 9 * scale;
+    let margin_x = 4 * cell_w;
+    let margin_y = 3 * cell_h;
+    let usable_w = (width - 2 * margin_x).max(cell_w);
+    let usable_h = (height - 2 * margin_y).max(cell_h);
+    let cols = ((usable_w / cell_w) as usize).clamp(1, TERM_MAX_COLS);
+    let rows = ((usable_h / cell_h) as usize).clamp(1, TERM_MAX_ROWS);
+    let origin_x = ((width - cols as i64 * cell_w) / 2).max(0);
+    let origin_y = ((height - rows as i64 * cell_h) / 2).max(0);
+    TerminalGeometry {
+        scale,
+        cell_w,
+        cell_h,
+        cols,
+        rows,
+        origin_x,
+        origin_y,
+    }
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_clear_grid(t: &mut TerminalBuffer) {
+    t.grid.fill(b' ');
+    t.col = 0;
+    t.row = 0;
+}
+
+/// Arm the framebuffer shell console for the normal shell supervisor.
+#[cfg(not(feature = "qemu-test-exit"))]
+pub fn terminal_arm() {
+    let t = terminal_mut();
+    *t = TerminalBuffer::new();
+    t.armed = true;
+    if let Some(fb) = crate::limine::framebuffer() {
+        let geometry = terminal_geometry(fb);
+        t.cols = geometry.cols;
+        t.rows = geometry.rows;
+    }
+}
+
+/// Note that the user supplied console input. Called when the shell pops bytes
+/// from the console ring.
+#[cfg(not(feature = "qemu-test-exit"))]
+pub fn terminal_note_input() {
+    let t = terminal_mut();
+    t.input_seen = true;
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+enum TerminalPaint {
+    None,
+    Cell(usize, usize),
+    Full,
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_scroll(t: &mut TerminalBuffer) {
+    let mut row = 0usize;
+    while row + 1 < t.rows {
+        let mut col = 0usize;
+        while col < TERM_MAX_COLS {
+            t.grid[row * TERM_MAX_COLS + col] = t.grid[(row + 1) * TERM_MAX_COLS + col];
+            col += 1;
+        }
+        row += 1;
+    }
+    if t.rows > 0 {
+        let last = (t.rows - 1) * TERM_MAX_COLS;
+        let mut col = 0usize;
+        while col < TERM_MAX_COLS {
+            t.grid[last + col] = b' ';
+            col += 1;
+        }
+    }
+}
+
+/// Advance to a new line. Returns true when the screen scrolled.
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_newline(t: &mut TerminalBuffer) -> bool {
+    t.col = 0;
+    if t.row + 1 < t.rows {
+        t.row += 1;
+        false
+    } else {
+        terminal_scroll(t);
+        t.row = t.rows.saturating_sub(1);
+        true
+    }
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_apply(t: &mut TerminalBuffer, byte: u8) -> TerminalPaint {
+    if t.escape == 1 {
+        if byte == b'[' {
+            t.escape = 2;
+        } else {
+            t.escape = 0;
+        }
+        return TerminalPaint::None;
+    }
+    if t.escape == 2 {
+        if (0x40..=0x7e).contains(&byte) {
+            t.escape = 0;
+            if byte == b'J' {
+                terminal_clear_grid(t);
+                return TerminalPaint::Full;
+            }
+            if byte == b'H' {
+                t.col = 0;
+                t.row = 0;
+                return TerminalPaint::Full;
+            }
+        }
+        return TerminalPaint::None;
+    }
+    match byte {
+        0x1b => {
+            t.escape = 1;
+            TerminalPaint::None
+        }
+        b'\r' => {
+            t.col = 0;
+            TerminalPaint::None
+        }
+        b'\n' => {
+            if terminal_newline(t) {
+                TerminalPaint::Full
+            } else {
+                TerminalPaint::None
+            }
+        }
+        0x08 => {
+            if t.col > 0 && t.row < t.rows {
+                t.col -= 1;
+                let index = t.row * TERM_MAX_COLS + t.col;
+                t.grid[index] = b' ';
+                TerminalPaint::Cell(t.row, t.col)
+            } else {
+                TerminalPaint::None
+            }
+        }
+        b'\t' => {
+            let next = ((t.col / 8) + 1) * 8;
+            t.col = next.min(t.cols.saturating_sub(1));
+            TerminalPaint::None
+        }
+        0x20..=0x7e => {
+            let mut full = false;
+            if t.col >= t.cols {
+                full = terminal_newline(t);
+            }
+            if t.row >= t.rows || t.col >= t.cols {
+                return TerminalPaint::None;
+            }
+            let row = t.row;
+            let col = t.col;
+            t.grid[row * TERM_MAX_COLS + col] = byte;
+            t.col += 1;
+            if full {
+                TerminalPaint::Full
+            } else {
+                TerminalPaint::Cell(row, col)
+            }
+        }
+        _ => TerminalPaint::None,
+    }
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_paint_full(t: &TerminalBuffer) {
+    let Some(fb) = crate::limine::framebuffer() else {
+        return;
+    };
+    let Some(canvas) = Canvas::new(fb) else {
+        return;
+    };
+    let geometry = terminal_geometry(fb);
+    canvas.clear(BACKGROUND);
+    let rows = t.rows.min(geometry.rows);
+    let cols = t.cols.min(geometry.cols);
+    let mut row = 0usize;
+    while row < rows {
+        let mut col = 0usize;
+        while col < cols {
+            let byte = t.grid[row * TERM_MAX_COLS + col];
+            if byte != b' ' {
+                if let Some(index) = glyph_index(byte as char) {
+                    draw_glyph(
+                        &canvas,
+                        geometry.origin_x + col as i64 * geometry.cell_w,
+                        geometry.origin_y + row as i64 * geometry.cell_h,
+                        index,
+                        geometry.scale,
+                        TEXT,
+                    );
+                }
+            }
+            col += 1;
+        }
+        row += 1;
+    }
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_paint_cell(t: &TerminalBuffer, row: usize, col: usize) {
+    let Some(fb) = crate::limine::framebuffer() else {
+        return;
+    };
+    let Some(canvas) = Canvas::new(fb) else {
+        return;
+    };
+    let geometry = terminal_geometry(fb);
+    if row >= geometry.rows || col >= geometry.cols {
+        return;
+    }
+    let x = geometry.origin_x + col as i64 * geometry.cell_w;
+    let y = geometry.origin_y + row as i64 * geometry.cell_h;
+    canvas.fill_rect(x, y, geometry.cell_w, geometry.cell_h, BACKGROUND);
+    let byte = t.grid[row * TERM_MAX_COLS + col];
+    if byte != b' ' {
+        if let Some(index) = glyph_index(byte as char) {
+            draw_glyph(&canvas, x, y, index, geometry.scale, TEXT);
+        }
+    }
+}
+
+/// Mirror one byte of user-space stdout into the framebuffer terminal.
+#[cfg(not(feature = "qemu-test-exit"))]
+pub fn terminal_user_byte(byte: u8) {
+    let t = terminal_mut();
+    if !t.armed {
+        return;
+    }
+    let paint = terminal_apply(t, byte);
+    if t.input_seen && !t.active {
+        t.active = true;
+        terminal_paint_full(t);
+        return;
+    }
+    if !t.active {
+        return;
+    }
+    match paint {
+        TerminalPaint::Full => terminal_paint_full(t),
+        TerminalPaint::Cell(row, col) => terminal_paint_cell(t, row, col),
+        TerminalPaint::None => {}
+    }
 }

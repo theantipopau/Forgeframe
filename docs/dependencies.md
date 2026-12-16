@@ -13,7 +13,7 @@ installed system-wide.
 | Limine | 12.11.3 (`limine-binary.zip`, sha256 `e441f2c36038c3f59077f3ca0c4f1c67b90044353fad091d1ea2781f40d85cdd`) | BSD-2-Clause | Booting the kernel | `BOOTX64.EFI` (UEFI x86_64 loader) and the boot protocol implementation |
 | OVMF (edk2 via `rust-osdev/ovmf-prebuilt`) | `edk2-stable202611-r1` (`-bin.tar.xz`, sha256 `b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554`) | BSD-2-Clause-Patent | UEFI firmware in the VM | `x64/code.fd` (3,653,632 bytes) and `x64/vars.fd` (540,672 bytes) |
 | QEMU for Windows x86_64 | 10.2.0, build `20251224` (`qemu-w64-setup-20251224.exe`, sha512 `f37d9ee8f498879b7ca92a9959d30ce7971f9894f584de574f2ac6f5ba925a7265e9d8556d0f56bc75e4e384fc7cac6baed78a89c2e42cdbef109724f01ec16c`) | GPL-2.0 | Running the VM | `qemu-system-x86_64.exe`, BIOS/VGA ROMs, `isa-debug-exit` |
-| Python | 3.12 (host) | PSF-2.0 | Image builder, smoke test, screenshot tool | `scripts/*.py` need no third-party packages |
+| Python | 3.12 (host) | PSF-2.0 | Image builder, logo converter, smoke test, screenshot tool | `scripts/*.py` need no third-party packages; `scripts/logo_asset.py` uses only the Python standard library (PNG decode, palette/RLE encode) |
 | 7-Zip | host install | LGPL-2.1-or-later | Unpacking the QEMU installer and the OVMF archive | Never invoked by the kernel or the image itself |
 | Git Bash (MSYS2) | host install | GPL-2.0-or-later | Shell for the scripts | Bash, `curl`, `sha256sum`, `unzip` |
 

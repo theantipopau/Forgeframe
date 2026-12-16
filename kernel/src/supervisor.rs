@@ -99,6 +99,8 @@ pub fn supervise() -> SupervisorSummary {
         baseline_heap
     );
 
+    #[cfg(not(feature = "qemu-test-exit"))]
+    crate::framebuffer::terminal_arm();
     let mut restarts = 0u64;
     let mut terminations = 0u64;
     loop {

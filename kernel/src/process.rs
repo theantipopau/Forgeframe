@@ -700,6 +700,8 @@ fn syscall_write(fd: u64, pointer: u64, length: u64) -> u64 {
     }
     for byte in slice.iter() {
         serial::write_byte(*byte);
+        #[cfg(not(feature = "qemu-test-exit"))]
+        crate::framebuffer::terminal_user_byte(*byte);
     }
     length
 }

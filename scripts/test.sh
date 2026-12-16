@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M3B:
+# Acceptance test for Forgeframe milestones M0 through M3B plus Gate 2 boot screen:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -51,7 +51,11 @@
 #      error-contract check, idle hlt ticks, every built-in command with both
 #      names, exit/crash restart with restart-limit stop, frame/heap baseline
 #      after every termination),
-#  15. record a resource baseline to build/logs/resources.txt on every run,
+#  15. run the Gate 2 real-logo boot screen checks: build the normal image,
+#      capture real QEMU screendumps at 1280x800 (divisor 1) and 800x600
+#      (divisor 2), require the rendered-logo log lines, and rely on the M3B
+#      gate's malformed logo fixtures (truncated, run-past-end, bad dimensions),
+#  16. record a resource baseline to build/logs/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -1040,3 +1044,42 @@ echo ""
 echo "M3B GATE: PASS (256 MiB and 512 MiB)"
 echo ""
 echo "M3B: PASS (interrupt routing, console input and shell, 256 MiB and 512 MiB)"
+
+# ---------------------------------------------------------------------------
+# Gate 2: real-logo boot screen. The normal build must render the embedded
+# logo at 1280x800 (divisor 1) and integer-downscale at 800x600 (divisor 2).
+# Malformed-data fixtures are covered by the M3B gate above.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== Gate 2 real-logo boot screen: build the normal image =="
+GATE2_FAIL=0
+if ! ./scripts/build.sh > build/logs/gate2-build.log 2>&1; then
+    echo "GATE 2: FAIL (normal image build; see build/logs/gate2-build.log)"
+    exit 1
+fi
+python scripts/screenshot.py \
+    --image build/forgeframe.img \
+    --png build/logs/gate2-boot-1280.png \
+    --log build/logs/gate2-boot-1280.log || GATE2_FAIL=1
+if ! grep -q "FORGEFRAME: boot screen rendered logo=yes downscale=1 .*frame=1280x800" build/logs/gate2-boot-1280.log; then
+    echo "GATE 2: FAIL (1280x800 logo render log missing)"
+    GATE2_FAIL=1
+fi
+python scripts/screenshot.py \
+    --image build/forgeframe.img \
+    --png build/logs/gate2-boot-800.png \
+    --log build/logs/gate2-boot-800.log \
+    --resolution 800x600 || GATE2_FAIL=1
+if ! grep -q "FORGEFRAME: boot screen rendered logo=yes downscale=2 .*frame=800x600" build/logs/gate2-boot-800.log; then
+    echo "GATE 2: FAIL (800x600 downscale=2 logo render log missing)"
+    GATE2_FAIL=1
+fi
+if [[ $GATE2_FAIL -ne 0 ]]; then
+    echo ""
+    echo "GATE 2: FAIL (see build/logs/gate2-boot-*.log)"
+    exit 1
+fi
+echo ""
+echo "GATE 2: PASS (real logo at 1280x800, integer downscale=2 at 800x600, malformed fixtures in M3B gate)"
+echo ""
+echo "BOOT SCREEN: PASS (real logo, scaling and fallback fixtures)"

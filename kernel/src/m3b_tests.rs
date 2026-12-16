@@ -309,9 +309,11 @@ fn run_console_overflow_probe() -> bool {
 pub fn run_gate() -> ! {
     let overflow_probe_ok = run_console_overflow_probe();
     let fixtures_ok = run_fixtures();
+    let boot_logo_ok = crate::framebuffer::run_boot_logo_fixtures();
     let summary = supervisor::supervise();
     let checks_ok = overflow_probe_ok
         && fixtures_ok
+        && boot_logo_ok
         && ioapic::verified()
         && ioapic::ioapic_count() >= 1
         && acpi::madt_first_ioapic_address() == ioapic::ioapic_first_address()
@@ -326,9 +328,10 @@ pub fn run_gate() -> ! {
         && sched::occupied_count() == 0;
     if !checks_ok {
         kprintln!(
-            "FORGEFRAME: FATAL: m3b gate failed ring-probe={} fixtures={} ioapic={} restarts={} terminations={} leak-failures={} live={} zombies={} occupied={}",
+            "FORGEFRAME: FATAL: m3b gate failed ring-probe={} fixtures={} boot-logo={} ioapic={} restarts={} terminations={} leak-failures={} live={} zombies={} occupied={}",
             if overflow_probe_ok { "yes" } else { "no" },
             if fixtures_ok { "yes" } else { "no" },
+            if boot_logo_ok { "yes" } else { "no" },
             if ioapic::verified() { "yes" } else { "no" },
             summary.restarts,
             summary.terminations,

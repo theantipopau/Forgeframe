@@ -16,7 +16,11 @@ system or server yet.
 
 ![Forgeframe boot screen](imgs/boot-screen.png)
 
-*Real boot screen captured from QEMU with `scripts/screenshot.py` (1280x800).*
+*Real boot screen captured from QEMU with `scripts/screenshot.py` (1280x800): the real Forgeframe mark and wordmark rendered on the documented `#0c0f14` background, with the existing status block below.*
+
+![Forgeframe shell session](imgs/shell-session.png)
+
+*Real QEMU capture of the built-in shell after `help` and `dir`, mirrored to the framebuffer terminal (`scripts/screenshot.py --send help --send dir`).*
 
 ## Milestones
 
@@ -25,7 +29,7 @@ system or server yet.
 | M0 | First boot | **Done** | Freestanding kernel, Limine, UEFI image, serial report, boot screen, smoke test with negative control |
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
-| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell implemented (uncommitted); virtio-blk persistence next |
+| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell committed (`163e11d`); real-logo boot screen committed; virtio-blk persistence next |
 | M4 | Desktop slice | **Planned** | Shared UI toolkit, compositor, taskbar, file manager, tickless idle |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
@@ -33,9 +37,10 @@ system or server yet.
 | M8 | Windows compatibility | **Planned** | PE32+ loader, console programs, Win32 GUI subset, NTFS read, SMB and RDP clients |
 
 M2 is complete: M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`). M3A
-(`4bed792`) is committed; M3B is implemented and verified in the working tree,
-not yet committed. See [`docs/milestone-3b.md`](docs/milestone-3b.md) and
-[`docs/roadmap.md`](docs/roadmap.md) for the full plan.
+(`4bed792`) and M3B (`163e11d`) are committed, and the real-logo boot screen is
+committed as its own change. See [`docs/milestone-3b.md`](docs/milestone-3b.md),
+[`docs/boot-screen.md`](docs/boot-screen.md) and [`docs/roadmap.md`](docs/roadmap.md)
+for the full plan.
 
 ## Three goals
 
@@ -97,15 +102,15 @@ Every claim below is backed by a passing gate in `scripts/test.sh`:
   zero markers in reused frames.
 - **No leaks:** the M2B, M2C, M3A and M3B gates return free frames and heap
   in-use bytes to baseline after every wave (M2C: 95/95 checks, 31 processes,
-  12 waves; M3A: 40/40 checks, 7 processes, 6 waves; M3B: 61/61 host
+  12 waves; M3A: 40/40 checks, 7 processes, 6 waves; M3B: 63/63 host
   assertions, four shell launches with exit/crash restarts and unchanged
-  baseline frames and heap).
+  baseline frames and heap, plus the boot-logo fixture and layout checks).
 - **Read-only RAM filesystem (M3A, `4bed792`):** a host-generated `FFRAMFS1`
   image is validated at boot as untrusted input, 21 malformed fixtures are
   refused without a fault, user programs read files with `open`/`read`/`close`,
   two processes keep independent offsets, and descriptors close automatically on
   exit and fault. Writing and creating files are refused cleanly.
-- **Interrupt routing, console input and shell (M3B, uncommitted):** ACPI
+- **Interrupt routing, console input and shell (M3B, `163e11d`):** ACPI
   RSDP/XSDT/RSDT/MADT are parsed as untrusted input and ten malformed/positive
   fixtures pass; every IOAPIC page from the MADT is mapped uncached and NX
   (verified by the page walker); IRQ1 keyboard and IRQ4 COM1 are routed to
@@ -115,6 +120,15 @@ Every claim below is backed by a passing gate in `scripts/test.sh`:
   command, `readdir`/`sysinfo` syscalls (including bad-pointer/length checks),
   and a restart supervisor with a three-restart limit and no leaks across
   restarts.
+- **Real-logo boot screen:** `scripts/logo_asset.py` converts the brand source
+  PNGs at build time using only the Python standard library into a palette plus
+  RLE blob with alpha kept (51,804 bytes, within the 150 KiB stripped-kernel
+  budget). The kernel treats it as untrusted input, binds every write to the
+  framebuffer pitch/pixel format, alpha-blends onto `#0c0f14`, centres the mark
+  above the wordmark, integer-downscales when needed (proved at 800x600), and
+  falls back to the text status block for malformed data or a too-small screen;
+  truncated, run-past-end and bad-dimension fixtures pass. See
+  [`docs/boot-screen.md`](docs/boot-screen.md).
 - **Fault containment:** ring-3 faults, bad pointers and a non-canonical
   `SYSRET` target are contained without a kernel fault.
 
@@ -174,17 +188,20 @@ hardware results**, and they do not verify a charter target.
 
 | Measurement | Value |
 | --- | --- |
-| Kernel ELF, test build (`qemu-test-exit`) | 2,473,376 bytes |
-| Stripped release kernel ELF | 286,768 bytes |
+| Kernel ELF, test build (`qemu-test-exit`) | 2,562,792 bytes |
+| Stripped release kernel ELF (after logo) | 330,840 bytes |
+| Stripped release kernel ELF before logo (M3B) | 286,768 bytes |
+| Stripped release kernel delta for logo | 44,072 bytes (budget 153,600; within budget) |
+| Embedded boot logo data | 51,804 bytes (mark 19,810, wordmark 31,982) |
 | Boot image | 34,603,008 bytes (33 MiB) |
-| Files on ESP | 2,879,521 bytes |
+| Files on ESP | 2,968,937 bytes |
 | `BOOTX64.EFI` (Limine) | 405,504 bytes |
 | `limine.conf` | 641 bytes |
 | Frames allocated at `BOOT COMPLETE` | 47 |
-| Frames free / total at 256 MiB | 51,163 / 56,446 |
+| Frames free / total at 256 MiB | 51,128 / 56,446 |
 | Heap mapped / in use at `BOOT COMPLETE` | 0 / 0 bytes |
 | Kernel entry to `BOOT COMPLETE` | 0.047 s approximate under QEMU TCG |
-| Host wall time to `BOOT COMPLETE` | 4.812 s approximate, includes OVMF |
+| Host wall time to `BOOT COMPLETE` | 4.000 s approximate, includes OVMF |
 
 ## Quick start
 
@@ -218,7 +235,10 @@ scripts/run.sh --headless
 scripts/test.sh
 
 # Capture the boot screen with QEMU screendump
-python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
+python scripts/screenshot.py --image build/forgeframe.img --png imgs/boot-screen.png
+
+# Capture the shell after help and dir (real QEMU screendump)
+python scripts/screenshot.py --image build/forgeframe.img --png imgs/shell-session.png --send help --send dir
 ```
 
 `scripts/build.sh` writes `build/forgeframe.img`. The test image uses
@@ -245,6 +265,7 @@ kernel/                 freestanding no_std Rust kernel crate
   src/keyboard.rs       M3B PS/2 scan-code-set-1 keyboard driver
   src/console.rs        M3B 32-byte console input ring and IRQ paths
   src/supervisor.rs     M3B shell restart supervisor and leak checks
+  src/framebuffer.rs    boot logo decoder/layout, text status block, shell console
   src/ramfs.rs          M3A read-only RAM filesystem image validation and lookup
   src/m2a_tests.rs      M2A gate
   src/m2b_tests.rs      M2B ELF loader gate
@@ -255,7 +276,7 @@ kernel/                 freestanding no_std Rust kernel crate
 user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell)
   ramfs/                M3A read-only source files (image generated by host script)
 boot/limine.conf        Limine configuration
-scripts/                fetch, build, run, test, image and gate scripts
+scripts/                fetch, build, run, test, image, gate and logo_asset.py scripts
 docs/                   design records, milestones and roadmap
 ```
 
@@ -275,6 +296,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
   candidates and Windows compatibility track.
 - [`docs/appsuite_plan.md`](docs/appsuite_plan.md): longer app-suite draft.
 - [`docs/dependencies.md`](docs/dependencies.md): pinned tools and licences.
+- [`docs/boot-screen.md`](docs/boot-screen.md): logo conversion format, dark
+  background, integer scaling, fallback reasons and the framebuffer shell console.
 - [`docs/history.md`](docs/history.md): old-to-new commit ID mapping.
 - [`docs/architecture-decision-0001.md`](docs/architecture-decision-0001.md),
   [`docs/limine-boot-protocol.md`](docs/limine-boot-protocol.md),
@@ -307,7 +330,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
 | `imgs/wordmark_large_transparent.png` | 1064x163 | White wordmark with blue `OS`, 12 px transparent margin |
 | `imgs/app_icon_512.png` | 512x512 | Application icon, transparent corners |
 | `imgs/forgeframe.ico` | 16-256 | Windows icon bundle |
-| `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot |
+| `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot (real-logo screen) |
+| `imgs/shell-session.png` | 1280x800 | Real QEMU shell capture after `help` and `dir` |
 
 ## Licence
 

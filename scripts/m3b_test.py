@@ -397,6 +397,20 @@ def check_boot(gallery: Guest, checks: Checks) -> None:
         probe is not None,
         "40-byte burst on the IRQ push path overflows the 32-byte ring: 8 counted drops, ring intact",
     )
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: boot screen rendered logo=yes downscale=1 mark=227x242 "
+            r"wordmark=1064x163 status-scale=2 background=0x0c0f14 alpha=blended frame=1280x800",
+            text,
+        )
+        is not None,
+        "real logo boot screen renders at 1280x800 with alpha blending on the documented background",
+    )
+    checks.ok(
+        "FORGEFRAME: boot-logo fixtures passed=3 total=3 layout-checks=3 "
+        "total-layout-checks=3 all-safe=yes" in text,
+        "boot logo refuses truncated, run-past-end and bad-dimension fixtures without a fault; layout checks pass",
+    )
 
 
 def run_gate(args: argparse.Namespace) -> int:

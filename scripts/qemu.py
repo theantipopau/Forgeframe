@@ -57,6 +57,7 @@ def guest_arguments(
     test_exit: bool = False,
     memory: str | None = None,
     cpu: str | None = None,
+    resolution: tuple[int, int] | None = None,
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -87,4 +88,10 @@ def guest_arguments(
         arguments += ["-qmp", f"tcp:127.0.0.1:{qmp_port},server=on,wait=off"]
     if test_exit:
         arguments += list(TEST_EXIT_DEVICE)
+    if resolution is not None:
+        width, height = resolution
+        arguments += [
+            "-vga", "none",
+            "-device", f"VGA,xres={width},yres={height}",
+        ]
     return arguments

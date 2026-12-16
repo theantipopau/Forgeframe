@@ -1,0 +1,76 @@
+# Boot screen and Forgeframe shell console
+
+Status: implemented and verified in the working tree; committed as the Gate 2
+boot-screen commit after M3B (`163e11d`).
+
+## Brand sources and host conversion
+
+The two source PNGs are the single source of truth and are never edited by
+hand:
+
+- `imgs/mark_colour_transparent.png` (227x242, RGBA8)
+- `imgs/wordmark_large_transparent.png` (1064x163, RGBA8)
+
+`scripts/logo_asset.py --out build/generated/boot_logo.bin --manifest
+build/generated/boot_logo.txt` runs at build time from `scripts/build.sh` before
+Cargo. It uses only the Python standard library: a PNG decoder for 8-bit
+RGBA/RGB non-interlaced images (filters 0-4, chunk CRC validation), a 5-bit
+RGBA histogram, deterministic weighted median-cut to at most 255 visible
+colours, and a transparent palette entry 0. Runs are encoded as `(count, index)`
+for counts 1-254, or `(255, u16 count, index)` for longer runs. No external
+crates are added to the kernel.
+
+The generated blob is embedded with `include_bytes!` and is 51,804 bytes
+(mark 19,810 bytes, wordmark 31,982 bytes). The stripped release kernel grows
+from 286,768 bytes at M3B to the size recorded as
+`kernel-elf-stripped-release-after-logo-bytes` in `build/logs/resources.txt`;
+the delta must stay within the 150 KiB logo budget
+(`logo-stripped-release-size-delta-bytes`, `within-budget=yes`).
+
+## Kernel rendering
+
+`kernel/src/framebuffer.rs` treats the embedded blob as untrusted input. It
+validates the magic, version, image count, dimensions, palette sizes, stream
+offsets and lengths, every run count and palette index, and requires each image
+stream to end exactly at its declared end before drawing. Every pixel write
+goes through the bounds-checked `Canvas` (honouring pitch, bpp/masks for
+32/24/16 bpp) and is clamped to the framebuffer.
+
+The documented background colour is `#0c0f14` (dark blue-black). Palette
+entries with alpha are alpha-blended onto that background; transparent entry 0
+leaves the background untouched. The mark is centred above the wordmark, with
+the existing four-line status block (including the usable memory figure and
+framebuffer details) centred below it using the existing 5x7 glyph renderer.
+
+Layout uses the largest integer downscale factor from 1 to 8 that fits the
+logo and status block inside the framebuffer with a 16 px margin. On the
+default 1280x800 framebuffer the source pixels are used (divisor 1); at
+800x600 the logo is drawn at divisor 2 (`mark=113x121`, `wordmark=532x81`). If
+no factor fits, the screen falls back to the text status block centred on the
+background. A missing or unsupported framebuffer also falls back safely.
+
+Fallback reasons logged on COM1 are `logo-truncated`, `logo-run-past-end`,
+`logo-bad-dimensions`, `logo-too-small` and `logo-decode-failed`; the render
+outcome line reports `logo=yes` with dimensions/downscale or `fallback logo=no
+reason=<reason>`. `run_boot_logo_fixtures()` (under `m3b-gate-test`) covers
+truncated data, a run past the end and invalid dimensions, checks canaries
+around a stack canvas, and checks layout selection at 1280x800, 800x600 and
+160x100.
+
+## Shell output on the framebuffer
+
+The shell itself stays a serial/PS-2 console. In the normal build (without
+`qemu-test-exit`), the kernel arms a fixed-size framebuffer text console
+(96x32 cells maximum, 5x7 glyphs with lowercase and punctuation) that mirrors
+only user-space `SYS_WRITE` stdout after the user first supplies console input.
+Until then the boot logo stays visible. The terminal handles CR/LF, wrapping,
+scrolling, backspace and the `ESC[2J`/`ESC[H` clear-screen sequence, so the real
+QEMU capture `imgs/shell-session.png` shows the shell after `help` and `dir`.
+Kernel logs remain on COM1.
+
+## Screenshots
+
+`imgs/boot-screen.png` and `imgs/shell-session.png` are real QEMU screendumps
+captured with `scripts/screenshot.py` at 1280x800. The shell capture uses
+`--send help --send dir` over the COM1 TCP serial backend and waits for the
+shell prompt after each command.

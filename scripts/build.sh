@@ -234,6 +234,13 @@ if ! ./scripts/build-user.sh; then
     exit 1
 fi
 
+echo "== boot logo asset (host-only Python standard library) =="
+mkdir -p build/generated
+if ! python scripts/logo_asset.py --out build/generated/boot_logo.bin --manifest build/generated/boot_logo.txt; then
+    echo "error: boot logo conversion failed" >&2
+    exit 1
+fi
+
 echo "== cargo build (x86_64-unknown-none, release) =="
 (
     cd kernel

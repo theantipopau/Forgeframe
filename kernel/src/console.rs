@@ -66,6 +66,10 @@ pub fn pop_into(destination: &mut [u8]) -> usize {
         index += 1;
     }
     ring.len -= count;
+    #[cfg(not(feature = "qemu-test-exit"))]
+    if count > 0 {
+        crate::framebuffer::terminal_note_input();
+    }
     count
 }
 

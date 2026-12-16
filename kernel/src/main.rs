@@ -21,7 +21,7 @@
 //!      Limine boot stack (Milestone 1F),
 //! 10. verifies the guarded M1G heap window and publishes the kernel heap for
 //!      the Rust `alloc` crate,
-//! 11. draws an original boot screen if a supported framebuffer exists,
+//! 11. draws the Forgeframe logo boot screen if a supported framebuffer exists,
 //! 12. prints `BOOT COMPLETE` and sleeps in `hlt` until the next timer tick.
 //!
 //! Ring-3 processes and the M2C round-robin scheduler live in `process.rs` and
@@ -404,19 +404,41 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
                     "FORGEFRAME: framebuffer rotation=not-reported (response revision below 2)"
                 ),
             }
-            if framebuffer::draw_boot_screen(fb, usable_mib) {
-                kprintln!(
-                    "FORGEFRAME: boot screen rendered (serial claim only; visual proof is a screenshot)"
-                );
-            } else {
-                kprintln!(
-                    "FORGEFRAME: boot screen skipped: unsupported pixel format, pitch, or address"
-                );
+            match framebuffer::draw_boot_screen(fb, usable_mib) {
+                framebuffer::BootScreenOutcome::Logo {
+                    divisor,
+                    mark_width,
+                    mark_height,
+                    wordmark_width,
+                    wordmark_height,
+                    status_scale,
+                } => kprintln!(
+                    "FORGEFRAME: boot screen rendered logo=yes downscale={} mark={}x{} wordmark={}x{} status-scale={} background=0x0c0f14 alpha=blended frame={}x{}",
+                    divisor,
+                    mark_width,
+                    mark_height,
+                    wordmark_width,
+                    wordmark_height,
+                    status_scale,
+                    fb.width,
+                    fb.height
+                ),
+                framebuffer::BootScreenOutcome::TextFallback { reason } => kprintln!(
+                    "FORGEFRAME: boot screen fallback logo=no reason={} action=text-status memory-mib={} frame={}x{}",
+                    reason,
+                    usable_mib,
+                    fb.width,
+                    fb.height
+                ),
+                framebuffer::BootScreenOutcome::Unsupported => kprintln!(
+                    "FORGEFRAME: boot screen skipped reason=unsupported-framebuffer action=serial-only"
+                ),
             }
         }
         None => {
             kprintln!(
-                "FORGEFRAME: no framebuffer from bootloader; continuing on serial only"
+                "FORGEFRAME: boot screen fallback logo=no reason=no-framebuffer action=serial-status memory-mib={}",
+                usable_mib
             );
         }
     }

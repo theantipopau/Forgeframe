@@ -128,7 +128,33 @@ def main() -> int:
     parser.add_argument("--ovmf-code")
     parser.add_argument("--ovmf-vars")
     parser.add_argument("--accel", default="tcg", choices=("tcg", "whpx"))
+    parser.add_argument(
+        "--resolution",
+        default=None,
+        help="framebuffer resolution WxH (for example 800x600); default uses QEMU's standard mode",
+    )
+    parser.add_argument(
+        "--send",
+        action="append",
+        default=[],
+        metavar="COMMAND",
+        help="send a shell command over COM1 before capturing (repeatable; waits for the prompt)",
+    )
+    parser.add_argument(
+        "--prompt",
+        default="forgeframe> ",
+        help="prompt marker awaited after each --send command",
+    )
     args = parser.parse_args()
+    resolution = None
+    if args.resolution:
+        try:
+            width_text, height_text = args.resolution.lower().split("x", 1)
+            resolution = (int(width_text), int(height_text))
+            if resolution[0] <= 0 or resolution[1] <= 0:
+                raise ValueError
+        except ValueError:
+            raise SystemExit(f"error: bad --resolution {args.resolution!r}; expected WxH")
 
     qemu_path = qemu_mod.find_qemu(args.qemu)
     ovmf_code = ovmf.find_code(args.ovmf_code)
@@ -144,6 +170,8 @@ def main() -> int:
 
     port = free_port()
     ppm_path = os.path.join(temp_dir, "screen.ppm")
+    send_mode = bool(args.send)
+    serial_port = free_port() if send_mode else None
     with open(args.log, "wb"):
         pass
 
@@ -154,8 +182,10 @@ def main() -> int:
             ovmf_code=ovmf_code,
             ovmf_vars=vars_path,
             accel=args.accel,
-            serial_path=args.log,
+            serial_path=None if send_mode else args.log,
+            serial_tcp_port=serial_port,
             qmp_port=port,
+            resolution=resolution,
         ),
     ]
 
@@ -168,15 +198,86 @@ def main() -> int:
 
     deadline = time.monotonic() + args.timeout
     seen = False
-    while time.monotonic() < deadline and process.poll() is None:
+    serial_socket = None
+    serial_buffer = b""
+    if send_mode:
+        log_handle = open(args.log, "wb")
+        while time.monotonic() < deadline and process.poll() is None:
+            try:
+                serial_socket = socket.create_connection(("127.0.0.1", serial_port), timeout=1.0)
+                serial_socket.settimeout(0.2)
+                break
+            except OSError:
+                time.sleep(0.1)
+        if serial_socket is None:
+            raise SystemExit("error: could not connect to the COM1 serial socket")
         try:
-            with open(args.log, "r", encoding="utf-8", errors="replace") as handle:
-                if args.wait_for in handle.read():
+            while time.monotonic() < deadline and process.poll() is None:
+                try:
+                    chunk = serial_socket.recv(65536)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                log_handle.write(chunk)
+                log_handle.flush()
+                serial_buffer += chunk
+                if args.wait_for.encode("utf-8") in serial_buffer:
                     seen = True
                     break
-        except FileNotFoundError:
-            pass
-        time.sleep(0.25)
+            prompt_bytes = args.prompt.encode("utf-8")
+            if seen:
+                # Wait for the initial prompt, then run each command and wait
+                # for the next prompt before moving on.
+                pending_deadline = min(deadline, time.monotonic() + 20.0)
+                while prompt_bytes not in serial_buffer and time.monotonic() < pending_deadline:
+                    try:
+                        chunk = serial_socket.recv(65536)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        break
+                    log_handle.write(chunk)
+                    log_handle.flush()
+                    serial_buffer += chunk
+                for command_text in args.send:
+                    if prompt_bytes not in serial_buffer:
+                        break
+                    start_index = len(serial_buffer)
+                    serial_socket.sendall(command_text.encode("ascii") + b"\r")
+                    command_deadline = time.monotonic() + 20.0
+                    prompted = False
+                    while time.monotonic() < command_deadline:
+                        if prompt_bytes in serial_buffer[start_index:]:
+                            prompted = True
+                            break
+                        try:
+                            chunk = serial_socket.recv(65536)
+                        except socket.timeout:
+                            continue
+                        if not chunk:
+                            break
+                        log_handle.write(chunk)
+                        log_handle.flush()
+                        serial_buffer += chunk
+                    if not prompted:
+                        print(f"warning: no prompt after command {command_text!r}", file=sys.stderr)
+                        break
+                # Serial is written before the framebuffer terminal for each
+                # byte; allow the last glyphs to land before the screendump.
+                time.sleep(1.0)
+        finally:
+            log_handle.close()
+    else:
+        while time.monotonic() < deadline and process.poll() is None:
+            try:
+                with open(args.log, "r", encoding="utf-8", errors="replace") as handle:
+                    if args.wait_for in handle.read():
+                        seen = True
+                        break
+            except FileNotFoundError:
+                pass
+            time.sleep(0.25)
     if not seen:
         # Give the firmware a moment to paint something worth looking at.
         time.sleep(1.0)
@@ -203,6 +304,11 @@ def main() -> int:
         print(str(error), file=sys.stderr)
         status = 1
     finally:
+        if serial_socket is not None:
+            try:
+                serial_socket.close()
+            except OSError:
+                pass
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:

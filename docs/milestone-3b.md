@@ -1,9 +1,10 @@
 # Milestone 3B - Interrupt routing, console input and built-in shell
 
-Status: M3B is implemented and verified at 256 MiB and 512 MiB in the working
-tree, **not committed yet**. M3A is committed as `4bed792` (read-only RAM
-filesystem). M3 remains in progress; M3C (virtio-blk and a writable filesystem)
-is next. M2B's static ELF64 loader remains the only process-creation path.
+Status: M3B is committed as `163e11d` (interrupt routing, console input and
+shell), after M3A `4bed792` (read-only RAM filesystem). The real-logo boot screen
+is committed as a separate Gate 2 change; see `docs/boot-screen.md`. M3 remains
+in progress; M3C (PCI enumeration and virtio-blk) is next. M2B's static ELF64
+loader remains the only process-creation path.
 
 ## What M3B adds
 
@@ -208,7 +209,7 @@ into COM1, sends keyboard events through QEMU's monitor `sendkey`, checks idle
 ticks/halts, runs the hidden `syscheck` syscall error-contract hook, sends a
 200-byte serial burst during `help` output, and asserts the kernel's 40-byte
 ring overflow probe, the restart/no-leak/limit sequence and exit status 63. The
-gate passes 61/61 host assertions at 256 MiB and 512 MiB, with 0 compiler
+gate passes 63/63 host assertions at 256 MiB and 512 MiB, with 0 compiler
 warnings.
 
 ## Out of scope
