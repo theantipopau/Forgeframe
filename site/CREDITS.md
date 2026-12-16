@@ -1,0 +1,85 @@
+# Site credits and licences
+
+The Forgeframe project site is plain HTML, CSS and vanilla JavaScript. It has
+no frameworks, build step, external CDNs, trackers, analytics, cookies or
+third-party fonts. Images are copied from this repository's own brand and
+screenshot files and optimised into `site/assets/`.
+
+## Skill repositories
+
+These repositories were cloned outside the Forgeframe repository into
+`../forgeframe-skills/` and pinned to the commits below. Nothing from them is
+copied into the site except the small MIT-licensed scroll approach noted for
+Scrolltide AI Studio.
+
+| Repository | Pinned commit | Licence | What was used |
+| --- | --- | --- | --- |
+| [`scrolltide/ai-studio-skill`](https://github.com/scrolltide/ai-studio-skill) | `c8f31ea93ee21ffc1531f7acdcc9a76d9775f062` | Two licences: **MIT** for the skill (instructions, house style, patterns, checks and scripts; Copyright (c) 2026 Scrolltide); the library builds and their assets are all rights reserved. | Read `skills/scrolltide-ai-studio/SKILL.md`, `checks.md`, `house-style.md`, `patterns/INDEX.md`, `patterns/engine.md`, `patterns/drawn.md`, `patterns/reveals.md` and `patterns/type.md`. Adapted the plain-JavaScript scroll approach (one passive scroll/rAF loop, progress windows, `easeOutCubic`) and the drawn-path idea for the roadmap. Used `scripts/scrollshot.mjs` for checkpoint screenshots. No library builds, WebGL, frame-sequence films or downloaded media were used. |
+| [`PageAI-Pro/page-ui`](https://github.com/PageAI-Pro/page-ui) | `bb4951f98c1d2960bc3093f377aa836b508fa9c0` | **MIT** (`LICENSE.md`, Copyright (c) 2024 Shipixen) | Layout and section reference only: read `components/landing/navigation/LandingHeader.tsx`, `LandingProductFeaturesGrid.tsx`, `LandingProductSteps.tsx`, `cta/LandingPrimaryCta.tsx` and `footer/LandingFooter.tsx` for the header, feature grid, steps, call-to-action and footer structure. Rebuilt in plain HTML and CSS. No React, Next.js, Tailwind or npm dependencies were added, and no code was copied. |
+| [`liyupi/awesome-vibe-coding-websites`](https://github.com/liyupi/awesome-vibe-coding-websites) | `7cebc516326aa4bf43464371f59a3f84ee8e3dfc` | **CC BY-NC 4.0** for prompts, `DESIGN.md` files and text (credit VibeFather, <https://vibefather.ai>, licence <https://creativecommons.org/licenses/by-nc/4.0/>); demo previews and screenshots are for viewing only. | Inspiration only. Browsed the template list and read the `DESIGN.md` files for **Open Source Project Homepage**, **Dark Developer Tool Launch Page**, **Terminal-Style Docs Site**, **API Reference Docs Site**, **Retro Desktop OS Portfolio** and **Open Source DevTool Growth Pitch Deck**. No template code, prompts or assets were copied. |
+
+### Layout direction
+
+The layout direction is a technical editorial page with a dark ink ground,
+hairline rules, one accent colour and monospace labels. The main influences
+were:
+
+- **Open Source Project Homepage**: docs-density layout, hairline rules, one
+  accent colour and README-confident tone.
+- **Dark Developer Tool Launch Page**: dark ink ground, hairline grid, mono
+  labels and terse technical copy.
+- **Terminal-Style Docs Site**: monospace headings and labels, terminal
+  flavour and a calm, exact tone.
+
+API Reference Docs Site, Retro Desktop OS Portfolio and Open Source DevTool
+Growth Pitch Deck were reviewed for layout ideas but did not shape the page.
+Forgeframe's own brand colours and `docs/design-language.md` override the
+house style of these references.
+
+### Scrolltide MIT notice
+
+The roadmap scroll approach adapts the plain-JavaScript patterns from
+Scrolltide AI Studio:
+
+```text
+MIT License
+
+Copyright (c) 2026 Scrolltide
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Images and fonts
+
+| Site asset | Source in this repository | Notes |
+| --- | --- | --- |
+| `assets/hero-banner.webp` | `imgs/hero_banner_ondark.png` | Forgeframe banner, 1672x501, WebP quality 82. |
+| `assets/boot-screen.webp` | `imgs/boot-screen.png` | Real QEMU boot capture, 1280x800, lossless WebP. |
+| `assets/shell-session.webp` | `imgs/shell-session.png` | Real QEMU shell capture, 1280x800, lossless WebP. |
+| `assets/font-specimen.webp` | `fonts/console/specimen.png` | Forgeframe Console specimen, 720x708, lossless WebP. |
+| `assets/mark.webp` | `imgs/mark_colour_transparent.png` | Forgeframe mark, 64x68, lossless WebP. |
+| `assets/favicon.png` | `imgs/app_icon_512.png` | Forgeframe application icon, 64x64 PNG. |
+
+The Forgeframe brand assets belong to the Forgeframe project. Code in the
+repository is dual-licensed under **MIT OR Apache-2.0**. Fonts and font
+sources in `fonts/` are licensed under **OFL-1.1** with Reserved Font Name
+"Forgeframe" (`fonts/OFL.txt`).
+
+No web build of Forgeframe Sans or Forgeframe Mono exists yet, so the site
+uses a system font stack and ships no font files.
