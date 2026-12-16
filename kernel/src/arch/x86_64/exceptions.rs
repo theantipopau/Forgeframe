@@ -49,10 +49,12 @@
 //! A double fault runs on IST1 and NMI runs on IST2. The CPU still saves an
 //! `RSP` slot for `#DF`, but the frame describes the second delivery attempt,
 //! so the handler reports the interrupted RSP as unavailable and labels the
-//! saved value untrusted. When that saved RSP or `CR2` lies inside the M1F
-//! kernel-stack guard page, the report is labelled "kernel stack overflow":
-//! the first fault was a stack push into the guard, and the second fault during
-//! its delivery escalated to `#DF`.
+//! saved value untrusted. The report is labelled "kernel stack overflow" only
+//! when **both** conditions hold: `CR2` lies inside the M1F kernel-stack guard
+//! page, and the saved RSP lies inside
+//! `guard-base .. stack-base + 64 bytes`. `CR2` alone can hold a stale address
+//! from an earlier unrelated page fault, so each condition is reported on its
+//! own and neither one alone earns the label.
 
 use crate::arch::x86_64::{gdt, stack};
 #[cfg(not(feature = "qemu-test-exit"))]
@@ -239,24 +241,26 @@ pub extern "C" fn forgeframe_exception_dispatch(
         }
         // A push into the unmapped kernel-stack guard faults once; delivering
         // that #PF on the same stack faults again and escalates to #DF. CR2
-        // then holds the guard address, and the saved RSP may also be inside
-        // the guard. Either one is proof of a kernel stack overflow.
+        // then holds the guard address, but CR2 can also be stale from an
+        // earlier unrelated #PF, so the label requires both: CR2 inside the
+        // guard AND the saved RSP inside guard-base .. stack-base + 64.
         let cr2_in_guard = cr2_capture != CR2_NOT_CAPTURED && stack::guard_contains(cr2_capture);
-        let saved_rsp_in_guard = stack::guard_contains(saved_rsp);
-        let overflow = cr2_in_guard || saved_rsp_in_guard;
-        let fault_address = if cr2_in_guard { cr2_capture } else { saved_rsp };
+        let saved_rsp_in_overflow_range = stack::overflow_rsp_contains(saved_rsp);
+        let overflow = cr2_in_guard && saved_rsp_in_overflow_range;
         kprintln!(
-            "FORGEFRAME: EXCEPTION kernel-stack-overflow={} guard=0x{:016x}..0x{:016x} cr2-in-guard={} saved-rsp-in-guard={}",
+            "FORGEFRAME: EXCEPTION kernel-stack-overflow={} guard=0x{:016x}..0x{:016x} cr2-in-guard={} saved-rsp-in-overflow-range={} overflow-rsp-range=0x{:016x}..0x{:016x}",
             yes_no(overflow),
             stack::KERNEL_STACK_GUARD_START,
             stack::KERNEL_STACK_GUARD_END,
             yes_no(cr2_in_guard),
-            yes_no(saved_rsp_in_guard)
+            yes_no(saved_rsp_in_overflow_range),
+            stack::KERNEL_STACK_GUARD_START,
+            stack::OVERFLOW_RSP_END
         );
         if overflow {
             kprintln!(
                 "FORGEFRAME: EXCEPTION label=\"kernel stack overflow\" fault-address=0x{:016x} address-in-guard=yes stack=0x{:016x}..0x{:016x}",
-                fault_address,
+                cr2_capture,
                 stack::KERNEL_STACK_BASE,
                 stack::KERNEL_STACK_TOP
             );

@@ -17,7 +17,9 @@
 #      overflow on IST1, and the deep legal load must advance ticks at 256 and
 #      512 MiB,
 #   9. record a resource baseline to build/logs/resources.txt on every run,
-#      including early failures. These numbers are recorded, not gated.
+#      including early failures. It includes the bytes of the files on the ESP
+#      and the size of a separate stripped release kernel ELF. These numbers
+#      are recorded, not gated.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,11 +27,13 @@ cd "$ROOT"
 
 TIMEOUT="${TIMEOUT:-120}"
 IMAGE="build/forgeframe-test.img"
+STRIPPED_ELF="build/forgeframe-kernel-stripped.elf"
 mkdir -p build/logs
 
-# Start every run with no stale report or smoke logs: the resource report must
-# describe this run only.
-rm -f build/logs/resources.txt build/logs/smoke.log build/logs/smoke-timestamps.txt
+# Start every run with no stale report, smoke logs, or stripped ELF: the
+# resource report must describe this run only.
+rm -f build/logs/resources.txt build/logs/smoke.log build/logs/smoke-timestamps.txt \
+    "$STRIPPED_ELF" build/logs/stripped-release.log
 
 # Resource report: recorded on every run, never a pass/fail gate yet. Call it
 # right after the smoke boot, or before any early exit, while the kernel ELF
@@ -41,6 +45,7 @@ record_resources() {
         --smoke-log build/logs/smoke.log \
         --timestamps build/logs/smoke-timestamps.txt \
         --elf kernel/target/x86_64-unknown-none/release/forgeframe-kernel \
+        --stripped-elf "$STRIPPED_ELF" \
         --image "$IMAGE" \
         --memory 256M \
         --out build/logs/resources.txt; then
@@ -56,6 +61,32 @@ if [[ $? -ne 0 ]]; then
     record_resources
     exit 1
 fi
+
+# Stripped release kernel ELF: a separate release build with no test features,
+# for the resource report only. It never gates the suite, uses its own target
+# directory so it cannot disturb the test build, and reports failures as WARN.
+build_stripped_release() {
+    echo ""
+    echo "== stripped release kernel: separate build, no test features, not gated =="
+    rm -f "$STRIPPED_ELF"
+    if (
+        cd kernel
+        CARGO_TARGET_DIR=../build/stripped-target \
+            cargo build --release --target x86_64-unknown-none \
+            --config 'profile.release.strip="symbols"'
+    ) > build/logs/stripped-release.log 2>&1; then
+        if cp build/stripped-target/x86_64-unknown-none/release/forgeframe-kernel "$STRIPPED_ELF"; then
+            echo "STRIPPED RELEASE KERNEL: RECORDED ($STRIPPED_ELF)"
+        else
+            rm -f "$STRIPPED_ELF"
+            echo "STRIPPED RELEASE KERNEL: WARN (copy failed; report will say unknown)"
+        fi
+    else
+        rm -f "$STRIPPED_ELF"
+        echo "STRIPPED RELEASE KERNEL: WARN (build failed; report will say unknown; see build/logs/stripped-release.log)"
+    fi
+}
+build_stripped_release
 
 EXPECT=(
     --expect "FORGEFRAME: BOOT BEGIN"
@@ -573,6 +604,29 @@ if ! grep -q "M1F STACK OVERFLOW: FAIL" build/logs/m1f-negative-overflow.txt; th
     exit 1
 fi
 echo "M1F NEGATIVE CONTROL: PASS (a wrong overflow label fails the gate)"
+
+echo ""
+echo "== M1F negative control: a failed saved-RSP condition must fail the gate =="
+if ! sed 's/saved-rsp-in-overflow-range=yes/saved-rsp-in-overflow-range=no/; s/kernel-stack-overflow=yes/kernel-stack-overflow=no/' \
+    build/logs/m1f-overflow.log > build/logs/m1f-negative-rsp.log; then
+    echo "M1F NEGATIVE CONTROL: FAIL (could not mutate the saved-RSP condition)"
+    exit 1
+fi
+if cmp -s build/logs/m1f-overflow.log build/logs/m1f-negative-rsp.log; then
+    echo "M1F NEGATIVE CONTROL: FAIL (the saved-RSP condition was not mutated)"
+    exit 1
+fi
+if python scripts/stack_test.py --kind overflow --log-only \
+    --log build/logs/m1f-negative-rsp.log \
+    > build/logs/m1f-negative-rsp.txt 2>&1; then
+    echo "M1F NEGATIVE CONTROL: FAIL (the gate accepted an overflow label with a failed condition)"
+    exit 1
+fi
+if ! grep -q "M1F STACK OVERFLOW: FAIL" build/logs/m1f-negative-rsp.txt; then
+    echo "M1F NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
+    exit 1
+fi
+echo "M1F NEGATIVE CONTROL: PASS (an overflow label with a failed condition fails the gate)"
 
 echo ""
 echo "== M1F deep stack load: build the dedicated image =="

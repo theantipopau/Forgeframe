@@ -36,6 +36,20 @@ def file_size(path: str) -> int | None:
         return None
 
 
+def read_manifest(path: str) -> dict[str, int]:
+    """Read the image sidecar manifest (key=value integer lines)."""
+    values: dict[str, int] = {}
+    for line in read_text(path).splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        try:
+            values[key.strip()] = int(value.strip())
+        except ValueError:
+            continue
+    return values
+
+
 def fmt_size(value: int | None) -> str:
     return "unknown" if value is None else str(value)
 
@@ -60,6 +74,7 @@ def main() -> int:
     parser.add_argument("--smoke-log", required=True)
     parser.add_argument("--timestamps", required=True)
     parser.add_argument("--elf", required=True)
+    parser.add_argument("--stripped-elf", default=None)
     parser.add_argument("--image", required=True)
     parser.add_argument("--memory", default="256M")
     parser.add_argument("--out", required=True)
@@ -72,6 +87,15 @@ def main() -> int:
     smoke_ran = bool(log.strip())
     elf_size = file_size(args.elf) if smoke_ran else None
     image_size = file_size(args.image) if smoke_ran else None
+    # The stripped ELF is a separate release build with no test features. The
+    # stale file is deleted at the start of scripts/test.sh, so if it exists it
+    # belongs to this run.
+    stripped_size = file_size(args.stripped_elf) if args.stripped_elf else None
+    manifest = read_manifest(args.image + ".manifest") if smoke_ran else {}
+    esp_files = manifest.get("esp-files-bytes")
+    esp_boot = manifest.get("esp-bootx64-efi-bytes")
+    esp_config = manifest.get("esp-limine-conf-bytes")
+    esp_kernel = manifest.get("esp-kernel-elf-bytes")
     frames = re.search(
         r"FORGEFRAME: resources at-boot-complete frames-allocated=(\d+) "
         r"frames-free=(\d+) frames-total=(\d+)",
@@ -94,8 +118,12 @@ def main() -> int:
         f"# elf={args.elf} (test build with qemu-test-exit); image={args.image}",
         f"generated-utc={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
         f"memory={args.memory}",
-        f"kernel-elf-bytes={fmt_size(elf_size)}",
+        f"kernel-elf-bytes={fmt_size(elf_size)} label=test-build tests-features=qemu-test-exit",
+        f"kernel-elf-stripped-release-bytes={fmt_size(stripped_size)} label=release-build tests-features=none stripped=yes",
         f"boot-image-bytes={fmt_size(image_size)}",
+        f"esp-files-bytes={fmt_size(esp_files)} esp-bootx64-efi-bytes={fmt_size(esp_boot)} "
+        f"esp-limine-conf-bytes={fmt_size(esp_config)} esp-kernel-elf-bytes={fmt_size(esp_kernel)} "
+        "label=files-on-esp",
     ]
     if frames is None:
         lines.append(

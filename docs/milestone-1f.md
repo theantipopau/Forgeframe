@@ -154,18 +154,21 @@ built on a good stack and the handler runs.
 
 So the overflow is delivered as **#DF on IST1**, not as a bare #PF report. The
 #DF stub now captures CR2 as well. CR2 still holds the last page-fault address
-(inside the guard), and the saved RSP in the #DF frame can also be inside the
-guard. When either one is in `KERNEL_STACK_GUARD_START..KERNEL_STACK_GUARD_END`,
-the report is labelled `"kernel stack overflow"`. The M1A double-fault test
-keeps its own behaviour: its CR2 is the deliberately unmapped test address, not
-inside the guard, so it reports `kernel-stack-overflow=no`.
+(inside the guard), and the saved RSP in the #DF frame can be in the guard or
+just above the stack base. CR2 alone is not enough: it can hold a stale address
+from an earlier unrelated page fault. The report is labelled `"kernel stack
+overflow"` only when **both** conditions hold:
 
-The exact saved RSP depends on the recursion frame layout at the faulting push.
-In the run below it is the stack base, just above the guard, while CR2 is in
-the guard; an earlier build had both inside the guard. The gate therefore
-requires the fault address (CR2) to be in the guard, the label to name that
-address, and the kernel's `saved-rsp-in-guard` field to agree with the value
-it prints.
+- `cr2-in-guard=yes`: CR2 is inside `KERNEL_STACK_GUARD_START..KERNEL_STACK_GUARD_END`;
+- `saved-rsp-in-overflow-range=yes`: the saved RSP is inside
+  `guard-base .. stack-base + 64 bytes` (`0xffffffff8ffff000..0xffffffff90000040`).
+
+Each condition is reported separately, and neither one alone earns the label.
+The M1A double-fault test keeps its own behaviour: its CR2 is the deliberately
+unmapped test address, not inside the guard, and its saved RSP is not in the
+overflow range, so it reports `kernel-stack-overflow=no` with
+`cr2-in-guard=no saved-rsp-in-overflow-range=no`. The M1A gate boots that image
+at both RAM sizes and requires the unchanged label and both conditions.
 
 Real overflow excerpt:
 
@@ -177,7 +180,7 @@ FORGEFRAME: EXCEPTION ist=0xffffffff8001b000..0xffffffff8001f000 contains_handle
 FORGEFRAME: EXCEPTION nmi-ist=0xffffffff80020000..0xffffffff80024000 contains_handler_stack=no
 FORGEFRAME: EXCEPTION interrupted_rsp=unavailable reason=stack-switch (frame+40 holds the saved RSP 0xffffffff90000000, but a double fault frame is not trusted)
 FORGEFRAME: EXCEPTION cr2=0xffffffff8ffffff8 meaning=last-page-fault captured=at-stub-entry
-FORGEFRAME: EXCEPTION kernel-stack-overflow=yes guard=0xffffffff8ffff000..0xffffffff90000000 cr2-in-guard=yes saved-rsp-in-guard=no
+FORGEFRAME: EXCEPTION kernel-stack-overflow=yes guard=0xffffffff8ffff000..0xffffffff90000000 cr2-in-guard=yes saved-rsp-in-overflow-range=yes overflow-rsp-range=0xffffffff8ffff000..0xffffffff90000040
 FORGEFRAME: EXCEPTION label="kernel stack overflow" fault-address=0xffffffff8ffffff8 address-in-guard=yes stack=0xffffffff90000000..0xffffffff90010000
 FORGEFRAME: EXCEPTION handler-complete
 ```

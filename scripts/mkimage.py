@@ -379,6 +379,25 @@ def main() -> int:
     with open(args.output, "wb") as handle:
         handle.write(image)
 
+    # Sidecar manifest for scripts/resources.py: the bytes actually used by the
+    # files stored on the FAT16 EFI System Partition. A failure to write the
+    # manifest is reported but does not fail the image build; the report simply
+    # shows unknown values.
+    manifest_path = args.output + ".manifest"
+    esp_files_bytes = len(limine) + len(config) + len(kernel)
+    manifest = [
+        f"image-bytes={len(image)}",
+        f"esp-files-bytes={esp_files_bytes}",
+        f"esp-bootx64-efi-bytes={len(limine)}",
+        f"esp-limine-conf-bytes={len(config)}",
+        f"esp-kernel-elf-bytes={len(kernel)}",
+    ]
+    try:
+        with open(manifest_path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(manifest) + "\n")
+    except OSError as error:
+        print(f"warning: could not write {manifest_path}: {error}", file=sys.stderr)
+
     print(
         f"wrote {args.output}: {len(image)} bytes, FAT16 {CLUSTER_COUNT} clusters, "
         f"partition LBA {PART_START_LBA}+{PART_SECTORS}"
@@ -386,6 +405,7 @@ def main() -> int:
     print(f"  /EFI/BOOT/BOOTX64.EFI   {len(limine)} bytes")
     print(f"  /EFI/BOOT/limine.conf   {len(config)} bytes")
     print(f"  /FORGE/KERNEL.ELF       {len(kernel)} bytes")
+    print(f"  files on ESP            {esp_files_bytes} bytes")
     return 0
 
 

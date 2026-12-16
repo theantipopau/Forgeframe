@@ -9,8 +9,9 @@ Two dedicated images:
     #DF on IST1. The gate requires:
       * the boot moved to the 64 KiB kernel stack before interrupts started,
       * the #DF handler ran on IST1 (not the kernel stack, not the NMI stack),
-      * CR2 (the last page-fault address) or the saved RSP lies inside the guard
-        page, and the report is labelled "kernel stack overflow",
+      * CR2 lies inside the guard page AND the saved RSP lies inside
+        guard-base .. stack-base + 64 bytes, each condition reported separately,
+        and only then is the report labelled "kernel stack overflow",
       * exit status 35 from the exception path. A reset, a timeout, or a missing
         label fails.
 
@@ -193,23 +194,28 @@ def check_overflow(text: str, checks: Checks, base: int, top: int) -> None:
 
     overflow = re.search(
         r"FORGEFRAME: EXCEPTION kernel-stack-overflow=yes guard=0x([0-9a-f]+)\.\.0x([0-9a-f]+) "
-        r"cr2-in-guard=(yes|no) saved-rsp-in-guard=(yes|no)",
+        r"cr2-in-guard=(yes|no) saved-rsp-in-overflow-range=(yes|no) "
+        r"overflow-rsp-range=0x([0-9a-f]+)\.\.0x([0-9a-f]+)",
         text,
     )
     if overflow is None:
-        checks.ok(False, "kernel-stack-overflow=yes reported with the guard evidence")
+        checks.ok(False, "kernel-stack-overflow=yes reported with both conditions separately")
     else:
         checks.ok(
             int(overflow.group(1), 16) == guard and int(overflow.group(2), 16) == guard_end,
             "overflow evidence names the kernel stack guard page",
         )
         checks.ok(
-            overflow.group(3) == "yes" or overflow.group(4) == "yes",
-            f"CR2 or saved RSP is inside the guard (cr2-in-guard={overflow.group(3)} saved-rsp-in-guard={overflow.group(4)})",
-        )
-        checks.ok(
             overflow.group(3) == "yes",
             "the kernel reports cr2-in-guard=yes; the fault address is the guard violation",
+        )
+        checks.ok(
+            overflow.group(4) == "yes",
+            "the kernel reports saved-rsp-in-overflow-range=yes",
+        )
+        checks.ok(
+            int(overflow.group(5), 16) == guard and int(overflow.group(6), 16) == base + 64,
+            f"saved-RSP overflow range is guard-base .. stack-base + 64 (0x{guard:x}..0x{base + 64:x})",
         )
 
     label = re.search(
@@ -247,24 +253,9 @@ def check_overflow(text: str, checks: Checks, base: int, top: int) -> None:
     else:
         value = int(saved.group(1), 16)
         checks.ok(
-            guard <= value < top,
-            f"saved RSP 0x{value:x} is inside the kernel stack guard or stack range",
+            guard <= value < base + 64,
+            f"saved RSP 0x{value:x} is inside guard-base .. stack-base + 64",
         )
-        # The saved RSP at a double fault depends on the faulting frame
-        # layout: it can be inside the guard or at the stack base just above
-        # it. The gate accepts either, but the kernel's saved-rsp-in-guard=
-        # field must agree with the value it prints.
-        if overflow is not None:
-            if overflow.group(4) == "yes":
-                checks.ok(
-                    guard <= value < guard_end,
-                    f"saved RSP 0x{value:x} is inside the guard page as reported",
-                )
-            else:
-                checks.ok(
-                    base <= value < top,
-                    f"saved RSP 0x{value:x} is reported outside the guard and lies in the kernel stack",
-                )
 
     handler = re.search(
         r"FORGEFRAME: EXCEPTION handler_stack=0x([0-9a-f]+) label=handler-entry-stack "

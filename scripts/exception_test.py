@@ -18,7 +18,8 @@ values the kernel reported:
   df  vector 8, error code 0, the handler stack lies inside the IST1 range the
       kernel printed, the IST switch is reported as observed, the interrupted
       RSP is reported unavailable, CR2 is captured as the last page-fault
-      address, and the report is not labelled as a kernel stack overflow.
+      address, both overflow conditions are reported separately as no, and the
+      report is not labelled as a kernel stack overflow.
 
 M1C kinds run after the CR3 switch and check the new permissions:
 
@@ -277,6 +278,16 @@ def check_df(text: str, checks: Checks) -> None:
     checks.ok(
         "FORGEFRAME: EXCEPTION kernel-stack-overflow=no" in text,
         "the unrelated #DF is not labelled a kernel stack overflow",
+    )
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: EXCEPTION kernel-stack-overflow=no .*"
+            r"cr2-in-guard=no saved-rsp-in-overflow-range=no overflow-rsp-range=0x[0-9a-f]+\.\.0x[0-9a-f]+",
+            text,
+        )
+        is not None,
+        "both overflow conditions are reported separately and are no"
+        " (CR2 stale/not in guard, saved RSP outside guard-base .. stack-base + 64)",
     )
     checks.ok('label="kernel stack overflow"' not in text, "no overflow label on the unrelated #DF")
     checks.ok(

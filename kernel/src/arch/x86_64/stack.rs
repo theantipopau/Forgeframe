@@ -53,12 +53,28 @@ pub const KERNEL_STACK_GUARD_START: u64 = KERNEL_STACK_BASE - 4096;
 /// One past the last byte of the guard page: the stack base.
 pub const KERNEL_STACK_GUARD_END: u64 = KERNEL_STACK_BASE;
 
+/// Bytes above the stack base that count as saved-RSP evidence of an overflow.
+///
+/// A #DF overflow frame can land with its saved RSP in the guard page or just
+/// above the stack base, depending on the interrupted frame layout. The range
+/// `guard-base .. stack-base + 64` covers both without accepting an RSP deep in
+/// the live stack.
+pub const OVERFLOW_RSP_WINDOW_BYTES: u64 = 64;
+/// One past the last saved RSP accepted as overflow evidence.
+pub const OVERFLOW_RSP_END: u64 = KERNEL_STACK_BASE + OVERFLOW_RSP_WINDOW_BYTES;
+
 /// True when `address` is inside the unmapped guard page.
 ///
 /// A faulting stack address in this range is the evidence that the kernel
 /// stack overflowed, not that an unrelated pointer was bad.
 pub fn guard_contains(address: u64) -> bool {
     address >= KERNEL_STACK_GUARD_START && address < KERNEL_STACK_GUARD_END
+}
+
+/// True when `address` is inside the saved-RSP overflow range:
+/// `guard-base .. stack-base + 64 bytes`.
+pub fn overflow_rsp_contains(address: u64) -> bool {
+    address >= KERNEL_STACK_GUARD_START && address < OVERFLOW_RSP_END
 }
 
 /// True when `address` is inside the mapped part of the kernel stack.

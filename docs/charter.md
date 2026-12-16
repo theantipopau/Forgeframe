@@ -53,7 +53,8 @@ are not part of the base system.
 
 There is no measurement method for any target yet. Every run of
 `scripts/test.sh` records baseline values in `build/logs/resources.txt`: kernel
-ELF and test boot image sizes, frames allocated at `BOOT COMPLETE` from the M1B
-allocator, and approximate arrival times of the `kernel entry` and
+ELF (test build) and test boot image sizes, the bytes of the files on the ESP,
+a separate stripped release kernel ELF size, frames allocated at `BOOT COMPLETE`
+from the M1B allocator, and approximate arrival times of the `kernel entry` and
 `BOOT COMPLETE` serial markers under QEMU TCG. They are recorded for
 visibility, not gated, and do not verify a target.

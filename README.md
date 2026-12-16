@@ -212,18 +212,23 @@ approximate under TCG.
 
 Then it boots the two M1F images. `scripts/stack_test.py --kind overflow`
 requires the recursive stack overflow to arrive as #DF on IST1, labelled
-`"kernel stack overflow"`, with CR2 (the fault address) inside the guard page
-and exit status 35. `--kind load` requires the deep legal stack use to span 5 APIC
-ticks with at least 16 KiB of headroom above the guard, no fault, and exit
-status 51, at 256 MiB and 512 MiB. The normal boot must show the switch from
-the Limine boot stack to the kernel stack, and the APIC walk must show the
+`"kernel stack overflow"` only when CR2 is inside the guard page **and** the
+saved RSP is inside `guard-base .. stack-base + 64 bytes`, with both conditions
+reported separately, the fault address (CR2) inside the guard, and exit status
+35. The M1A #DF image runs in the same suite and must keep
+`kernel-stack-overflow=no`. `--kind load` requires the deep legal stack use to
+span 5 APIC ticks with at least 16 KiB of headroom above the guard, no fault,
+and exit status 51, at 256 MiB and 512 MiB. The normal boot must show the switch
+from the Limine boot stack to the kernel stack, and the APIC walk must show the
 higher-half page with PCD+PWT+NX and `identity-mapped=no`.
 
 Every run also records a resource baseline in `build/logs/resources.txt`: the
-kernel ELF and test image sizes in bytes, the frames allocated at
-`BOOT COMPLETE` from the M1B allocator, and the approximate host times of the
-`kernel entry` and `BOOT COMPLETE` serial markers under QEMU TCG. The suite
-records these values and does not gate on them.
+kernel ELF (test build) and test image sizes in bytes, the bytes of the files
+on the ESP, the size of a separate stripped release kernel ELF (no test
+features), the frames allocated at `BOOT COMPLETE` from the M1B allocator, and
+the approximate host times of the `kernel entry` and `BOOT COMPLETE` serial
+markers under QEMU TCG. The suite records these values and does not gate on
+them; a missing input becomes `unknown`.
 
 ## Boot flow
 
@@ -331,8 +336,10 @@ docs/
 - **Exceptions are diagnostic only.** #PF, #GP, and #DF report and stop the CPU;
   there is no recovery. The kernel runs on a 64 KiB guarded kernel stack in the
   higher half; #DF and NMI have their own 16 KiB IST stacks with guard pages;
-  an overflow of the kernel stack is labelled "kernel stack overflow". The
-  Limine boot stack is no longer used but is not reclaimed.
+  a double fault is labelled "kernel stack overflow" only when CR2 is in the
+  kernel-stack guard page and the saved RSP is in
+  `guard-base .. stack-base + 64 bytes`. The Limine boot stack is no longer
+  used but is not reclaimed.
 - **The windowed path was started, not seen.** In the Milestone 1A session
   `scripts/run.sh` booted to `BOOT COMPLETE` with no SDL or video error, but no
   window was observed. Do not read this README as evidence that the GUI window
