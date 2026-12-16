@@ -1,8 +1,8 @@
-//! Shared syscall helpers for the M2B/M2C/M3A/M3B user programs.
+//! Shared syscall helpers for the M2B/M2C/M3A/M3B/M3C user programs.
 //!
-//! Syscall surface: exit, write, read, yield, wait, open, close, readdir and
-//! sysinfo. The kernel validates every user pointer before copying and returns
-//! the documented negative error codes.
+//! Syscall surface: exit, write, read, yield, wait, open, close, readdir,
+//! sysinfo and the M3C gate-only block helper. The kernel validates every user
+//! pointer before copying and returns the documented negative error codes.
 
 #![allow(dead_code)]
 
@@ -17,6 +17,15 @@ pub const SYS_OPEN: u64 = 5;
 pub const SYS_CLOSE: u64 = 6;
 pub const SYS_READDIR: u64 = 7;
 pub const SYS_SYSINFO: u64 = 8;
+/// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
+/// exists only in the M3C gate kernel image.
+pub const SYS_BLOCK: u64 = 0x7F00;
+
+pub const E_BAD_POINTER: i64 = -2;
+pub const E_BLK_PAST_END: i64 = -4;
+pub const E_BLK_ZERO_LENGTH: i64 = -5;
+pub const E_BLK_BAD_ALIGNMENT: i64 = -6;
+pub const E_BLK_TOO_LARGE: i64 = -10;
 
 /// Read-only kernel figures copied out by `SYS_SYSINFO` (M3B). The layout
 /// matches `process::SysInfo` in the kernel; all fields are little-endian u64.
@@ -147,6 +156,34 @@ pub fn sysinfo_raw(pointer: *mut SysInfo, length: u64) -> i64 {
     // SAFETY: the caller supplies a writable SysInfo slot; the kernel checks
     // the pointer and length before copying the fixed structure out.
     unsafe { syscall3(SYS_SYSINFO, pointer as u64, length, 0) as i64 }
+}
+
+#[inline(always)]
+pub unsafe fn syscall4(number: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    let result: u64;
+    // SAFETY: the caller owns the syscall contract.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            in("rdi") a0,
+            in("rsi") a1,
+            in("rdx") a2,
+            in("r10") a3,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack)
+        );
+    }
+    result
+}
+
+/// Gate-only block request. `operation` is 0 for read and 1 for write;
+/// `pointer` must be a live, 512-byte-aligned user buffer of `count * 512`
+/// bytes. Returns 0 on success or one of the documented negative errors.
+pub fn block_raw(operation: u64, lba: u64, count: u64, pointer: u64) -> i64 {
+    // SAFETY: the kernel validates every argument before touching memory.
+    unsafe { syscall4(SYS_BLOCK, operation, lba, count, pointer) as i64 }
 }
 
 pub fn exit(status: u64) -> ! {

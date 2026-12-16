@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the static, non-PIE ELF64 user programs (hello, user, m2c, m3a and the
-# M3B built-in shell), the malformed-ELF fixture pack, and the M3A FFRAMFS1
+# Build the static, non-PIE ELF64 user programs (hello, user, m2c, m3a, the
+# M3B built-in shell and the M3C block gate), the malformed-ELF fixture pack, and the M3A FFRAMFS1
 # image plus its malformed test pack. The kernel embeds these build/user/
 # artifacts per gate feature.
 set -euo pipefail
@@ -9,7 +9,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 mkdir -p build/user
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -20,6 +20,7 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-user build/user/user
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m2c build/user/m2c.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3a build/user/m3a.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3b build/user/m3b.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m3c build/user/m3c.elf
 python scripts/ramfs_image.py \
     --source-dir user/ramfs \
     --out build/user/ramfs.img \

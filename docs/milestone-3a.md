@@ -2,9 +2,10 @@
 
 Status: M3A is implemented and verified at 256 MiB and 512 MiB and committed as
 `4bed792`. M3 remains **in progress**: M3B adds keyboard/serial console input
-and a built-in shell (uncommitted working tree; see `docs/milestone-3b.md`),
-and virtio-blk persistence is still planned. M2B's static ELF64 loader remains
-the only process-creation path.
+and a built-in shell (committed as `163e11d`; see `docs/milestone-3b.md`),
+M3C adds PCI enumeration and modern virtio-blk (committed; see
+`docs/milestone-3c.md`), and M3D adds FAT32 and the VFS next. M2B's static
+ELF64 loader remains the only process-creation path.
 
 ## What M3A adds
 

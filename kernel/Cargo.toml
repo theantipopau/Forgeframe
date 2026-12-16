@@ -85,6 +85,9 @@ m3a-gate-test = ["qemu-test-exit"]
 # Milestone 3B interrupt routing, console input and built-in shell gate.
 # Never enable this for an image meant for hardware.
 m3b-gate-test = ["qemu-test-exit"]
+# Milestone 3C PCI enumeration and virtio-blk gate. Never enable this for an
+# image meant for hardware.
+m3c-gate-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

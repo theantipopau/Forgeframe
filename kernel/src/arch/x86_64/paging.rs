@@ -714,6 +714,72 @@ pub fn map_active_4k(virt: u64, phys: u64, perms: Permissions, hhdm: u64) -> boo
         && mapping.uncached == perms.uncached
 }
 
+/// Map one 2 MiB page into the active page tables for the PCI ECAM window.
+///
+/// Mirrors [`map_active_4k`] at the PD level: intermediate tables are
+/// allocated from M1B frames, claimed as kernel-owned and zeroed; the PDE is
+/// written with `PS=1` and the requested attributes, then `invlpg` and the
+/// page walker verify the result. Existing non-matching mappings are refused.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test"))]
+pub fn map_active_2m(virt: u64, phys: u64, perms: Permissions, hhdm: u64) -> bool {
+    if virt & (MIB2 - 1) != 0 || phys & (MIB2 - 1) != 0 {
+        return false;
+    }
+    let mut table = cpu::read_cr3() & ADDRESS_MASK;
+    for shift in [PML4_SHIFT, PDPT_SHIFT] {
+        let index = (virt >> shift) & 0x1ff;
+        let pointer = (hhdm + table + index * 8) as *mut u64;
+        // SAFETY: `table` is a page-table page reached from the active root,
+        // the direct map maps it writable, and `index < 512`.
+        let entry = unsafe { core::ptr::read_volatile(pointer) };
+        if entry & PRESENT == 0 {
+            let Some(child) = frames::alloc_frame() else {
+                return false;
+            };
+            if !frames::claim_frame(child) {
+                let _ = frames::free_frame(child);
+                return false;
+            }
+            // SAFETY: `child` is owned here, mapped through HHDM and not
+            // referenced elsewhere; zero before linking it as a table.
+            unsafe {
+                core::ptr::write_bytes((hhdm + child) as *mut u8, 0, 4096);
+            }
+            // SAFETY: the slot belongs to `table` and is writable through HHDM.
+            unsafe { core::ptr::write_volatile(pointer, child | PRESENT | WRITABLE) };
+            table = child;
+        } else {
+            if entry & PAGE_SIZE != 0 {
+                return false;
+            }
+            table = entry & ADDRESS_MASK;
+        }
+    }
+    let pointer = (hhdm + table + ((virt >> PD_SHIFT) & 0x1ff) * 8) as *mut u64;
+    // SAFETY: `pointer` is the PDE slot for `virt` in an active table page.
+    let old = unsafe { core::ptr::read_volatile(pointer) };
+    let new = phys | perms.bits() | PAGE_SIZE;
+    if old & PRESENT != 0 {
+        if old & PAGE_SIZE == 0 || old != new {
+            return false;
+        }
+    } else {
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile(pointer, new) };
+        cpu::invlpg(virt);
+    }
+    let mapping = probe(virt, Some(hhdm));
+    mapping.walked
+        && mapping.mapped
+        && mapping.page_size == MIB2
+        && mapping.physical == phys
+        && mapping.writable == perms.writable
+        && mapping.no_execute == perms.no_execute
+        && mapping.uncached == perms.uncached
+        && mapping.pcd == perms.uncached
+        && mapping.pwt == perms.uncached
+}
+
 /// The bootloader-reclaimable entry that contains `physical`, if any.
 fn reclaimable_entry(map: &limine::MemmapResponse, physical: u64) -> Option<(u64, u64)> {
     for index in 0..map.entry_count {

@@ -8,9 +8,9 @@ is `8914296`, M2C (preemptive scheduler and multiple live processes) is
 interrupt routing, COM1/PS2 console input and a built-in shell with restart
 supervisor) is committed as `163e11d`, and the Gate 2 real-logo boot screen is
 committed as `df4cd19`. M3C (PCI enumeration and modern virtio-blk) is
-implemented and verified at 256 MiB and 512 MiB in the working tree, not yet
-committed (see `docs/milestone-3c.md`). M3D (FAT32 on virtio-blk) is next,
-then M3E (exec from disk) before M4; M4 to M8 are **planned**.
+implemented and verified at 256 MiB and 512 MiB and committed. M3D (FAT32 on
+virtio-blk) is next, then M3E (exec from disk) before M4; M4 to M8 are
+**planned**.
 
 ## M0 - First boot (done)
 
@@ -268,7 +268,7 @@ M1 is split so each part can be proven before the next one depends on it.
   per-process 8-entry descriptor table auto-closed on exit and fault,
   independent offsets, and documented errors. No writable disk and no new
   process-creation path. See `docs/milestone-3a.md`.
-- M3B (second slice, implemented and verified at 256/512 MiB, uncommitted):
+- M3B (second slice, committed `163e11d`):
   Limine RSDP + ACPI RSDP/XSDT/RSDT/MADT parsing with malformed-table refusal,
   IOAPIC MMIO mapping verified uncached NX, IRQ1/IRQ4 redirection to vectors
   65/66 with overrides and all other entries masked, COM1 receive and PS/2
@@ -277,7 +277,7 @@ M1 is split so each part can be proven before the next one depends on it.
   and a built-in user-space shell with line editing and a kernel restart
   supervisor (limit 3 restarts). The supervisor loop is the first step towards
   the M6 server edition service supervisor. See `docs/milestone-3b.md`.
-- M3C (third slice, implemented and verified at 256/512 MiB in the working tree, not yet committed): PCI enumeration with MCFG ECAM/legacy fallback and modern virtio-blk. See `docs/milestone-3c.md`.
+- M3C (third slice, committed): PCI enumeration with MCFG ECAM/legacy fallback and modern virtio-blk. See `docs/milestone-3c.md`.
 - M3D (next slice, planned): FAT32 filesystem and VFS on virtio-blk.
 - M3E (planned, before M4): exec from disk. Load an ELF64 program from `/disk` with an argument page. M3E must complete before M4 starts.
 
@@ -331,6 +331,7 @@ for the next deadline so an idle system sleeps without periodic ticks.
 ## M5 - Networking and storage (planned)
 
 - virtio-net and a TCP/IP stack.
+- virtio-blk interrupt completion (MSI-X or IOAPIC) to replace polling, so disk waits do not keep the CPU busy.
 - A persistent on-disk filesystem.
 - Hardware bring-up items: a separately approved test machine (candidate:
   Ryzen 7 9800X3D, Radeon RX 9070 XT; a future compatibility target, not a

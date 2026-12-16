@@ -29,7 +29,7 @@ system or server yet.
 | M0 | First boot | **Done** | Freestanding kernel, Limine, UEFI image, serial report, boot screen, smoke test with negative control |
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
-| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell committed (`163e11d`); real-logo boot screen committed; virtio-blk persistence next |
+| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell committed (`163e11d`); real-logo boot screen committed (`df4cd19`); M3C PCI enumeration and modern virtio-blk committed; M3D FAT32 on virtio-blk next |
 | M4 | Desktop slice | **Planned** | Shared UI toolkit, compositor, taskbar, file manager, tickless idle |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
@@ -38,7 +38,10 @@ system or server yet.
 
 M2 is complete: M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`). M3A
 (`4bed792`) and M3B (`163e11d`) are committed, and the real-logo boot screen is
-committed as its own change. See [`docs/milestone-3b.md`](docs/milestone-3b.md),
+committed as its own change (`df4cd19`). M3C (PCI enumeration and modern
+virtio-blk) is implemented and verified at 256 and 512 MiB and committed. See
+[`docs/milestone-3b.md`](docs/milestone-3b.md),
+[`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/boot-screen.md`](docs/boot-screen.md) and [`docs/roadmap.md`](docs/roadmap.md)
 for the full plan.
 
@@ -100,11 +103,13 @@ Every claim below is backed by a passing gate in `scripts/test.sh`:
 - **Zeroed memory between processes:** every user, page-table, user-stack and
   kernel-stack frame is zeroed before mapping; a marker fill/scan pair finds
   zero markers in reused frames.
-- **No leaks:** the M2B, M2C, M3A and M3B gates return free frames and heap
+- **No leaks:** the M2B, M2C, M3A, M3B and M3C gates return free frames and heap
   in-use bytes to baseline after every wave (M2C: 95/95 checks, 31 processes,
   12 waves; M3A: 40/40 checks, 7 processes, 6 waves; M3B: 63/63 host
   assertions, four shell launches with exit/crash restarts and unchanged
-  baseline frames and heap, plus the boot-logo fixture and layout checks).
+  baseline frames and heap, plus the boot-logo fixture and layout checks; M3C:
+  five driver-owned DMA frames freed on teardown and frames/heap equal to
+  baseline).
 - **Read-only RAM filesystem (M3A, `4bed792`):** a host-generated `FFRAMFS1`
   image is validated at boot as untrusted input, 21 malformed fixtures are
   refused without a fault, user programs read files with `open`/`read`/`close`,
@@ -120,6 +125,22 @@ Every claim below is backed by a passing gate in `scripts/test.sh`:
   command, `readdir`/`sysinfo` syscalls (including bad-pointer/length checks),
   and a restart supervisor with a three-restart limit and no leaks across
   restarts.
+- **PCI enumeration and modern virtio-blk (M3C, committed):** ACPI MCFG is
+  parsed as untrusted input and 13 malformed/positive fixtures pass; PCI
+  enumeration uses ECAM when MCFG is present (proved on q35) and legacy
+  `0xCF8`/`0xCFC` otherwise (the `pc` machine), logging every device with
+  vendor, device, subsystem, class, state, driver and reason. BAR pages are
+  mapped in the higher-half MMIO window uncached and NX, verified by the page
+  walker. The modern virtio-blk driver negotiates `VIRTIO_F_VERSION_1`, uses
+  one queue of 16 descriptors with polled completion, owns five DMA frames,
+  bounds-checks device write-back values, frees everything on teardown, and
+  rejects past-end, zero-length, misaligned, too-large and not-ready requests
+  with documented errors. A gate-only sector syscall in the reserved
+  `0x7F00..=0x7FFF` test range writes patterns on a fresh scratch disk and
+  proves them after a QEMU reboot at 256 and 512 MiB; an absent-device boot
+  passes with no fault and normal builds return invalid argument for both the
+  old number 9 and the test-range number `0x7F00`. See
+  [`docs/milestone-3c.md`](docs/milestone-3c.md).
 - **Real-logo boot screen:** `scripts/logo_asset.py` converts the brand source
   PNGs at build time using only the Python standard library into a palette plus
   RLE blob with alpha kept (51,804 bytes, within the 150 KiB stripped-kernel
@@ -184,24 +205,28 @@ flowchart LR
 
 These figures come from `build/logs/resources.txt`, recorded by
 `scripts/test.sh` in a 256 MiB QEMU TCG run. They are **QEMU measurements, not
-hardware results**, and they do not verify a charter target.
+hardware results**, and they do not verify a charter target. The current run
+includes the committed M3C code; the logo budget rows keep the committed Gate 2
+measurement.
 
 | Measurement | Value |
 | --- | --- |
-| Kernel ELF, test build (`qemu-test-exit`) | 2,562,792 bytes |
-| Stripped release kernel ELF (after logo) | 330,840 bytes |
+| Kernel ELF, test build (`qemu-test-exit`) | 2,580,272 bytes |
+| Stripped release kernel ELF (M3C, committed) | 363,624 bytes |
+| Stripped release kernel ELF after logo (Gate 2 commit `df4cd19`) | 330,840 bytes |
 | Stripped release kernel ELF before logo (M3B) | 286,768 bytes |
 | Stripped release kernel delta for logo | 44,072 bytes (budget 153,600; within budget) |
+| M3C stripped release delta (beyond Gate 2) | 32,784 bytes (363,624 - 330,840) |
 | Embedded boot logo data | 51,804 bytes (mark 19,810, wordmark 31,982) |
 | Boot image | 34,603,008 bytes (33 MiB) |
-| Files on ESP | 2,968,937 bytes |
+| Files on ESP | 2,986,417 bytes |
 | `BOOTX64.EFI` (Limine) | 405,504 bytes |
 | `limine.conf` | 641 bytes |
 | Frames allocated at `BOOT COMPLETE` | 47 |
-| Frames free / total at 256 MiB | 51,128 / 56,446 |
+| Frames free / total at 256 MiB | 51,123 / 56,446 |
 | Heap mapped / in use at `BOOT COMPLETE` | 0 / 0 bytes |
 | Kernel entry to `BOOT COMPLETE` | 0.047 s approximate under QEMU TCG |
-| Host wall time to `BOOT COMPLETE` | 4.000 s approximate, includes OVMF |
+| Host wall time to `BOOT COMPLETE` | 4.422 s approximate, includes OVMF |
 
 ## Quick start
 
@@ -231,7 +256,7 @@ scripts/run.sh
 # Boot headless
 scripts/run.sh --headless
 
-# Full acceptance suite: M0 through M3B, negative controls and x2APIC -cpu max
+# Full acceptance suite: M0 through M3C, negative controls and x2APIC -cpu max
 scripts/test.sh
 
 # Capture the boot screen with QEMU screendump
@@ -260,8 +285,10 @@ kernel/                 freestanding no_std Rust kernel crate
   src/process.rs        address spaces, ring-3 boundary, syscalls, teardown
   src/fpu.rs            FXSAVE/FXRSTOR area and clean FPU state
   src/sched.rs          bounded PCB table, preemptive scheduler, wait/reap, idle
-  src/acpi.rs           M3B RSDP/XSDT/RSDT/MADT parsing and fixtures support
+  src/acpi.rs           M3B RSDP/XSDT/RSDT/MADT and M3C MCFG parsing as untrusted input
   src/ioapic.rs         M3B IOAPIC mapping, masking and IRQ1/IRQ4 routing
+  src/pci.rs            M3C PCI enumeration (MCFG ECAM or legacy CF8/CFC), BAR mapping
+  src/virtio_blk.rs     M3C modern virtio 1.x virtio-blk driver, polled completion, DMA ownership
   src/keyboard.rs       M3B PS/2 scan-code-set-1 keyboard driver
   src/console.rs        M3B 32-byte console input ring and IRQ paths
   src/supervisor.rs     M3B shell restart supervisor and leak checks
@@ -272,8 +299,9 @@ kernel/                 freestanding no_std Rust kernel crate
   src/m2c_tests.rs      M2C scheduler gate
   src/m3a_tests.rs      M3A RAM filesystem gate
   src/m3b_tests.rs      M3B interrupt/console/shell gate
+  src/m3c_tests.rs      M3C MCFG fixtures, PCI/virtio-blk gate and NO-LEAK check
   src/arch/...          x86_64 primitives
-user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell)
+user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell, m3c gate)
   ramfs/                M3A read-only source files (image generated by host script)
 boot/limine.conf        Limine configuration
 scripts/                fetch, build, run, test, image, gate and logo_asset.py scripts
@@ -315,7 +343,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
   [`docs/milestone-2b.md`](docs/milestone-2b.md),
   [`docs/milestone-2c.md`](docs/milestone-2c.md),
   [`docs/milestone-3a.md`](docs/milestone-3a.md),
-  [`docs/milestone-3b.md`](docs/milestone-3b.md).
+  [`docs/milestone-3b.md`](docs/milestone-3b.md),
+  [`docs/milestone-3c.md`](docs/milestone-3c.md).
 
 ## Brand assets
 

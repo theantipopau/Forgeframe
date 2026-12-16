@@ -3,8 +3,9 @@
 Status: M3B is committed as `163e11d` (interrupt routing, console input and
 shell), after M3A `4bed792` (read-only RAM filesystem). The real-logo boot screen
 is committed as a separate Gate 2 change; see `docs/boot-screen.md`. M3 remains
-in progress; M3C (PCI enumeration and virtio-blk) is next. M2B's static ELF64
-loader remains the only process-creation path.
+in progress: M3C (PCI enumeration and modern virtio-blk) is committed, and M3D
+(FAT32 and the VFS) is next. M2B's static ELF64 loader remains the only
+process-creation path.
 
 ## What M3B adds
 
@@ -118,7 +119,9 @@ without a kernel fault:
 ## Syscall additions
 
 Numbers in `rax`; arguments in `rdi`, `rsi`, `rdx`; return value in `rax`.
-Existing calls keep their numbers; planned `map` moves to number 9.
+Existing calls keep their numbers; planned `map` stays at number 9, and
+test-only syscalls live in the reserved range `0x7F00..=0x7FFF` (see
+[`process-model.md`](process-model.md)).
 
 | Number | Call | Arguments | Success | Documented errors |
 | --- | --- | --- | --- | --- |

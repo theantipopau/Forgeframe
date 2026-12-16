@@ -72,6 +72,9 @@ pub const QEMU_M2C_EXIT_CODE: u32 = 0x1D;
 /// Exit value for a passed M3A RAM-filesystem gate. QEMU turns it into status 61.
 #[cfg(feature = "m3a-gate-test")]
 pub const QEMU_M3A_EXIT_CODE: u32 = 0x1E;
+/// Exit value for a passed M3C PCI/virtio-blk gate. QEMU turns it into status 65.
+#[cfg(feature = "m3c-gate-test")]
+pub const QEMU_M3C_EXIT_CODE: u32 = 0x20;
 
 /// Write one byte to an I/O port.
 ///
@@ -116,7 +119,6 @@ pub unsafe fn inb(port: u16) -> u8 {
 /// # Safety
 /// Same contract as [`outb`].
 #[inline]
-#[cfg(feature = "qemu-test-exit")]
 pub unsafe fn outl(port: u16, value: u32) {
     // SAFETY: `out` writes EAX to DX. No memory is accessed, no flags change.
     unsafe {
@@ -127,6 +129,26 @@ pub unsafe fn outl(port: u16, value: u32) {
             options(nomem, nostack, preserves_flags)
         );
     }
+}
+
+/// Read one 32-bit value from an I/O port.
+///
+/// # Safety
+/// Same contract as [`inb`].
+#[inline]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test"))]
+pub unsafe fn inl(port: u16) -> u32 {
+    let value: u32;
+    // SAFETY: `in` reads DX into EAX. No memory is accessed, no flags change.
+    unsafe {
+        asm!(
+            "in eax, dx",
+            in("dx") port,
+            out("eax") value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
 }
 
 /// Stop the CPU forever, with maskable interrupts disabled.

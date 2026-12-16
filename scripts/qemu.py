@@ -58,6 +58,8 @@ def guest_arguments(
     memory: str | None = None,
     cpu: str | None = None,
     resolution: tuple[int, int] | None = None,
+    virtio_blk_disk: str | None = None,
+    machine: str | None = None,
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -67,7 +69,7 @@ def guest_arguments(
     adds the QEMU-only exit device, so only the test image should ask for it.
     """
     arguments = [
-        "-machine", f"{MACHINE},accel={accel}",
+        "-machine", f"{machine or MACHINE},accel={accel}",
         "-m", memory or MEMORY,
         "-smp", SMP,
         "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
@@ -93,5 +95,12 @@ def guest_arguments(
         arguments += [
             "-vga", "none",
             "-device", f"VGA,xres={width},yres={height}",
+        ]
+    if virtio_blk_disk is not None:
+        # Scratch data disk only. The boot image stays on the IDE controller;
+        # this drive is never a boot candidate.
+        arguments += [
+            "-drive", f"file={virtio_blk_disk},format=raw,if=none,id=m3cscratch",
+            "-device", "virtio-blk-pci,drive=m3cscratch,disable-legacy=on",
         ]
     return arguments

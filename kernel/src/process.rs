@@ -126,6 +126,25 @@ pub const SYS_OPEN: u64 = 5;
 pub const SYS_CLOSE: u64 = 6;
 pub const SYS_READDIR: u64 = 7;
 pub const SYS_SYSINFO: u64 = 8;
+/// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
+/// compiled only into the gate images that need them. Normal builds never
+/// dispatch this range: every number in it returns -1 invalid argument.
+#[cfg(feature = "m3c-gate-test")]
+pub const SYS_BLOCK: u64 = 0x7F00;
+#[cfg(feature = "m3c-gate-test")]
+pub const E_BLK_PAST_END: u64 = (-4i64) as u64;
+#[cfg(feature = "m3c-gate-test")]
+pub const E_BLK_ZERO_LENGTH: u64 = (-5i64) as u64;
+#[cfg(feature = "m3c-gate-test")]
+pub const E_BLK_BAD_ALIGNMENT: u64 = (-6i64) as u64;
+#[cfg(feature = "m3c-gate-test")]
+pub const E_BLK_DEVICE: u64 = (-7i64) as u64;
+#[cfg(feature = "m3c-gate-test")]
+pub const E_BLK_TIMEOUT: u64 = (-8i64) as u64;
+#[cfg(feature = "m3c-gate-test")]
+pub const E_BLK_NOT_READY: u64 = (-9i64) as u64;
+#[cfg(feature = "m3c-gate-test")]
+pub const E_BLK_TOO_LARGE: u64 = (-10i64) as u64;
 pub const E_INVALID_ARGUMENT: u64 = (-1i64) as u64;
 pub const E_BAD_POINTER: u64 = (-2i64) as u64;
 pub const E_NOT_PERMITTED: u64 = (-3i64) as u64;
@@ -203,6 +222,9 @@ pub static M3A_ELF: &[u8] = include_bytes!("../../build/user/m3a.elf");
 /// the shell can actually run: the normal image and the M3B gate image.
 #[cfg(any(feature = "m3b-gate-test", not(feature = "qemu-test-exit")))]
 pub static SHELL_ELF: &[u8] = include_bytes!("../../build/user/m3b.elf");
+/// M3C virtio-blk gate user program, embedded only in the M3C gate image.
+#[cfg(feature = "m3c-gate-test")]
+pub static M3C_ELF: &[u8] = include_bytes!("../../build/user/m3c.elf");
 
 const _: () = {
     assert!(USER_STACK_BASE == 0x7ff000);
@@ -706,6 +728,85 @@ fn syscall_write(fd: u64, pointer: u64, length: u64) -> u64 {
     length
 }
 
+#[cfg(feature = "m3c-gate-test")]
+#[repr(align(512))]
+struct BlockBuffer([u8; crate::virtio_blk::MAX_REQUEST_BYTES]);
+
+#[cfg(feature = "m3c-gate-test")]
+fn blk_error_code(error: crate::virtio_blk::BlkError) -> u64 {
+    use crate::virtio_blk::BlkError;
+    match error {
+        BlkError::PastEnd => E_BLK_PAST_END,
+        BlkError::ZeroLength => E_BLK_ZERO_LENGTH,
+        BlkError::MisalignedBuffer => E_BLK_BAD_ALIGNMENT,
+        BlkError::TooLarge => E_BLK_TOO_LARGE,
+        BlkError::NotReady => E_BLK_NOT_READY,
+        BlkError::Timeout => E_BLK_TIMEOUT,
+        BlkError::DeviceError | BlkError::BadDeviceResponse => E_BLK_DEVICE,
+    }
+}
+
+#[cfg(feature = "m3c-gate-test")]
+fn syscall_block(frame: &SyscallFrame) -> u64 {
+    let operation = frame.rdi;
+    let lba = frame.rsi;
+    let count = frame.rdx;
+    let pointer = frame.r10;
+    if operation > 1 {
+        return E_INVALID_ARGUMENT;
+    }
+    if count == 0 {
+        return blk_error_code(crate::virtio_blk::BlkError::ZeroLength);
+    }
+    if count > crate::virtio_blk::MAX_REQUEST_SECTORS as u64 {
+        return blk_error_code(crate::virtio_blk::BlkError::TooLarge);
+    }
+    if pointer % 512 != 0 {
+        return blk_error_code(crate::virtio_blk::BlkError::MisalignedBuffer);
+    }
+    let length = (count * 512) as usize;
+    if pointer.checked_add(length as u64).is_none() {
+        return E_BAD_POINTER;
+    }
+    let mut buffer = BlockBuffer([0u8; crate::virtio_blk::MAX_REQUEST_BYTES]);
+    let slice = &mut buffer.0[..length];
+    let result = if operation == 0 {
+        let out = match crate::virtio_blk::read_sectors(lba, slice) {
+            Ok(()) => 0u64,
+            Err(error) => blk_error_code(error),
+        };
+        if out == 0 {
+            if copy_to_user(pointer, slice).is_err() {
+                E_BAD_POINTER
+            } else {
+                0
+            }
+        } else {
+            out
+        }
+    } else {
+        if copy_from_user(slice, pointer).is_err() {
+            E_BAD_POINTER
+        } else {
+            match crate::virtio_blk::write_sectors(lba, slice) {
+                Ok(()) => 0,
+                Err(error) => blk_error_code(error),
+            }
+        }
+    };
+    if result != 0 {
+        kprintln!(
+            "FORGEFRAME: m3c syscall block refused pid={} op={} lba={} sectors={} ret={}",
+            active_pid(),
+            operation,
+            lba,
+            count,
+            result as i64
+        );
+    }
+    result
+}
+
 fn syscall_exit(status: u64) -> ! {
     if crate::sched::current_pid().is_some() {
         crate::sched::syscall_exit_current(status)
@@ -783,6 +884,14 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_SYSINFO => {
             if scheduled {
                 crate::sched::syscall_sysinfo_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        #[cfg(feature = "m3c-gate-test")]
+        SYS_BLOCK => {
+            if scheduled {
+                syscall_block(frame)
             } else {
                 E_NOT_PERMITTED
             }

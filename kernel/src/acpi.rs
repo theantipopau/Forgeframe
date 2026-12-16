@@ -323,6 +323,144 @@ pub fn parse_madt(bytes: &[u8]) -> Result<Madt, &'static str> {
     Ok(madt)
 }
 
+/// One MCFG ECAM allocation window. Every field comes from untrusted bytes
+/// and is validated by [`parse_mcfg`] before use.
+#[derive(Clone, Copy)]
+pub struct McfgAllocation {
+    pub base: u64,
+    pub segment: u16,
+    pub start_bus: u8,
+    pub end_bus: u8,
+}
+
+impl McfgAllocation {
+    const EMPTY: Self = Self {
+        base: 0,
+        segment: 0,
+        start_bus: 0,
+        end_bus: 0,
+    };
+}
+
+pub const MAX_MCFG_ALLOCATIONS: usize = 8;
+/// Four-level paging addresses at most 52 physical address bits.
+const MAX_PHYSICAL_ADDRESS_EXCLUSIVE: u64 = 1u64 << 52;
+
+/// Parsed ACPI MCFG table. Bounded to [`MAX_MCFG_ALLOCATIONS`] windows.
+#[derive(Clone, Copy)]
+pub struct Mcfg {
+    pub allocation_count: usize,
+    pub allocations: [McfgAllocation; MAX_MCFG_ALLOCATIONS],
+}
+
+impl Mcfg {
+    const EMPTY: Self = Self {
+        allocation_count: 0,
+        allocations: [McfgAllocation::EMPTY; MAX_MCFG_ALLOCATIONS],
+    };
+}
+
+static mut MCFG_STATE: Mcfg = Mcfg::EMPTY;
+static MCFG_PRESENT: AtomicU64 = AtomicU64::new(0);
+
+/// Parse an ACPI MCFG table as untrusted input.
+///
+/// Checks signature, declared length, checksum, reserved header bytes,
+/// allocation entry alignment, bounded allocation count, non-zero page-aligned
+/// ECAM bases, bus range order and address overflow before returning any data.
+pub fn parse_mcfg(bytes: &[u8]) -> Result<Mcfg, &'static str> {
+    if bytes.len() < 44 {
+        return Err("mcfg-truncated");
+    }
+    if &bytes[0..4] != b"MCFG" {
+        return Err("mcfg-bad-signature");
+    }
+    let length = le32(bytes, 4) as usize;
+    if length < 44 || length > bytes.len() {
+        return Err("mcfg-truncated");
+    }
+    if length > MAX_ACPI_TABLE_BYTES {
+        return Err("mcfg-too-large");
+    }
+    if byte_sum(&bytes[..length]) != 0 {
+        return Err("mcfg-bad-checksum");
+    }
+    for byte in &bytes[36..44] {
+        if *byte != 0 {
+            return Err("mcfg-bad-reserved");
+        }
+    }
+    if (length - 44) % 16 != 0 {
+        return Err("mcfg-bad-allocation-size");
+    }
+    let count = (length - 44) / 16;
+    if count == 0 {
+        return Err("mcfg-no-allocations");
+    }
+    if count > MAX_MCFG_ALLOCATIONS {
+        return Err("mcfg-too-many-allocations");
+    }
+    let mut mcfg = Mcfg::EMPTY;
+    for index in 0..count {
+        let offset = 44 + index * 16;
+        let base = le64(bytes, offset);
+        let segment = le16(bytes, offset + 8);
+        let start_bus = bytes[offset + 10];
+        let end_bus = bytes[offset + 11];
+        if le32(bytes, offset + 12) != 0 {
+            return Err("mcfg-bad-allocation-reserved");
+        }
+        if base == 0 {
+            return Err("mcfg-bad-base");
+        }
+        if base & 0xfff != 0 {
+            return Err("mcfg-misaligned-base");
+        }
+        if start_bus > end_bus {
+            return Err("mcfg-bad-bus-range");
+        }
+        let bus_count = (end_bus as u64) - (start_bus as u64) + 1;
+        let bytes_span = bus_count.checked_shl(20).ok_or("mcfg-address-overflow")?;
+        let Some(end) = base.checked_add(bytes_span) else {
+            return Err("mcfg-address-overflow");
+        };
+        if base >= MAX_PHYSICAL_ADDRESS_EXCLUSIVE || end > MAX_PHYSICAL_ADDRESS_EXCLUSIVE {
+            return Err("mcfg-address-overflow");
+        }
+        mcfg.allocations[index] = McfgAllocation {
+            base,
+            segment,
+            start_bus,
+            end_bus,
+        };
+        mcfg.allocation_count += 1;
+    }
+    Ok(mcfg)
+}
+
+fn publish_mcfg(mcfg: &Mcfg) {
+    // SAFETY: single core, interrupts disabled during ACPI discovery; the
+    // parsed value is Copy and only read later by the PCI enumerator.
+    unsafe {
+        *core::ptr::addr_of_mut!(MCFG_STATE) = *mcfg;
+    }
+    MCFG_PRESENT.store(1, Ordering::Relaxed);
+}
+
+/// Parsed MCFG table, when a valid one was present in the ACPI tables.
+#[cfg_attr(
+    not(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test")),
+    allow(dead_code)
+)]
+pub fn mcfg() -> Option<Mcfg> {
+    if MCFG_PRESENT.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    // SAFETY: published once during boot before PCI enumeration and never
+    // modified afterwards.
+    Some(unsafe { *core::ptr::addr_of!(MCFG_STATE) })
+}
+
 /// Resolve one ISA IRQ through the source override table. A missing override
 /// means the identity GSI, edge-triggered and active-high.
 pub fn effective_route(madt: &Madt, irq: u8) -> Result<Route, &'static str> {
@@ -476,6 +614,9 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
 
     let mut table_buffer = [0u8; MAX_ACPI_TABLE_BYTES];
     let mut offset = 36usize;
+    let mut found_madt: Option<(Madt, u64, usize)> = None;
+    let mut found_mcfg: Option<(u64, usize, Mcfg)> = None;
+    let mut mcfg_error: Option<&'static str> = None;
     while offset + entry_size <= sdt_length {
         let Some(entry_physical) = sdt_entry(use_xsdt, &sdt_buffer, offset) else {
             break;
@@ -486,26 +627,68 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
         }
         let mut signature = [0u8; 4];
         read_phys_into(entry_physical, &mut signature, hhdm).map_err(|_| "sdt-entry-unmapped")?;
-        if &signature != b"APIC" {
+        if &signature == b"APIC" && found_madt.is_none() {
+            let madt_length = load_sdt(entry_physical, &mut table_buffer, hhdm)?;
+            let madt = parse_madt(&table_buffer[..madt_length])?;
+            found_madt = Some((madt, entry_physical, madt_length));
             continue;
         }
-        let madt_length = load_sdt(entry_physical, &mut table_buffer, hhdm)?;
-        let madt = parse_madt(&table_buffer[..madt_length])?;
-        publish_madt(&madt);
-        kprintln!(
-            "FORGEFRAME: m3b acpi rsdp-revision={} rsdp-address=0x{:016x} sdt={} sdt-address=0x{:x} sdt-length={} madt-address=0x{:x} madt-length={} checksums=ok",
-            rsdp.revision,
-            rsdp_physical,
-            if use_xsdt { "xsdt" } else { "rsdt" },
-            sdt_physical,
-            sdt_length,
-            entry_physical,
-            madt_length
-        );
-        log_madt(&madt);
-        return Ok(madt);
+        if &signature == b"MCFG" && found_mcfg.is_none() && mcfg_error.is_none() {
+            match load_sdt(entry_physical, &mut table_buffer, hhdm) {
+                Ok(mcfg_length) => match parse_mcfg(&table_buffer[..mcfg_length]) {
+                    Ok(mcfg) => {
+                        publish_mcfg(&mcfg);
+                        found_mcfg = Some((entry_physical, mcfg_length, mcfg));
+                    }
+                    Err(reason) => mcfg_error = Some(reason),
+                },
+                Err(reason) => mcfg_error = Some(reason),
+            }
+        }
     }
-    Err("madt-not-found")
+
+    let Some((madt, madt_physical, madt_length)) = found_madt else {
+        return Err("madt-not-found");
+    };
+    publish_madt(&madt);
+    kprintln!(
+        "FORGEFRAME: m3b acpi rsdp-revision={} rsdp-address=0x{:016x} sdt={} sdt-address=0x{:x} sdt-length={} madt-address=0x{:x} madt-length={} checksums=ok",
+        rsdp.revision,
+        rsdp_physical,
+        if use_xsdt { "xsdt" } else { "rsdt" },
+        sdt_physical,
+        sdt_length,
+        madt_physical,
+        madt_length
+    );
+    log_madt(&madt);
+    if let Some((mcfg_physical, mcfg_length, mcfg)) = found_mcfg {
+        kprintln!(
+            "FORGEFRAME: m3c acpi mcfg-address=0x{:x} mcfg-length={} allocations={} checksums=ok",
+            mcfg_physical,
+            mcfg_length,
+            mcfg.allocation_count
+        );
+        for index in 0..mcfg.allocation_count {
+            let entry = mcfg.allocations[index];
+            kprintln!(
+                "FORGEFRAME: m3c acpi mcfg allocation index={} base=0x{:x} segment={} start-bus={} end-bus={}",
+                index,
+                entry.base,
+                entry.segment,
+                entry.start_bus,
+                entry.end_bus
+            );
+        }
+    } else if let Some(reason) = mcfg_error {
+        kprintln!(
+            "FORGEFRAME: m3c acpi mcfg-invalid reason={} action=legacy-fallback",
+            reason
+        );
+    } else {
+        kprintln!("FORGEFRAME: m3c acpi mcfg=absent action=legacy-fallback");
+    }
+    Ok(madt)
 }
 
 fn yes_no(value: bool) -> &'static str {

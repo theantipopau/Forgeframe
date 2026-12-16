@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M3B plus Gate 2 boot screen:
+# Acceptance test for Forgeframe milestones M0 through M3C plus Gate 2 boot screen:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -55,7 +55,13 @@
 #      capture real QEMU screendumps at 1280x800 (divisor 1) and 800x600
 #      (divisor 2), require the rendered-logo log lines, and rely on the M3B
 #      gate's malformed logo fixtures (truncated, run-past-end, bad dimensions),
-#  16. record a resource baseline to build/logs/resources.txt on every run,
+#  16. run the M3C PCI enumeration and modern virtio-blk gate at 256 and 512 MiB
+#      with a fresh zeroed scratch disk per invocation (cold write/read/compare,
+#      warm reboot persistence on the same scratch disk, absent-device boot,
+#      13 MCFG fixtures, PCI records, BAR page-walk, DMA error contracts,
+#      teardown and NO-LEAK equality, unchanged boot image), plus a 256 MiB q35
+#      boot to exercise the MCFG/ECAM path,
+#  17. record a resource baseline to build/logs/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -1083,3 +1089,90 @@ echo ""
 echo "GATE 2: PASS (real logo at 1280x800, integer downscale=2 at 800x600, malformed fixtures in M3B gate)"
 echo ""
 echo "BOOT SCREEN: PASS (real logo, scaling and fallback fixtures)"
+
+# ---------------------------------------------------------------------------
+# M3C test-only syscall check on the normal build. The normal image has no
+# m3c-gate-test feature: its kernel must not contain the gate-only block
+# syscall handler, and calling the old number 9 or the reserved test-range
+# number 0x7F00 from the shell must return -1 invalid argument without touching
+# a disk.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M3C normal-build syscall check: no test-only block syscall =="
+NORMAL_SYSCALL_FAIL=0
+if nm -C kernel/target/x86_64-unknown-none/release/forgeframe-kernel \
+    > build/logs/m3c-normal-symbols.txt 2>/dev/null; then
+    if grep -qE 'syscall_block|BlockBuffer' build/logs/m3c-normal-symbols.txt; then
+        echo "M3C NORMAL SYSCALL CHECK: FAIL (test-only block symbol present in normal build)"
+        NORMAL_SYSCALL_FAIL=1
+    fi
+else
+    echo "M3C NORMAL SYSCALL CHECK: WARN (nm unavailable; symbol check skipped)"
+fi
+if ! python scripts/screenshot.py \
+    --image build/forgeframe.img \
+    --png build/logs/m3c-normal-syscall9.png \
+    --log build/logs/m3c-normal-syscall9.log \
+    --send syscheck; then
+    echo "M3C NORMAL SYSCALL CHECK: FAIL (normal image shell probe failed)"
+    NORMAL_SYSCALL_FAIL=1
+fi
+if ! grep -q "valid=0 block9=-1 block7f00=-1 pass=yes" build/logs/m3c-normal-syscall9.log 2>/dev/null; then
+    echo "M3C NORMAL SYSCALL CHECK: FAIL (syscalls 9 and 0x7F00 were not both rejected with invalid argument)"
+    NORMAL_SYSCALL_FAIL=1
+fi
+if [[ $NORMAL_SYSCALL_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M3C NORMAL SYSCALL CHECK: FAIL"
+    exit 1
+fi
+echo ""
+echo "M3C NORMAL SYSCALL CHECK: PASS (no block syscall symbol; syscalls 9 and 0x7F00 return -1)"
+
+# ---------------------------------------------------------------------------
+# Milestone 3C: PCI enumeration (MCFG ECAM when present, legacy CF8/CFC
+# fallback) and modern virtio-blk. Each memory size gets a fresh zeroed scratch
+# image, a cold write/read/compare boot, a warm reboot on the same scratch
+# image, and an absent-device boot. The q35 boot exercises the real MCFG/ECAM
+# path; the boot image hash must be unchanged after every set of boots.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M3C PCI enumeration and virtio-blk gate: build the dedicated image =="
+if ! ./scripts/build.sh --m3c-gate; then
+    echo "M3C GATE: FAIL (image build)"
+    exit 1
+fi
+
+M3C_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M3C gate: $size =="
+    python scripts/m3c_test.py \
+        --image build/forgeframe-test-m3c-gate.img \
+        --log-prefix "build/logs/m3c-gate-$size" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M3C_FAIL=1
+    fi
+done
+echo ""
+echo "== M3C gate: 256M q35 ECAM (MCFG present) =="
+python scripts/m3c_test.py \
+    --image build/forgeframe-test-m3c-gate.img \
+    --log-prefix build/logs/m3c-gate-q35-256M \
+    --memory 256M \
+    --machine q35 \
+    --timeout "$TIMEOUT"
+if [[ $? -ne 0 ]]; then
+    M3C_FAIL=1
+fi
+if [[ $M3C_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M3C GATE: FAIL (see build/logs/m3c-gate-*.log)"
+    exit 1
+fi
+echo ""
+echo "M3C GATE: PASS (256 MiB and 512 MiB legacy fallback, plus 256 MiB q35 ECAM)"
+echo ""
+echo "M3C: PASS (PCI enumeration, modern virtio-blk, scratch persistence and no leaks)"

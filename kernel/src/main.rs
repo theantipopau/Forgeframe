@@ -41,9 +41,17 @@ mod arch;
 mod console;
 mod ioapic;
 mod keyboard;
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test"))]
+#[cfg_attr(not(feature = "m3c-gate-test"), allow(dead_code))]
+mod pci;
+#[cfg(feature = "m3c-gate-test")]
+mod m3c_tests;
 mod supervisor;
 #[cfg(feature = "m3b-gate-test")]
 mod m3b_tests;
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test"))]
+#[cfg_attr(not(feature = "m3c-gate-test"), allow(dead_code))]
+mod virtio_blk;
 #[cfg(any(
     feature = "m1a-pf-test",
     feature = "m1a-gp-test",
@@ -144,10 +152,11 @@ const _: () = {
     let m2c = cfg!(feature = "m2c-gate-test") as u8;
     let m3a = cfg!(feature = "m3a-gate-test") as u8;
     let m3b = cfg!(feature = "m3b-gate-test") as u8;
+    let m3c = cfg!(feature = "m3c-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
-    let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * (m1e + m3b);
+    let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * (m1e + m3b + m3c);
     assert!(
-        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b <= 1
+        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
@@ -157,6 +166,7 @@ const _: () = {
 /// Earlier M0-M3A test images keep their exact pre-M3B boot path so their old
 /// gates stay comparable; M3B hardware setup runs only where it is needed.
 const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
+    || cfg!(feature = "m3c-gate-test")
     || !cfg!(any(
         feature = "m1a-pf-test",
         feature = "m1a-gp-test",
@@ -361,6 +371,15 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
         }
     }
 
+    // M3C: enumerate PCI (MCFG ECAM when a valid table is present, otherwise
+    // legacy 0xCF8/0xCFC), log every device, probe the modern virtio-blk
+    // driver and verify its BAR mappings. Runs before interrupts are enabled.
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test"))]
+    if let Err(reason) = m3c_init() {
+        kprintln!("FORGEFRAME: FATAL: m3c init failed reason={}", reason);
+        halt_forever();
+    }
+
     // M1D/M1E: the first hardware interrupts. The default build uses the local
     // APIC timer; `legacy-pic-timer` keeps the 8259 path as the fallback. The
     // M1D negative control builds every PIC line masked instead, so its gate
@@ -529,6 +548,15 @@ fn finish() -> ! {
 /// M3B boot-time hardware setup. Returns a stable reason on failure; the caller
 /// prints FATAL and halts. All of this runs at CPL0 with interrupts disabled,
 /// after the heap and the active page tables exist and before the timer's STI.
+/// M3C boot-time PCI enumeration and virtio-blk probe. A missing virtio-blk
+/// device is logged as absent, not a boot failure.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test"))]
+fn m3c_init() -> Result<(), &'static str> {
+    let hhdm = limine::hhdm_offset().ok_or("hhdm-missing")?;
+    pci::enumerate(hhdm);
+    Ok(())
+}
+
 fn m3b_init() -> Result<(), &'static str> {
     let hhdm = limine::hhdm_offset().ok_or("hhdm-missing")?;
     let madt = acpi::discover(hhdm)?;
@@ -682,6 +710,11 @@ fn run_exception_test() {
     m3b_tests::run_gate()
 }
 
+#[cfg(feature = "m3c-gate-test")]
+fn run_exception_test() {
+    m3c_tests::run_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -714,6 +747,7 @@ fn run_exception_test() {
     feature = "m2b-gate-test",
     feature = "m2c-gate-test",
     feature = "m3a-gate-test",
-    feature = "m3b-gate-test"
+    feature = "m3b-gate-test",
+    feature = "m3c-gate-test"
 )))]
 fn run_exception_test() {}

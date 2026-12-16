@@ -399,6 +399,11 @@ fn cmd_syscheck() {
     let console_badptr = sys::read_raw(0, 0x10, 1);
     let console_long = sys::read_raw(0, buffer.as_ptr() as u64, 4097);
     let sysinfo_valid = sys::sysinfo_raw(info_ptr, core::mem::size_of::<SysInfo>() as u64);
+    // Both the old number 9 and the reserved test-range number 0x7F00 must
+    // return -1 invalid argument in a normal build, with no side effect.
+    // SAFETY: the kernel validates unknown syscall numbers before any action.
+    let block9_denied = unsafe { sys::syscall3(9, 0, 0, 0) as i64 };
+    let block_test_denied = unsafe { sys::syscall3(0x7F00, 0, 0, 0) as i64 };
     let pass = readdir_eof == 0
         && readdir_zero == -1
         && readdir_small == -1
@@ -407,7 +412,9 @@ fn cmd_syscheck() {
         && sysinfo_badptr == -2
         && console_badptr == -2
         && console_long == -1
-        && sysinfo_valid == 0;
+        && sysinfo_valid == 0
+        && block9_denied == -1
+        && block_test_denied == -1;
     put(b"syscheck readdir-eof=");
     put_i64(readdir_eof);
     put(b" readdir-zero=");
@@ -426,6 +433,10 @@ fn cmd_syscheck() {
     put_i64(console_long);
     put(b" valid=");
     put_i64(sysinfo_valid);
+    put(b" block9=");
+    put_i64(block9_denied);
+    put(b" block7f00=");
+    put_i64(block_test_denied);
     put(b" pass=");
     put(if pass { b"yes" } else { b"no" });
     crlf();
