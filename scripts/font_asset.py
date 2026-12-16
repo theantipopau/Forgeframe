@@ -8,7 +8,7 @@ host-only and uses the Python standard library only.
 Outputs:
   * build/generated/console_font.bin  compact embedded blob, treated as
     untrusted input by the kernel:
-      header 24 bytes: "FFFONT1\\0", u8 version=1, u8 width=8, u8 height=16,
+      header 26 bytes (8-byte magic + 18-byte fields): "FFFONT1\\0", u8 version=1, u8 width=8, u8 height=16,
       u8 high_scale=2, u16 glyph_count, u16 fallback_index, u16 reserved,
       u32 low_bytes, u32 high_bytes
       followed by glyph_count sorted u32 code points, then low bitmaps

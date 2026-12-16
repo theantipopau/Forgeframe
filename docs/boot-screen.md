@@ -42,8 +42,10 @@ goes through the bounds-checked `Canvas` (honouring pitch, bpp/masks for
 The documented background colour is `#0c0f14` (dark blue-black). Palette
 entries with alpha are alpha-blended onto that background; transparent entry 0
 leaves the background untouched. The mark is centred above the wordmark, with
-the existing four-line status block (including the usable memory figure and
-framebuffer details) centred below it using the existing 5x7 glyph renderer.
+the four-line status block (including the usable memory figure and
+framebuffer details) centred below it using the Forgeframe Console 8x16
+bitmap font (16x32 high-resolution at scale 2), validated as untrusted input
+by `kernel/src/font.rs`.
 
 Layout uses the largest integer downscale factor from 1 to 8 that fits the
 logo and status block inside the framebuffer with a 16 px margin. On the
@@ -64,12 +66,14 @@ around a stack canvas, and checks layout selection at 1280x800, 800x600 and
 
 The shell itself stays a serial/PS-2 console. In the normal build (without
 `qemu-test-exit`), the kernel arms a fixed-size framebuffer text console
-(96x32 cells maximum, 5x7 glyphs with lowercase and punctuation) that mirrors
-only user-space `SYS_WRITE` stdout after the user first supplies console input.
-Until then the boot logo stays visible. The terminal handles CR/LF, wrapping,
-scrolling, backspace and the `ESC[2J`/`ESC[H` clear-screen sequence, so the real
-QEMU capture `imgs/shell-session.png` shows the shell after `help` and `dir`.
-Kernel logs remain on COM1.
+(96x32 cells maximum, Forgeframe Console 8x16 glyphs and generated 16x32
+high-resolution glyphs at 2x) that mirrors only user-space `SYS_WRITE` stdout
+after the user first supplies console input. Until then the boot logo stays
+visible. The terminal handles CR/LF, wrapping, scrolling, backspace, UTF-8
+code points (Latin-1, box drawing and block elements) and the
+`ESC[2J`/`ESC[H` clear-screen sequence, so the real QEMU capture
+`imgs/shell-session.png` shows the shell after `help` and `dir`. Kernel logs
+remain on COM1.
 
 ## Screenshots
 

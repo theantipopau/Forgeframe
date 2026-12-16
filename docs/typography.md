@@ -69,7 +69,7 @@ It writes `build/generated/console_font.bin`, a compact blob embedded with
 `include_bytes!`:
 
 ```
-header (24 bytes): "FFFONT1\0", u8 version=1, u8 width=8, u8 height=16,
+header (26 bytes: 8-byte magic + 18-byte fields): "FFFONT1\0", u8 version=1, u8 width=8, u8 height=16,
                    u8 high_scale=2, u16 glyph_count, u16 fallback_index,
                    u16 reserved=0, u32 low_bytes, u32 high_bytes
 table:             glyph_count sorted little-endian u32 code points
@@ -84,16 +84,25 @@ high-resolution rows. The kernel uses the 16x32 bitmaps when the terminal
 renders at 2x scale and the 8x16 bitmaps at 1x.
 
 The kernel treats the blob as untrusted input (fonts are data like any other
-embedded asset). The font module checks the magic, version, cell sizes, scale,
-glyph count, table byte ranges, fallback index and every bitmap offset before
-use, and pixel writes go through the bounds-checked framebuffer canvas. Any
-bad byte makes the font invalid: lookups return the built-in safe replacement
-and drawing is skipped, with no fault. Malformed-font fixtures in the M3B gate
-cover truncated data, bad magic/version, wrong cell size, bad glyph count, bad
-fallback index, bad bitmap lengths and extra trailing data.
+embedded asset). `kernel/src/font.rs` checks the magic, version, cell sizes,
+scale, glyph count, fallback index, reserved field, table byte ranges, sorted
+scalar code points, fallback code and every bitmap offset before use; lookups
+use bounds-checked slice access and pixel writes go through the bounds-checked
+framebuffer canvas. Any bad byte makes the font invalid: `ConsoleFont` draws a
+built-in safe replacement glyph (the same boxed question mark as U+FFFD) for
+every code point, with no fault. The M3B gate runs 13 malformed-font fixtures
+(truncated, short header, bad magic, bad version, bad cell, bad count, bad
+fallback index, bad reserved field, bad bitmap length, bad table order, bad
+table code, bad fallback code, trailing data) and checks that each falls back
+to bounded replacement runs. A valid-font fixture checks 352 glyphs, the
+U+FFFD fallback, sample coverage, bounded runs at 1x and 2x, and that every
+16x32 row is the 2x2 doubling of its 8x16 row.
 
-The old hard-coded 5x7 glyph table was removed. The boot status block and the
-framebuffer text console now use Forgeframe Console.
+The old hard-coded 5x7 glyph table was removed. The boot status block uses
+8x16 cells at scale 2 (or 1 when narrow) and the framebuffer text console uses
+8x16 cells at 1x and the generated 16x32 bitmaps at 2x. The terminal decodes
+UTF-8 into code points, so Latin-1, box drawing and block elements display in
+the framebuffer console as well as ASCII.
 
 ### Specimen
 
