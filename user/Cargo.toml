@@ -3,7 +3,7 @@ name = "forgeframe-user"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Forgeframe Milestone 2B/3A/3B/3C static ELF64 user programs and shell"
+description = "Forgeframe Milestone 2B/3A/3B/3C/3D static ELF64 user programs and shell"
 
 [[bin]]
 name = "forgeframe-user"
@@ -28,6 +28,10 @@ path = "src/m3b.rs"
 [[bin]]
 name = "forgeframe-m3c"
 path = "src/m3c.rs"
+
+[[bin]]
+name = "forgeframe-m3d"
+path = "src/m3d.rs"
 
 [profile.release]
 panic = "abort"

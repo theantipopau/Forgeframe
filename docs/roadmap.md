@@ -7,9 +7,10 @@ is `8914296`, M2C (preemptive scheduler and multiple live processes) is
 (see `docs/milestone-2c.md`). **M3 is in progress.** M3B (ACPI MADT/IOAPIC
 interrupt routing, COM1/PS2 console input and a built-in shell with restart
 supervisor) is committed as `163e11d`, and the Gate 2 real-logo boot screen is
-committed as `df4cd19`. M3C (PCI enumeration and modern virtio-blk) is
-implemented and verified at 256 MiB and 512 MiB and committed. M3D (FAT32 on
-virtio-blk) is next, then M3E (exec from disk) before M4; M4 to M8 are
+committed as `df4cd19`. M3C (PCI enumeration and modern virtio-blk,
+`975bfa6`) is committed. M3D (VFS and FAT32 on virtio-blk) is implemented and
+verified at 256 MiB and 512 MiB and is left uncommitted for review (see
+`docs/milestone-3d.md`). M3E (exec from disk) is next before M4; M4 to M8 are
 **planned**.
 
 ## M0 - First boot (done)
@@ -278,7 +279,7 @@ M1 is split so each part can be proven before the next one depends on it.
   supervisor (limit 3 restarts). The supervisor loop is the first step towards
   the M6 server edition service supervisor. See `docs/milestone-3b.md`.
 - M3C (third slice, committed): PCI enumeration with MCFG ECAM/legacy fallback and modern virtio-blk. See `docs/milestone-3c.md`.
-- M3D (next slice, planned): FAT32 filesystem and VFS on virtio-blk.
+- M3D (implemented and verified, left uncommitted): VFS and FAT32 on virtio-blk, with `/`, `/ram` and `/disk` mounts, 64 MiB documented scratch disk, fixed timestamps, untrusted-volume validation, syscalls 10..16 and shell file commands. See `docs/milestone-3d.md`.
 - M3E (planned, before M4): exec from disk. Load an ELF64 program from `/disk` with an argument page. M3E must complete before M4 starts.
 
 ## M4 - Desktop slice (planned)
@@ -376,18 +377,22 @@ for the next deadline so an idle system sleeps without periodic ticks.
 
 ## Recommended next task
 
-**M3D: FAT32 filesystem on modern virtio-blk.** Build on the M3C sector driver
-with a FAT32 mount/read/write implementation, directory entries, file creation,
-fsck-style validation and clean unmount, seeded from the M3A RAM files. FAT32 is
-recommended because Windows can read and write it, so scratch disk images can
-be inspected and populated on the host without custom tools. Keep raw block
-access behind kernel filesystem syscalls; normal processes never receive raw
-disk access. Keep the M2B ELF loader as the only process-creation path; `exec`,
-pipes, redirection and environment variables stay out of scope until
-argument-page and program-loading designs exist.
+**M3D is implemented and verified (left uncommitted); next is M3E, exec from
+disk.** M3D adds the VFS (`/`, `/ram`, `/disk`) and FAT32 on modern virtio-blk:
+mount/read/write, directory entries, file creation, untrusted-volume
+validation, clean unmount, fixed 1980-01-01 00:00:00 timestamps, syscalls
+10..16 and the shell file commands. The scratch disk is a documented 64 MiB
+FAT32 image, readable and writable with standard Windows tools; inspect it with
+7-Zip (`scripts/m3d_test.py` runs cold, warm, dirty and shell checks). Raw
+block access stays behind kernel filesystem syscalls; normal processes never
+receive raw disk access. See `docs/milestone-3d.md`.
 
-Reason: M3C completes PCI enumeration and the virtio-blk block layer; a
-Windows-readable persistent filesystem is the next dependency for the VM slice,
-the host-visible scratch disk workflow and M5/M6 storage work. Generalising the
-M3B restart supervisor into the M6 service supervisor belongs with the M6
-server edition, after storage and networking exist.
+M3E loads an ELF64 program from `/disk` with an argument page. Keep the M2B ELF
+loader as the only process-creation path; `exec`, pipes, redirection and
+environment variables stay out of scope until argument-page and program-loading
+designs exist.
+
+Reason: M3D completes the Windows-readable persistent filesystem dependency for
+the VM slice and the host-visible scratch disk workflow. Generalising the M3B
+restart supervisor into the M6 service supervisor belongs with the M6 server
+edition, after storage and networking exist.

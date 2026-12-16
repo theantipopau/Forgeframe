@@ -1,8 +1,9 @@
-//! Shared syscall helpers for the M2B/M2C/M3A/M3B/M3C user programs.
+//! Shared syscall helpers for the M2B/M2C/M3A/M3B/M3C/M3D user programs.
 //!
 //! Syscall surface: exit, write, read, yield, wait, open, close, readdir,
-//! sysinfo and the M3C gate-only block helper. The kernel validates every user
-//! pointer before copying and returns the documented negative error codes.
+//! sysinfo, the M3D VFS calls (unlink, mkdir, rmdir, rename, fsync, chdir,
+//! readdir_fd) and the M3C gate-only block helper. The kernel validates every
+//! user pointer before copying and returns the documented negative error codes.
 
 #![allow(dead_code)]
 
@@ -17,11 +18,38 @@ pub const SYS_OPEN: u64 = 5;
 pub const SYS_CLOSE: u64 = 6;
 pub const SYS_READDIR: u64 = 7;
 pub const SYS_SYSINFO: u64 = 8;
+/// M3D filesystem syscalls (single table in docs/process-model.md).
+pub const SYS_UNLINK: u64 = 10;
+pub const SYS_MKDIR: u64 = 11;
+pub const SYS_RMDIR: u64 = 12;
+pub const SYS_RENAME: u64 = 13;
+pub const SYS_FSYNC: u64 = 14;
+pub const SYS_CHDIR: u64 = 15;
+pub const SYS_READDIR_FD: u64 = 16;
 /// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
 /// exists only in the M3C gate kernel image.
 pub const SYS_BLOCK: u64 = 0x7F00;
 
+// M3D open flags (rdx of SYS_OPEN). Flags 0 keeps the legacy read-only open.
+pub const O_READ: u64 = 1;
+pub const O_WRITE: u64 = 2;
+pub const O_CREATE: u64 = 4;
+pub const O_TRUNC: u64 = 8;
+pub const O_APPEND: u64 = 16;
+pub const O_DIRECTORY: u64 = 32;
+
+pub const E_INVALID_ARGUMENT: i64 = -1;
 pub const E_BAD_POINTER: i64 = -2;
+pub const E_NOT_PERMITTED: i64 = -3;
+pub const E_NOT_FOUND: i64 = -5;
+pub const E_NO_FDS: i64 = -6;
+pub const E_EXISTS: i64 = -7;
+pub const E_NOT_DIR: i64 = -8;
+pub const E_IS_DIR: i64 = -9;
+pub const E_NOT_EMPTY: i64 = -10;
+pub const E_NO_SPACE: i64 = -11;
+pub const E_TOO_LARGE: i64 = -12;
+pub const E_IO: i64 = -14;
 pub const E_BLK_PAST_END: i64 = -4;
 pub const E_BLK_ZERO_LENGTH: i64 = -5;
 pub const E_BLK_BAD_ALIGNMENT: i64 = -6;
@@ -109,6 +137,20 @@ pub fn open(path: &[u8]) -> i64 {
     unsafe { syscall3(SYS_OPEN, path.as_ptr() as u64, path.len() as u64, 0) as i64 }
 }
 
+/// Open with explicit M3D flags (O_READ/O_WRITE/O_CREATE/O_TRUNC/O_APPEND/
+/// O_DIRECTORY); flags=0 is the same legacy read-only open as `open`.
+pub fn open_flags(path: &[u8], flags: u64) -> i64 {
+    // SAFETY: `path` is a live user slice and the kernel validates its bounds.
+    unsafe {
+        syscall3(
+            SYS_OPEN,
+            path.as_ptr() as u64,
+            path.len() as u64,
+            flags,
+        ) as i64
+    }
+}
+
 pub fn read(fd: u64, buffer: &mut [u8]) -> i64 {
     // SAFETY: the kernel validates the destination range before copying out.
     unsafe {
@@ -143,6 +185,60 @@ pub fn readdir(index: u64, buffer: &mut [u8]) -> i64 {
             buffer.len() as u64,
         ) as i64
     }
+}
+
+/// List one entry of a VFS directory descriptor. The kernel copies a
+/// NUL-terminated name into `buffer` and returns its length excluding NUL, 0 at
+/// end of directory, or a negative error code.
+pub fn readdir_fd(fd: u64, index: u64, buffer: &mut [u8]) -> i64 {
+    // SAFETY: the kernel validates the destination buffer before copying out.
+    unsafe {
+        syscall4(
+            SYS_READDIR_FD,
+            fd,
+            index,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+        ) as i64
+    }
+}
+
+pub fn unlink(path: &[u8]) -> i64 {
+    // SAFETY: `path` is a live user slice and the kernel validates its bounds.
+    unsafe { syscall3(SYS_UNLINK, path.as_ptr() as u64, path.len() as u64, 0) as i64 }
+}
+
+pub fn mkdir(path: &[u8]) -> i64 {
+    // SAFETY: `path` is a live user slice and the kernel validates its bounds.
+    unsafe { syscall3(SYS_MKDIR, path.as_ptr() as u64, path.len() as u64, 0) as i64 }
+}
+
+pub fn rmdir(path: &[u8]) -> i64 {
+    // SAFETY: `path` is a live user slice and the kernel validates its bounds.
+    unsafe { syscall3(SYS_RMDIR, path.as_ptr() as u64, path.len() as u64, 0) as i64 }
+}
+
+pub fn rename(old: &[u8], new: &[u8]) -> i64 {
+    // SAFETY: both paths are live user slices; the kernel validates both.
+    unsafe {
+        syscall4(
+            SYS_RENAME,
+            old.as_ptr() as u64,
+            old.len() as u64,
+            new.as_ptr() as u64,
+            new.len() as u64,
+        ) as i64
+    }
+}
+
+pub fn fsync(fd: u64) -> i64 {
+    // SAFETY: fsync takes one descriptor number and returns a result.
+    unsafe { syscall3(SYS_FSYNC, fd, 0, 0) as i64 }
+}
+
+pub fn chdir(path: &[u8]) -> i64 {
+    // SAFETY: `path` is a live user slice and the kernel validates its bounds.
+    unsafe { syscall3(SYS_CHDIR, path.as_ptr() as u64, path.len() as u64, 0) as i64 }
 }
 
 /// Raw pointer/length form used by the gate syscall error-contract check; the

@@ -7,10 +7,11 @@ M2B static ELF64 loader remains the only process creation path. M3 is in
 progress: M3A (read-only RAM filesystem, `4bed792`), M3B (ACPI MADT/IOAPIC
 routing, COM1/PS2 console input and built-in shell with a restart supervisor,
 `163e11d`), the Gate 2 real-logo boot screen (`df4cd19`) and M3C (PCI
-enumeration and modern virtio-blk) are committed. M3D (FAT32 filesystem and
-VFS) is next. Details and evidence are in `docs/milestone-2a.md`,
+enumeration and modern virtio-blk, `975bfa6`) are committed. M3D (VFS and FAT32
+on virtio-blk) is implemented and verified at 256 MiB and 512 MiB and is left
+uncommitted for review. Details and evidence are in `docs/milestone-2a.md`,
 `docs/milestone-2b.md`, `docs/milestone-2c.md`, `docs/milestone-3a.md`,
-`docs/milestone-3b.md` and `docs/milestone-3c.md`.
+`docs/milestone-3b.md`, `docs/milestone-3c.md` and `docs/milestone-3d.md`.
 
 ## Address spaces
 
@@ -113,6 +114,11 @@ deliberate limit, recorded so it is not mistaken for an oversight.
 
 ## RAM filesystem (M3A)
 
+M3D mounts this image at `/ram` in the unified VFS. The limits and path rules
+below describe the original M3A image format and gate; M3D's 128-byte path
+limit, relative paths, case rules and `.`/`..` normalization now govern
+`open`, `read`, `close`, `chdir` and `readdir_fd` for `/ram` as well.
+
 - One read-only image, `FFRAMFS1`, is generated on the host by
   `scripts/ramfs_image.py` from `user/ramfs/` and embedded in the kernel. The
   kernel validates it at boot as untrusted input: header magic, version,
@@ -146,6 +152,44 @@ deliberate limit, recorded so it is not mistaken for an oversight.
   too long, read length too large), `-2` bad pointer, `-3` write not permitted,
   `-5` file not found, `-6` descriptor table full. None of these faults the
   kernel.
+
+## VFS and FAT32 (M3D)
+
+- **Mounts:** `/` is the virtual root (read-only directory listing `ram` and
+  `disk`), `/ram` is the M3A read-only RAM filesystem, and `/disk` is the FAT32
+  volume on modern virtio-blk. `/disk` is absent when no valid volume is
+  mounted. `open`, `read`, `write`, `close`, `unlink`, `mkdir`, `rmdir`,
+  `rename`, `fsync`, `chdir` and `readdir_fd` use the single syscall table
+  below. Native paths are slash-separated; `C:\` drive letters are planned,
+  not implemented.
+- **Limits:** 128-byte paths, 63 UTF-16-unit name components (VFAT LFN, at most
+  5 entries), 64 MiB maximum file size, 16 directory levels, 4,096-byte I/O,
+  8 descriptors at fd 3..10, and the documented 64 MiB scratch disk (512-byte
+  clusters, 126,976 clusters, 2 FAT copies).
+- **Paths and names:** each process has a `cwd` starting at `/`; relative
+  paths, `.`, `..`, repeated and trailing slashes normalize to an absolute
+  path. Names are UTF-8, reject NUL/forbidden characters/trailing dot or space
+  and reserved DOS device names, and are case-insensitive but case-preserving
+  (stored spelling is returned by directory reads). LFN entries use VFAT
+  checksums; valid 8.3 short names get `~N` suffixes on collision.
+- **Untrusted volume validation:** MBR/whole-disk layout, BPB geometry, FAT32
+  cluster count, both FAT copies, FSInfo signatures, directory bounds, LFN
+  order/checksums, short names, cluster-chain bounds/loops, cross-links, lost
+  clusters and `.`/`..` clusters are checked before mounting. Malformed
+  volumes are refused without a fault; FSInfo hints are untrusted hints only.
+- **Write safety and locking:** a read-write mount clears the FAT clean bit;
+  data clusters are written before both FAT copies and the directory entry,
+  and deletion marks the directory entry first and then frees its chain.
+  `fsync` flushes updates and clean unmount sets the clean bit in both FAT
+  copies and updates FSInfo. A volume that is dirty at mount is read-only and
+  never modified (no fsck/repair). One kernel filesystem lock serialises
+  operations; a waiting process blocks in the scheduler (no spinning) and no
+  allocation happens in interrupt context. See `docs/milestone-3d.md` for the
+  full rules, fixture list and host scratch workflow.
+- **Errors:** `-1` invalid argument, `-2` bad pointer, `-3` not permitted,
+  `-4` would block, `-5` not found, `-6` descriptor table full, `-7` exists,
+  `-8` not a directory, `-9` is a directory, `-10` not empty, `-11` no space,
+  `-12` too large, `-14` I/O error.
 
 ## Console input, shell and supervisor (M3B)
 
@@ -184,7 +228,7 @@ and gets no kernel privileges; the kernel does not implement the NT kernel ABI
 or Windows drivers. This is planned work: Forgeframe does not run Windows
 programs today.
 
-## Syscall ABI (M3C version)
+## Syscall ABI (M3D version)
 
 - x86_64 `syscall`/`sysret`; SYSCALL loads CS/SS from `IA32_STAR`, clears
   IF/DF/TF/AC via `IA32_FMASK`, and enters `IA32_LSTAR`. The entry stub
@@ -193,7 +237,9 @@ programs today.
 - Number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
 - Return value in `rax`: non-negative result, or a negative error code from a
   small fixed set (`-1` invalid argument, `-2` bad pointer, `-3` not permitted,
-  `-4` would block, `-5` not found, `-6` descriptor table full).
+  `-4` would block, `-5` not found, `-6` descriptor table full, `-7` exists,
+  `-8` not a directory, `-9` is a directory, `-10` not empty, `-11` no space,
+  `-12` too large, `-14` I/O error).
 - No user pointer is dereferenced before validation. Copy-in and copy-out happen
   through kernel buffers or the validated HHDM copy-out helper.
 
@@ -210,22 +256,22 @@ the test range. All other numbers are reserved and return `-1`
 | Number | Category | Call / purpose | Arguments and status |
 | --- | --- | --- | --- |
 | 0 | assigned | `exit(status)` | `rdi` status; M2A, scheduler-aware zombie status in M2C |
-| 1 | assigned | `write(fd, buf, len)` | `rdi` fd, `rsi` buffer, `rdx` length; fd 1 serial (M2A/M2B), file write added by M3D |
-| 2 | assigned | `read(fd, buf, len)` | `rdi` fd, `rsi` buffer, `rdx` length; fd 0 blocking console (M3B), RAM files (M3A), disk files added by M3D |
+| 1 | assigned | `write(fd, buf, len)` | `rdi` fd, `rsi` buffer, `rdx` length; fd 1 serial (M2A/M2B), console (M3B), RAM/disk file write added by M3D (up to 4,096 bytes) |
+| 2 | assigned | `read(fd, buf, len)` | `rdi` fd, `rsi` buffer, `rdx` length; fd 0 blocking console (M3B), RAM files (M3A), `/disk` files and directories added by M3D (up to 4,096 bytes) |
 | 3 | assigned | `yield()` | no arguments; M2C |
 | 4 | assigned | `wait(pid, status_ptr)` | `rdi` pid, `rsi` status pointer; M2C |
-| 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags (M3A `flags=0` read-only; M3D adds read/write/create/truncate/append/directory flags) |
-| 6 | assigned | `close(fd)` | `rdi` fd; M3A |
+| 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags: `1` read, `2` write, `4` create, `8` truncate, `16` append, `32` directory (`0` means read-only); M3A read-only RAM files, M3D adds VFS paths and `/disk` read/write/create |
+| 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; bad/closed fd returns `-1` |
 | 7 | assigned | `readdir(index, buf, len)` | `rdi` index, `rsi` buffer, `rdx` length; M3B legacy `/ram` root listing, kept for M3B gates |
 | 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; M3B 104-byte read-only `SysInfo` |
 | 9 | planned | `map(size, prot)` | reserved for the later memory slice; returns `-1` today |
-| 10 | planned (M3D) | `unlink(path, len, 0)` | `rdi` path, `rsi` length; remove a file; returns `-1` until M3D |
-| 11 | planned (M3D) | `mkdir(path, len, 0)` | `rdi` path, `rsi` length; create a directory; returns `-1` until M3D |
-| 12 | planned (M3D) | `rmdir(path, len, 0)` | `rdi` path, `rsi` length; remove an empty directory; returns `-1` until M3D |
-| 13 | planned (M3D) | `rename(old, old_len, new, new_len)` | `rdi` old path, `rsi` old length, `rdx` new path, `r10` new length; same volume only; returns `-1` until M3D |
-| 14 | planned (M3D) | `fsync(fd)` | `rdi` fd; flush file and filesystem state; returns `-1` until M3D |
-| 15 | planned (M3D) | `chdir(path, len, 0)` | `rdi` path, `rsi` length; set the per-process current directory; returns `-1` until M3D |
-| 16 | planned (M3D) | `readdir_fd(fd, index, buf, len)` | `rdi` directory fd, `rsi` index, `rdx` buffer, `r10` length; list a VFS directory; returns `-1` until M3D |
+| 10 | assigned (M3D) | `unlink(path, len, 0)` | `rdi` path, `rsi` length; remove a file and free its chain; directories return `-9` |
+| 11 | assigned (M3D) | `mkdir(path, len, 0)` | `rdi` path, `rsi` length; create a directory with `.`/`..`; existing `-7`, missing parent `-5`, read-only `-3` |
+| 12 | assigned (M3D) | `rmdir(path, len, 0)` | `rdi` path, `rsi` length; remove an empty directory; non-empty `-10`, file `-8`, mounts `-3`/`-1` |
+| 13 | assigned (M3D) | `rename(old, old_len, new, new_len)` | `rdi` old path, `rsi` old length, `rdx` new path, `r10` new length; same-volume files/directories only; updates `..`; cross-volume/`/ram` returns `-3` |
+| 14 | assigned (M3D) | `fsync(fd)` | `rdi` fd; flush a writable disk file's data, FAT copies, directory state and FSInfo free count/hint; bad/closed/directory fd `-1`, read-only/RAM `-3` |
+| 15 | assigned (M3D) | `chdir(path, len, 0)` | `rdi` path, `rsi` length; set the per-process current directory to an existing validated directory |
+| 16 | assigned (M3D) | `readdir_fd(fd, index, buf, len)` | `rdi` directory fd, `rsi` index, `rdx` buffer, `r10` length; list a VFS directory (length-prefixed name; EOF `0`, small buffer `-1`) |
 | 17..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
@@ -235,7 +281,8 @@ the test range. All other numbers are reserved and return `-1`
 The old M3C experiment used number 9 for `SYS_BLOCK`. That is removed: 9 is
 kept for `map`, and all test-only syscalls now live in `0x7F00..=0x7FFF`. A
 normal build was checked by calling both 9 and 0x7F00 from the shell and
-requires `-1` for each. M3D uses numbers 10..16 from this table.
+requires `-1` for each. M3D dispatches numbers 10..16 from this table and
+normal builds never dispatch the test range `0x7F00..=0x7FFF`.
 
 The shell, file manager and compositor use this same surface; none gets a
 privileged shortcut.

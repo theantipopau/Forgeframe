@@ -1,9 +1,14 @@
-//! Forgeframe Milestone 3B built-in user-space shell.
+//! Forgeframe Milestone 3B/3D built-in user-space shell.
 //!
 //! The kernel passes raw bytes through `read(0)`; this shell does all line
 //! editing (echo, backspace, Enter, Ctrl+C, 64-byte maximum line). Commands are
 //! built in only: no `exec`, no program loading from the filesystem, no pipes
-//! or redirection.
+//! or redirection. M3D adds VFS commands over `/ram` and `/disk`: copy/cp,
+//! del/rm, md/mkdir, rd/rmdir, ren/mv, write, cd and path-aware dir/ls/type/cat.
+//!
+//! Two-path commands (`copy`/`cp`, `ren`/`mv`) split their argument at the first
+//! space, so those paths cannot contain spaces. `write` treats everything after
+//! the first separator as text.
 
 #![no_std]
 #![no_main]
@@ -16,6 +21,8 @@ use sys::SysInfo;
 
 const MAX_LINE: usize = 64;
 const CHUNK: usize = 64;
+const COPY_CHUNK: usize = 256;
+const NAME_BUFFER: usize = 257;
 const PROMPT: &[u8] = b"forgeframe> ";
 
 global_asm!(
@@ -67,7 +74,6 @@ impl Editor {
             );
         }
     }
-
 }
 
 fn put(bytes: &[u8]) {
@@ -218,29 +224,77 @@ fn print_info_error(result: i64) {
     put(b"error: sysinfo failed\r\n");
 }
 
+fn print_error(label: &[u8], code: i64) {
+    put(label);
+    put(b": error (error ");
+    put_i64(code);
+    put(b")\r\n");
+}
+
+fn print_usage(command: &[u8], suffix: &[u8]) {
+    put(b"usage: ");
+    put(command);
+    put(b" ");
+    put(suffix);
+    crlf();
+}
+
+/// Split a two-path argument at the first space. Both paths must be non-empty.
+fn split_two(argument: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut position = 0usize;
+    while position < argument.len() && argument[position] != b' ' {
+        position += 1;
+    }
+    if position == 0 || position >= argument.len() {
+        return None;
+    }
+    let first = &argument[..position];
+    let mut second_start = position + 1;
+    while second_start < argument.len() && argument[second_start] == b' ' {
+        second_start += 1;
+    }
+    if second_start >= argument.len() {
+        return None;
+    }
+    Some((first, &argument[second_start..]))
+}
+
 fn cmd_help() {
     put(b"Built-in commands (max line 64 bytes):\r\n");
     put(b"  help                  this list\r\n");
     put(b"  ver / uname           version information\r\n");
     put(b"  echo <text>           print text\r\n");
-    put(b"  dir / ls              list RAM files\r\n");
-    put(b"  type / cat <file>     print a RAM file\r\n");
+    put(b"  dir / ls [path]       list a directory (default: current)\r\n");
+    put(b"  type / cat <file>     print a file\r\n");
+    put(b"  copy / cp <src> <dst> copy a file\r\n");
+    put(b"  del / rm <file>       delete a file\r\n");
+    put(b"  md / mkdir <dir>      create a directory\r\n");
+    put(b"  rd / rmdir <dir>      remove an empty directory\r\n");
+    put(b"  ren / mv <old> <new>  rename on the same volume\r\n");
+    put(b"  write <file> <text>   create/truncate a file and write text\r\n");
+    put(b"  cd [path]             change current directory\r\n");
     put(b"  cls / clear           clear the screen\r\n");
     put(b"  mem                   free frames and heap in use\r\n");
     put(b"  uptime                ticks, approximate seconds and counters\r\n");
     put(b"  exit                  leave the shell (supervisor restarts it)\r\n");
 }
 
-fn cmd_dir() {
-    let mut buffer = core::mem::MaybeUninit::<[u8; CHUNK]>::uninit();
-    let slice = unsafe {
-        core::slice::from_raw_parts_mut(buffer.as_mut_ptr() as *mut u8, CHUNK)
+fn cmd_dir(arg: &[u8], command: &[u8]) {
+    let mut name_buffer = core::mem::MaybeUninit::<[u8; NAME_BUFFER]>::uninit();
+    let names = unsafe {
+        core::slice::from_raw_parts_mut(name_buffer.as_mut_ptr() as *mut u8, NAME_BUFFER)
     };
+    let path: &[u8] = if arg.is_empty() { b"." } else { arg };
+    let fd = sys::open_flags(path, sys::O_READ | sys::O_DIRECTORY);
+    if fd < 0 {
+        print_error(command, fd);
+        return;
+    }
     let mut index = 0u64;
     loop {
-        let result = sys::readdir(index, slice);
+        let result = sys::readdir_fd(fd as u64, index, names);
         if result > 0 {
-            put(&slice[..result as usize]);
+            put(&names[..result as usize]);
             crlf();
             index += 1;
             continue;
@@ -248,69 +302,30 @@ fn cmd_dir() {
         if result == 0 {
             break;
         }
-        put(b"dir: error (error ");
-        if result < 0 {
-            put_byte(b'-');
-            put_u64(result.unsigned_abs());
-        } else {
-            put_u64(result as u64);
-        }
-        put(b")\r\n");
+        print_error(command, result);
         break;
     }
-}
-
-fn build_path(buffer: &mut [u8], arg: &[u8], command: &[u8]) -> Option<usize> {
-    let mut length = 0usize;
-    if arg.is_empty() {
-        put(b"usage: ");
-        put(command);
-        put(b" <file>\r\n");
-        return None;
-    }
-    if arg[0] != b'/' {
-        buffer[0] = b'/';
-        length = 1;
-    }
-    let mut index = 0usize;
-    while index < arg.len() {
-        if length >= buffer.len() {
-            put(b"error: invalid path (error -1)\r\n");
-            return None;
-        }
-        buffer[length] = arg[index];
-        length += 1;
-        index += 1;
-    }
-    if length == 0 || length > buffer.len() {
-        put(b"error: invalid path (error -1)\r\n");
-        return None;
-    }
-    Some(length)
+    let _ = sys::close(fd as u64);
 }
 
 fn cmd_type(arg: &[u8], command: &[u8]) {
-    let mut path_storage = core::mem::MaybeUninit::<[u8; 64]>::uninit();
-    let path_slice = unsafe {
-        core::slice::from_raw_parts_mut(path_storage.as_mut_ptr() as *mut u8, 64)
-    };
-    let Some(length) = build_path(path_slice, arg, command) else {
+    if arg.is_empty() {
+        print_usage(command, b"<file>");
         return;
-    };
-    let path = &path_slice[..length];
+    }
+    let path = arg;
     let fd = sys::open(path);
     if fd < 0 {
-        if fd == -5 {
+        if fd == sys::E_NOT_FOUND {
             put(command);
             put(b": ");
             put(path);
             put(b": not found (error -5)\r\n");
-        } else if fd == -1 {
+        } else if fd == sys::E_INVALID_ARGUMENT {
             put(b"error: invalid path (error -1)\r\n");
         } else {
             put(b"error: open failed (error ");
-            put_byte(b'-');
-            put_u64(fd.unsigned_abs());
+            put_i64(fd);
             put(b")\r\n");
         }
         return;
@@ -327,13 +342,123 @@ fn cmd_type(arg: &[u8], command: &[u8]) {
         }
         if result < 0 {
             put(b"error: read failed (error ");
-            put_byte(b'-');
-            put_u64(result.unsigned_abs());
+            put_i64(result);
             put(b")\r\n");
         }
         break;
     }
     let _ = sys::close(fd as u64);
+}
+
+fn cmd_copy(argument: &[u8], command: &[u8]) {
+    let Some((source, destination)) = split_two(argument) else {
+        print_usage(command, b"<source> <dest>");
+        return;
+    };
+    let source_fd = sys::open(source);
+    if source_fd < 0 {
+        print_error(command, source_fd);
+        return;
+    }
+    let dest_fd = sys::open_flags(
+        destination,
+        sys::O_WRITE | sys::O_CREATE | sys::O_TRUNC,
+    );
+    if dest_fd < 0 {
+        let _ = sys::close(source_fd as u64);
+        print_error(command, dest_fd);
+        return;
+    }
+    let mut buffer = core::mem::MaybeUninit::<[u8; COPY_CHUNK]>::uninit();
+    let slice = unsafe {
+        core::slice::from_raw_parts_mut(buffer.as_mut_ptr() as *mut u8, COPY_CHUNK)
+    };
+    'read: loop {
+        let count = sys::read(source_fd as u64, slice);
+        if count == 0 {
+            break;
+        }
+        if count < 0 {
+            print_error(command, count);
+            break 'read;
+        }
+        let mut written = 0usize;
+        while written < count as usize {
+            let result = sys::write(dest_fd as u64, &slice[written..count as usize]);
+            if result <= 0 {
+                print_error(command, if result < 0 { result } else { sys::E_IO });
+                break 'read;
+            }
+            written += result as usize;
+        }
+    }
+    let _ = sys::close(source_fd as u64);
+    let _ = sys::close(dest_fd as u64);
+}
+
+fn cmd_simple<F: Fn(&[u8]) -> i64>(argument: &[u8], command: &[u8], operation: F) {
+    if argument.is_empty() {
+        print_usage(command, b"<path>");
+        return;
+    }
+    let result = operation(argument);
+    if result < 0 {
+        print_error(command, result);
+    }
+}
+
+fn cmd_rename(argument: &[u8], command: &[u8]) {
+    let Some((old, new)) = split_two(argument) else {
+        print_usage(command, b"<old> <new>");
+        return;
+    };
+    let result = sys::rename(old, new);
+    if result < 0 {
+        print_error(command, result);
+    }
+}
+
+fn cmd_write(argument: &[u8], command: &[u8]) {
+    if argument.is_empty() {
+        print_usage(command, b"<file> <text>");
+        return;
+    }
+    let mut separator = 0usize;
+    while separator < argument.len() && argument[separator] != b' ' {
+        separator += 1;
+    }
+    let path = &argument[..separator];
+    let text: &[u8] = if separator < argument.len() {
+        &argument[separator + 1..]
+    } else {
+        b""
+    };
+    if path.is_empty() {
+        print_usage(command, b"<file> <text>");
+        return;
+    }
+    let fd = sys::open_flags(path, sys::O_WRITE | sys::O_CREATE | sys::O_TRUNC);
+    if fd < 0 {
+        print_error(command, fd);
+        return;
+    }
+    if !text.is_empty() {
+        let result = sys::write(fd as u64, text);
+        if result < 0 {
+            print_error(command, result);
+        } else if result as usize != text.len() {
+            print_error(command, sys::E_IO);
+        }
+    }
+    let _ = sys::close(fd as u64);
+}
+
+fn cmd_cd(argument: &[u8], command: &[u8]) {
+    let path: &[u8] = if argument.is_empty() { b"/" } else { argument };
+    let result = sys::chdir(path);
+    if result < 0 {
+        print_error(command, result);
+    }
 }
 
 fn cmd_mem() {
@@ -475,11 +600,25 @@ fn execute(line: &[u8]) {
         put(argument);
         crlf();
     } else if bytes_equal(command, b"dir") || bytes_equal(command, b"ls") {
-        cmd_dir();
+        cmd_dir(argument, command);
     } else if bytes_equal(command, b"type") {
         cmd_type(argument, b"type");
     } else if bytes_equal(command, b"cat") {
         cmd_type(argument, b"cat");
+    } else if bytes_equal(command, b"copy") || bytes_equal(command, b"cp") {
+        cmd_copy(argument, command);
+    } else if bytes_equal(command, b"del") || bytes_equal(command, b"rm") {
+        cmd_simple(argument, command, sys::unlink);
+    } else if bytes_equal(command, b"md") || bytes_equal(command, b"mkdir") {
+        cmd_simple(argument, command, sys::mkdir);
+    } else if bytes_equal(command, b"rd") || bytes_equal(command, b"rmdir") {
+        cmd_simple(argument, command, sys::rmdir);
+    } else if bytes_equal(command, b"ren") || bytes_equal(command, b"mv") {
+        cmd_rename(argument, command);
+    } else if bytes_equal(command, b"write") {
+        cmd_write(argument, command);
+    } else if bytes_equal(command, b"cd") {
+        cmd_cd(argument, command);
     } else if bytes_equal(command, b"cls") || bytes_equal(command, b"clear") {
         put(b"\x1b[2J\x1b[H");
     } else if bytes_equal(command, b"mem") {

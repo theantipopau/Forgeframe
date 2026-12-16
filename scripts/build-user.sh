@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Build the static, non-PIE ELF64 user programs (hello, user, m2c, m3a, the
-# M3B built-in shell and the M3C block gate), the malformed-ELF fixture pack, and the M3A FFRAMFS1
-# image plus its malformed test pack. The kernel embeds these build/user/
-# artifacts per gate feature.
+# M3B built-in shell, the M3C block gate and the M3D VFS/FAT32 gate), the
+# malformed-ELF fixture pack, the M3A FFRAMFS1 image plus its malformed test
+# pack, and the M3D FAT32 malformed/positive fixture pack. The kernel embeds
+# these build/user/ artifacts per gate feature.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 mkdir -p build/user
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -21,6 +22,7 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m2c build/user/m2c.e
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3a build/user/m3a.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3b build/user/m3b.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3c build/user/m3c.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m3d build/user/m3d.elf
 python scripts/ramfs_image.py \
     --source-dir user/ramfs \
     --out build/user/ramfs.img \
@@ -31,3 +33,6 @@ python scripts/m2b_fixtures.py \
     --base build/user/user.elf \
     --out-dir build/user/malformed \
     --pack build/user/malformed.pack
+python scripts/fat32_image.py \
+    --bad-pack build/user/fat32_bad.pack \
+    --bad-manifest build/user/fat32_bad_manifest.txt

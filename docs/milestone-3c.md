@@ -1,9 +1,12 @@
 # Milestone 3C - PCI enumeration and modern virtio-blk
 
-Status: M3C is implemented and verified at 256 MiB and 512 MiB and committed.
-M3A (`4bed792`), M3B (`163e11d`) and the Gate 2 real-logo boot screen
-(`df4cd19`) are committed before it. M3C keeps a disk driver only: there is no
-filesystem, no MSI-X, no multiple queues, no AHCI, no NVMe, no USB and no SMP.
+Status: M3C is implemented and verified at 256 MiB and 512 MiB and committed as
+`975bfa67d4dcb8153e203605842741180a4a98a2`. M3A (`4bed792`), M3B (`163e11d`)
+and the Gate 2 real-logo boot screen (`df4cd19`) are committed before it. M3C
+kept a disk driver only; M3D now adds the VFS and FAT32 on top of it and is
+implemented and verified at 256 MiB and 512 MiB, left uncommitted for review
+(see `docs/milestone-3d.md`). M3C itself has no MSI-X, no multiple queues, no
+AHCI, no NVMe, no USB and no SMP.
 
 ## What M3C adds
 
@@ -178,11 +181,12 @@ SHA-256 before/after equality. The gate is part of `scripts/test.sh` (256 MiB an
 
 ## Next slice
 
-**M3D: FAT32 filesystem on the modern virtio-blk device.** Use the M3C
-`read_sectors`/`write_sectors` driver as the block layer and implement a small
-FAT32 filesystem (mount, file create/read/write, directory entries, fsck-style
-validation, clean unmount). FAT32 is recommended because Windows can read and
-write it, which lets the scratch disk image be inspected and populated on the
-host without custom tools. Keep raw disk access behind kernel block interfaces;
-normal processes continue to see only filesystem syscalls. Defer multiple
-virtio queues, MSI-X, AHCI, NVMe, USB and SMP.
+**M3D: VFS and FAT32 on virtio-blk (implemented and verified, uncommitted).**
+This was the M3C handoff plan; the completed slice is documented in
+`docs/milestone-3d.md`. It uses the M3C `read_sectors`/`write_sectors` driver
+and adds `/`, `/ram` and `/disk`, FAT32 mount/file create/read/write, directory
+entries, untrusted-volume validation, clean unmount, fixed timestamps, syscalls
+10..16 and shell file commands. Raw disk access stays behind kernel filesystem
+syscalls; normal processes see only filesystem syscalls. Multiple virtio
+queues, MSI-X, AHCI, NVMe, USB and SMP remain out of scope. **Next: M3E, exec
+from disk.**

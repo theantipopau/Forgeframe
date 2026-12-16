@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M3C plus Gate 2 boot screen:
+# Acceptance test for Forgeframe milestones M0 through M3D plus Gate 2 boot screen:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -61,7 +61,13 @@
 #      13 MCFG fixtures, PCI records, BAR page-walk, DMA error contracts,
 #      teardown and NO-LEAK equality, unchanged boot image), plus a 256 MiB q35
 #      boot to exercise the MCFG/ECAM path,
-#  17. record a resource baseline to build/logs/resources.txt on every run,
+#  17. run the M3D VFS and FAT32 gate at 256 and 512 MiB with a fresh 64 MiB
+#      scratch disk (512-byte clusters, fixed 1980-01-01 00:00:00 timestamps):
+#      cold boot writes files, the host checks them with 7-Zip and an
+#      independent FAT copy/chain/FSInfo audit, warm boot verifies persistence
+#      on the same image, a dirty copy proves read-only mount without writes,
+#      and the normal-build shell exercises /ram and /disk commands,
+#  18. record a resource baseline to build/logs/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -1176,3 +1182,59 @@ echo ""
 echo "M3C GATE: PASS (256 MiB and 512 MiB legacy fallback, plus 256 MiB q35 ECAM)"
 echo ""
 echo "M3C: PASS (PCI enumeration, modern virtio-blk, scratch persistence and no leaks)"
+
+# ---------------------------------------------------------------------------
+# Milestone 3D: VFS and FAT32 on modern virtio-blk. Each run uses a fresh
+# documented 64 MiB scratch image (512-byte clusters, fixed timestamp
+# 1980-01-01 00:00:00). The gate boots cold and warm through the same image,
+# checks the log contracts, runs 7-Zip and an independent FAT copy/chain/FSInfo
+# audit on the host, and boots a dirty copy to prove a no-write read-only mount.
+# The normal-build shell is then driven over /ram and /disk with a scratch disk.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M3D VFS and FAT32 gate: build the dedicated image =="
+if ! ./scripts/build.sh --m3d-gate; then
+    echo "M3D GATE: FAIL (image build)"
+    exit 1
+fi
+if ! ./scripts/build.sh > build/logs/m3d-normal-build.log 2>&1; then
+    echo "M3D GATE: FAIL (normal build for the shell check)"
+    exit 1
+fi
+
+M3D_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M3D gate: $size (cold+warm+host checks+dirty read-only probe) =="
+    python scripts/m3d_test.py \
+        --image build/forgeframe-test-m3d-gate.img \
+        --log-prefix "build/logs/m3d-gate-$size" \
+        --memory "$size" \
+        --scratch "build/logs/m3d-scratch-$size.img" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M3D_FAIL=1
+    fi
+done
+echo ""
+echo "== M3D gate: normal-build shell over /ram and /disk (256M q35) =="
+python scripts/m3d_test.py \
+    --image build/forgeframe-test-m3d-gate.img \
+    --log-prefix build/logs/m3d-gate-shell-256M \
+    --memory 256M \
+    --machine q35 \
+    --scratch build/logs/m3d-scratch-shell-256M.img \
+    --shell-image build/forgeframe.img \
+    --timeout "$TIMEOUT"
+if [[ $? -ne 0 ]]; then
+    M3D_FAIL=1
+fi
+if [[ $M3D_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M3D GATE: FAIL (see build/logs/m3d-gate-*.log)"
+    exit 1
+fi
+echo ""
+echo "M3D GATE: PASS (256 MiB and 512 MiB cold+warm+host checks+dirty read-only, plus shell /ram /disk)"
+echo ""
+echo "M3D: PASS (VFS, FAT32 write safety, 64 MiB scratch workflow and shell commands; uncommitted)"

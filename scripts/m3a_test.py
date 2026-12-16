@@ -325,7 +325,7 @@ def check_gate(text: str, checks: Checks, files: dict[str, bytes]) -> None:
         "both independent readers got bytes 0..8 then 8..16 with expected hashes",
     )
     independent_opens = re.findall(
-        r"FORGEFRAME: m3a open pid=([0-9]+) path=data\.bin fd=3 size=272 slot=0",
+        r'FORGEFRAME: m3d fs open pid=([0-9]+) path="/ram/data\.bin" fd=3 slot=0 size=272 ',
         text,
     )
     expected_readers = {
@@ -339,25 +339,25 @@ def check_gate(text: str, checks: Checks, files: dict[str, bytes]) -> None:
 
     # --- Documented errors --------------------------------------------------
     errors = search(
-        r"FORGEFRAME: m3a errors empty=-1 long=-1 utf8=-1 dotdot=-1 missing=-5 "
-        r"not-absolute=-1 nul=-1 badptr-open=-2 badptr-read=-2 badfd=-1 "
+        r"FORGEFRAME: m3a errors empty=-1 long=-1 utf8=-1 dotdot=0 missing=-5 "
+        r"not-absolute=-5 nul=-1 badptr-open=-2 badptr-read=-2 badfd=-1 "
         r"close-badfd=-1 close=0 read-closed=-1 double-close=-1 write-file=-3 pass=yes",
         text,
     )
     checks.ok(errors is not None, "documented error results returned for every bad request")
     refusal_reasons = [
         "reason=empty ret=-1",
-        "reason=too-long len=65 max=64 ret=-1",
-        "reason=invalid-utf8 ret=-1",
-        "reason=dotdot ret=-1",
-        "path=missing.txt reason=not-found ret=-5",
-        "reason=not-absolute ret=-1",
-        "reason=nul ret=-1",
-        "reason=bad-pointer ptr=0x0000000000000010 len=1 detail=unmapped-range ret=-2",
+        "reason=too-long len=129 max=128 ret=-1",
+        "reason=invalid-utf8 len=2 ret=-1",
+        'path="/ram/hello.txt" fd=3 slot=0 size=52 kind=file flags=0x1',
+        'path="/missing.txt" reason=not-found ret=-5',
+        'path="/hello.txt" reason=not-found ret=-5',
+        "reason=nul len=11 ret=-1",
+        "reason=bad-pointer detail=unmapped-range ptr=0x0000000000000010 len=1 ret=-2",
         "reason=unmapped-range ptr=0x0000000000000010 len=4 ret=-2",
         "reason=bad-fd fd=999 ret=-1",
         "reason=closed-fd fd=3 ret=-1",
-        "reason=closed-fd fd=3 ret=-1",
+        "reason=read-only-filesystem fd=3 ret=-3",
     ]
     errors_pid = pid_by_name.get("errors")
     error_lines = [
@@ -367,11 +367,12 @@ def check_gate(text: str, checks: Checks, files: dict[str, bytes]) -> None:
     joined = "\n".join(error_lines)
     checks.ok(
         all(reason in joined for reason in refusal_reasons)
+        and joined.count("m3d fs read refused") >= 3
         and joined.count("reason=bad-fd fd=999 ret=-1") == 2
         and joined.count("reason=closed-fd fd=3 ret=-1") == 2
-        and "m3a close refused" in joined
-        and "m3a close pid=" in joined,
-        "kernel logged each bad path, pointer, descriptor and double close with its error",
+        and "m3d fs close refused" in joined
+        and "m3d fs close pid=" in joined,
+        "kernel logged each bad path, pointer, descriptor, dotdot normalization and double close with its result",
     )
     checks.ok(
         errors_pid is not None
@@ -387,21 +388,21 @@ def check_gate(text: str, checks: Checks, files: dict[str, bytes]) -> None:
     full_pid = pid_by_name.get("full-table")
     full_lines = [
         line for line in text.splitlines()
-        if full_pid is not None and f"m3a open pid={full_pid} " in line
+        if full_pid is not None and f"FORGEFRAME: m3d fs open pid={full_pid} " in line
     ]
     full_fds = [
         int(m.group(1))
         for line in full_lines
-        for m in [re.search(r" fd=([0-9]+) size=52 slot=([0-9]+)$", line)]
+        for m in [re.search(r'path="/ram/hello\.txt" fd=([0-9]+) slot=[0-9]+ size=52 ', line)]
         if m is not None
     ]
     checks.ok(
         full is not None
         and full_fds == list(range(3, 11))
         and full_pid is not None
-        and f"FORGEFRAME: m3a open refused pid={full_pid} path=hello.txt "
+        and f'FORGEFRAME: m3d fs open refused pid={full_pid} path="/ram/hello.txt" '
         "reason=fd-table-full ret=-6" in text
-        and len(re.findall(rf"FORGEFRAME: m3a close pid={full_pid} fd=[0-9]+ ok=yes", text)) == 8,
+        and len(re.findall(rf"FORGEFRAME: m3d fs close pid={full_pid} fd=[0-9]+ ok=yes", text)) == 8,
         "full table accepted fds 3..10, refused the ninth with -6, and closed all eight",
     )
 
@@ -410,7 +411,7 @@ def check_gate(text: str, checks: Checks, files: dict[str, bytes]) -> None:
     exit_pid = pid_by_name.get("exit-open")
     checks.ok(
         fault_pid is not None
-        and f"FORGEFRAME: m3a open pid={fault_pid} path=notes.txt fd=3 size=221 slot=0" in text
+        and f'FORGEFRAME: m3d fs open pid={fault_pid} path="/ram/notes.txt" fd=3 slot=0 size=221 ' in text
         and "FORGEFRAME: m3a fault-open fd=3 ready=yes" in text
         and re.search(
             rf"FORGEFRAME: m2a user fault pid={fault_pid} kind=divide-error "
@@ -423,7 +424,7 @@ def check_gate(text: str, checks: Checks, files: dict[str, bytes]) -> None:
     )
     checks.ok(
         exit_pid is not None
-        and f"FORGEFRAME: m3a open pid={exit_pid} path=notes.txt fd=3 size=221 slot=0" in text
+        and f'FORGEFRAME: m3d fs open pid={exit_pid} path="/ram/notes.txt" fd=3 slot=0 size=221 ' in text
         and "FORGEFRAME: m3a exit-open fd=3 leaving-open=yes" in text
         and f"FORGEFRAME: m2a process exit pid={exit_pid} name=exit-open status=0" in text
         and f"FORGEFRAME: m3a fds-closed pid={exit_pid} open=1 reason=exit" in text,

@@ -26,10 +26,10 @@ const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 const FILES: [(&[u8], &str); 4] = [
-    (b"/hello.txt", "hello.txt"),
-    (b"/notes.txt", "notes.txt"),
-    (b"/data.bin", "data.bin"),
-    (b"/empty.txt", "empty.txt"),
+    (b"/ram/hello.txt", "hello.txt"),
+    (b"/ram/notes.txt", "notes.txt"),
+    (b"/ram/data.bin", "data.bin"),
+    (b"/ram/empty.txt", "empty.txt"),
 ];
 
 global_asm!(
@@ -195,7 +195,7 @@ fn case_read_files() -> ! {
 }
 
 fn case_independent(tag: &[u8]) -> ! {
-    let fd = open(b"/data.bin");
+    let fd = open(b"/ram/data.bin");
     if fd < 0 {
         exit(80)
     }
@@ -235,7 +235,7 @@ fn case_independent(tag: &[u8]) -> ! {
 }
 
 fn case_fault_open() -> ! {
-    let fd = open(b"/notes.txt");
+    let fd = open(b"/ram/notes.txt");
     if fd < 0 {
         exit(84)
     }
@@ -257,16 +257,23 @@ fn case_fault_open() -> ! {
 
 fn case_errors() -> ! {
     let empty = open(b"");
-    let mut long = [b'/'; 65];
-    long[64] = b'a';
+    // The unified M3D VFS allows 128-byte paths; 129 bytes is too long.
+    let mut long = [b'/'; 129];
+    long[128] = b'a';
     let too_long = open(&long);
     let invalid_utf8 = open(&[b'/', 0xff]);
-    let dotdot = open(b"/../hello.txt");
+    // With the M3D VFS, .. normalizes and relative paths resolve against cwd "/".
+    let dotdot_fd = open(b"/../ram/hello.txt");
+    let dotdot = if dotdot_fd >= 0 && close(dotdot_fd as u64) == 0 {
+        0
+    } else {
+        -1
+    };
     let missing = open(b"/missing.txt");
     let not_absolute = open(b"hello.txt");
     let nul = open(b"/hello\x00.txt");
     let bad_pointer_open = unsafe { syscall3(sys::SYS_OPEN, 0x10, 1, 0) as i64 };
-    let fd = open(b"/hello.txt");
+    let fd = open(b"/ram/hello.txt");
     let mut buffer = [0u8; 8];
     let bad_pointer_read = if fd >= 0 {
         unsafe { syscall3(sys::SYS_READ, fd as u64, 0x10, 4) as i64 }
@@ -278,7 +285,7 @@ fn case_errors() -> ! {
     let closed = if fd >= 0 { close(fd as u64) } else { 1 };
     let read_closed = read(fd.max(0) as u64, &mut buffer);
     let double_close = close(fd.max(0) as u64);
-    let notes_fd = open(b"/notes.txt");
+    let notes_fd = open(b"/ram/notes.txt");
     let write_file = if notes_fd >= 0 {
         write(notes_fd as u64, b"x")
     } else {
@@ -290,9 +297,9 @@ fn case_errors() -> ! {
     let pass = empty == -1
         && too_long == -1
         && invalid_utf8 == -1
-        && dotdot == -1
+        && dotdot == 0
         && missing == -5
-        && not_absolute == -1
+        && not_absolute == -5
         && nul == -1
         && bad_pointer_open == -2
         && bad_pointer_read == -2
@@ -343,7 +350,7 @@ fn case_full_table() -> ! {
     let mut fds = [0i64; 8];
     let mut opened = 0usize;
     for slot in fds.iter_mut() {
-        let fd = open(b"/hello.txt");
+        let fd = open(b"/ram/hello.txt");
         if fd >= 0 {
             *slot = fd;
             opened += 1;
@@ -351,7 +358,7 @@ fn case_full_table() -> ! {
             *slot = -1;
         }
     }
-    let ninth = open(b"/hello.txt");
+    let ninth = open(b"/ram/hello.txt");
     let mut closed = 0usize;
     for fd in fds {
         if fd >= 0 && close(fd as u64) == 0 {
@@ -373,7 +380,7 @@ fn case_full_table() -> ! {
 }
 
 fn case_exit_open() -> ! {
-    let fd = open(b"/notes.txt");
+    let fd = open(b"/ram/notes.txt");
     if fd < 0 {
         exit(85)
     }

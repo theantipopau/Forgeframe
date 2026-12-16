@@ -29,7 +29,7 @@ system or server yet.
 | M0 | First boot | **Done** | Freestanding kernel, Limine, UEFI image, serial report, boot screen, smoke test with negative control |
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
-| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell committed (`163e11d`); real-logo boot screen committed (`df4cd19`); M3C PCI enumeration and modern virtio-blk committed; M3D FAT32 on virtio-blk next |
+| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell committed (`163e11d`); real-logo boot screen committed (`df4cd19`); M3C PCI enumeration and modern virtio-blk committed (`975bfa6`); M3D VFS and FAT32 on virtio-blk implemented and verified (left uncommitted); M3E exec from disk next |
 | M4 | Desktop slice | **Planned** | Shared UI toolkit, compositor, taskbar, file manager, tickless idle |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
@@ -39,9 +39,11 @@ system or server yet.
 M2 is complete: M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`). M3A
 (`4bed792`) and M3B (`163e11d`) are committed, and the real-logo boot screen is
 committed as its own change (`df4cd19`). M3C (PCI enumeration and modern
-virtio-blk) is implemented and verified at 256 and 512 MiB and committed. See
-[`docs/milestone-3b.md`](docs/milestone-3b.md),
+virtio-blk) is committed as `975bfa6`. M3D (VFS and FAT32 on virtio-blk) is
+implemented and verified at 256 and 512 MiB and is left uncommitted for review.
+See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
+[`docs/milestone-3d.md`](docs/milestone-3d.md),
 [`docs/boot-screen.md`](docs/boot-screen.md) and [`docs/roadmap.md`](docs/roadmap.md)
 for the full plan.
 
@@ -103,13 +105,14 @@ Every claim below is backed by a passing gate in `scripts/test.sh`:
 - **Zeroed memory between processes:** every user, page-table, user-stack and
   kernel-stack frame is zeroed before mapping; a marker fill/scan pair finds
   zero markers in reused frames.
-- **No leaks:** the M2B, M2C, M3A, M3B and M3C gates return free frames and heap
-  in-use bytes to baseline after every wave (M2C: 95/95 checks, 31 processes,
-  12 waves; M3A: 40/40 checks, 7 processes, 6 waves; M3B: 63/63 host
+- **No leaks:** the M2B, M2C, M3A, M3B, M3C and M3D gates return free frames and
+  heap in-use bytes to baseline after every wave (M2C: 95/95 checks, 31
+  processes, 12 waves; M3A: 40/40 checks, 7 processes, 6 waves; M3B: 63/63 host
   assertions, four shell launches with exit/crash restarts and unchanged
   baseline frames and heap, plus the boot-logo fixture and layout checks; M3C:
   five driver-owned DMA frames freed on teardown and frames/heap equal to
-  baseline).
+  baseline; M3D: 46/46 gate checks, 34/34 FAT fixtures, 7 process waves and
+  equal baselines with an empty process table).
 - **Read-only RAM filesystem (M3A, `4bed792`):** a host-generated `FFRAMFS1`
   image is validated at boot as untrusted input, 21 malformed fixtures are
   refused without a fault, user programs read files with `open`/`read`/`close`,
@@ -141,6 +144,28 @@ Every claim below is backed by a passing gate in `scripts/test.sh`:
   passes with no fault and normal builds return invalid argument for both the
   old number 9 and the test-range number `0x7F00`. See
   [`docs/milestone-3c.md`](docs/milestone-3c.md).
+- **VFS and FAT32 on virtio-blk (M3D, implemented and verified, left
+  uncommitted):** mounts are `/` (root listing), `/ram` (read-only M3A files)
+  and `/disk` (FAT32 on modern virtio-blk). The documented 64 MiB scratch disk
+  has 512-byte clusters, mirrored FAT copies and fixed `1980-01-01 00:00:00`
+  timestamps (checked with 7-Zip). Untrusted-volume validation refuses 30
+  malformed fixtures without a fault while accepting whole-disk, MBR `0x0B`,
+  dirty read-only and lying-FSInfo positives. Syscalls 10..16 add `unlink`,
+  `mkdir`, `rmdir`, `rename`, `fsync`, `chdir` and `readdir_fd`; `open` adds
+  read/write/create/truncate/append/directory flags. Names are
+  case-insensitive and case-preserving with VFAT LFN checksums, valid 8.3
+  `~N` short names, forbidden/reserved-name refusal, 128-byte paths and
+  per-process cwd with relative/`.`/`..` normalization. Writes use data-first
+  then both FAT copies then directory order; a filesystem lock blocks waiters
+  in the scheduler without spinning; a fault closes open descriptors; clean
+  unmount sets the clean bit in both FAT copies and updates FSInfo; a dirty
+  volume mounts read-only without changing a single byte. The shell adds
+  `dir`/`ls`, `type`/`cat`, `copy`/`cp`, `del`/`rm`, `md`/`mkdir`, `rd`/`rmdir`,
+  `ren`/`mv`, `write` and `cd` with the 64-byte line limit. Cold and warm
+  boots on the same image persist files across reboot, `scripts/m3d_test.py`
+  checks hashes, contents, timestamps and FAT consistency on the host, and the
+  normal-build shell is exercised over `/ram` and `/disk`. See
+  [`docs/milestone-3d.md`](docs/milestone-3d.md).
 - **Real-logo boot screen:** `scripts/logo_asset.py` converts the brand source
   PNGs at build time using only the Python standard library into a palette plus
   RLE blob with alpha kept (51,804 bytes, within the 150 KiB stripped-kernel
@@ -206,27 +231,30 @@ flowchart LR
 These figures come from `build/logs/resources.txt`, recorded by
 `scripts/test.sh` in a 256 MiB QEMU TCG run. They are **QEMU measurements, not
 hardware results**, and they do not verify a charter target. The current run
-includes the committed M3C code; the logo budget rows keep the committed Gate 2
-measurement.
+includes the uncommitted M3D VFS/FAT32 code; the logo budget rows keep the
+committed Gate 2 measurement.
 
 | Measurement | Value |
 | --- | --- |
-| Kernel ELF, test build (`qemu-test-exit`) | 2,580,272 bytes |
-| Stripped release kernel ELF (M3C, committed) | 363,624 bytes |
+| Kernel ELF, test build (`qemu-test-exit`) | 2,526,408 bytes |
+| Stripped release kernel ELF (M3D worktree) | 460,064 bytes |
+| Stripped release kernel ELF (M3C, committed `975bfa6`) | 363,624 bytes |
 | Stripped release kernel ELF after logo (Gate 2 commit `df4cd19`) | 330,840 bytes |
 | Stripped release kernel ELF before logo (M3B) | 286,768 bytes |
-| Stripped release kernel delta for logo | 44,072 bytes (budget 153,600; within budget) |
+| Stripped release kernel delta for logo (Gate 2 measurement) | 44,072 bytes (budget 153,600; within budget at `df4cd19`) |
 | M3C stripped release delta (beyond Gate 2) | 32,784 bytes (363,624 - 330,840) |
+| M3D stripped release delta (beyond M3C) | 96,440 bytes (460,064 - 363,624) |
+| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 173,296 bytes; the logo budget was a Gate 2 measurement, while later slices add kernel code |
 | Embedded boot logo data | 51,804 bytes (mark 19,810, wordmark 31,982) |
 | Boot image | 34,603,008 bytes (33 MiB) |
-| Files on ESP | 2,986,417 bytes |
+| Files on ESP | 2,932,553 bytes |
 | `BOOTX64.EFI` (Limine) | 405,504 bytes |
 | `limine.conf` | 641 bytes |
 | Frames allocated at `BOOT COMPLETE` | 47 |
-| Frames free / total at 256 MiB | 51,123 / 56,446 |
+| Frames free / total at 256 MiB | 51,132 / 56,446 |
 | Heap mapped / in use at `BOOT COMPLETE` | 0 / 0 bytes |
-| Kernel entry to `BOOT COMPLETE` | 0.047 s approximate under QEMU TCG |
-| Host wall time to `BOOT COMPLETE` | 4.422 s approximate, includes OVMF |
+| Kernel entry to `BOOT COMPLETE` | 0.094 s approximate under QEMU TCG |
+| Host wall time to `BOOT COMPLETE` | 4.047 s approximate, includes OVMF |
 
 ## Quick start
 
@@ -256,8 +284,15 @@ scripts/run.sh
 # Boot headless
 scripts/run.sh --headless
 
-# Full acceptance suite: M0 through M3C, negative controls and x2APIC -cpu max
+# Full acceptance suite: M0 through M3D, negative controls and x2APIC -cpu max
 scripts/test.sh
+
+# M3D VFS/FAT32 gate only (fresh 64 MiB scratch disk, cold/warm/dirty checks)
+./scripts/build.sh --m3d-gate
+python scripts/fat32_image.py --out build/m3d-scratch.img
+python scripts/m3d_test.py --image build/forgeframe-test-m3d-gate.img \
+    --log-prefix build/logs/m3d-gate-256M --memory 256M \
+    --scratch build/m3d-scratch.img
 
 # Capture the boot screen with QEMU screendump
 python scripts/screenshot.py --image build/forgeframe.img --png imgs/boot-screen.png

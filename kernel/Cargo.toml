@@ -88,6 +88,8 @@ m3b-gate-test = ["qemu-test-exit"]
 # Milestone 3C PCI enumeration and virtio-blk gate. Never enable this for an
 # image meant for hardware.
 m3c-gate-test = ["qemu-test-exit"]
+# Milestone 3D VFS and FAT32 gate. Never enable this for an image meant for hardware.
+m3d-gate-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

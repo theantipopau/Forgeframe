@@ -21,11 +21,14 @@ for counts 1-254, or `(255, u16 count, index)` for longer runs. No external
 crates are added to the kernel.
 
 The generated blob is embedded with `include_bytes!` and is 51,804 bytes
-(mark 19,810 bytes, wordmark 31,982 bytes). The stripped release kernel grows
-from 286,768 bytes at M3B to the size recorded as
-`kernel-elf-stripped-release-after-logo-bytes` in `build/logs/resources.txt`;
-the delta must stay within the 150 KiB logo budget
-(`logo-stripped-release-size-delta-bytes`, `within-budget=yes`).
+(mark 19,810 bytes, wordmark 31,982 bytes). At the Gate 2 commit (`df4cd19`)
+the stripped release kernel grew from 286,768 bytes at M3B to 330,840 bytes, a
+44,072-byte delta within the 150 KiB logo budget (153,600 bytes). Later
+milestones add kernel code: `scripts/test.sh` still records the cumulative
+stripped-size change from M3B as `logo-stripped-release-size-delta-bytes` in
+`build/logs/resources.txt`; with M3D it is 173,296 bytes, so that cumulative
+row reports `within-budget=no` even though the boot logo blob is unchanged and
+the Gate 2 measurement itself was within budget.
 
 ## Kernel rendering
 

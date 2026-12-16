@@ -77,7 +77,14 @@ def free_port() -> int:
 
 
 class Guest:
-    def __init__(self, image: str, memory: str, timeout: float, log_path: str) -> None:
+    def __init__(
+        self,
+        image: str,
+        memory: str,
+        timeout: float,
+        log_path: str,
+        virtio_disk: str | None = None,
+    ) -> None:
         self.image = image
         self.memory = memory
         self.timeout = timeout
@@ -107,6 +114,7 @@ class Guest:
                 qmp_port=self.qmp_port,
                 test_exit=True,
                 memory=memory,
+                virtio_blk_disk=virtio_disk,
             ),
         ]
         self.process = subprocess.Popen(
@@ -454,30 +462,30 @@ def run_gate(args: argparse.Namespace) -> int:
         out = gallery.run_command("echo hello forgeframe")
         checks.ok("hello forgeframe" in out and "error" not in out, "echo prints its arguments")
 
-        out = gallery.run_command("dir")
+        out = gallery.run_command("dir /ram")
         checks.ok(
             all(name in out for name in ("hello.txt", "notes.txt", "data.bin", "empty.txt")),
             "dir lists all four RAM files",
         )
-        out = gallery.run_command("ls")
+        out = gallery.run_command("ls /ram")
         checks.ok(
             all(name in out for name in ("hello.txt", "notes.txt", "data.bin", "empty.txt")),
             "ls lists all four RAM files",
         )
-        out = gallery.run_command("type /hello.txt")
+        out = gallery.run_command("type /ram/hello.txt")
         checks.ok(
             files["hello.txt"].decode("utf-8", errors="replace") in out,
-            "type prints /hello.txt content",
+            "type prints /ram/hello.txt content",
         )
-        out = gallery.run_command("cat /notes.txt")
+        out = gallery.run_command("cat /ram/notes.txt")
         checks.ok(
             files["notes.txt"].decode("utf-8", errors="replace") in out,
-            "cat prints /notes.txt content",
+            "cat prints /ram/notes.txt content",
         )
-        out = gallery.run_command("cat notes.txt")
+        out = gallery.run_command("cat ram/notes.txt")
         checks.ok(
             files["notes.txt"].decode("utf-8", errors="replace") in out,
-            "cat accepts a relative file name and prints notes.txt",
+            "cat accepts a relative path against cwd / and prints ram/notes.txt",
         )
         out = gallery.run_command("cls")
         checks.ok("\x1b[2J\x1b[H" in out, "cls sends the clear-screen sequence")

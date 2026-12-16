@@ -28,7 +28,9 @@ pub const FD_BASE: u64 = 3;
 pub const MAX_READ_BYTES: usize = 4096;
 /// Positive "not found" and "descriptor table full" errors. The shared
 /// -1/-2/-3 errors stay in `process.rs`.
+#[allow(dead_code)]
 pub const E_NOT_FOUND: u64 = (-5i64) as u64;
+#[allow(dead_code)]
 pub const E_NO_FDS: u64 = (-6i64) as u64;
 
 static RAMFS_IMAGE: &[u8] = include_bytes!("../../build/user/ramfs.img");
@@ -50,6 +52,7 @@ impl File {
     };
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub struct FdEntry {
     pub file: u16,
@@ -57,6 +60,7 @@ pub struct FdEntry {
     pub open: bool,
 }
 
+#[allow(dead_code)]
 impl FdEntry {
     pub const CLOSED: Self = Self {
         file: 0,
@@ -362,6 +366,7 @@ pub fn init() -> bool {
 
 /// Validate a user-supplied path and return the file name without its leading
 /// slash. The lifetime of the returned string is tied to `bytes`.
+#[allow(dead_code)]
 pub fn validate_path(bytes: &[u8]) -> Result<&str, &'static str> {
     if bytes.is_empty() {
         return Err("empty");

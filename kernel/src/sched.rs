@@ -38,6 +38,7 @@ use crate::process::{
 use crate::console;
 use crate::process::{CreateError, USER_STACK_TOP};
 use crate::ramfs;
+use crate::vfs;
 #[cfg(feature = "m2c-gate-test")]
 use crate::timer;
 
@@ -65,6 +66,7 @@ pub enum ProcessState {
     Running,
     Blocked,
     BlockedConsole,
+    BlockedFsLock,
     Zombie,
 }
 
@@ -97,8 +99,19 @@ struct Pcb {
     console_pending: bool,
     console_ptr: u64,
     console_len: u64,
-    fds: [ramfs::FdEntry; ramfs::MAX_FDS],
+    cwd: [u8; vfs::MAX_PATH_BYTES],
+    cwd_len: u8,
+    fs_pending: bool,
+    fs_nr: u64,
+    fs_args: [u64; 4],
+    fds: [vfs::FdEntry; vfs::MAX_FDS],
 }
+
+const EMPTY_CWD: [u8; vfs::MAX_PATH_BYTES] = {
+    let mut cwd = [0u8; vfs::MAX_PATH_BYTES];
+    cwd[0] = b'/';
+    cwd
+};
 
 impl Pcb {
     const EMPTY: Self = Self {
@@ -131,7 +144,12 @@ impl Pcb {
         console_pending: false,
         console_ptr: 0,
         console_len: 0,
-        fds: [ramfs::FdEntry::CLOSED; ramfs::MAX_FDS],
+        cwd: EMPTY_CWD,
+        cwd_len: 1,
+        fs_pending: false,
+        fs_nr: 0,
+        fs_args: [0; 4],
+        fds: [vfs::FdEntry::CLOSED; vfs::MAX_FDS],
     };
 }
 
@@ -192,6 +210,9 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static TOTAL_SWITCHES: AtomicU64 = AtomicU64::new(0);
 static CONSOLE_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static IDLE_HALTS: AtomicU64 = AtomicU64::new(0);
+static FS_LOCK_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static FS_LOCK_WAITERS: AtomicU64 = AtomicU64::new(0);
+static mut FS_LOCK_HELD: bool = false;
 
 core::arch::global_asm!(
     r#"
@@ -378,7 +399,8 @@ pub fn live_count() -> u64 {
             ProcessState::Ready
             | ProcessState::Running
             | ProcessState::Blocked
-            | ProcessState::BlockedConsole => count += 1,
+            | ProcessState::BlockedConsole
+            | ProcessState::BlockedFsLock => count += 1,
             _ => {}
         }
     }
@@ -699,104 +721,142 @@ pub fn syscall_yield_current(frame: &SyscallFrame) -> ! {
     enter_scheduler()
 }
 
-fn fd_index(fd: u64) -> Option<usize> {
-    if fd >= ramfs::FD_BASE && fd < ramfs::FD_BASE + ramfs::MAX_FDS as u64 {
-        Some((fd - ramfs::FD_BASE) as usize)
-    } else {
-        None
+fn fs_lock_held() -> bool {
+    // SAFETY: single core; bool read only.
+    unsafe { *core::ptr::addr_of!(FS_LOCK_HELD) }
+}
+
+fn fs_lock_try_acquire() -> bool {
+    if fs_lock_held() {
+        return false;
+    }
+    // SAFETY: single core, IF=0 inside syscalls or scheduler loop.
+    unsafe {
+        *core::ptr::addr_of_mut!(FS_LOCK_HELD) = true;
+    }
+    true
+}
+
+fn fs_lock_release() {
+    // SAFETY: single core, IF=0 inside syscalls or scheduler loop.
+    unsafe {
+        *core::ptr::addr_of_mut!(FS_LOCK_HELD) = false;
     }
 }
 
-/// Copy in a bounded path, validate it, and open a read-only file into the
-/// current process's descriptor table.
-pub fn syscall_open_current(frame: &SyscallFrame) -> u64 {
+fn fs_syscall_needs_lock(number: u64) -> bool {
+    matches!(
+        number,
+        vfs::SYS_OPEN
+            | vfs::SYS_WRITE
+            | vfs::SYS_UNLINK
+            | vfs::SYS_MKDIR
+            | vfs::SYS_RMDIR
+            | vfs::SYS_RENAME
+            | vfs::SYS_FSYNC
+    )
+}
+
+/// Execute one VFS syscall for the current process. Mutating filesystem calls
+/// acquire the kernel filesystem lock for the duration of the kernel work and
+/// release it before returning to user mode. If the lock is held, the process
+/// saves its syscall context, becomes `BlockedFsLock`, and sleeps in the
+/// scheduler until the lock is released and `complete_fs_waits` retries it.
+pub fn syscall_vfs_current(frame: &SyscallFrame, number: u64) -> u64 {
     let slot = current_slot();
     if slot >= MAX_PROCESSES {
-        fatal("open without a running process");
+        fatal("vfs syscall without a running process");
     }
     let pid = pcb_ref(slot).pid;
-    let length = frame.rsi;
-    if length == 0 {
-        kprintln!(
-            "FORGEFRAME: m3a open refused pid={} reason=empty ret=-1",
-            pid
-        );
-        return E_INVALID_ARGUMENT;
-    }
-    if length > ramfs::MAX_PATH_BYTES as u64 {
-        kprintln!(
-            "FORGEFRAME: m3a open refused pid={} reason=too-long len={} max={} ret=-1",
-            pid,
-            length,
-            ramfs::MAX_PATH_BYTES
-        );
-        return E_INVALID_ARGUMENT;
-    }
-    let mut buffer = [0u8; ramfs::MAX_PATH_BYTES];
-    let slice = &mut buffer[..length as usize];
-    if let Err(reason) = process::copy_from_user(slice, frame.rdi) {
-        kprintln!(
-            "FORGEFRAME: m3a open refused pid={} reason=bad-pointer ptr=0x{:016x} len={} detail={} ret=-2",
-            pid,
-            frame.rdi,
-            length,
-            reason
-        );
-        return E_BAD_POINTER;
-    }
-    let name = match ramfs::validate_path(slice) {
-        Ok(name) => name,
-        Err(reason) => {
+    let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10];
+    let needs_lock = fs_syscall_needs_lock(number);
+    let mut acquired = false;
+    if needs_lock {
+        if !fs_lock_try_acquire() {
+            save_current_syscall_context(frame, 0);
+            let pcb = pcb_mut(slot);
+            pcb.state = ProcessState::BlockedFsLock;
+            pcb.fs_pending = true;
+            pcb.fs_nr = number;
+            pcb.fs_args = args;
+            FS_LOCK_BLOCKS.fetch_add(1, Ordering::Relaxed);
+            FS_LOCK_WAITERS.fetch_add(1, Ordering::Relaxed);
             kprintln!(
-                "FORGEFRAME: m3a open refused pid={} reason={} ret=-1",
+                "FORGEFRAME: m3d fs-lock blocked pid={} nr={} state=blocked-fs-lock lock-held=yes wait=yes",
                 pid,
-                reason
+                number
             );
-            return E_INVALID_ARGUMENT;
+            enter_scheduler()
         }
-    };
-    let Some(file_index) = ramfs::lookup(name) else {
-        kprintln!(
-            "FORGEFRAME: m3a open refused pid={} path={} reason=not-found ret={}",
-            pid,
-            name,
-            ramfs::E_NOT_FOUND as i64
-        );
-        return ramfs::E_NOT_FOUND;
-    };
-    let pcb = pcb_mut(slot);
-    let mut free = None;
-    for (index, entry) in pcb.fds.iter().enumerate() {
-        if !entry.open {
-            free = Some(index);
-            break;
-        }
+        acquired = true;
     }
-    let Some(index) = free else {
-        kprintln!(
-            "FORGEFRAME: m3a open refused pid={} path={} reason=fd-table-full ret={}",
+    let root = pcb_ref(slot).root;
+    let result = {
+        let pcb = pcb_mut(slot);
+        vfs::dispatch(
+            number,
+            args,
+            root,
             pid,
-            name,
-            ramfs::E_NO_FDS as i64
+            &mut pcb.fds,
+            &mut pcb.cwd,
+            &mut pcb.cwd_len,
+        )
+    };
+    if acquired {
+        fs_lock_release();
+    }
+    result
+}
+
+/// Complete filesystem syscalls that blocked on the filesystem lock. Runs in
+/// the scheduler loop outside interrupt context when the lock is free.
+fn complete_fs_waits() {
+    for slot in 0..MAX_PROCESSES {
+        let (blocked, pending) = {
+            let pcb = pcb_ref(slot);
+            (
+                pcb.state == ProcessState::BlockedFsLock,
+                pcb.fs_pending,
+            )
+        };
+        if !blocked || !pending {
+            continue;
+        }
+        if !fs_lock_try_acquire() {
+            return;
+        }
+        let (number, args, root, pid) = {
+            let pcb = pcb_ref(slot);
+            (pcb.fs_nr, pcb.fs_args, pcb.root, pcb.pid)
+        };
+        let result = {
+            let pcb = pcb_mut(slot);
+            vfs::dispatch(
+                number,
+                args,
+                root,
+                pid,
+                &mut pcb.fds,
+                &mut pcb.cwd,
+                &mut pcb.cwd_len,
+            )
+        };
+        fs_lock_release();
+        let pcb = pcb_mut(slot);
+        pcb.fs_pending = false;
+        pcb.fs_nr = 0;
+        pcb.fs_args = [0; 4];
+        pcb.state = ProcessState::Ready;
+        pcb.saved.rax = result;
+        FS_LOCK_WAITERS.fetch_sub(1, Ordering::Relaxed);
+        kprintln!(
+            "FORGEFRAME: m3d fs-lock completed pid={} nr={} ret={} state=ready",
+            pid,
+            number,
+            result as i64
         );
-        return ramfs::E_NO_FDS;
-    };
-    let fd = ramfs::FD_BASE + index as u64;
-    pcb.fds[index] = ramfs::FdEntry {
-        file: file_index as u16,
-        offset: 0,
-        open: true,
-    };
-    let size = ramfs::file(file_index).map(|file| file.data.len()).unwrap_or(0);
-    kprintln!(
-        "FORGEFRAME: m3a open pid={} path={} fd={} size={} slot={}",
-        pid,
-        name,
-        fd,
-        size,
-        index
-    );
-    fd
+    }
 }
 
 fn syscall_console_read_current(frame: &SyscallFrame, slot: usize) -> u64 {
@@ -1052,114 +1112,17 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
     0
 }
 
-/// Read from one descriptor into a validated user buffer. The offset belongs
-/// to the descriptor, so two processes have independent offsets. fd 0 is the
-/// blocking raw console; file descriptors keep their M3A offset semantics.
+/// Read from one descriptor into a validated user buffer. fd 0 is the
+/// blocking raw console; file descriptors go through the VFS (RAM and disk).
 pub fn syscall_read_current(frame: &SyscallFrame) -> u64 {
     let slot = current_slot();
     if slot >= MAX_PROCESSES {
         fatal("read without a running process");
     }
-    let pid = pcb_ref(slot).pid;
-    let fd = frame.rdi;
-    if fd == 0 {
+    if frame.rdi == 0 {
         return syscall_console_read_current(frame, slot);
     }
-    let pointer = frame.rsi;
-    let length = frame.rdx;
-    let Some(index) = fd_index(fd) else {
-        kprintln!(
-            "FORGEFRAME: m3a read refused pid={} reason=bad-fd fd={} ret=-1",
-            pid,
-            fd
-        );
-        return E_INVALID_ARGUMENT;
-    };
-    if !pcb_ref(slot).fds[index].open {
-        kprintln!(
-            "FORGEFRAME: m3a read refused pid={} reason=closed-fd fd={} ret=-1",
-            pid,
-            fd
-        );
-        return E_INVALID_ARGUMENT;
-    }
-    if length > ramfs::MAX_READ_BYTES as u64 {
-        kprintln!(
-            "FORGEFRAME: m3a read refused pid={} reason=length-too-large len={} max={} ret=-1",
-            pid,
-            length,
-            ramfs::MAX_READ_BYTES
-        );
-        return E_INVALID_ARGUMENT;
-    }
-    if length == 0 {
-        return 0;
-    }
-    let root = pcb_ref(slot).root;
-    if let Err(reason) = process::validate_user_write(root, pointer, length) {
-        kprintln!(
-            "FORGEFRAME: m3a read refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
-            pid,
-            reason,
-            pointer,
-            length
-        );
-        return E_BAD_POINTER;
-    }
-    let file_index = pcb_ref(slot).fds[index].file as usize;
-    let offset = pcb_ref(slot).fds[index].offset as usize;
-    let Some(file) = ramfs::file(file_index) else {
-        return E_INVALID_ARGUMENT;
-    };
-    let available = file.data.len().saturating_sub(offset);
-    let count = (length as usize).min(available);
-    if count == 0 {
-        return 0;
-    }
-    let chunk = &file.data[offset..offset + count];
-    if let Err(reason) = process::copy_to_user_in_root(root, pointer, chunk) {
-        kprintln!(
-            "FORGEFRAME: m3a read refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
-            pid,
-            reason,
-            pointer,
-            length
-        );
-        return E_BAD_POINTER;
-    }
-    pcb_mut(slot).fds[index].offset = (offset + count) as u32;
-    count as u64
-}
-
-/// Close one descriptor. Closing an invalid or already-closed descriptor is a
-/// clean error, never a kernel fault.
-pub fn syscall_close_current(frame: &SyscallFrame) -> u64 {
-    let slot = current_slot();
-    if slot >= MAX_PROCESSES {
-        fatal("close without a running process");
-    }
-    let pid = pcb_ref(slot).pid;
-    let fd = frame.rdi;
-    let Some(index) = fd_index(fd) else {
-        kprintln!(
-            "FORGEFRAME: m3a close refused pid={} reason=bad-fd fd={} ret=-1",
-            pid,
-            fd
-        );
-        return E_INVALID_ARGUMENT;
-    };
-    let pcb = pcb_mut(slot);
-    if !pcb.fds[index].open {
-        kprintln!(
-            "FORGEFRAME: m3a close refused pid={} reason=closed-fd fd={} ret=-1",
-            pid,
-            fd
-        );
-        return E_INVALID_ARGUMENT;
-    }
-    pcb.fds[index] = ramfs::FdEntry::CLOSED;
-    kprintln!("FORGEFRAME: m3a close pid={} fd={} ok=yes", pid, fd);
-    0
+    syscall_vfs_current(frame, vfs::SYS_READ)
 }
 
 /// Close every open descriptor on process exit or fault. No allocation, no
@@ -1168,8 +1131,8 @@ fn close_open_fds(slot: usize, reason: &'static str) -> usize {
     let pcb = pcb_mut(slot);
     let mut open = 0usize;
     for entry in pcb.fds.iter_mut() {
-        if entry.open {
-            *entry = ramfs::FdEntry::CLOSED;
+        if entry.is_open() {
+            *entry = vfs::FdEntry::CLOSED;
             open += 1;
         }
     }
@@ -1307,6 +1270,12 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.console_pending = false;
         pcb.console_ptr = 0;
         pcb.console_len = 0;
+        if pcb.fs_pending {
+            FS_LOCK_WAITERS.fetch_sub(1, Ordering::Relaxed);
+        }
+        pcb.fs_pending = false;
+        pcb.fs_nr = 0;
+        pcb.fs_args = [0; 4];
     }
     // Children of an exiting process become orphans; the kernel reaps them.
     for child in 0..MAX_PROCESSES {
@@ -1476,6 +1445,7 @@ fn parent_alive(parent_pid: u64) -> bool {
                 | ProcessState::Running
                 | ProcessState::Blocked
                 | ProcessState::BlockedConsole
+                | ProcessState::BlockedFsLock
         ),
         None => false,
     }
@@ -1580,7 +1550,7 @@ pub fn console_block_count() -> u64 {
     CONSOLE_BLOCKS.load(Ordering::Relaxed)
 }
 
-fn scheduler_loop(stop_live_at_most: Option<u64>) {
+fn scheduler_loop(stop_live_at_most: Option<u64>, stop_on_fs_lock: bool) {
     if !INITIALIZED.load(Ordering::SeqCst) {
         fatal("scheduler used before init");
     }
@@ -1588,6 +1558,19 @@ fn scheduler_loop(stop_live_at_most: Option<u64>) {
     loop {
         reap_deferred();
         complete_console_reads();
+        complete_fs_waits();
+        if stop_on_fs_lock {
+            let mut blocked = false;
+            for slot in 0..MAX_PROCESSES {
+                if pcb_ref(slot).state == ProcessState::BlockedFsLock {
+                    blocked = true;
+                    break;
+                }
+            }
+            if blocked {
+                return;
+            }
+        }
         if let Some(limit) = stop_live_at_most {
             if live_count() <= limit {
                 return;
@@ -1619,14 +1602,55 @@ fn scheduler_loop(stop_live_at_most: Option<u64>) {
 /// Run ready processes round robin until there are no live processes left.
 /// All reaping and wait completion happen here, outside interrupt context.
 pub fn run_until_no_live() {
-    scheduler_loop(None);
+    scheduler_loop(None, false);
 }
 
 /// Gate helper: run the scheduler until at most `limit` live processes remain,
 /// leaving zombies in place so the gate can inspect them before more spawns.
 #[cfg(feature = "m2c-gate-test")]
 pub fn run_until_live_at_most(limit: u64) {
-    scheduler_loop(Some(limit));
+    scheduler_loop(Some(limit), false);
+}
+
+/// Gate helper: hold the filesystem lock from kernel context to prove that a
+/// mutating syscall blocks in the scheduler and completes after release.
+#[cfg(feature = "m3d-gate-test")]
+pub fn fs_lock_test_hold() -> bool {
+    fs_lock_try_acquire()
+}
+
+#[cfg(feature = "m3d-gate-test")]
+pub fn fs_lock_test_release() {
+    fs_lock_release();
+}
+
+#[cfg(feature = "m3d-gate-test")]
+pub fn fs_lock_test_held() -> bool {
+    fs_lock_held()
+}
+
+#[cfg(feature = "m3d-gate-test")]
+pub fn fs_lock_test_waiting() -> u64 {
+    FS_LOCK_WAITERS.load(Ordering::Relaxed)
+}
+
+#[cfg(feature = "m3d-gate-test")]
+pub fn fs_lock_block_count() -> u64 {
+    FS_LOCK_BLOCKS.load(Ordering::Relaxed)
+}
+
+/// Gate helper: run until one process is blocked on the filesystem lock, or
+/// until no live processes remain.
+#[cfg(feature = "m3d-gate-test")]
+pub fn run_until_fs_lock_blocked() -> Option<u64> {
+    scheduler_loop(None, true);
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::BlockedFsLock {
+            return Some(pcb.pid);
+        }
+    }
+    None
 }
 
 /// Scheduler-owned idle task for a normal boot with no live processes: halt

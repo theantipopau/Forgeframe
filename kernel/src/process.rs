@@ -126,6 +126,14 @@ pub const SYS_OPEN: u64 = 5;
 pub const SYS_CLOSE: u64 = 6;
 pub const SYS_READDIR: u64 = 7;
 pub const SYS_SYSINFO: u64 = 8;
+/// M3D filesystem syscalls (single table in docs/process-model.md).
+pub const SYS_UNLINK: u64 = 10;
+pub const SYS_MKDIR: u64 = 11;
+pub const SYS_RMDIR: u64 = 12;
+pub const SYS_RENAME: u64 = 13;
+pub const SYS_FSYNC: u64 = 14;
+pub const SYS_CHDIR: u64 = 15;
+pub const SYS_READDIR_FD: u64 = 16;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -145,9 +153,30 @@ pub const E_BLK_TIMEOUT: u64 = (-8i64) as u64;
 pub const E_BLK_NOT_READY: u64 = (-9i64) as u64;
 #[cfg(feature = "m3c-gate-test")]
 pub const E_BLK_TOO_LARGE: u64 = (-10i64) as u64;
+#[allow(dead_code)]
 pub const E_INVALID_ARGUMENT: u64 = (-1i64) as u64;
+#[allow(dead_code)]
 pub const E_BAD_POINTER: u64 = (-2i64) as u64;
+#[allow(dead_code)]
 pub const E_NOT_PERMITTED: u64 = (-3i64) as u64;
+#[allow(dead_code)]
+pub const E_NOT_FOUND: u64 = (-5i64) as u64;
+#[allow(dead_code)]
+pub const E_NO_FDS: u64 = (-6i64) as u64;
+#[allow(dead_code)]
+pub const E_EXISTS: u64 = (-7i64) as u64;
+#[allow(dead_code)]
+pub const E_NOT_DIR: u64 = (-8i64) as u64;
+#[allow(dead_code)]
+pub const E_IS_DIR: u64 = (-9i64) as u64;
+#[allow(dead_code)]
+pub const E_NOT_EMPTY: u64 = (-10i64) as u64;
+#[allow(dead_code)]
+pub const E_NO_SPACE: u64 = (-11i64) as u64;
+#[allow(dead_code)]
+pub const E_TOO_LARGE: u64 = (-12i64) as u64;
+#[allow(dead_code)]
+pub const E_IO: u64 = (-14i64) as u64;
 pub const MAX_WRITE_BYTES: usize = 256;
 
 /// Read-only system figures copied out by `SYS_SYSINFO` (M3B). The layout
@@ -225,6 +254,9 @@ pub static SHELL_ELF: &[u8] = include_bytes!("../../build/user/m3b.elf");
 /// M3C virtio-blk gate user program, embedded only in the M3C gate image.
 #[cfg(feature = "m3c-gate-test")]
 pub static M3C_ELF: &[u8] = include_bytes!("../../build/user/m3c.elf");
+/// M3D VFS/FAT32 gate user program, embedded only in the M3D gate image.
+#[cfg(feature = "m3d-gate-test")]
+pub static M3D_ELF: &[u8] = include_bytes!("../../build/user/m3d.elf");
 
 const _: () = {
     assert!(USER_STACK_BASE == 0x7ff000);
@@ -636,6 +668,44 @@ pub(crate) fn copy_from_user(dst: &mut [u8], source: u64) -> Result<(), &'static
     Ok(())
 }
 
+/// Copy `dst.len()` bytes from a validated user address in a chosen process
+/// root into a kernel buffer. Works from the scheduler's kernel root because
+/// the copy reads through the validated HHDM physical alias.
+pub fn copy_from_user_in_root(
+    root: u64,
+    dst: &mut [u8],
+    source: u64,
+) -> Result<(), &'static str> {
+    if dst.is_empty() {
+        return Ok(());
+    }
+    validate_user_range_in(root, source, dst.len() as u64, false)?;
+    let Some(hhdm) = limine::hhdm_offset() else {
+        return Err("no-direct-map");
+    };
+    let mut index = 0usize;
+    while index < dst.len() {
+        let address = source + index as u64;
+        let page = address & !0xfff;
+        let mapping = paging::probe_from(root, page, Some(hhdm));
+        if !mapping.walked || !mapping.mapped || !mapping.user {
+            return Err("unmapped-range");
+        }
+        let offset_in_page = (address & 0xfff) as usize;
+        let chunk = (4096 - offset_in_page).min(dst.len() - index);
+        let physical = mapping.physical;
+        for sub in 0..chunk {
+            // SAFETY: validation above proved this user page is mapped and
+            // backed by a managed frame reachable through the HHDM.
+            dst[index + sub] = unsafe {
+                core::ptr::read_volatile((hhdm + physical + offset_in_page as u64 + sub as u64) as *const u8)
+            };
+        }
+        index += chunk;
+    }
+    Ok(())
+}
+
 /// Copy `source.len()` bytes from a kernel buffer to a user address in the
 /// active process, after validating every destination page writable.
 fn copy_to_user(destination: u64, source: &[u8]) -> Result<(), &'static str> {
@@ -839,7 +909,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
     }
     let result = match number {
         SYS_EXIT => syscall_exit(frame.rdi),
-        SYS_WRITE => syscall_write(frame.rdi, frame.rsi, frame.rdx),
+        SYS_WRITE => {
+            if frame.rdi == 1 || !scheduled {
+                syscall_write(frame.rdi, frame.rsi, frame.rdx)
+            } else {
+                crate::sched::syscall_vfs_current(frame, SYS_WRITE)
+            }
+        }
         SYS_READ => {
             if scheduled {
                 crate::sched::syscall_read_current(frame)
@@ -849,14 +925,22 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         }
         SYS_OPEN => {
             if scheduled {
-                crate::sched::syscall_open_current(frame)
+                crate::sched::syscall_vfs_current(frame, SYS_OPEN)
             } else {
                 E_NOT_PERMITTED
             }
         }
         SYS_CLOSE => {
             if scheduled {
-                crate::sched::syscall_close_current(frame)
+                crate::sched::syscall_vfs_current(frame, SYS_CLOSE)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_UNLINK | SYS_MKDIR | SYS_RMDIR | SYS_RENAME | SYS_FSYNC | SYS_CHDIR
+        | SYS_READDIR_FD => {
+            if scheduled {
+                crate::sched::syscall_vfs_current(frame, number)
             } else {
                 E_NOT_PERMITTED
             }
