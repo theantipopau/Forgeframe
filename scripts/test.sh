@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M2C:
+# Acceptance test for Forgeframe milestones M0 through M3A:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -38,7 +38,13 @@
 #      preemptions, syscall stack safety, table-full refusal, orphan reaping,
 #      idle hlt with ticks advancing, no frame/heap leaks, and host target-check
 #      that the kernel build has fxsr but no sse/sse2),
-#  13. record a resource baseline to build/logs/resources.txt on every run,
+#  13. run the M3A read-only RAM filesystem gate at 256 and 512 MiB (host
+#      FFRAMFS1 image validation plus 21 malformed fixtures refused without a
+#      fault, whole and 7-byte chunk reads checked against host FNV-1a 64
+#      hashes, independent offsets in two processes, bad paths/pointers/fds/
+#      double close and write-to-file refusal, full descriptor table refused,
+#      descriptors auto-closed on fault and exit, no frame/heap leaks),
+#  14. record a resource baseline to build/logs/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -953,3 +959,42 @@ echo ""
 echo "M2C GATE: PASS (256 MiB and 512 MiB)"
 echo ""
 echo "M2C: PASS (scheduler and multiple live processes, 256 MiB and 512 MiB)"
+
+# ---------------------------------------------------------------------------
+# Milestone 3A: read-only RAM filesystem. The host script generates the
+# embedded FFRAMFS1 image and 21 malformed fixtures. The gate validates the
+# image at boot, reads four files whole and in 7-byte chunks with host-side
+# FNV-1a 64 hash checks, proves two processes keep independent offsets, checks
+# documented errors for bad paths/pointers/descriptors and write refusal,
+# refuses a full descriptor table, auto-closes open files on fault and exit,
+# and proves frames and heap return to baseline.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M3A read-only RAM filesystem gate: build the dedicated image =="
+if ! ./scripts/build.sh --m3a-gate; then
+    echo "M3A GATE: FAIL (image build)"
+    exit 1
+fi
+
+M3A_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M3A RAM filesystem gate: $size =="
+    python scripts/m3a_test.py \
+        --image build/forgeframe-test-m3a-gate.img \
+        --log "build/logs/m3a-gate-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M3A_FAIL=1
+    fi
+done
+if [[ $M3A_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M3A GATE: FAIL (see build/logs/m3a-gate-*.log)"
+    exit 1
+fi
+echo ""
+echo "M3A GATE: PASS (256 MiB and 512 MiB)"
+echo ""
+echo "M3A: PASS (read-only RAM filesystem, 256 MiB and 512 MiB)"

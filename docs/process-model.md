@@ -3,9 +3,11 @@
 Status: M2 is complete. M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`)
 are implemented and verified at 256 MiB and 512 MiB. M2C provides a
 single-core preemptive round-robin scheduler with multiple live processes; the
-M2B static ELF64 loader remains the only process creation path. Details and
-evidence are in `docs/milestone-2a.md`, `docs/milestone-2b.md` and
-`docs/milestone-2c.md`.
+M2B static ELF64 loader remains the only process creation path. M3 is in
+progress: M3A (read-only RAM filesystem) is implemented and verified at 256 MiB
+and 512 MiB in the working tree, not yet committed. Details and evidence are in
+`docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md` and
+`docs/milestone-3a.md`.
 
 ## Address spaces
 
@@ -90,11 +92,12 @@ evidence are in `docs/milestone-2a.md`, `docs/milestone-2b.md` and
    remainder of the slice, increments its yield count and becomes `Ready` again.
    A new spawn while a zombie exists gets a distinct pid because pid allocation
    skips every occupied table entry, including zombies.
-4. `exit` / fault: the process becomes a `Zombie` with its status kept; normal
-   exit stores the raw status, a ring-3 fault stores
-   `CRASH_STATUS_BASE | reason_code` (base `0x4000_0000_0000_0000`,
-   divide-error code 7). A process never frees the kernel stack it is running
-   on.
+4. `exit` / fault: every open file descriptor is closed automatically (the
+   kernel logs `fds-closed ... reason=exit` or `reason=fault`), and the process
+   becomes a `Zombie` with its status kept; normal exit stores the raw status, a
+   ring-3 fault stores `CRASH_STATUS_BASE | reason_code` (base
+   `0x4000_0000_0000_0000`, divide-error code 7). A process never frees the
+   kernel stack it is running on.
 5. `reap`: the parent's `wait` reaps a zombie child through the validated
    copy-out helper (blocked parent status is written into its saved RAX by the
    scheduler loop; child status is copied to its validated pointer). Any zombie
@@ -104,6 +107,42 @@ evidence are in `docs/milestone-2a.md`, `docs/milestone-2b.md` and
 
 M2 uses one thread per process. Kernel threads are not exposed. This is a
 deliberate limit, recorded so it is not mistaken for an oversight.
+
+## RAM filesystem (M3A)
+
+- One read-only image, `FFRAMFS1`, is generated on the host by
+  `scripts/ramfs_image.py` from `user/ramfs/` and embedded in the kernel. The
+  kernel validates it at boot as untrusted input: header magic, version,
+  offsets, file count, total size, entry reserved fields, flags, name ranges,
+  UTF-8 names, forbidden name characters, duplicate names, data ranges and
+  overlapping file data. The exact 32-byte header and 24-byte entry layout is
+  in [`milestone-3a.md`](milestone-3a.md). A bad embedded image stops the boot
+  with a `FATAL` line; 21 malformed fixtures are refused without a fault in the
+  test-only bad-image pack.
+- Path rules: copied in through `copy_from_user` with a fixed 64-byte maximum,
+  non-empty, valid UTF-8, no NUL, must start with `/`, and no `..` substring.
+  The leading `/` is stripped and the remaining root-level name is matched
+  exactly (case-sensitive). Subdirectories, `.`/`..` resolution and Windows
+  path syntax are not implemented. The future user-space compatibility layer
+  will map drive letters, backslashes and case-insensitive Windows rules onto
+  this native namespace; that mapping is planned and does not exist today.
+- Each PCB owns a bounded table of `MAX_FDS = 8` descriptors at fd numbers
+  3..10. An entry holds a file index, a per-descriptor byte offset and an open
+  flag. Open files are closed automatically on normal exit and on a ring-3
+  fault; the defensive reap path clears any leftover entry. No frames or heap
+  are used by descriptors.
+- `read` validates the destination as writable user memory before any copy,
+  copies out through the validated HHDM helper, advances only that
+  descriptor's offset, returns 0 at end of file, and loops at most the bytes
+  available in the file so it can never expose bytes beyond the file. The
+  per-call maximum is 4096 bytes.
+- There is no write or create path. `open` has no flags argument and always
+  opens read-only; `write` to any descriptor other than serial fd 1 returns
+  `-3`.
+- Error codes: `-1` invalid argument (bad/closed descriptor, bad path, path
+  too long, read length too large), `-2` bad pointer, `-3` write not permitted,
+  `-5` file not found, `-6` descriptor table full. None of these faults the
+  kernel.
 
 ## Windows programs (planned)
 
@@ -117,7 +156,7 @@ and gets no kernel privileges; the kernel does not implement the NT kernel ABI
 or Windows drivers. This is planned work: Forgeframe does not run Windows
 programs today.
 
-## Syscall ABI (M2 version)
+## Syscall ABI (M3A version)
 
 - x86_64 `syscall`/`sysret`; SYSCALL loads CS/SS from `IA32_STAR`, clears
   IF/DF/TF/AC via `IA32_FMASK`, and enters `IA32_LSTAR`. The entry stub
@@ -126,7 +165,7 @@ programs today.
 - Number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
 - Return value in `rax`: non-negative result, or a negative error code from a
   small fixed set (`-1` invalid argument, `-2` bad pointer, `-3` not permitted,
-  `-4` would block).
+  `-4` would block, `-5` not found, `-6` descriptor table full).
 - No user pointer is dereferenced before validation. Copy-in and copy-out happen
   through kernel buffers or the validated HHDM copy-out helper.
 
@@ -136,10 +175,12 @@ Implemented surface:
 | --- | --- | --- |
 | 0 | `exit(status)` | implemented (M2A; scheduler-aware M2C zombie status) |
 | 1 | `write(fd, buf, len)` | implemented (M2A/M2B; fd 1 serial, fixed 256-byte buffer) |
-| 2 | `read(fd, buf, len)` | planned (M3 file/console slice) |
+| 2 | `read(fd, buf, len)` | implemented (M3A); read-only RAM files, max 4096 bytes, validated copy-out, EOF 0 |
 | 3 | `yield()` | implemented (M2C) |
 | 4 | `wait(pid, status_ptr)` | implemented (M2C); `-2` bad status pointer, `-3` non-child |
-| 5 | `map(size, prot)` | planned (later memory slice) |
+| 5 | `open(path, len)` | implemented (M3A); validated copy-in, read-only root-level files, fds 3..10 |
+| 6 | `close(fd)` | implemented (M3A); `-1` invalid or already-closed descriptor |
+| 7 | `map(size, prot)` | planned (later memory slice) |
 
 Anything else is refused with `-1` (`E_INVALID_ARGUMENT`). The shell, file
 manager and compositor will use this same surface; none gets a privileged

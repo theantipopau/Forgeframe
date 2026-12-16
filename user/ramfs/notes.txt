@@ -1,0 +1,4 @@
+Forgeframe M3A RAM filesystem
+Read-only. No writes. No new process creation path.
+Paths are absolute, valid UTF-8, at most 64 bytes, and contain no "..".
+Windows-style path mapping is planned for the compatibility layer.

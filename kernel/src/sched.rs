@@ -22,7 +22,7 @@
 //! normal boot with no live processes, and the bounded gate observer) sets IF
 //! only around `hlt`; when only blocked processes remain, the scheduler loop
 //! itself halts the CPU with IF enabled instead of spinning.
-#![cfg_attr(not(feature = "m2c-gate-test"), allow(dead_code))]
+#![cfg_attr(not(any(feature = "m2c-gate-test", feature = "m3a-gate-test")), allow(dead_code))]
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -32,10 +32,12 @@ use crate::fpu::FpuState;
 use crate::heap;
 use crate::kprintln;
 use crate::process::{
-    self, ProcessResources, SyscallFrame, SyscallState, E_BAD_POINTER, E_NOT_PERMITTED,
+    self, ProcessResources, SyscallFrame, SyscallState, E_BAD_POINTER, E_INVALID_ARGUMENT,
+    E_NOT_PERMITTED,
 };
-#[cfg(feature = "m2c-gate-test")]
+#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 use crate::process::{CreateError, USER_STACK_TOP};
+use crate::ramfs;
 #[cfg(feature = "m2c-gate-test")]
 use crate::timer;
 
@@ -91,6 +93,7 @@ struct Pcb {
     yields: u64,
     wait_blocks: u64,
     syscalls: u64,
+    fds: [ramfs::FdEntry; ramfs::MAX_FDS],
 }
 
 impl Pcb {
@@ -121,10 +124,12 @@ impl Pcb {
         yields: 0,
         wait_blocks: 0,
         syscalls: 0,
+        fds: [ramfs::FdEntry::CLOSED; ramfs::MAX_FDS],
     };
 }
 
 /// One completed process record, retained for gate checks and fairness figures.
+#[cfg_attr(not(feature = "m2c-gate-test"), allow(dead_code))]
 #[derive(Clone, Copy)]
 pub struct RunRecord {
     pub pid: u64,
@@ -156,7 +161,7 @@ impl RunRecord {
     };
 }
 
-#[cfg(feature = "m2c-gate-test")]
+#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 pub enum SpawnError {
     TableFull,
     OutOfFrames,
@@ -380,7 +385,7 @@ pub fn zombie_count() -> u64 {
     count
 }
 
-#[cfg(feature = "m2c-gate-test")]
+#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 pub fn occupied_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -429,7 +434,7 @@ fn history_record(record: RunRecord) {
     }
 }
 
-#[cfg(feature = "m2c-gate-test")]
+#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 pub fn history_for(pid: u64) -> Option<RunRecord> {
     // SAFETY: single core read; gate queries after the scheduler loop stops.
     unsafe {
@@ -448,7 +453,7 @@ pub fn history_for(pid: u64) -> Option<RunRecord> {
 
 /// Spawn one process from a static ELF64 image through the M2B loader path.
 /// A full table is refused before validation or allocation, with no leak.
-#[cfg(feature = "m2c-gate-test")]
+#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 pub fn spawn(
     name: &'static str,
     image: &[u8],
@@ -687,6 +692,234 @@ pub fn syscall_yield_current(frame: &SyscallFrame) -> ! {
     enter_scheduler()
 }
 
+fn fd_index(fd: u64) -> Option<usize> {
+    if fd >= ramfs::FD_BASE && fd < ramfs::FD_BASE + ramfs::MAX_FDS as u64 {
+        Some((fd - ramfs::FD_BASE) as usize)
+    } else {
+        None
+    }
+}
+
+/// Copy in a bounded path, validate it, and open a read-only file into the
+/// current process's descriptor table.
+pub fn syscall_open_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("open without a running process");
+    }
+    let pid = pcb_ref(slot).pid;
+    let length = frame.rsi;
+    if length == 0 {
+        kprintln!(
+            "FORGEFRAME: m3a open refused pid={} reason=empty ret=-1",
+            pid
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    if length > ramfs::MAX_PATH_BYTES as u64 {
+        kprintln!(
+            "FORGEFRAME: m3a open refused pid={} reason=too-long len={} max={} ret=-1",
+            pid,
+            length,
+            ramfs::MAX_PATH_BYTES
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    let mut buffer = [0u8; ramfs::MAX_PATH_BYTES];
+    let slice = &mut buffer[..length as usize];
+    if let Err(reason) = process::copy_from_user(slice, frame.rdi) {
+        kprintln!(
+            "FORGEFRAME: m3a open refused pid={} reason=bad-pointer ptr=0x{:016x} len={} detail={} ret=-2",
+            pid,
+            frame.rdi,
+            length,
+            reason
+        );
+        return E_BAD_POINTER;
+    }
+    let name = match ramfs::validate_path(slice) {
+        Ok(name) => name,
+        Err(reason) => {
+            kprintln!(
+                "FORGEFRAME: m3a open refused pid={} reason={} ret=-1",
+                pid,
+                reason
+            );
+            return E_INVALID_ARGUMENT;
+        }
+    };
+    let Some(file_index) = ramfs::lookup(name) else {
+        kprintln!(
+            "FORGEFRAME: m3a open refused pid={} path={} reason=not-found ret={}",
+            pid,
+            name,
+            ramfs::E_NOT_FOUND as i64
+        );
+        return ramfs::E_NOT_FOUND;
+    };
+    let pcb = pcb_mut(slot);
+    let mut free = None;
+    for (index, entry) in pcb.fds.iter().enumerate() {
+        if !entry.open {
+            free = Some(index);
+            break;
+        }
+    }
+    let Some(index) = free else {
+        kprintln!(
+            "FORGEFRAME: m3a open refused pid={} path={} reason=fd-table-full ret={}",
+            pid,
+            name,
+            ramfs::E_NO_FDS as i64
+        );
+        return ramfs::E_NO_FDS;
+    };
+    let fd = ramfs::FD_BASE + index as u64;
+    pcb.fds[index] = ramfs::FdEntry {
+        file: file_index as u16,
+        offset: 0,
+        open: true,
+    };
+    let size = ramfs::file(file_index).map(|file| file.data.len()).unwrap_or(0);
+    kprintln!(
+        "FORGEFRAME: m3a open pid={} path={} fd={} size={} slot={}",
+        pid,
+        name,
+        fd,
+        size,
+        index
+    );
+    fd
+}
+
+/// Read from one descriptor into a validated user buffer. The offset belongs
+/// to the descriptor, so two processes have independent offsets.
+pub fn syscall_read_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("read without a running process");
+    }
+    let pid = pcb_ref(slot).pid;
+    let fd = frame.rdi;
+    let pointer = frame.rsi;
+    let length = frame.rdx;
+    let Some(index) = fd_index(fd) else {
+        kprintln!(
+            "FORGEFRAME: m3a read refused pid={} reason=bad-fd fd={} ret=-1",
+            pid,
+            fd
+        );
+        return E_INVALID_ARGUMENT;
+    };
+    if !pcb_ref(slot).fds[index].open {
+        kprintln!(
+            "FORGEFRAME: m3a read refused pid={} reason=closed-fd fd={} ret=-1",
+            pid,
+            fd
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    if length > ramfs::MAX_READ_BYTES as u64 {
+        kprintln!(
+            "FORGEFRAME: m3a read refused pid={} reason=length-too-large len={} max={} ret=-1",
+            pid,
+            length,
+            ramfs::MAX_READ_BYTES
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    if length == 0 {
+        return 0;
+    }
+    let root = pcb_ref(slot).root;
+    if let Err(reason) = process::validate_user_write(root, pointer, length) {
+        kprintln!(
+            "FORGEFRAME: m3a read refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            reason,
+            pointer,
+            length
+        );
+        return E_BAD_POINTER;
+    }
+    let file_index = pcb_ref(slot).fds[index].file as usize;
+    let offset = pcb_ref(slot).fds[index].offset as usize;
+    let Some(file) = ramfs::file(file_index) else {
+        return E_INVALID_ARGUMENT;
+    };
+    let available = file.data.len().saturating_sub(offset);
+    let count = (length as usize).min(available);
+    if count == 0 {
+        return 0;
+    }
+    let chunk = &file.data[offset..offset + count];
+    if let Err(reason) = process::copy_to_user_in_root(root, pointer, chunk) {
+        kprintln!(
+            "FORGEFRAME: m3a read refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            reason,
+            pointer,
+            length
+        );
+        return E_BAD_POINTER;
+    }
+    pcb_mut(slot).fds[index].offset = (offset + count) as u32;
+    count as u64
+}
+
+/// Close one descriptor. Closing an invalid or already-closed descriptor is a
+/// clean error, never a kernel fault.
+pub fn syscall_close_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("close without a running process");
+    }
+    let pid = pcb_ref(slot).pid;
+    let fd = frame.rdi;
+    let Some(index) = fd_index(fd) else {
+        kprintln!(
+            "FORGEFRAME: m3a close refused pid={} reason=bad-fd fd={} ret=-1",
+            pid,
+            fd
+        );
+        return E_INVALID_ARGUMENT;
+    };
+    let pcb = pcb_mut(slot);
+    if !pcb.fds[index].open {
+        kprintln!(
+            "FORGEFRAME: m3a close refused pid={} reason=closed-fd fd={} ret=-1",
+            pid,
+            fd
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    pcb.fds[index] = ramfs::FdEntry::CLOSED;
+    kprintln!("FORGEFRAME: m3a close pid={} fd={} ok=yes", pid, fd);
+    0
+}
+
+/// Close every open descriptor on process exit or fault. No allocation, no
+/// frames; only the per-process descriptor table is cleared.
+fn close_open_fds(slot: usize, reason: &'static str) -> usize {
+    let pcb = pcb_mut(slot);
+    let mut open = 0usize;
+    for entry in pcb.fds.iter_mut() {
+        if entry.open {
+            *entry = ramfs::FdEntry::CLOSED;
+            open += 1;
+        }
+    }
+    if open != 0 {
+        kprintln!(
+            "FORGEFRAME: m3a fds-closed pid={} open={} reason={}",
+            pcb.pid,
+            open,
+            reason
+        );
+    }
+    open
+}
+
 fn copy_status_out(parent_root: u64, pointer: u64, status: u64) -> Result<(), &'static str> {
     process::copy_to_user_in_root(parent_root, pointer, &status.to_le_bytes())
 }
@@ -706,6 +939,9 @@ fn record_and_reap(slot: usize, reason: &'static str) {
         );
         halt_forever();
     }
+    // Defensive: exit/fault already closed every descriptor in mark_zombie.
+    // Clear any leftover entry before the slot is released.
+    let _ = close_open_fds(slot, "reap");
     let snapshot = *pcb_ref(slot);
     if !snapshot.killed {
         kprintln!(
@@ -792,6 +1028,9 @@ fn record_and_reap(slot: usize, reason: &'static str) {
 fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
     let pid = pcb_ref(slot).pid;
     let parent_pid = pcb_ref(slot).parent_pid;
+    // Auto-close every open file on normal exit and on a fault. This only
+    // clears the descriptor table; it allocates nothing and frees no frames.
+    let _ = close_open_fds(slot, if killed { "fault" } else { "exit" });
     {
         let pcb = pcb_mut(slot);
         pcb.state = ProcessState::Zombie;

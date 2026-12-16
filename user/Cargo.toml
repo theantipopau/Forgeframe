@@ -17,6 +17,10 @@ path = "src/hello.rs"
 name = "forgeframe-m2c"
 path = "src/m2c.rs"
 
+[[bin]]
+name = "forgeframe-m3a"
+path = "src/m3a.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

@@ -87,10 +87,13 @@ mod m2a_tests;
 mod m2b_tests;
 #[cfg(feature = "m2c-gate-test")]
 mod m2c_tests;
+#[cfg(feature = "m3a-gate-test")]
+mod m3a_tests;
 mod memory;
 mod panic_handler;
 mod process;
 mod fpu;
+mod ramfs;
 mod sched;
 mod serial;
 mod timer;
@@ -132,10 +135,11 @@ const _: () = {
         + cfg!(feature = "m2a-neg-kernel-user-bit") as u8;
     let m2b = cfg!(feature = "m2b-gate-test") as u8;
     let m2c = cfg!(feature = "m2c-gate-test") as u8;
+    let m3a = cfg!(feature = "m3a-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * m1e;
     assert!(
-        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c <= 1
+        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
@@ -374,12 +378,22 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     if !process::init() {
         halt_forever();
     }
+    if !ramfs::init() {
+        halt_forever();
+    }
     #[cfg(feature = "m2c-gate-test")]
     {
         if !sched::init() {
             halt_forever();
         }
         m2c_tests::record_baseline();
+    }
+    #[cfg(feature = "m3a-gate-test")]
+    {
+        if !sched::init() {
+            halt_forever();
+        }
+        m3a_tests::record_baseline();
     }
     #[cfg(feature = "m2a-gate-test")]
     m2a_tests::record_baseline();
@@ -392,6 +406,8 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     m2b_tests::run_gate();
     #[cfg(feature = "m2c-gate-test")]
     m2c_tests::run_gate();
+    #[cfg(feature = "m3a-gate-test")]
+    m3a_tests::run_gate();
 
     // Resource baseline for scripts/test.sh: the M1B allocator state and the
     // M1G heap state at the end of boot.
@@ -549,6 +565,11 @@ fn run_exception_test() {
     m2c_tests::finish_gate()
 }
 
+#[cfg(feature = "m3a-gate-test")]
+fn run_exception_test() {
+    m3a_tests::finish_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -579,6 +600,7 @@ fn run_exception_test() {
     feature = "m2a-neg-user-bit",
     feature = "m2a-neg-kernel-user-bit",
     feature = "m2b-gate-test",
-    feature = "m2c-gate-test"
+    feature = "m2c-gate-test",
+    feature = "m3a-gate-test"
 )))]
 fn run_exception_test() {}

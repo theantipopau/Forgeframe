@@ -10,8 +10,11 @@ use core::arch::asm;
 
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
+pub const SYS_READ: u64 = 2;
 pub const SYS_YIELD: u64 = 3;
 pub const SYS_WAIT: u64 = 4;
+pub const SYS_OPEN: u64 = 5;
+pub const SYS_CLOSE: u64 = 6;
 
 #[inline(always)]
 pub unsafe fn syscall3(number: u64, a0: u64, a1: u64, a2: u64) -> u64 {
@@ -50,6 +53,28 @@ pub fn yield_now() -> i64 {
 pub fn wait(pid: u64, status_ptr: u64) -> i64 {
     // SAFETY: the kernel validates `status_ptr` before writing through it.
     unsafe { syscall3(SYS_WAIT, pid, status_ptr, 0) as i64 }
+}
+
+pub fn open(path: &[u8]) -> i64 {
+    // SAFETY: `path` is a live user slice and the kernel validates its bounds.
+    unsafe { syscall3(SYS_OPEN, path.as_ptr() as u64, path.len() as u64, 0) as i64 }
+}
+
+pub fn read(fd: u64, buffer: &mut [u8]) -> i64 {
+    // SAFETY: the kernel validates the destination range before copying out.
+    unsafe {
+        syscall3(
+            SYS_READ,
+            fd,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+        ) as i64
+    }
+}
+
+pub fn close(fd: u64) -> i64 {
+    // SAFETY: close takes one descriptor number and returns a result.
+    unsafe { syscall3(SYS_CLOSE, fd, 0, 0) as i64 }
 }
 
 pub fn exit(status: u64) -> ! {

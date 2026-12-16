@@ -69,6 +69,9 @@ pub const QEMU_M2B_EXIT_CODE: u32 = 0x1C;
 /// Exit value for a passed M2C scheduler gate. QEMU turns it into status 59.
 #[cfg(feature = "m2c-gate-test")]
 pub const QEMU_M2C_EXIT_CODE: u32 = 0x1D;
+/// Exit value for a passed M3A RAM-filesystem gate. QEMU turns it into status 61.
+#[cfg(feature = "m3a-gate-test")]
+pub const QEMU_M3A_EXIT_CODE: u32 = 0x1E;
 
 /// Write one byte to an I/O port.
 ///

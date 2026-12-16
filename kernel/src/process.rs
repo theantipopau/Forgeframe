@@ -119,8 +119,11 @@ pub fn kernel_stack_top(slot: usize) -> u64 {
 // Syscall ABI (docs/process-model.md).
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
+pub const SYS_READ: u64 = 2;
 pub const SYS_YIELD: u64 = 3;
 pub const SYS_WAIT: u64 = 4;
+pub const SYS_OPEN: u64 = 5;
+pub const SYS_CLOSE: u64 = 6;
 pub const E_INVALID_ARGUMENT: u64 = (-1i64) as u64;
 pub const E_BAD_POINTER: u64 = (-2i64) as u64;
 pub const E_NOT_PERMITTED: u64 = (-3i64) as u64;
@@ -169,6 +172,9 @@ static USER_ELF: &[u8] = include_bytes!("../../build/user/user.elf");
 /// in the M2C gate image so normal and earlier gate images do not carry it.
 #[cfg(feature = "m2c-gate-test")]
 pub static M2C_ELF: &[u8] = include_bytes!("../../build/user/m2c.elf");
+/// M3A file-system test program, embedded only in the M3A gate image.
+#[cfg(feature = "m3a-gate-test")]
+pub static M3A_ELF: &[u8] = include_bytes!("../../build/user/m3a.elf");
 
 const _: () = {
     assert!(USER_STACK_BASE == 0x7ff000);
@@ -563,7 +569,7 @@ pub fn validate_user_write(
 }
 
 /// Copy `dst.len()` bytes from a validated user address into a kernel buffer.
-fn copy_from_user(dst: &mut [u8], source: u64) -> Result<(), &'static str> {
+pub(crate) fn copy_from_user(dst: &mut [u8], source: u64) -> Result<(), &'static str> {
     validate_user_range(source, dst.len() as u64)?;
     let smap = cpu::smap_enabled();
     if smap {
@@ -703,6 +709,27 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
     let result = match number {
         SYS_EXIT => syscall_exit(frame.rdi),
         SYS_WRITE => syscall_write(frame.rdi, frame.rsi, frame.rdx),
+        SYS_READ => {
+            if scheduled {
+                crate::sched::syscall_read_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_OPEN => {
+            if scheduled {
+                crate::sched::syscall_open_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_CLOSE => {
+            if scheduled {
+                crate::sched::syscall_close_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
         SYS_YIELD => {
             if scheduled {
                 crate::sched::syscall_yield_current(frame);

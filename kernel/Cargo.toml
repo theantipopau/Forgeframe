@@ -79,6 +79,9 @@ m2b-gate-test = ["qemu-test-exit"]
 # (fairness, fault containment, wait/exit, FPU isolation, syscall stack
 # safety, table-full refusal, orphan reaping, idle hlt and no leaks).
 m2c-gate-test = ["qemu-test-exit"]
+# Milestone 3A read-only RAM filesystem gate. Runs the file read, descriptor,
+# error, table-full, fault-with-open-file and no-leak waves.
+m3a-gate-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

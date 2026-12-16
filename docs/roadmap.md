@@ -4,7 +4,9 @@ M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, M2A, M2B and M2C are
 committed. **M1 is complete.** M2A is `8a53b36`, M2B (static ELF64 loader) is
 `8914296`, and M2C (preemptive scheduler and multiple live processes) is
 `57891c7`. **M2 is complete** (see `docs/milestone-2c.md`). **M3 is in
-progress.** M4 to M8 are **planned**.
+progress.** M3A is implemented and verified at 256 MiB and 512 MiB in the
+working tree, not yet committed (see `docs/milestone-3a.md`). M4 to M8 are
+**planned**.
 
 ## M0 - First boot (done)
 
@@ -249,17 +251,20 @@ M1 is split so each part can be proven before the next one depends on it.
 ### Remaining M2 items after M2C
 
 - No remaining M2 items. M2 is complete.
-- `read` and anonymous `map` syscalls remain planned for M3 and later slices.
+- `open`, `read` and `close` are implemented by M3A (uncommitted). The anonymous `map` syscall remains planned for a later memory slice.
 - Tickless idle moves to M4, after the M2C scheduler: program the timer only
   for the next deadline so an idle system sleeps without periodic ticks. The
   M2C idle task still halts with periodic ticks advancing.
 
 ## M3 - Interactive VM (in progress)
 
-- M3A (first slice): RAM-backed read-only filesystem with `open`, `read` and
-  `close`, a host-generated image and malformed-image refusal. No writable
-  disk and no new process-creation path.
-- Keyboard input.
+- M3A (first slice, implemented and verified, uncommitted): RAM-backed
+  read-only filesystem with `open`, `read` and `close`, a host-generated
+  `FFRAMFS1` image validated as untrusted input at boot, 21 malformed fixtures
+  refused without fault, a per-process 8-entry descriptor table auto-closed on
+  exit and fault, independent offsets, and documented errors. No writable disk
+  and no new process-creation path. See `docs/milestone-3a.md`.
+- Keyboard input and serial console input.
 - A simple user-space shell.
 - Virtual block storage (virtio-blk) and persistence.
 
@@ -323,17 +328,14 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**M3A: RAM-backed read-only filesystem with `open`, `read` and `close`.** Embed
-a small read-only file image (manifest + file bytes) in the kernel, add a
-validated user copy-out `read` syscall, and prove a user program can open, read
-and close files while invalid descriptors and bad pointers return documented
-errors with no frame or heap leaks. Keep the M2B ELF loader as the only process
-creation path and do not add a keyboard driver, writable disk, shell or fork yet.
+**M3B: keyboard/serial console input and a simple user-space shell.** Add a way
+for a user process to read console input (serial and keyboard), then a small
+shell that lists and reads the M3A RAM files with `open`, `read` and `close`.
+Keep the M2B ELF loader as the only process-creation path; do not add a writable
+disk, fork or `exec` yet. Load ELFs from the RAM filesystem only after
+`exec`/argument-page support is designed.
 
-Reason: M2C completes the process model (multiple live processes, preemption,
-`yield`, `wait`, reaping and idle hlt). The next dependency for an interactive
-system is a file interface that a shell and a future program loader can use.
-A read-only RAM filesystem is small, testable and does not disturb the ELF
-loader or scheduler. Follow it with keyboard/serial input and a shell, then
-loading ELFs from the filesystem once `exec`/argument pages are designed. The
-x2APIC timer path remains a separate task for M5 hardware bring-up.
+Reason: M3A gives the shell a read-only file interface, but no interactive
+input path exists yet. Keyboard/serial input and a shell are the next
+small, testable dependency for an interactive VM. The x2APIC timer path remains
+a separate task for M5 hardware bring-up.
