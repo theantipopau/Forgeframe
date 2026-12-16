@@ -33,8 +33,11 @@ dependency.
 - Three design rules carry over: list folders off the UI thread, keep the core
   model separate from drawing, and give the copy engine explicit progress,
   skip, and retry states.
-- If code is reused, pin the source commit, record it in
-  [`dependencies.md`](dependencies.md), and keep the MIT notice.
+- Reference version: commit
+  `fc09901e3db7636f657a600025ec25f1622a0407` (14 December 2026). Its `LICENSE`
+  is MIT, copyright (c) 2026 Özer Güzel (gelenmedya). Any reused file keeps
+  that notice, and [`dependencies.md`](dependencies.md) records the same pin
+  when code is actually vendored. No crate or source is a dependency now.
 
 ## Windows binaries
 
