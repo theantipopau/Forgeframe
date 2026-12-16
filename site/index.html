@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Forgeframe — Familiar on the surface. Built differently underneath.</title>
+  <link rel="icon" href="assets/favicon.png" type="image/png">
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(location.search);
+        var forced = params.get('theme');
+        var stored = localStorage.getItem('forgeframe-theme');
+        var theme = (forced === 'light' || forced === 'dark') ? forced
+          : (stored === 'light' || stored === 'dark' ? stored : '');
+        if (theme) document.documentElement.dataset.theme = theme;
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/styles.css">
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap site-header__inner">
+      <a class="brand" href="./" aria-label="Forgeframe home">
+        <img class="brand__mark" src="assets/mark.webp" width="28" height="30" alt="">
+        <span class="brand__name">Forgeframe</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#aim">Aim</a>
+        <a href="#today">What works</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#roadmap">Roadmap</a>
+        <a href="#involved">Get involved</a>
+      </nav>
+      <div class="site-header__actions">
+        <button class="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme" data-theme-toggle hidden>
+          <svg class="theme-toggle__sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+          <svg class="theme-toggle__moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8Z"/>
+          </svg>
+        </button>
+        <a class="btn btn--ghost" href="https://github.com/theantipopau/Forgeframe">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <figure class="hero__banner">
+          <img src="assets/hero-banner.webp" width="1672" height="501" alt="Forgeframe OS banner: the Forgeframe mark and wordmark on a dark blue background." fetchpriority="high" decoding="async">
+        </figure>
+        <p class="eyebrow">Lightweight operating system · Rust kernel</p>
+        <h1 class="hero__title" id="hero-title">Familiar on the surface.<br> <span class="hero__title-accent">Built differently underneath.</span></h1>
+        <p class="hero__status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span><strong>Status:</strong> Early development. Boots in QEMU. Not usable as a daily operating system or server yet.</span>
+        </p>
+        <div class="hero__actions">
+          <a class="btn btn--primary" href="https://github.com/theantipopau/Forgeframe">View on GitHub</a>
+          <a class="btn btn--secondary" href="#roadmap">Read the roadmap</a>
+        </div>
+        <ul class="hero__facts" aria-label="Project facts">
+          <li>Rust kernel</li>
+          <li>x86_64 / UEFI / Limine</li>
+          <li>QEMU TCG</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="aim" aria-labelledby="aim-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">01 — Aim</p>
+          <h2 id="aim-title">What Forgeframe aims to be</h2>
+          <p class="lead">Forgeframe is a lightweight operating system that feels familiar to Windows users. It runs as many Windows programs as possible through a compatibility layer, ships free Rust apps as the default, uses few resources and boots quickly. It also aims to work with common Windows file formats and network services and to run the same kernel as a lightweight, headless server edition.</p>
+          <p class="section-link"><a class="text-link" href="https://github.com/theantipopau/Forgeframe/blob/main/docs/charter.md">Read the product charter</a></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="today" aria-labelledby="today-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">02 — What works today</p>
+          <h2 id="today-title">What works today</h2>
+          <p class="lead">Every item below is backed by a passing gate in <code>scripts/test.sh</code>. Everything else is planned.</p>
+        </div>
+        <ol class="card-grid">
+          <li class="card">
+            <span class="card__num" aria-hidden="true">01</span>
+            <h3>Boot screen with logo</h3>
+            <p>The real Forgeframe mark and wordmark render on the documented <code>#0c0f14</code> background at 1280x800, with an integer downscale at 800x600 and fallbacks for malformed data or a too-small screen.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">02</span>
+            <h3>Forgeframe Console font</h3>
+            <p>An original OFL-1.1 8x16 bitmap font with 352 glyphs, compiled into a 29,594-byte blob. The kernel validates it as untrusted input and uses it for boot status lines and the framebuffer console.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">03</span>
+            <h3>Isolated processes</h3>
+            <p>Each ring-3 process has its own lower-half page table and guarded stack. A fault kills only that process.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">04</span>
+            <h3>Preemptive scheduler</h3>
+            <p>Multiple live processes share the CPU fairly while XMM0..15 and MXCSR survive preemption, with no frame or heap leaks.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">05</span>
+            <h3>Shell</h3>
+            <p>A built-in shell accepts serial and PS/2 input and provides Windows and Unix command names, including <code>dir</code>/<code>ls</code>, <code>type</code>/<code>cat</code>, <code>copy</code>/<code>cp</code> and <code>del</code>/<code>rm</code>.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">06</span>
+            <h3>Read-only RAM files</h3>
+            <p>The host-generated <code>FFRAMFS1</code> image is validated as untrusted input and read through <code>open</code>, <code>read</code> and <code>close</code>.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">07</span>
+            <h3>PCI and virtio-blk</h3>
+            <p>ACPI MCFG and PCI enumeration work on ECAM and legacy paths, and the modern virtio-blk driver reads and writes a scratch disk.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">08</span>
+            <h3>FAT32 read and write</h3>
+            <p>The VFS mounts <code>/</code>, <code>/ram</code> and <code>/disk</code>, persists files across boots, and is checked on the host with 7-Zip and <code>scripts/fat32_check.py</code>.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">09</span>
+            <h3>Programs from disk</h3>
+            <p><code>SYS_SPAWN</code> loads an ELF64 from <code>/disk</code> with a read-only argument page. The shell runs <code>/disk/bin</code> programs, waits for them and prints <code>exit status N</code> or <code>killed: &lt;reason&gt;</code>.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section" id="screenshots" aria-labelledby="screenshots-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">03 — Real screenshots</p>
+          <h2 id="screenshots-title">From a real QEMU run</h2>
+          <p class="lead">No mock-ups. The boot and shell images are real QEMU captures recorded with <code>scripts/screenshot.py</code>; the specimen is rendered from the font source.</p>
+        </div>
+        <div class="shots">
+          <figure class="shot">
+            <img src="assets/boot-screen.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Forgeframe boot screen: the mark and wordmark centred on a dark background, with four Forgeframe Console status lines below.">
+            <figcaption><strong>Boot screen.</strong> Real QEMU capture at 1280x800: the Forgeframe mark and wordmark on <code>#0c0f14</code>, with the Forgeframe Console status block below.</figcaption>
+          </figure>
+          <div class="shots__row">
+            <figure class="shot">
+              <img src="assets/shell-session.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Forgeframe shell session showing the output of dir /disk/bin and a run of the args program with exit status 7.">
+              <figcaption><strong>Shell session.</strong> Real QEMU capture after <code>dir /disk/bin</code> and <code>args alpha beta exit=7</code>, rendered with Forgeframe Console 16x32 glyphs at 2x.</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="assets/font-specimen.webp" width="720" height="708" loading="lazy" decoding="async" alt="Forgeframe Console font specimen: every glyph in ASCII, Latin-1, box drawing, block elements and the replacement glyph, plus a sample shell session.">
+              <figcaption><strong>Forgeframe Console specimen.</strong> Every glyph in the font (ASCII, Latin-1, box drawing, block elements and the replacement glyph) and a sample shell session at 2x.</figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="roadmap" aria-labelledby="roadmap-title">
+      <div class="wrap roadmap">
+        <div class="roadmap__aside">
+          <p class="eyebrow">04 — Roadmap</p>
+          <h2 id="roadmap-title">M0 to M8</h2>
+          <p class="lead">M0 to M3 are done. M4 to M8 are planned. A Done claim needs a passing gate in this repository.</p>
+          <ul class="legend" aria-label="Status legend">
+            <li><span class="legend__dot legend__dot--done" aria-hidden="true"></span>Done</li>
+            <li><span class="legend__dot" aria-hidden="true"></span>Planned</li>
+          </ul>
+          <p class="roadmap__next"><span class="mono-label">Next</span>M4A — framebuffer compositor and window model.</p>
+          <p class="section-link"><a class="text-link" href="https://github.com/theantipopau/Forgeframe/blob/main/docs/roadmap.md">Read the full roadmap</a></p>
+        </div>
+        <ol class="timeline" data-roadmap>
+          <li class="milestone milestone--done">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <path class="milestone__leg-ghost" d="M1 0 V100"/>
+              <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
+            </svg>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M0</span><span class="badge badge--done">Done</span></div>
+              <h3>First boot</h3>
+              <p>Freestanding kernel, Limine, UEFI image, serial report, boot screen and a headless smoke test with a negative control.</p>
+            </div>
+          </li>
+          <li class="milestone milestone--done">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <path class="milestone__leg-ghost" d="M1 0 V100"/>
+              <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
+            </svg>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M1</span><span class="badge badge--done">Done</span></div>
+              <h3>Kernel foundations</h3>
+              <p>Exceptions, frames, page tables, timers, guarded stacks and heap.</p>
+            </div>
+          </li>
+          <li class="milestone milestone--done">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <path class="milestone__leg-ghost" d="M1 0 V100"/>
+              <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
+            </svg>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M2</span><span class="badge badge--done">Done</span></div>
+              <h3>User mode</h3>
+              <p>Ring-3 processes, static ELF64 loader, preemptive scheduler, <code>yield</code> and <code>wait</code>.</p>
+            </div>
+          </li>
+          <li class="milestone milestone--done">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <path class="milestone__leg-ghost" d="M1 0 V100"/>
+              <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
+            </svg>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M3</span><span class="badge badge--done">Done</span></div>
+              <h3>Interactive VM</h3>
+              <p>Read-only RAM filesystem, interrupt routing, console input, shell, PCI and virtio-blk, FAT32 and exec from disk.</p>
+            </div>
+          </li>
+          <li class="milestone">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <path class="milestone__leg-ghost" d="M1 0 V100"/>
+              <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
+            </svg>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M4</span><span class="badge">Planned</span></div>
+              <h3>Desktop slice</h3>
+              <p>Compositor and window model, input, taskbar, Start menu, shared toolkit and theme, Files app.</p>
+            </div>
+          </li>
+          <li class="milestone">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <path class="milestone__leg-ghost" d="M1 0 V100"/>
+              <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
+            </svg>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M5</span><span class="badge">Planned</span></div>
+              <h3>Networking and storage</h3>
+              <p>virtio-net, TCP/IP, persistent filesystem and hardware bring-up.</p>
+            </div>
+          </li>
+          <li class="milestone">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <path class="milestone__leg-ghost" d="M1 0 V100"/>
+              <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
+            </svg>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M6</span><span class="badge">Planned</span></div>
+              <h3>Server edition</h3>
+              <p>Headless boot profile, service supervisor, remote console and server apps.</p>
+            </div>
+          </li>
+          <li class="milestone">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              <path class="milestone__leg-ghost" d="M1 0 V100"/>
+              <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
+            </svg>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M7</span><span class="badge">Planned</span></div>
+              <h3>Rust app suite</h3>
+              <p>Rust <code>std</code> target, <code>winit</code> plus <code>softbuffer</code> backend and a curated app suite.</p>
+            </div>
+          </li>
+          <li class="milestone">
+            <span class="milestone__node" aria-hidden="true"></span>
+            <div class="milestone__body">
+              <div class="milestone__meta"><span class="milestone__id">M8</span><span class="badge">Planned</span></div>
+              <h3>Windows compatibility</h3>
+              <p>User-space compatibility layer for as many Windows programs as possible; NTFS read, SMB and RDP clients.</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section" id="involved" aria-labelledby="involved-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">05 — Get involved</p>
+          <h2 id="involved-title">Get involved</h2>
+          <p class="lead">Forgeframe is early. Bug reports, documentation fixes and code contributions are welcome.</p>
+        </div>
+        <div class="link-grid">
+          <a class="link-card" href="https://github.com/theantipopau/Forgeframe">
+            <h3>GitHub</h3>
+            <p>Read the source, watch the repository and see every commit.</p>
+            <span class="link-card__arrow" aria-hidden="true">→</span>
+          </a>
+          <a class="link-card" href="https://github.com/theantipopau/Forgeframe/blob/main/CONTRIBUTING.md">
+            <h3>Contributing</h3>
+            <p>Build commands, project rules, tests and how to send changes.</p>
+            <span class="link-card__arrow" aria-hidden="true">→</span>
+          </a>
+          <a class="link-card" href="https://github.com/theantipopau/Forgeframe/issues">
+            <h3>Issues</h3>
+            <p>Report a bug or request a change. Include the commit and a real serial log.</p>
+            <span class="link-card__arrow" aria-hidden="true">→</span>
+          </a>
+          <a class="link-card" href="https://github.com/theantipopau/Forgeframe/discussions">
+            <h3>Discussions</h3>
+            <p>Ask questions and talk about the roadmap.</p>
+            <span class="link-card__arrow" aria-hidden="true">→</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="site-footer__top">
+        <a class="brand" href="./" aria-label="Forgeframe home">
+          <img class="brand__mark" src="assets/mark.webp" width="28" height="30" alt="" loading="lazy" decoding="async">
+          <span class="brand__name">Forgeframe</span>
+        </a>
+        <p class="site-footer__tagline">Familiar on the surface. Built differently underneath.</p>
+      </div>
+      <div class="site-footer__meta">
+        <p>Created by <a href="https://github.com/theantipopau">Matthew Hurley (@theantipopau)</a>.</p>
+        <p>Code is dual-licensed under <a href="https://github.com/theantipopau/Forgeframe/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/theantipopau/Forgeframe/blob/main/LICENSE-APACHE">Apache-2.0</a>. Fonts and font sources are licensed under <a href="https://github.com/theantipopau/Forgeframe/blob/main/fonts/OFL.txt">OFL-1.1</a> with Reserved Font Name "Forgeframe".</p>
+        <p>Forgeframe is an independent project and is not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft Corporation. Forgeframe does not include or redistribute any Microsoft software.</p>
+        <p><a href="CREDITS.md">Site credits and licences</a></p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

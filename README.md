@@ -14,6 +14,8 @@ headless server edition.
 **Status:** Early development. Boots in QEMU. Not usable as a daily operating
 system or server yet.
 
+Project website: <https://theantipopau.github.io/Forgeframe/>
+
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for build commands, project rules,
 tests and how to send changes.
 
