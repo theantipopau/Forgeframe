@@ -72,5 +72,5 @@ the process and keeps running.
 - Kernel code and data stay in the higher half so user space can occupy the
   lower half.
 - Syscall entry must be able to run without relying on the user stack.
-- The exception path must be good enough to report a user fault, not just halt.
-  That is the first M1 task (see `docs/roadmap.md`).
+- The exception path reports a fault and halts (M1A, done). Recovering a user
+  fault and reaping only that process is part of M2 (see `docs/roadmap.md`).

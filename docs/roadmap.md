@@ -1,8 +1,7 @@
 # Roadmap
 
-Document only. M1A (exception handling) is the only slice built so far;
-everything else in M1-M6 is not implemented, and the next slice does not start
-without approval.
+M0, M1A, and M1B are committed. M1C is the next slice; everything from M1C
+onward is documented, not built, and does not start without approval.
 
 ## M0 - First boot (done)
 
@@ -28,19 +27,35 @@ M1 is split so each part can be proven before the next one depends on it.
   status, and the timeout.
 - See `docs/milestone-1a.md`. There is no guard page and no recovery path.
 
-### M1B - Physical frames (next, not started)
+### M1B - Physical frames (done, `795f28f`)
 
-- Physical page allocation over the bootloader memory map (usable +
-  bootloader-reclaimable once reclaimed), with the kernel image, tables, IST
-  stack, and framebuffer reserved.
-- An in-kernel self-test and a QEMU test that check the counts against the
-  bootloader map. `CR3` is not changed in this slice.
+- 4 KiB frame allocation from Limine `USABLE` ranges only. Bootloader and ACPI
+  reclaimable memory is **not** reclaimed, so the boot stack, Limine's page
+  tables and its own data stay out of the free set by classification.
+- Two bitmaps (eligible, used), all frames start unavailable, the bitmap's own
+  frames are reserved before publication, and the managed window is capped at
+  4 GiB with a clear failure above that.
+- Frame 0 is never metadata and never allocated. All memory below 1 MiB is an
+  explicit `low-memory` reservation for a future AP start trampoline; metadata
+  is placed at or above 1 MiB.
+- One guard serialises every allocator call. A nested call fails closed
+  instead of creating a second reference to the range or its bitmaps.
+- The kernel image, GDT/TSS/IDT, IST stack, boot stack, active page tables and
+  framebuffer are checked frame by frame before the allocator is published.
+- A bounded fixture, a frame-zero fixture, a re-entry probe, a full allocation
+  sweep, and a real-map gate at 256 MiB and 512 MiB; the host gate recomputes
+  the counts from the raw memory map. `CR3` is not changed.
+- See `docs/milestone-1b.md`. M1C starts from this commit.
 
-### M1C - Kernel page tables
+### M1C - Kernel page tables (next, not started)
 
-- Kernel-owned page tables and a virtual memory map (the kernel currently runs
-  on Limine's tables and relies on the bootloader's higher-half direct map).
-- A guard page for the IST stack, which needs this slice.
+- Kernel-owned page tables built from M1B frames, with `CR3` switched to them.
+- Kernel sections mapped by linker symbol: `.text` read+execute, `.rodata`
+  read-only NX, `.data`/`.bss` read-write NX.
+- The HHDM ranges the kernel uses, the full boot stack, and the framebuffer
+  mapped with `NX`; the framebuffer is uncached.
+- An unmapped guard page directly below a page-aligned IST stack.
+- `NX` and `CR0.WP` enabled only after a CPU check and read back.
 
 ### M1D - Time
 
@@ -66,7 +81,8 @@ M1 is split so each part can be proven before the next one depends on it.
 
 - User-space compositor, two independent windows, keyboard focus.
 - Taskbar, app launcher, clock.
-- Basic file manager: open a folder, switch windows, copy a file.
+- Basic file manager: open a folder, switch windows, copy a file. rustyfiles
+  (MIT) is the design basis; see `docs/app-strategy.md`.
 - Prove the workflow end to end, not screen by screen.
 
 ## M5 - Hardware bring-up
@@ -79,19 +95,23 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## M6 - App strategy
 
-- Native SDK first.
-- Separately evaluate compatibility layers or virtualisation for selected
-  Windows applications. No Win32 ABI or driver compatibility is promised.
+- A Rust `std` target for Forgeframe, then a `winit` plus `softbuffer` backend
+  on the user-space compositor, then a curated suite of ported open-source Rust
+  apps.
+- Redox OS is the reference for how to sequence this.
+- Windows binary compatibility is a separate research track. It is not claimed
+  without test evidence.
+- Every bundled app's licence is verified at its pinned version. See
+  `docs/app-strategy.md`.
 
 ## Recommended next task
 
-**M1B: a physical frame allocator, with no change to `CR3`.** Take the usable
-ranges from the bootloader map, reserve the kernel image, the GDT/TSS/IDT, the
-IST stack, the framebuffer, and bootloader memory until it is reclaimed, and
-allocate from a bitmap with an in-kernel self-test plus a QEMU test that checks
-the counts. Keep Limine's page tables for this slice; replacing them is M1C and
-is where the IST guard page becomes possible.
+**M1C: kernel-owned page tables.** Build them from M1B frames, map the kernel by
+section with the right permissions, map the HHDM ranges and the full boot stack,
+put an unmapped guard page below a page-aligned IST stack, enable `NX` and
+`CR0.WP`, then switch `CR3` and prove every existing gate still passes.
 
-Reason: exception handling (M1A) now makes allocator bugs visible instead of
-silent, so the allocator can be built and proven on its own before the kernel
-owns the page tables.
+Reason: M1B can hand out frames but the kernel still runs on Limine's tables, so
+it cannot enforce permissions or guard the IST stack. M1C is the smallest slice
+that turns the allocator into a real memory owner without needing a heap, a
+timer, or user mode.

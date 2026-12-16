@@ -6,7 +6,7 @@ Forgeframe is an independent desktop operating system. It boots its own kernel
 and will run its own user processes, services, and desktop shell. It is not a
 Linux distribution, not a Windows shell replacement, and not a mock-up.
 
-## Milestones 0 and 1A (complete)
+## Milestones 0, 1A and 1B (complete)
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -19,7 +19,11 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
   double fault, and verifies the tables by reading them back,
 - reports the bootloader memory map: 34 entries and 202 MiB usable in the
   recorded 1A run (the entry count moves with the image size), labelled as
-  bootloader data because no allocator exists yet,
+  bootloader data and reported before the frame allocator is built,
+- builds a 4 KiB physical frame allocator from `USABLE` ranges only, reserves
+  frame 0 and all memory below 1 MiB, places its bitmaps above 1 MiB, and
+  checks the kernel image, tables, stacks, page tables and framebuffer frame by
+  frame before it is published,
 - draws an original Forgeframe boot screen into the bootloader framebuffer,
   honouring the reported pitch and channel masks,
 - prints `FORGEFRAME: BOOT COMPLETE` and halts.
@@ -34,8 +38,9 @@ enforces a timeout, and requires the kernel markers plus a deliberate kernel
 exit. Its negative control is part of the test run: the same boot with one
 impossible marker must fail.
 
-Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md) and
-[`docs/milestone-1a.md`](docs/milestone-1a.md).
+Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md),
+[`docs/milestone-1a.md`](docs/milestone-1a.md), and
+[`docs/milestone-1b.md`](docs/milestone-1b.md).
 
 ## Prerequisites
 
@@ -70,13 +75,19 @@ scripts/run.sh
 scripts/run.sh --headless
 
 # 4. Acceptance test: M0 smoke test and negative control, then one real #PF,
-#    #GP, #DF, and #UD image with per-vector assertions
+#    #GP, #DF, and #UD image with per-vector assertions, then the M1B frame
+#    allocator gate at 256 MiB and 512 MiB
 scripts/test.sh
 
 # 4b. Build and boot a single exception test image (pf, gp, df, or rsp)
 scripts/build.sh --exception pf
 python scripts/exception_test.py --kind pf --image build/forgeframe-test-pf.img \
     --log build/logs/exception-pf.log
+
+# 4c. Frame allocator gate only, at one RAM size
+scripts/build.sh --frame
+python scripts/frame_test.py --image build/forgeframe-test-frame.img \
+    --log build/logs/frames-256M.log --memory 256M
 
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
@@ -114,6 +125,15 @@ deliberately unaligned RSP and requires the handler's value to equal the one the
 fault site recorded immediately before the fault. A fault with the wrong vector
 or an unexpected exit status fails the run.
 
+Then it builds the M1B frame image and boots it at 256 MiB and 512 MiB.
+`scripts/frame_test.py` re-reads the raw memory map from the serial log and
+recomputes the eligible frame count itself, intersects it with the kernel's
+reserved ranges, and compares every number with the kernel's report. It also
+requires 32 aligned unique allocations, an HHDM write that the page-table walk
+verified first, reserved frames refused by `free`, invalid frees with no state
+change, an exact count recovery, an unchanged `CR3`, and a bounded 64-frame
+fixture. An off-by-one count or an available protected frame fails the gate.
+
 ## Boot flow
 
 1. OVMF reads the MBR, finds the EFI System Partition (type `0xEF`), and loads
@@ -122,7 +142,8 @@ or an unexpected exit status fails the run.
    requested protocol structures, exits boot services, and jumps to `_start`.
 3. `_start` enables SSE, aligns the stack, and calls `kernel_main` (Rust).
 4. `kernel_main` installs the GDT, TSS, and IDT, reads them back, verifies the
-   double-fault stack, reports on serial, draws the boot screen, prints
+   double-fault stack, reports the memory map, builds the physical frame
+   allocator and proves its exclusions, draws the boot screen, prints
    `BOOT COMPLETE`, and halts (or asks QEMU to exit in a test build).
 
 The image is built by `scripts/mkimage.py`: a raw 33 MiB disk with an MBR and a
@@ -134,18 +155,21 @@ FAT16 EFI System Partition. It is written directly because `xorriso` and
 ```
 README.md
 kernel/                 freestanding kernel crate (no_std, no alloc)
-  Cargo.toml            one binary; four test-only features (test exit, one per
-                        exception test); at most one exception test per image
+  Cargo.toml            one binary; test-only features (test exit, one per M1A
+                        exception test, one for the M1B gate); at most one
+                        test per image
   rust-toolchain.toml   Rust 1.100.0 + x86_64-unknown-none
   linker.ld             higher-half layout, .limine_requests section
   .cargo/config.toml    target flags (static, kernel code model, link script)
   src/main.rs           entry trampoline, boot sequence
   src/limine.rs         Limine protocol structures and accessors
-  src/memory.rs         memory map reporting (no allocator)
+  src/memory.rs         memory map reporting and the frame allocator module
+  src/memory/frames.rs  4 KiB physical frame allocator (M1B)
   src/framebuffer.rs    boot screen, 5x7 glyph data defined here
   src/serial.rs         16550 COM1 driver and kprint!/kprintln!
   src/panic_handler.rs  panic marker and halt
   src/exception_tests.rs  M1A fault-injection tests (test images only)
+  src/frame_tests.rs    M1B fixture and real-map gate (test image only)
   src/arch/x86_64/      port I/O, hlt, test exit, GDT/TSS/IDT, fault reports,
                         page-table walk
 boot/limine.conf        bootloader configuration
@@ -156,6 +180,7 @@ scripts/
   run.sh                launch QEMU (window or --headless)
   smoke_test.py         headless boot harness (markers, timeout, exit status)
   exception_test.py     per-vector assertions on one exception test log
+  frame_test.py         allocator gate: recomputes counts from the raw map
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
   qemu.py               the one definition of the test VM (machine, firmware, disk)
@@ -168,6 +193,7 @@ docs/
   hardware-observability.md  what "better" means for devices and timing (M5, not built)
   milestone-0.md
   milestone-1a.md       exception handling: design, gates, real fault output
+  milestone-1b.md       physical frame allocator: design, gates, frame counts
   roadmap.md
 ```
 
@@ -178,9 +204,12 @@ docs/
   GPU acceleration. The framebuffer is a linear pixel buffer, not a display
   driver.
 - **UEFI only.** No BIOS/legacy boot, no Secure Boot support, no ISO image.
-- **No allocator.** Memory figures are the bootloader's map. There is no heap,
-  no page allocator, and no kernel page table of its own; the kernel runs on the
-  bootloader's page tables and higher-half direct map.
+- **Physical frames only.** M1B allocates 4 KiB frames from Limine `USABLE`
+  ranges. Frame 0 and the first 1 MiB are reserved for a future AP start
+  trampoline, not for general allocation. There is no heap, no kernel page table
+  of its own, and no reclaim of bootloader or ACPI memory; the kernel still runs
+  on Limine's tables and direct map. The allocator's API is used by the page
+  tables that M1C adds; until then it is exercised by the test image.
 - **No interrupts, no scheduler, no user mode, no filesystem, no persistence,
   no input, no networking.** Hardware interrupts stay disabled (`IF` clear). The
   kernel halts after the boot report. One CPU only.
@@ -207,6 +236,7 @@ The kernel links no external crates.
 
 ## Roadmap
 
-M1A (exception handling) is done; the rest of M1-M6 is documented in
-[`docs/roadmap.md`](docs/roadmap.md) and is **not** implemented. The next slice
-(M1B, a physical frame allocator) does not start without approval.
+M1A (exception handling) is committed as `eec3719`. M1B (4 KiB physical frames)
+is committed as `795f28f`. The app strategy is in
+[`docs/app-strategy.md`](docs/app-strategy.md). The rest of M1-M6 is documented
+in [`docs/roadmap.md`](docs/roadmap.md); M1C (kernel page tables) is next.

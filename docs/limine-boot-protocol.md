@@ -76,9 +76,10 @@ registers.
 - No filesystem access from the kernel. Limine reads the files; the kernel gets
   memory and a framebuffer.
 
-The kernel prints the memory map as **bootloader-provided data** and says
-explicitly that no allocator exists yet, so the numbers are not read as an
-allocator's view of memory.
+The kernel prints the memory map as **bootloader-provided data** before it
+builds the frame allocator, so the map numbers are not read as the allocator's
+view of memory. The allocator's own counts are printed later, on separate
+lines.
 
 ## Observed QEMU values (M0 verification)
 
