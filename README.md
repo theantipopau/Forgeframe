@@ -250,22 +250,18 @@ The text name is `Forgeframe` everywhere in this project. The artwork spells it
 `ForgeFrame`. That is a known difference in the art, not a rename: prose, code,
 and file names keep `Forgeframe`.
 
-Three transparent files are cropped at the canvas edge and are working art, not
-ready-to-place assets: `mark_colour_transparent.png` (right and bottom),
-`mark_white_transparent.png` (left), and `wordmark_large_transparent.png`
-(right). Use [`img_suite.png`](imgs/img_suite.png) or
-[`lockup_horizontal_transparent.png`](imgs/lockup_horizontal_transparent.png)
-when the full shape matters.
+Every transparent file keeps a clear margin around the artwork, so nothing is
+cut at the canvas edge and each one can be placed directly.
 
 | File | Size | Use |
 | --- | --- | --- |
 | `hero_banner_ondark.png` | 1672x501 | README, slides, dark backgrounds |
 | `img_suite.png` | 1672x941 | One-page reference sheet: icon, marks, lockup |
 | `lockup_horizontal_transparent.png` | 497x112 | Mark plus wordmark, dark backgrounds |
-| `mark_colour_transparent.png` | 203x218 | Colour mark; right and bottom edge cropped |
-| `mark_white_transparent.png` | 184x214 | White mark; left edge cropped |
+| `mark_colour_transparent.png` | 227x242 | Colour mark, 12 px transparent margin |
+| `mark_white_transparent.png` | 208x238 | White mark, 12 px transparent margin |
 | `mark_large_ondark.png` | 299x315 | Mark on its dark tile |
-| `wordmark_large_transparent.png` | 1032x145 | White wordmark with blue `OS`; right edge cropped |
+| `wordmark_large_transparent.png` | 1064x163 | White wordmark with blue `OS`, 12 px transparent margin |
 | `app_icon_512.png` | 512x512 | Application icon, transparent corners |
 | `forgeframe.ico` | 16-256 | Windows icon bundle |
 
