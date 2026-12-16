@@ -144,9 +144,8 @@ fn map_fat_error(reason: &'static str) -> i64 {
         "read-only" => E_NOT_PERMITTED,
         "invalid-name" | "reserved-name" | "name-too-long" | "invalid-length"
         | "invalid-offset" | "empty" | "too-long" | "nul" | "invalid-utf8"
-        | "not-absolute" | "not-mounted" | "invalid-directory-parent" => {
-            E_INVALID_ARGUMENT
-        }
+        | "not-absolute" | "not-mounted" | "invalid-directory-parent"
+        | "directory-cycle" => E_INVALID_ARGUMENT,
         "io-error" => E_IO,
         _ => E_IO,
     }
@@ -1552,26 +1551,6 @@ fn rmdir_op(
     }
 }
 
-fn ascii_fold(byte: u8) -> u8 {
-    if byte.is_ascii_uppercase() {
-        byte + 32
-    } else {
-        byte
-    }
-}
-
-fn paths_equal_ci(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    for index in 0..left.len() {
-        if ascii_fold(left[index]) != ascii_fold(right[index]) {
-            return false;
-        }
-    }
-    true
-}
-
 fn rename_op(
     root: u64,
     pid: u64,
@@ -1623,11 +1602,11 @@ fn rename_op(
         );
         return E_NOT_PERMITTED as u64;
     }
-    let (old_parent, old_name, _) = match split_last(old_path) {
+    let (_, old_name, _) = match split_last(old_path) {
         Some(v) => v,
         None => return E_INVALID_ARGUMENT as u64,
     };
-    let (new_parent_path, new_name, _) = match split_last(new_path) {
+    let (_, new_name, _) = match split_last(new_path) {
         Some(v) => v,
         None => return E_INVALID_ARGUMENT as u64,
     };
@@ -1670,8 +1649,8 @@ fn rename_op(
             return code as u64;
         }
     };
-    let old_entry = match fat32::lookup_entry(old_dir_cluster, old_name) {
-        Ok(Some(entry)) => entry,
+    match fat32::lookup_entry(old_dir_cluster, old_name) {
+        Ok(Some(_)) => {}
         Ok(None) => {
             kprintln!(
                 "FORGEFRAME: m3d fs rename refused pid={} from=\"{}\" reason=not-found ret=-5",
@@ -1691,24 +1670,7 @@ fn rename_op(
             );
             return code as u64;
         }
-    };
-    // Refuse moving a directory into itself or one of its descendants (a path
-    // prefix check with ASCII case folding is sufficient for normalized paths).
-    if old_entry.is_dir() && new_parent_path.len() >= old_path.len() {
-        if paths_equal_ci(&new_parent_path[..old_path.len()], old_path)
-            && (new_parent_path.len() == old_path.len()
-                || new_parent_path[old_path.len()] == b'/')
-        {
-            kprintln!(
-                "FORGEFRAME: m3d fs rename refused pid={} from=\"{}\" to=\"{}\" reason=directory-cycle ret=-1",
-                pid,
-                path_str(old_path),
-                path_str(new_path)
-            );
-            return E_INVALID_ARGUMENT as u64;
-        }
     }
-    let _ = old_parent;
     match fat32::rename_entry(old_dir_cluster, old_name, new_dir_cluster, new_name) {
         Ok(()) => {
             kprintln!(

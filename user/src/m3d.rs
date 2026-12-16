@@ -961,6 +961,43 @@ fn case_truncate_rename() -> ! {
     ok &= sys::rmdir(target_dir) == 0;
     ok &= sys::open(target_dir) == -5;
 
+    let cycle_dir = b"/disk/Rename Cycle Long Directory";
+    let cycle_child = b"/disk/Rename Cycle Long Directory/Child";
+    let cycle_keep = b"/disk/Rename Cycle Long Directory/Child/Keep File.txt";
+    let cycle_payload = b"cycle guard payload\n";
+    let cycle_ready = sys::mkdir(cycle_dir) == 0
+        && sys::mkdir(cycle_child) == 0
+        && create_and_write(cycle_keep, cycle_payload);
+    let self_refused = cycle_ready
+        && sys::rename(cycle_dir, b"/disk/Rename Cycle Long Directory/Self Target") == -1;
+    let descendant_refused = cycle_ready
+        && sys::rename(
+            cycle_dir,
+            b"/disk/Rename Cycle Long Directory/Child/Descendant Target",
+        ) == -1
+        && sys::rename(
+            cycle_dir,
+            b"/disk/rename cycle long directory/CHILD/Case Target",
+        ) == -1;
+    let cycle_unchanged = cycle_ready
+        && file_equals(cycle_keep, cycle_payload)
+        && sys::open(b"/disk/Rename Cycle Long Directory/Self Target") == -5
+        && sys::open(b"/disk/Rename Cycle Long Directory/Child/Descendant Target") == -5
+        && sys::open(b"/disk/Rename Cycle Long Directory/Child/Case Target") == -5
+        && sys::rmdir(cycle_dir) == -10;
+    let cycle_cleanup = if cycle_ready {
+        sys::unlink(cycle_keep) == 0
+            && sys::rmdir(cycle_child) == 0
+            && sys::rmdir(cycle_dir) == 0
+    } else {
+        true
+    };
+    ok &= cycle_ready
+        && self_refused
+        && descendant_refused
+        && cycle_unchanged
+        && cycle_cleanup;
+
     ok &= sys::mkdir(b"/disk/Dir Exists Long Name") == 0;
     ok &= sys::mkdir(b"/disk/Dir Exists Long Name") == -7;
     ok &= sys::rmdir(b"/disk/Dir Exists Long Name") == 0;
@@ -981,7 +1018,13 @@ fn case_truncate_rename() -> ! {
     ok &= sys::rmdir(long_dir2) == 0;
 
     let mut line = Line::new();
-    line.bytes(b"FORGEFRAME: m3d user truncate-rename truncate=yes rename-file=yes rename-dir=yes dotdot=");
+    line.bytes(b"FORGEFRAME: m3d user truncate-rename truncate=yes rename-file=yes rename-dir=yes rename-self-refused=");
+    line.bytes(if self_refused { b"yes" } else { b"no" });
+    line.bytes(b" rename-descendant-refused=");
+    line.bytes(if descendant_refused { b"yes" } else { b"no" });
+    line.bytes(b" rename-unchanged=");
+    line.bytes(if cycle_unchanged { b"yes" } else { b"no" });
+    line.bytes(b" dotdot=");
     line.bytes(if dotdot_ok { b"yes" } else { b"no" });
     line.bytes(b" long-name=yes delete=yes mkdir-rmdir=yes pass=");
     line.bytes(if ok { b"yes" } else { b"no" });

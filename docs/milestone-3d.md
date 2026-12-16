@@ -248,6 +248,7 @@ preservation, relative paths after `cd`, and a host-visible result file.
   limits, open flags/errors, pointers/lengths/fds, `fsync` contracts
   (bad/closed/directory `-1`, RAM/read-only `-3`, writable disk success), the
   16-level depth limit on `mkdir` and directory rename (including moved subtrees),
+  self/descendant directory rename refusal with `-1` and an unchanged volume,
   read-only and cross-volume rules, cwd/relative/dotdot, truncate/rename/delete/mkdir/rmdir, disk full,
   two concurrent writers, a divide-error fault with an open fd (closed
   automatically) and mandatory clean unmount.

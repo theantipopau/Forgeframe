@@ -2159,6 +2159,50 @@ fn directory_depth(
     Ok(depth)
 }
 
+/// True when `candidate` is `ancestor` or one of its descendants. The parent
+/// chain is authoritative because directory renames keep `..` current.
+fn directory_contains(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+    ancestor: u32,
+    candidate: u32,
+) -> Result<bool, &'static str> {
+    let mut current = candidate;
+    let mut steps = 0usize;
+    loop {
+        if current == ancestor {
+            return Ok(true);
+        }
+        if current == volume.root_cluster {
+            return Ok(false);
+        }
+        if steps >= MAX_DIR_DEPTH {
+            return Err("directory-too-deep");
+        }
+        let mut parent = 0u32;
+        let mut found = false;
+        scan_directory(volume, io, current, |entry| {
+            if entry.name() == b".." {
+                parent = entry.first_cluster;
+                found = true;
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        if !found {
+            return Err("invalid-directory-parent");
+        }
+        if parent == 0 {
+            parent = volume.root_cluster;
+        }
+        if parent < 2 || parent > volume.max_cluster() || parent == current {
+            return Err("invalid-directory-parent");
+        }
+        current = parent;
+        steps += 1;
+    }
+}
+
 /// True when a directory subtree below `dir_cluster` contains a directory at a
 /// depth greater than `remaining` levels below `dir_cluster`.
 fn directory_subtree_exceeds(
@@ -2417,6 +2461,9 @@ pub fn rename_entry(
         let Some(entry) = lookup_entry_generic(volume, &mut io, old_dir, old_name)? else {
             return Err("not-found");
         };
+        if entry.is_dir() && directory_contains(volume, &mut io, entry.first_cluster, new_dir)? {
+            return Err("directory-cycle");
+        }
         if lookup_entry_generic(volume, &mut io, new_dir, new_name)?.is_some() {
             return Err("exists");
         }

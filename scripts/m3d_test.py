@@ -634,8 +634,8 @@ def check_common_log(
         f"{phase}: read on a directory descriptor is refused with -9",
     )
     checks.ok(
-        "FORGEFRAME: m3d user truncate-rename truncate=yes rename-file=yes rename-dir=yes dotdot=yes long-name=yes delete=yes mkdir-rmdir=yes pass=yes" in text,
-        f"{phase}: truncate, file/directory rename (with dotdot), delete, mkdir/rmdir and long names pass",
+        "FORGEFRAME: m3d user truncate-rename truncate=yes rename-file=yes rename-dir=yes rename-self-refused=yes rename-descendant-refused=yes rename-unchanged=yes dotdot=yes long-name=yes delete=yes mkdir-rmdir=yes pass=yes" in text,
+        f"{phase}: truncate, file/directory rename (with dotdot), self/descendant refusal with an unchanged volume, delete, mkdir/rmdir and long names pass",
     )
     disk_full = re.search(
         r"FORGEFRAME: m3d user disk-full fill-bytes=(\d+) error=(-11) delete=ok rewrite=ok volume-consistent=yes pass=yes",
