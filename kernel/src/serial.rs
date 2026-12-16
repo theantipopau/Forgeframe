@@ -7,6 +7,7 @@
 use core::fmt;
 
 use crate::arch::x86_64::{inb, outb, COM1};
+use crate::kprintln;
 
 const REG_DATA: u16 = 0;
 const REG_IER: u16 = 1;
@@ -75,6 +76,38 @@ pub fn write_byte(byte: u8) {
             core::hint::spin_loop();
         }
         outb(COM1 + REG_DATA, byte);
+    }
+}
+
+/// Enable COM1 receive interrupts (IRQ4) with a 1-byte FIFO trigger and OUT2
+/// asserted so the UART interrupt reaches the IOAPIC. Called once by M3B init.
+pub fn enable_receive_interrupt() {
+    // SAFETY: COM1 is the kernel's serial port and interrupts are disabled
+    // during M3B init.
+    unsafe {
+        outb(COM1 + REG_FIFO, 0x07); // enable FIFO, clear, 1-byte trigger
+        outb(COM1 + REG_MCR, 0x0B); // DTR + RTS + OUT2 (IRQ gate)
+        outb(COM1 + REG_IER, 0x01); // received-data-available interrupt
+    }
+    kprintln!(
+        "FORGEFRAME: m3b serial com1 rx-irq=4 enabled=yes fifo-trigger=1 mcr-out2=yes ier=0x01"
+    );
+}
+
+/// IRQ4 receive path: drain the UART FIFO into the console ring. Bounded so a
+/// continuous sender cannot keep the handler in a loop. No allocation, no
+/// printing, no EOI (the dispatcher sends the LAPIC EOI after this returns).
+#[cfg_attr(feature = "legacy-pic-timer", allow(dead_code))]
+pub fn drain_receive_interrupt() {
+    for _ in 0..32 {
+        // SAFETY: fixed legacy COM1 ports; IF=0 in the IRQ handler.
+        let status = unsafe { inb(COM1 + REG_LSR) };
+        if status & LSR_DATA_READY == 0 {
+            break;
+        }
+        // SAFETY: the line status reported a received byte.
+        let byte = unsafe { inb(COM1 + REG_DATA) };
+        crate::console::push_byte(byte);
     }
 }
 

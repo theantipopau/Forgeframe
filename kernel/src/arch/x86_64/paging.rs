@@ -61,6 +61,11 @@ const MAX_TABLE_FRAMES: usize = 160;
 /// kernel stack, and nothing else may map these pages.
 pub const APIC_MMIO_VIRT_BASE: u64 = 0xffff_ffff_a000_0000;
 
+/// Higher-half MMIO window for IOAPIC pages discovered through ACPI MADT.
+/// Each IOAPIC gets one 4 KiB page starting here (index * 0x1000). This is
+/// separate from the LAPIC page, the ACPI scratch window and the kernel heap.
+pub const IOAPIC_MMIO_VIRT_BASE: u64 = 0xffff_ffff_a100_0000;
+
 /// Physical-address bits in a page-table entry (bits 51:12).
 const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 const PRESENT: u64 = 1 << 0;

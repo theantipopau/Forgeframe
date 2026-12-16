@@ -52,6 +52,7 @@ def guest_arguments(
     ovmf_vars: str,
     accel: str = "tcg",
     serial_path: str | None = None,
+    serial_tcp_port: int | None = None,
     qmp_port: int | None = None,
     test_exit: bool = False,
     memory: str | None = None,
@@ -59,9 +60,10 @@ def guest_arguments(
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
-    `serial_path` sends COM1 to a file (headless); without it, serial is
-    multiplexed onto stdio. `test_exit` adds the QEMU-only exit device, so only
-    the test image should ask for it.
+    `serial_path` sends COM1 to a file (headless); `serial_tcp_port` exposes
+    COM1 on a localhost TCP socket so a harness can both read output and type
+    input (M3B). Without both, serial is multiplexed onto stdio. `test_exit`
+    adds the QEMU-only exit device, so only the test image should ask for it.
     """
     arguments = [
         "-machine", f"{MACHINE},accel={accel}",
@@ -71,7 +73,12 @@ def guest_arguments(
         "-drive", f"if=pflash,format=raw,file={ovmf_vars}",
         "-drive", f"file={image},format=raw,media=disk,if=ide,index=0",
         "-display", "none",
-        "-serial", f"file:{serial_path}" if serial_path else "mon:stdio",
+        "-serial",
+        (
+            f"tcp:127.0.0.1:{serial_tcp_port},server=on,wait=off"
+            if serial_tcp_port is not None
+            else (f"file:{serial_path}" if serial_path else "mon:stdio")
+        ),
         "-monitor", "none",
         "-no-reboot",
     ]

@@ -61,20 +61,12 @@ static UNEXPECTED: AtomicU64 = AtomicU64::new(0);
 #[cfg(not(feature = "legacy-pic-timer"))]
 static PIC_STRAY: AtomicU64 = AtomicU64::new(0);
 
+/// Documented approximate timer rate used for the shell's uptime display.
+pub const TICK_HZ: u64 = 100;
+
 /// Ticks since the timer started. Monotonic; wraps only after 2^64 ticks.
-///
-/// Only the test images read the counters in this slice.
-#[cfg(any(
-    feature = "m1d-timer-test",
-    feature = "m1d-masked-test",
-    feature = "m1e-timer-test",
-    feature = "m1e-masked-test",
-    feature = "m1f-stack-load-test",
-    feature = "m2a-gate-test",
-    feature = "m2b-gate-test",
-    feature = "m2c-gate-test"
-))]
 #[inline]
+#[allow(dead_code)]
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
@@ -244,6 +236,16 @@ fn apic_dispatch(vector: u64) {
         // No EOI for the spurious vector: there is no in-service state, and an
         // EOI would clear a real interrupt.
         SPURIOUS.fetch_add(1, Ordering::Relaxed);
+    } else if vector == crate::arch::x86_64::idt::IOAPIC_KEYBOARD_VECTOR as u64 {
+        // IOAPIC IRQ1: handler reads the keyboard, pushes bytes and wakes a
+        // reader; the dispatcher then sends the LAPIC EOI.
+        crate::console::on_keyboard_irq();
+        lapic::eoi();
+    } else if vector == crate::arch::x86_64::idt::IOAPIC_COM1_VECTOR as u64 {
+        // IOAPIC IRQ4: handler drains COM1 receive bytes into the console
+        // ring; no allocation, lock or printing occurs in this path.
+        crate::console::on_com1_irq();
+        lapic::eoi();
     } else if (32..=47).contains(&vector) {
         // A masked 8259 line got through. Count it and acknowledge so the
         // controller cannot stay stuck; the M1E gate fails on this counter.

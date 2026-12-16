@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M3A:
+# Acceptance test for Forgeframe milestones M0 through M3B:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -44,7 +44,14 @@
 #      hashes, independent offsets in two processes, bad paths/pointers/fds/
 #      double close and write-to-file refusal, full descriptor table refused,
 #      descriptors auto-closed on fault and exit, no frame/heap leaks),
-#  14. record a resource baseline to build/logs/resources.txt on every run,
+#  14. run the M3B interrupt routing, console input and shell gate at 256 and
+#      512 MiB (10 ACPI fixtures and IOAPIC walker pcd/pwt/nx, IOAPIC masked/
+#      routed entries, COM1 and PS/2 keyboard via sendkey with Shift/Backspace/
+#      Caps/Ctrl, IRQ-path ring overflow probe and serial burst refusal, syscall
+#      error-contract check, idle hlt ticks, every built-in command with both
+#      names, exit/crash restart with restart-limit stop, frame/heap baseline
+#      after every termination),
+#  15. record a resource baseline to build/logs/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -998,3 +1005,38 @@ echo ""
 echo "M3A GATE: PASS (256 MiB and 512 MiB)"
 echo ""
 echo "M3A: PASS (read-only RAM filesystem, 256 MiB and 512 MiB)"
+
+# ---------------------------------------------------------------------------
+# Milestone 3B: ACPI MADT/IOAPIC interrupt routing, COM1 and PS/2 console
+# input, and the built-in user-space shell with restart supervisor. The host
+# script drives COM1 over TCP and sends keyboard keys through QMP sendkey.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M3B interrupt routing, console input and shell gate: build the dedicated image =="
+if ! ./scripts/build.sh --m3b-gate; then
+    echo "M3B GATE: FAIL (image build)"
+    exit 1
+fi
+
+M3B_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M3B gate: $size =="
+    python scripts/m3b_test.py \
+        --image build/forgeframe-test-m3b-gate.img \
+        --log "build/logs/m3b-gate-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M3B_FAIL=1
+    fi
+done
+if [[ $M3B_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M3B GATE: FAIL (see build/logs/m3b-gate-*.log)"
+    exit 1
+fi
+echo ""
+echo "M3B GATE: PASS (256 MiB and 512 MiB)"
+echo ""
+echo "M3B: PASS (interrupt routing, console input and shell, 256 MiB and 512 MiB)"

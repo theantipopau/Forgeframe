@@ -82,6 +82,9 @@ m2c-gate-test = ["qemu-test-exit"]
 # Milestone 3A read-only RAM filesystem gate. Runs the file read, descriptor,
 # error, table-full, fault-with-open-file and no-leak waves.
 m3a-gate-test = ["qemu-test-exit"]
+# Milestone 3B interrupt routing, console input and built-in shell gate.
+# Never enable this for an image meant for hardware.
+m3b-gate-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

@@ -1,9 +1,10 @@
 # Milestone 3A - Read-only RAM filesystem
 
-Status: M3A is implemented and verified at 256 MiB and 512 MiB. It is **not
-committed yet**; M3 remains **in progress** with keyboard input, a simple shell
-and virtio-blk persistence still planned. M2B's static ELF64 loader remains the
-only process-creation path.
+Status: M3A is implemented and verified at 256 MiB and 512 MiB and committed as
+`4bed792`. M3 remains **in progress**: M3B adds keyboard/serial console input
+and a built-in shell (uncommitted working tree; see `docs/milestone-3b.md`),
+and virtio-blk persistence is still planned. M2B's static ELF64 loader remains
+the only process-creation path.
 
 ## What M3A adds
 
@@ -36,7 +37,8 @@ Success returns a non-negative value; errors return a negative code.
 | 6 | `close(fd)` | `rdi` fd | `0` | `-1` invalid or already-closed fd |
 
 Existing syscalls keep their numbers (`exit=0`, `write=1`, `yield=3`,
-`wait=4`). A planned `map` syscall moves to number 7. `write` to any descriptor
+`wait=4`). A planned `map` syscall moves to number 9 (M3B adds `readdir=7` and
+`sysinfo=8`). `write` to any descriptor
 other than serial fd 1 returns `-3` (`E_NOT_PERMITTED`), including a write to an
 open file descriptor. Unknown syscall numbers still return `-1`.
 

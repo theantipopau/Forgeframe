@@ -282,6 +282,10 @@ global_asm!(
     irq_stub 64
     irq_stub 255
 
+    /* M3B: two IOAPIC device vectors (keyboard IRQ1 and COM1 IRQ4). */
+    irq_stub 65
+    irq_stub 66
+
     irq_common:
         cld
         push rax
@@ -351,6 +355,12 @@ global_asm!(
     .global apic_vector_table
     apic_vector_table:
         .quad irq_64, irq_255
+
+    .section .rodata._ioapic_table, "a"
+    .p2align 3
+    .global ioapic_vector_table
+    ioapic_vector_table:
+        .quad irq_65, irq_66
     "#
 );
 
@@ -363,6 +373,8 @@ extern "C" {
     /// Two APIC handler addresses: vector 64 (tick) and 255 (spurious).
     #[cfg(not(feature = "legacy-pic-timer"))]
     static apic_vector_table: [u64; 2];
+    /// Two IOAPIC handler addresses: vector 65 (keyboard) and 66 (COM1).
+    static ioapic_vector_table: [u64; 2];
 }
 
 /// Vector of the M1E periodic tick.
@@ -371,6 +383,10 @@ pub const LAPIC_TICK_VECTOR: usize = 64;
 /// Vector the APIC raises for its spurious interrupt.
 #[cfg(not(feature = "legacy-pic-timer"))]
 pub const LAPIC_SPURIOUS_VECTOR: usize = 255;
+/// Documented M3B vector for IOAPIC IRQ1 (PS/2 keyboard).
+pub const IOAPIC_KEYBOARD_VECTOR: usize = 65;
+/// Documented M3B vector for IOAPIC IRQ4 (COM1 receive).
+pub const IOAPIC_COM1_VECTOR: usize = 66;
 
 /// First byte of the kernel IDT.
 pub fn idt_base() -> u64 {
@@ -549,6 +565,56 @@ pub unsafe fn install_apic_gates() -> bool {
         KERNEL_CODE_SELECTOR,
         ist_zero,
         idt_base()
+    );
+    ok
+}
+
+/// Install interrupt gates for vectors 65 (keyboard) and 66 (COM1).
+///
+/// # Safety
+/// Must run once at CPL0 with interrupts disabled, after [`init`], before the
+/// IOAPIC entries are unmasked or `sti` executes.
+pub unsafe fn install_ioapic_gates() -> bool {
+    let vectors = [IOAPIC_KEYBOARD_VECTOR, IOAPIC_COM1_VECTOR];
+    // SAFETY: single-threaded boot code owns the static and interrupts are
+    // disabled while the gates are written.
+    unsafe {
+        let idt = core::ptr::addr_of_mut!(IDT);
+        for (index, vector) in vectors.iter().enumerate() {
+            (*(*idt).0.as_mut_ptr().add(*vector)) =
+                IdtEntry::interrupt_gate(ioapic_vector_table[index], 0);
+        }
+    }
+    let mut present = 0u32;
+    let mut matched = 0u32;
+    let mut ist_zero = 0u32;
+    for (index, vector) in vectors.iter().enumerate() {
+        // SAFETY: both vectors are below 256 and the IDT is installed.
+        let entry = unsafe { &(*core::ptr::addr_of!(IDT)).0[*vector] };
+        if entry.type_attr & 0x80 != 0 {
+            present += 1;
+        }
+        if entry.ist == 0 {
+            ist_zero += 1;
+        }
+        // SAFETY: reading the generated handler table.
+        let handler = unsafe { ioapic_vector_table[index] };
+        let entry_handler = entry.offset_low as u64
+            | ((entry.offset_mid as u64) << 16)
+            | ((entry.offset_high as u64) << 32);
+        if entry_handler == handler && entry.selector == KERNEL_CODE_SELECTOR {
+            matched += 1;
+        }
+    }
+    let ok = present == 2 && matched == 2 && ist_zero == 2;
+    kprintln!(
+        "FORGEFRAME: m3b idt gates vectors=65,66 present={} handler-match={} selector=0x{:04x} ist=0 ist-zero={}/2 base=0x{:016x} verified={}",
+        present,
+        matched,
+        KERNEL_CODE_SELECTOR,
+        ist_zero,
+        idt_base(),
+        if ok { "yes" } else { "no" }
     );
     ok
 }

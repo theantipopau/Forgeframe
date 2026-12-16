@@ -24,7 +24,7 @@
 //! itself halts the CPU with IF enabled instead of spinning.
 #![cfg_attr(not(any(feature = "m2c-gate-test", feature = "m3a-gate-test")), allow(dead_code))]
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::x86_64::idt::TrapFrame;
 use crate::arch::x86_64::{cpu, gdt, halt_forever, paging};
@@ -35,7 +35,7 @@ use crate::process::{
     self, ProcessResources, SyscallFrame, SyscallState, E_BAD_POINTER, E_INVALID_ARGUMENT,
     E_NOT_PERMITTED,
 };
-#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
+use crate::console;
 use crate::process::{CreateError, USER_STACK_TOP};
 use crate::ramfs;
 #[cfg(feature = "m2c-gate-test")]
@@ -64,6 +64,7 @@ pub enum ProcessState {
     Ready,
     Running,
     Blocked,
+    BlockedConsole,
     Zombie,
 }
 
@@ -93,6 +94,9 @@ struct Pcb {
     yields: u64,
     wait_blocks: u64,
     syscalls: u64,
+    console_pending: bool,
+    console_ptr: u64,
+    console_len: u64,
     fds: [ramfs::FdEntry; ramfs::MAX_FDS],
 }
 
@@ -124,6 +128,9 @@ impl Pcb {
         yields: 0,
         wait_blocks: 0,
         syscalls: 0,
+        console_pending: false,
+        console_ptr: 0,
+        console_len: 0,
         fds: [ramfs::FdEntry::CLOSED; ramfs::MAX_FDS],
     };
 }
@@ -161,7 +168,6 @@ impl RunRecord {
     };
 }
 
-#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 pub enum SpawnError {
     TableFull,
     OutOfFrames,
@@ -183,8 +189,9 @@ static mut FORGEFRAME_SCHED_RSP: u64 = 0;
 static mut FORGEFRAME_SCHED_KERNEL_CR3: u64 = 0;
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
-static TOTAL_SWITCHES: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
+static TOTAL_SWITCHES: AtomicU64 = AtomicU64::new(0);
+static CONSOLE_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static IDLE_HALTS: AtomicU64 = AtomicU64::new(0);
 
 core::arch::global_asm!(
     r#"
@@ -368,7 +375,10 @@ pub fn live_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
         match pcb_ref(slot).state {
-            ProcessState::Ready | ProcessState::Running | ProcessState::Blocked => count += 1,
+            ProcessState::Ready
+            | ProcessState::Running
+            | ProcessState::Blocked
+            | ProcessState::BlockedConsole => count += 1,
             _ => {}
         }
     }
@@ -385,7 +395,6 @@ pub fn zombie_count() -> u64 {
     count
 }
 
-#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 pub fn occupied_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -434,7 +443,6 @@ fn history_record(record: RunRecord) {
     }
 }
 
-#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 pub fn history_for(pid: u64) -> Option<RunRecord> {
     // SAFETY: single core read; gate queries after the scheduler loop stops.
     unsafe {
@@ -453,7 +461,6 @@ pub fn history_for(pid: u64) -> Option<RunRecord> {
 
 /// Spawn one process from a static ELF64 image through the M2B loader path.
 /// A full table is refused before validation or allocation, with no leak.
-#[cfg(any(feature = "m2c-gate-test", feature = "m3a-gate-test"))]
 pub fn spawn(
     name: &'static str,
     image: &[u8],
@@ -792,8 +799,262 @@ pub fn syscall_open_current(frame: &SyscallFrame) -> u64 {
     fd
 }
 
+fn syscall_console_read_current(frame: &SyscallFrame, slot: usize) -> u64 {
+    let pid = pcb_ref(slot).pid;
+    let pointer = frame.rsi;
+    let length = frame.rdx;
+    if length > ramfs::MAX_READ_BYTES as u64 {
+        kprintln!(
+            "FORGEFRAME: m3b console read refused pid={} reason=length-too-large len={} max={} ret=-1",
+            pid,
+            length,
+            ramfs::MAX_READ_BYTES
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    if length == 0 {
+        return 0;
+    }
+    let root = pcb_ref(slot).root;
+    if let Err(reason) = process::validate_user_write(root, pointer, length) {
+        kprintln!(
+            "FORGEFRAME: m3b console read refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            reason,
+            pointer,
+            length
+        );
+        return E_BAD_POINTER;
+    }
+    let want = (length as usize).min(64);
+    let mut buffer = [0u8; 64];
+    let count = console::pop_into(&mut buffer[..want]);
+    if count != 0 {
+        if let Err(reason) = process::copy_to_user_in_root(root, pointer, &buffer[..count]) {
+            kprintln!(
+                "FORGEFRAME: m3b console read refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+                pid,
+                reason,
+                pointer,
+                count
+            );
+            return E_BAD_POINTER;
+        }
+        return count as u64;
+    }
+    // No input is ready: save the syscall context, record the blocked-on-console
+    // state and sleep in the scheduler. No spinning and no polling here.
+    save_current_syscall_context(frame, 0);
+    let pcb = pcb_mut(slot);
+    pcb.state = ProcessState::BlockedConsole;
+    pcb.console_pending = false;
+    pcb.console_ptr = pointer;
+    pcb.console_len = length;
+    CONSOLE_BLOCKS.fetch_add(1, Ordering::Relaxed);
+    enter_scheduler()
+}
+
+/// Wake the first process blocked on fd 0. Called from the console IRQ path
+/// with IF=0: it only flips scheduler state, no allocation, lock or printing.
+pub fn wake_console_reader_from_irq() {
+    let mut slot = 0usize;
+    while slot < MAX_PROCESSES {
+        let pcb = pcb_mut(slot);
+        if pcb.state == ProcessState::BlockedConsole {
+            pcb.state = ProcessState::Ready;
+            pcb.console_pending = true;
+            return;
+        }
+        slot += 1;
+    }
+}
+
+/// Complete a woken console read in scheduler context, outside interrupt
+/// context. If the ring was emptied before the copy, the process blocks again.
+fn complete_console_reads() {
+    for slot in 0..MAX_PROCESSES {
+        let (ready, pending) = {
+            let pcb = pcb_ref(slot);
+            (
+                pcb.state == ProcessState::Ready,
+                pcb.console_pending,
+            )
+        };
+        if !ready || !pending {
+            continue;
+        }
+        let pointer = pcb_ref(slot).console_ptr;
+        let length = pcb_ref(slot).console_len;
+        let root = pcb_ref(slot).root;
+        let pid = pcb_ref(slot).pid;
+        let want = (length as usize).min(64);
+        let mut buffer = [0u8; 64];
+        let count = console::pop_into(&mut buffer[..want]);
+        if count == 0 {
+            let pcb = pcb_mut(slot);
+            pcb.state = ProcessState::BlockedConsole;
+            pcb.console_pending = false;
+            continue;
+        }
+        let result = process::copy_to_user_in_root(root, pointer, &buffer[..count]);
+        let pcb = pcb_mut(slot);
+        pcb.console_pending = false;
+        pcb.console_ptr = 0;
+        pcb.console_len = 0;
+        match result {
+            Ok(()) => {
+                pcb.saved.rax = count as u64;
+            }
+            Err(reason) => {
+                pcb.saved.rax = E_BAD_POINTER;
+                kprintln!(
+                    "FORGEFRAME: m3b console wake copy failed pid={} reason={} ptr=0x{:016x} len={}",
+                    pid,
+                    reason,
+                    pointer,
+                    count
+                );
+            }
+        }
+    }
+}
+
+/// List one file name from the read-only RAM filesystem. Returns the name
+/// length, 0 at end of directory, -1 on a bad argument and -2 on a bad user
+/// pointer.
+pub fn syscall_readdir_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("readdir without a running process");
+    }
+    let pid = pcb_ref(slot).pid;
+    let index = frame.rdi;
+    let pointer = frame.rsi;
+    let length = frame.rdx;
+    if length == 0 || length > 4096 {
+        kprintln!(
+            "FORGEFRAME: m3b readdir refused pid={} reason=bad-length len={} ret=-1",
+            pid,
+            length
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    let root = pcb_ref(slot).root;
+    if let Err(reason) = process::validate_user_write(root, pointer, length) {
+        kprintln!(
+            "FORGEFRAME: m3b readdir refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            reason,
+            pointer,
+            length
+        );
+        return E_BAD_POINTER;
+    }
+    let count = ramfs::file_count() as u64;
+    if index >= count {
+        return 0;
+    }
+    let Some(file) = ramfs::file(index as usize) else {
+        return 0;
+    };
+    let name = file.name.as_bytes();
+    if name.is_empty() || length < (name.len() + 1) as u64 || name.len() >= 80 {
+        kprintln!(
+            "FORGEFRAME: m3b readdir refused pid={} index={} reason=buffer-too-small len={} ret=-1",
+            pid,
+            index,
+            length
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    let mut buffer = [0u8; 80];
+    let mut position = 0usize;
+    while position < name.len() {
+        buffer[position] = name[position];
+        position += 1;
+    }
+    buffer[position] = 0;
+    if let Err(reason) = process::copy_to_user_in_root(root, pointer, &buffer[..position + 1]) {
+        kprintln!(
+            "FORGEFRAME: m3b readdir refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            reason,
+            pointer,
+            length
+        );
+        return E_BAD_POINTER;
+    }
+    name.len() as u64
+}
+
+/// Copy the read-only kernel figures out to a validated user buffer.
+pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("sysinfo without a running process");
+    }
+    let pid = pcb_ref(slot).pid;
+    let pointer = frame.rdi;
+    let length = frame.rsi;
+    let size = core::mem::size_of::<process::SysInfo>() as u64;
+    if length < size {
+        kprintln!(
+            "FORGEFRAME: m3b sysinfo refused pid={} reason=short-buffer len={} need={} ret=-1",
+            pid,
+            length,
+            size
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    let root = pcb_ref(slot).root;
+    if let Err(reason) = process::validate_user_write(root, pointer, size) {
+        kprintln!(
+            "FORGEFRAME: m3b sysinfo refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            reason,
+            pointer,
+            length
+        );
+        return E_BAD_POINTER;
+    }
+    let frame_stats = crate::memory::frames::stats();
+    let heap_stats = crate::heap::stats();
+    let info = process::SysInfo {
+        free_frames: frame_stats.map(|stats| stats.free).unwrap_or(0),
+        total_frames: frame_stats.map(|stats| stats.total).unwrap_or(0),
+        allocated_frames: frame_stats.map(|stats| stats.allocated).unwrap_or(0),
+        heap_in_use_bytes: heap_stats.in_use_bytes,
+        heap_mapped_bytes: heap_stats.mapped_bytes,
+        ticks: crate::timer::ticks(),
+        tick_hz: crate::timer::TICK_HZ,
+        idle_halts: idle_halt_count(),
+        console_blocks: console_block_count(),
+        console_overflow: crate::console::overflow_count(),
+        shell_restarts: crate::supervisor::restarts(),
+        max_shell_restarts: crate::supervisor::max_restarts(),
+        console_pushed: crate::console::pushed_count(),
+    };
+    // SAFETY: SysInfo is repr(C) with 13 plain u64 fields (104 bytes) and no
+    // padding; the pointer is valid for the duration of this copy.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(&info as *const process::SysInfo as *const u8, size as usize)
+    };
+    if let Err(reason) = process::copy_to_user_in_root(root, pointer, bytes) {
+        kprintln!(
+            "FORGEFRAME: m3b sysinfo refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            reason,
+            pointer,
+            length
+        );
+        return E_BAD_POINTER;
+    }
+    0
+}
+
 /// Read from one descriptor into a validated user buffer. The offset belongs
-/// to the descriptor, so two processes have independent offsets.
+/// to the descriptor, so two processes have independent offsets. fd 0 is the
+/// blocking raw console; file descriptors keep their M3A offset semantics.
 pub fn syscall_read_current(frame: &SyscallFrame) -> u64 {
     let slot = current_slot();
     if slot >= MAX_PROCESSES {
@@ -801,6 +1062,9 @@ pub fn syscall_read_current(frame: &SyscallFrame) -> u64 {
     }
     let pid = pcb_ref(slot).pid;
     let fd = frame.rdi;
+    if fd == 0 {
+        return syscall_console_read_current(frame, slot);
+    }
     let pointer = frame.rsi;
     let length = frame.rdx;
     let Some(index) = fd_index(fd) else {
@@ -1040,6 +1304,9 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.waiting_pid = 0;
         pcb.waiting_status_ptr = 0;
         pcb.pending_wait_child = 0;
+        pcb.console_pending = false;
+        pcb.console_ptr = 0;
+        pcb.console_len = 0;
     }
     // Children of an exiting process become orphans; the kernel reaps them.
     for child in 0..MAX_PROCESSES {
@@ -1205,7 +1472,10 @@ fn parent_alive(parent_pid: u64) -> bool {
     match slot_for_pid(parent_pid) {
         Some(slot) => matches!(
             pcb_ref(slot).state,
-            ProcessState::Ready | ProcessState::Running | ProcessState::Blocked
+            ProcessState::Ready
+                | ProcessState::Running
+                | ProcessState::Blocked
+                | ProcessState::BlockedConsole
         ),
         None => false,
     }
@@ -1290,6 +1560,7 @@ fn launch_slot(slot: usize) {
 }
 
 fn idle_halt_once() {
+    IDLE_HALTS.fetch_add(1, Ordering::Relaxed);
     // SAFETY: all IDT gates and timer sources are ready; the scheduler loop
     // has no half-updated state while halted. STI takes effect after HLT.
     unsafe {
@@ -1299,6 +1570,16 @@ fn idle_halt_once() {
     cpu::disable_interrupts();
 }
 
+/// Count of scheduler idle halts (while only blocked processes remain).
+pub fn idle_halt_count() -> u64 {
+    IDLE_HALTS.load(Ordering::Relaxed)
+}
+
+/// Count of read(0) calls that blocked because no console input was ready.
+pub fn console_block_count() -> u64 {
+    CONSOLE_BLOCKS.load(Ordering::Relaxed)
+}
+
 fn scheduler_loop(stop_live_at_most: Option<u64>) {
     if !INITIALIZED.load(Ordering::SeqCst) {
         fatal("scheduler used before init");
@@ -1306,6 +1587,7 @@ fn scheduler_loop(stop_live_at_most: Option<u64>) {
     cpu::disable_interrupts();
     loop {
         reap_deferred();
+        complete_console_reads();
         if let Some(limit) = stop_live_at_most {
             if live_count() <= limit {
                 return;

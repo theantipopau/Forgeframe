@@ -418,6 +418,12 @@ pub fn image_bytes() -> usize {
     RAMFS_IMAGE.len()
 }
 
+/// Number of files in the validated image. Used by `SYS_READDIR`.
+pub fn file_count() -> usize {
+    // SAFETY: FILE_COUNT is set once during boot validation and never changes.
+    unsafe { *core::ptr::addr_of!(FILE_COUNT) }
+}
+
 #[cfg(feature = "m3a-gate-test")]
 pub fn bad_image_count() -> usize {
     BAD_IMAGE_TOTAL.load(Ordering::Relaxed)

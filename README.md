@@ -25,14 +25,16 @@ system or server yet.
 | M0 | First boot | **Done** | Freestanding kernel, Limine, UEFI image, serial report, boot screen, smoke test with negative control |
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
-| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem implemented (uncommitted); keyboard input and a simple shell next |
+| M3 | Interactive VM | **In progress** | M3A read-only RAM filesystem committed (`4bed792`); M3B interrupt routing, console input and built-in shell implemented (uncommitted); virtio-blk persistence next |
 | M4 | Desktop slice | **Planned** | Shared UI toolkit, compositor, taskbar, file manager, tickless idle |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
 | M8 | Windows compatibility | **Planned** | PE32+ loader, console programs, Win32 GUI subset, NTFS read, SMB and RDP clients |
 
-M2 is complete: M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`). See
+M2 is complete: M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`). M3A
+(`4bed792`) is committed; M3B is implemented and verified in the working tree,
+not yet committed. See [`docs/milestone-3b.md`](docs/milestone-3b.md) and
 [`docs/roadmap.md`](docs/roadmap.md) for the full plan.
 
 ## Three goals
@@ -93,14 +95,26 @@ Every claim below is backed by a passing gate in `scripts/test.sh`:
 - **Zeroed memory between processes:** every user, page-table, user-stack and
   kernel-stack frame is zeroed before mapping; a marker fill/scan pair finds
   zero markers in reused frames.
-- **No leaks:** the M2B, M2C and M3A gates return free frames and heap in-use
-  bytes to baseline after every wave (M2C: 95/95 checks, 31 processes, 12
-  waves; M3A: 40/40 checks, 7 processes, 6 waves).
-- **Read-only RAM filesystem (M3A, uncommitted):** a host-generated `FFRAMFS1`
+- **No leaks:** the M2B, M2C, M3A and M3B gates return free frames and heap
+  in-use bytes to baseline after every wave (M2C: 95/95 checks, 31 processes,
+  12 waves; M3A: 40/40 checks, 7 processes, 6 waves; M3B: 61/61 host
+  assertions, four shell launches with exit/crash restarts and unchanged
+  baseline frames and heap).
+- **Read-only RAM filesystem (M3A, `4bed792`):** a host-generated `FFRAMFS1`
   image is validated at boot as untrusted input, 21 malformed fixtures are
   refused without a fault, user programs read files with `open`/`read`/`close`,
   two processes keep independent offsets, and descriptors close automatically on
   exit and fault. Writing and creating files are refused cleanly.
+- **Interrupt routing, console input and shell (M3B, uncommitted):** ACPI
+  RSDP/XSDT/RSDT/MADT are parsed as untrusted input and ten malformed/positive
+  fixtures pass; every IOAPIC page from the MADT is mapped uncached and NX
+  (verified by the page walker); IRQ1 keyboard and IRQ4 COM1 are routed to
+  vectors 65/66 with all other entries masked; COM1 and PS/2 keyboard feed one
+  32-byte raw ring; `read(0)` blocks in `BlockedConsole` without spinning; and a
+  built-in user-space shell provides line editing, both command names per
+  command, `readdir`/`sysinfo` syscalls (including bad-pointer/length checks),
+  and a restart supervisor with a three-restart limit and no leaks across
+  restarts.
 - **Fault containment:** ring-3 faults, bad pointers and a non-canonical
   `SYSRET` target are contained without a kernel fault.
 
@@ -160,17 +174,17 @@ hardware results**, and they do not verify a charter target.
 
 | Measurement | Value |
 | --- | --- |
-| Kernel ELF, test build (`qemu-test-exit`) | 2,045,920 bytes |
-| Stripped release kernel ELF | 212,904 bytes |
+| Kernel ELF, test build (`qemu-test-exit`) | 2,473,376 bytes |
+| Stripped release kernel ELF | 286,768 bytes |
 | Boot image | 34,603,008 bytes (33 MiB) |
-| Files on ESP | 2,452,065 bytes |
+| Files on ESP | 2,879,521 bytes |
 | `BOOTX64.EFI` (Limine) | 405,504 bytes |
 | `limine.conf` | 641 bytes |
-| Frames allocated at `BOOT COMPLETE` | 45 |
-| Frames free / total at 256 MiB | 51,279 / 56,446 |
+| Frames allocated at `BOOT COMPLETE` | 47 |
+| Frames free / total at 256 MiB | 51,163 / 56,446 |
 | Heap mapped / in use at `BOOT COMPLETE` | 0 / 0 bytes |
 | Kernel entry to `BOOT COMPLETE` | 0.047 s approximate under QEMU TCG |
-| Host wall time to `BOOT COMPLETE` | 4.157 s approximate, includes OVMF |
+| Host wall time to `BOOT COMPLETE` | 4.812 s approximate, includes OVMF |
 
 ## Quick start
 
@@ -200,7 +214,7 @@ scripts/run.sh
 # Boot headless
 scripts/run.sh --headless
 
-# Full acceptance suite: M0 through M3A, negative controls and x2APIC -cpu max
+# Full acceptance suite: M0 through M3B, negative controls and x2APIC -cpu max
 scripts/test.sh
 
 # Capture the boot screen with QEMU screendump
@@ -226,13 +240,19 @@ kernel/                 freestanding no_std Rust kernel crate
   src/process.rs        address spaces, ring-3 boundary, syscalls, teardown
   src/fpu.rs            FXSAVE/FXRSTOR area and clean FPU state
   src/sched.rs          bounded PCB table, preemptive scheduler, wait/reap, idle
+  src/acpi.rs           M3B RSDP/XSDT/RSDT/MADT parsing and fixtures support
+  src/ioapic.rs         M3B IOAPIC mapping, masking and IRQ1/IRQ4 routing
+  src/keyboard.rs       M3B PS/2 scan-code-set-1 keyboard driver
+  src/console.rs        M3B 32-byte console input ring and IRQ paths
+  src/supervisor.rs     M3B shell restart supervisor and leak checks
   src/ramfs.rs          M3A read-only RAM filesystem image validation and lookup
   src/m2a_tests.rs      M2A gate
   src/m2b_tests.rs      M2B ELF loader gate
   src/m2c_tests.rs      M2C scheduler gate
   src/m3a_tests.rs      M3A RAM filesystem gate
+  src/m3b_tests.rs      M3B interrupt/console/shell gate
   src/arch/...          x86_64 primitives
-user/                   static non-PIE ELF64 test programs (hello, user, m2c, m3a)
+user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell)
   ramfs/                M3A read-only source files (image generated by host script)
 boot/limine.conf        Limine configuration
 scripts/                fetch, build, run, test, image and gate scripts
@@ -271,7 +291,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
   [`docs/milestone-2a.md`](docs/milestone-2a.md),
   [`docs/milestone-2b.md`](docs/milestone-2b.md),
   [`docs/milestone-2c.md`](docs/milestone-2c.md),
-  [`docs/milestone-3a.md`](docs/milestone-3a.md).
+  [`docs/milestone-3a.md`](docs/milestone-3a.md),
+  [`docs/milestone-3b.md`](docs/milestone-3b.md).
 
 ## Brand assets
 

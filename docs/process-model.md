@@ -4,10 +4,12 @@ Status: M2 is complete. M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`)
 are implemented and verified at 256 MiB and 512 MiB. M2C provides a
 single-core preemptive round-robin scheduler with multiple live processes; the
 M2B static ELF64 loader remains the only process creation path. M3 is in
-progress: M3A (read-only RAM filesystem) is implemented and verified at 256 MiB
-and 512 MiB in the working tree, not yet committed. Details and evidence are in
-`docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md` and
-`docs/milestone-3a.md`.
+progress: M3A (read-only RAM filesystem, `4bed792`) is committed, and M3B
+(ACPI MADT/IOAPIC routing, COM1/PS2 console input and built-in shell with a
+restart supervisor) is implemented and verified at 256 MiB and 512 MiB in the
+working tree, not yet committed. Details and evidence are in
+`docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md`,
+`docs/milestone-3a.md` and `docs/milestone-3b.md`.
 
 ## Address spaces
 
@@ -44,10 +46,10 @@ and 512 MiB in the working tree, not yet committed. Details and evidence are in
   before ELF validation or allocation (`reason=table-full`) with frames and heap
   unchanged. There is no heap allocation in interrupt context; the heap stays at
   its baseline because process management uses static PCBs and static buffers.
-- Each PCB holds pid, state (`Ready`, `Running`, `Blocked`, `Zombie`), parent
-  pid, page-table root, guarded kernel stack, saved register frame
-  (`TrapFrame`), saved FPU/SSE state, per-process syscall state, exit status and
-  accounting counters.
+- Each PCB holds pid, state (`Ready`, `Running`, `Blocked`, `BlockedConsole`,
+  `Zombie`), parent pid, page-table root, guarded kernel stack, saved register
+  frame (`TrapFrame`), saved FPU/SSE state, per-process syscall state, exit
+  status and accounting counters.
 - Pids are allocated monotonically and skip any pid still present in the table,
   including zombies, so a pid is not reused while a zombie exists.
 - `TIME_SLICE_TICKS = 2` on the APIC vector-64 timer (nominal 100 Hz, about
@@ -144,6 +146,31 @@ deliberate limit, recorded so it is not mistaken for an oversight.
   `-5` file not found, `-6` descriptor table full. None of these faults the
   kernel.
 
+## Console input, shell and supervisor (M3B)
+
+- ACPI discovery uses the Limine RSDP request; RSDP, XSDT/RSDT and MADT are
+  parsed as untrusted bytes with signature, length, checksum and entry-bound
+  checks. Every IOAPIC page from the MADT is mapped uncached (PCD+PWT), NX and
+  supervisor-only in the higher-half MMIO window and verified by the page
+  walker. ISA IRQ1 and IRQ4 are routed to vectors 65 and 66 on the boot CPU with
+  source overrides applied; all other redirection entries are masked.
+- COM1 receive (IRQ4) and PS/2 keyboard (IRQ1, scan code set 1 via 8042
+  controller translation, US layout, Shift/Caps Lock/Ctrl/Backspace) push raw
+  bytes into one fixed 32-byte ring. The IRQ handlers only read the device, push,
+  count overflow, wake a blocked reader and return for EOI: no allocation, no
+  lock the reader can hold, no printing.
+- `read(0, buf, len)` is the raw console path. When the ring is empty the caller
+  enters `BlockedConsole` and sleeps in the scheduler; an IRQ marks it `Ready`
+  and the scheduler copies out the bytes with pointer validation. Line editing
+  (echo, Backspace, Ctrl+C, Enter, 64-byte maximum and overlong refusal) lives
+  only in the user-space shell, `user/src/m3b.rs`, loaded through the M2B ELF
+  loader. Built-ins only: no `exec`, program loading, pipes or redirection.
+- The kernel-side shell supervisor logs every exit or crash reason, checks
+  frames and heap against baseline after every termination, and restarts the
+  shell up to the documented limit of three restarts (four terminations). This
+  is the first step towards the server edition's service supervisor; M6 will
+  generalise the loop to named services and restart policy.
+
 ## Windows programs (planned)
 
 Windows programs are planned to run as ordinary Forgeframe processes through
@@ -156,7 +183,7 @@ and gets no kernel privileges; the kernel does not implement the NT kernel ABI
 or Windows drivers. This is planned work: Forgeframe does not run Windows
 programs today.
 
-## Syscall ABI (M3A version)
+## Syscall ABI (M3B version)
 
 - x86_64 `syscall`/`sysret`; SYSCALL loads CS/SS from `IA32_STAR`, clears
   IF/DF/TF/AC via `IA32_FMASK`, and enters `IA32_LSTAR`. The entry stub
@@ -175,12 +202,14 @@ Implemented surface:
 | --- | --- | --- |
 | 0 | `exit(status)` | implemented (M2A; scheduler-aware M2C zombie status) |
 | 1 | `write(fd, buf, len)` | implemented (M2A/M2B; fd 1 serial, fixed 256-byte buffer) |
-| 2 | `read(fd, buf, len)` | implemented (M3A); read-only RAM files, max 4096 bytes, validated copy-out, EOF 0 |
+| 2 | `read(fd, buf, len)` | implemented (M3A/M3B); fd 0 raw console (blocking `BlockedConsole`), fds 3..10 read-only RAM files, max 4096 bytes, validated copy-out, EOF 0 |
 | 3 | `yield()` | implemented (M2C) |
 | 4 | `wait(pid, status_ptr)` | implemented (M2C); `-2` bad status pointer, `-3` non-child |
 | 5 | `open(path, len)` | implemented (M3A); validated copy-in, read-only root-level files, fds 3..10 |
 | 6 | `close(fd)` | implemented (M3A); `-1` invalid or already-closed descriptor |
-| 7 | `map(size, prot)` | planned (later memory slice) |
+| 7 | `readdir(index, buf, len)` | implemented (M3B); returns name length, 0 at end, NUL-terminated copy, `-1` bad length/buffer too small, `-2` bad pointer |
+| 8 | `sysinfo(ptr, len)` | implemented (M3B); copies 104-byte `SysInfo` (13 `u64` fields: frames, heap, ticks, idle halts, console counters, shell restarts), `-1` short buffer, `-2` bad pointer |
+| 9 | `map(size, prot)` | planned (later memory slice; moved from 7) |
 
 Anything else is refused with `-1` (`E_INVALID_ARGUMENT`). The shell, file
 manager and compositor will use this same surface; none gets a privileged

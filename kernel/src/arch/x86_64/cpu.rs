@@ -156,6 +156,12 @@ pub fn apic_state() -> ApicState {
     }
 }
 
+/// Initial APIC ID of the boot CPU (CPUID leaf 1, EBX bits 31:24).
+pub fn initial_apic_id() -> u8 {
+    let leaf = core::arch::x86_64::__cpuid(1);
+    ((leaf.ebx >> 24) & 0xFF) as u8
+}
+
 /// Page-aligned local APIC MMIO base, or `None` when CPUID reports no APIC.
 pub fn apic_base() -> Option<u64> {
     if !supports_apic() {

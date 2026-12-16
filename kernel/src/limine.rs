@@ -104,6 +104,19 @@ pub struct HhdmResponse {
 }
 
 #[repr(C)]
+pub struct RsdpRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: *mut RsdpResponse,
+}
+
+#[repr(C)]
+pub struct RsdpResponse {
+    pub revision: u64,
+    pub address: *mut c_void,
+}
+
+#[repr(C)]
 pub struct StackSizeRequest {
     pub id: [u64; 4],
     pub revision: u64,
@@ -205,6 +218,19 @@ static mut HHDM_REQUEST: HhdmRequest = HhdmRequest {
     response: core::ptr::null_mut(),
 };
 
+#[used]
+#[link_section = ".limine_requests"]
+static mut RSDP_REQUEST: RsdpRequest = RsdpRequest {
+    id: [
+        COMMON_MAGIC_0,
+        COMMON_MAGIC_1,
+        0xc5e7_7b6b_397e_7b43,
+        0x2763_7845_accd_cf3c,
+    ],
+    revision: 0,
+    response: core::ptr::null_mut(),
+};
+
 /// 512 KiB stack. Limine allocates it and enters the kernel with it.
 const KERNEL_STACK_SIZE: u64 = 512 * 1024;
 
@@ -296,8 +322,8 @@ pub fn framebuffer_rotation(fb: &Framebuffer) -> Option<u64> {
 ///
 /// M1C maps these pages explicitly so the framebuffer and HHDM accessors keep
 /// working on the kernel's own tables. Zero means the structure is absent.
-pub fn live_addresses() -> [u64; 5] {
-    let mut addresses = [0u64; 5];
+pub fn live_addresses() -> [u64; 6] {
+    let mut addresses = [0u64; 6];
     // SAFETY: the requests were filled in before handoff and are never mutated.
     // The framebuffer response and array are valid when the pointer is non-null.
     unsafe {
@@ -321,8 +347,31 @@ pub fn live_addresses() -> [u64; 5] {
         if !memmap.response.is_null() {
             addresses[4] = memmap.response as u64;
         }
+        let rsdp = &*core::ptr::addr_of!(RSDP_REQUEST);
+        if !rsdp.response.is_null() {
+            addresses[5] = rsdp.response as u64;
+        }
     }
     addresses
+}
+
+/// RSDP pointer from the Limine RSDP request, if present. This bootloader
+/// returns an HHDM virtual pointer; `acpi.rs` resolves either form to a
+/// physical address before reading through its bounded scratch mapping.
+pub fn rsdp() -> Option<u64> {
+    // SAFETY: Limine filled the response before handoff; the response page is
+    // mapped by M1C as a live bootloader page.
+    unsafe {
+        let request = &*core::ptr::addr_of!(RSDP_REQUEST);
+        if request.response.is_null() {
+            return None;
+        }
+        let response = &*request.response;
+        if response.address.is_null() {
+            return None;
+        }
+        Some(response.address as u64)
+    }
 }
 
 /// The bootloader memory map response, or `None` if unsupported.
@@ -367,6 +416,8 @@ const _: () = {
     assert!(size_of::<MemmapEntry>() == 24);
     assert!(size_of::<HhdmRequest>() == 48);
     assert!(size_of::<HhdmResponse>() == 16);
+    assert!(size_of::<RsdpRequest>() == 48);
+    assert!(size_of::<RsdpResponse>() == 16);
     assert!(size_of::<StackSizeRequest>() == 56);
     assert!(size_of::<StackSizeResponse>() == 8);
 };

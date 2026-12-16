@@ -1,8 +1,8 @@
-//! Shared syscall helpers for the M2B/M2C user programs.
+//! Shared syscall helpers for the M2B/M2C/M3A/M3B user programs.
 //!
-//! M2C syscall surface: exit(status), write(fd, buf, len), yield() and
-//! wait(pid, status_ptr). The kernel validates every user pointer before
-//! copying and returns the documented negative error codes.
+//! Syscall surface: exit, write, read, yield, wait, open, close, readdir and
+//! sysinfo. The kernel validates every user pointer before copying and returns
+//! the documented negative error codes.
 
 #![allow(dead_code)]
 
@@ -15,6 +15,46 @@ pub const SYS_YIELD: u64 = 3;
 pub const SYS_WAIT: u64 = 4;
 pub const SYS_OPEN: u64 = 5;
 pub const SYS_CLOSE: u64 = 6;
+pub const SYS_READDIR: u64 = 7;
+pub const SYS_SYSINFO: u64 = 8;
+
+/// Read-only kernel figures copied out by `SYS_SYSINFO` (M3B). The layout
+/// matches `process::SysInfo` in the kernel; all fields are little-endian u64.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SysInfo {
+    pub free_frames: u64,
+    pub total_frames: u64,
+    pub allocated_frames: u64,
+    pub heap_in_use_bytes: u64,
+    pub heap_mapped_bytes: u64,
+    pub ticks: u64,
+    pub tick_hz: u64,
+    pub idle_halts: u64,
+    pub console_blocks: u64,
+    pub console_overflow: u64,
+    pub shell_restarts: u64,
+    pub max_shell_restarts: u64,
+    pub console_pushed: u64,
+}
+
+impl SysInfo {
+    pub const ZERO: Self = Self {
+        free_frames: 0,
+        total_frames: 0,
+        allocated_frames: 0,
+        heap_in_use_bytes: 0,
+        heap_mapped_bytes: 0,
+        ticks: 0,
+        tick_hz: 0,
+        idle_halts: 0,
+        console_blocks: 0,
+        console_overflow: 0,
+        shell_restarts: 0,
+        max_shell_restarts: 0,
+        console_pushed: 0,
+    };
+}
 
 #[inline(always)]
 pub unsafe fn syscall3(number: u64, a0: u64, a1: u64, a2: u64) -> u64 {
@@ -72,9 +112,41 @@ pub fn read(fd: u64, buffer: &mut [u8]) -> i64 {
     }
 }
 
+/// Raw pointer/length form used by the gate syscall error-contract check; the
+/// kernel validates the arguments before touching memory.
+pub fn read_raw(fd: u64, pointer: u64, length: u64) -> i64 {
+    // SAFETY: the caller supplies arbitrary raw arguments for validation.
+    unsafe { syscall3(SYS_READ, fd, pointer, length) as i64 }
+}
+
 pub fn close(fd: u64) -> i64 {
     // SAFETY: close takes one descriptor number and returns a result.
     unsafe { syscall3(SYS_CLOSE, fd, 0, 0) as i64 }
+}
+
+pub fn readdir(index: u64, buffer: &mut [u8]) -> i64 {
+    // SAFETY: the kernel validates the destination buffer before copying out.
+    unsafe {
+        syscall3(
+            SYS_READDIR,
+            index,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+        ) as i64
+    }
+}
+
+/// Raw pointer/length form used by the gate syscall error-contract check; the
+/// kernel validates the arguments before touching memory.
+pub fn readdir_raw(index: u64, pointer: u64, length: u64) -> i64 {
+    // SAFETY: the caller supplies arbitrary raw arguments for validation.
+    unsafe { syscall3(SYS_READDIR, index, pointer, length) as i64 }
+}
+
+pub fn sysinfo_raw(pointer: *mut SysInfo, length: u64) -> i64 {
+    // SAFETY: the caller supplies a writable SysInfo slot; the kernel checks
+    // the pointer and length before copying the fixed structure out.
+    unsafe { syscall3(SYS_SYSINFO, pointer as u64, length, 0) as i64 }
 }
 
 pub fn exit(status: u64) -> ! {

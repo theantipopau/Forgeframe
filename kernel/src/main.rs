@@ -36,7 +36,14 @@ extern crate alloc;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+mod acpi;
 mod arch;
+mod console;
+mod ioapic;
+mod keyboard;
+mod supervisor;
+#[cfg(feature = "m3b-gate-test")]
+mod m3b_tests;
 #[cfg(any(
     feature = "m1a-pf-test",
     feature = "m1a-gp-test",
@@ -136,14 +143,48 @@ const _: () = {
     let m2b = cfg!(feature = "m2b-gate-test") as u8;
     let m2c = cfg!(feature = "m2c-gate-test") as u8;
     let m3a = cfg!(feature = "m3a-gate-test") as u8;
+    let m3b = cfg!(feature = "m3b-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
-    let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * m1e;
+    let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * (m1e + m3b);
     assert!(
-        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a <= 1
+        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
 };
+
+/// True for a normal boot, the smoke test image and the dedicated M3B gate.
+/// Earlier M0-M3A test images keep their exact pre-M3B boot path so their old
+/// gates stay comparable; M3B hardware setup runs only where it is needed.
+const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
+    || !cfg!(any(
+        feature = "m1a-pf-test",
+        feature = "m1a-gp-test",
+        feature = "m1a-df-test",
+        feature = "m1a-rsp-test",
+        feature = "m1b-frame-test",
+        feature = "m1c-rodata-test",
+        feature = "m1c-exec-test",
+        feature = "m1c-guard-test",
+        feature = "m1c-hhdm-test",
+        feature = "m1d-timer-test",
+        feature = "m1d-masked-test",
+        feature = "m1d-x2apic-test",
+        feature = "m1e-timer-test",
+        feature = "m1e-masked-test",
+        feature = "m1f-stack-overflow-test",
+        feature = "m1f-stack-load-test",
+        feature = "m1g-heap-test",
+        feature = "m1g-irq-alloc-test",
+        feature = "m1g-uaf-test",
+        feature = "m1g-oom-panic-test",
+        feature = "m2a-gate-test",
+        feature = "m2a-neg-user-bit",
+        feature = "m2a-neg-kernel-user-bit",
+        feature = "m2b-gate-test",
+        feature = "m2c-gate-test",
+        feature = "m3a-gate-test"
+    ));
 
 /// Usable bytes reported before the M1F stack switch. The continuation reads
 /// this instead of printing the memory map a second time.
@@ -310,6 +351,16 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     }
     let usable_mib = USABLE_BYTES.load(Ordering::Relaxed) / (1024 * 1024);
 
+    // M3B: parse ACPI MADT as untrusted input, install the IOAPIC vectors,
+    // initialise the console input devices and route IRQ1/IRQ4 through the
+    // IOAPIC before interrupts are enabled by the timer init below.
+    if M3B_BOOT {
+        if let Err(reason) = m3b_init() {
+            kprintln!("FORGEFRAME: FATAL: m3b init failed reason={}", reason);
+            halt_forever();
+        }
+    }
+
     // M1D/M1E: the first hardware interrupts. The default build uses the local
     // APIC timer; `legacy-pic-timer` keeps the 8259 path as the fallback. The
     // M1D negative control builds every PIC line masked instead, so its gate
@@ -381,6 +432,11 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     if !ramfs::init() {
         halt_forever();
     }
+    if M3B_BOOT {
+        if !sched::init() {
+            halt_forever();
+        }
+    }
     #[cfg(feature = "m2c-gate-test")]
     {
         if !sched::init() {
@@ -439,8 +495,37 @@ fn finish() -> ! {
 
 #[cfg(not(feature = "qemu-test-exit"))]
 fn finish() -> ! {
-    kprintln!("FORGEFRAME: idle (scheduler idle task: hlt with interrupts enabled until the next timer interrupt)");
+    kprintln!(
+        "FORGEFRAME: m3b shell supervisor starting; max-restarts={}",
+        supervisor::MAX_SHELL_RESTARTS
+    );
+    let _ = supervisor::supervise();
+    kprintln!("FORGEFRAME: idle (shell supervisor stopped; scheduler idle task: hlt with interrupts enabled until the next timer interrupt)");
     crate::sched::idle_forever()
+}
+
+/// M3B boot-time hardware setup. Returns a stable reason on failure; the caller
+/// prints FATAL and halts. All of this runs at CPL0 with interrupts disabled,
+/// after the heap and the active page tables exist and before the timer's STI.
+fn m3b_init() -> Result<(), &'static str> {
+    let hhdm = limine::hhdm_offset().ok_or("hhdm-missing")?;
+    let madt = acpi::discover(hhdm)?;
+    // SAFETY: IDT is installed and interrupts are disabled; this is boot.
+    if !unsafe { idt::install_ioapic_gates() } {
+        return Err("idt-gates");
+    }
+    let _ = console::init_devices();
+    let boot_apic_id = arch::x86_64::cpu::initial_apic_id();
+    kprintln!(
+        "FORGEFRAME: m3b routing boot-apic-id={} keyboard-irq=1 keyboard-vector={} com1-irq=4 com1-vector={}",
+        boot_apic_id,
+        idt::IOAPIC_KEYBOARD_VECTOR,
+        idt::IOAPIC_COM1_VECTOR
+    );
+    if !ioapic::init_and_program(&madt, hhdm, boot_apic_id) {
+        return Err("ioapic-programming");
+    }
+    Ok(())
 }
 
 // The exception tests run only after a complete normal boot, so the same image
@@ -570,6 +655,11 @@ fn run_exception_test() {
     m3a_tests::finish_gate()
 }
 
+#[cfg(feature = "m3b-gate-test")]
+fn run_exception_test() {
+    m3b_tests::run_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -601,6 +691,7 @@ fn run_exception_test() {
     feature = "m2a-neg-kernel-user-bit",
     feature = "m2b-gate-test",
     feature = "m2c-gate-test",
-    feature = "m3a-gate-test"
+    feature = "m3a-gate-test",
+    feature = "m3b-gate-test"
 )))]
 fn run_exception_test() {}

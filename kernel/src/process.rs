@@ -124,10 +124,34 @@ pub const SYS_YIELD: u64 = 3;
 pub const SYS_WAIT: u64 = 4;
 pub const SYS_OPEN: u64 = 5;
 pub const SYS_CLOSE: u64 = 6;
+pub const SYS_READDIR: u64 = 7;
+pub const SYS_SYSINFO: u64 = 8;
 pub const E_INVALID_ARGUMENT: u64 = (-1i64) as u64;
 pub const E_BAD_POINTER: u64 = (-2i64) as u64;
 pub const E_NOT_PERMITTED: u64 = (-3i64) as u64;
 pub const MAX_WRITE_BYTES: usize = 256;
+
+/// Read-only system figures copied out by `SYS_SYSINFO` (M3B). The layout
+/// matches `user/src/sys.rs::SysInfo`; every field is a little-endian u64.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SysInfo {
+    pub free_frames: u64,
+    pub total_frames: u64,
+    pub allocated_frames: u64,
+    pub heap_in_use_bytes: u64,
+    pub heap_mapped_bytes: u64,
+    pub ticks: u64,
+    pub tick_hz: u64,
+    pub idle_halts: u64,
+    pub console_blocks: u64,
+    pub console_overflow: u64,
+    pub shell_restarts: u64,
+    pub max_shell_restarts: u64,
+    pub console_pushed: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<SysInfo>() == 104);
 
 /// Crash statuses stored by `wait` are above this base; normal exit passes the
 /// user status through unchanged. The low bits are a documented kill reason.
@@ -175,6 +199,10 @@ pub static M2C_ELF: &[u8] = include_bytes!("../../build/user/m2c.elf");
 /// M3A file-system test program, embedded only in the M3A gate image.
 #[cfg(feature = "m3a-gate-test")]
 pub static M3A_ELF: &[u8] = include_bytes!("../../build/user/m3a.elf");
+/// M3B built-in shell, loaded through the M2B ELF loader. Embedded only where
+/// the shell can actually run: the normal image and the M3B gate image.
+#[cfg(any(feature = "m3b-gate-test", not(feature = "qemu-test-exit")))]
+pub static SHELL_ELF: &[u8] = include_bytes!("../../build/user/m3b.elf");
 
 const _: () = {
     assert!(USER_STACK_BASE == 0x7ff000);
@@ -739,6 +767,20 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_WAIT => {
             if scheduled {
                 crate::sched::syscall_wait_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_READDIR => {
+            if scheduled {
+                crate::sched::syscall_readdir_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_SYSINFO => {
+            if scheduled {
+                crate::sched::syscall_sysinfo_current(frame)
             } else {
                 E_NOT_PERMITTED
             }
