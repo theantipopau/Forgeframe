@@ -24,6 +24,7 @@
   }
 
   if (toggle) {
+    toggle.hidden = false;
     updateToggle();
     toggle.addEventListener('click', function () {
       var next = currentTheme() === 'dark' ? 'light' : 'dark';

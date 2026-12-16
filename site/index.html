@@ -37,7 +37,7 @@
         <a href="#involved">Get involved</a>
       </nav>
       <div class="site-header__actions">
-        <button class="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme" data-theme-toggle>
+        <button class="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme" data-theme-toggle hidden>
           <svg class="theme-toggle__sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
@@ -58,7 +58,7 @@
           <img src="assets/hero-banner.webp" width="1672" height="501" alt="Forgeframe OS banner: the Forgeframe mark and wordmark on a dark blue background." fetchpriority="high" decoding="async">
         </figure>
         <p class="eyebrow">Lightweight operating system · Rust kernel</p>
-        <h1 class="hero__title" id="hero-title">Familiar on the surface.<br><span class="hero__title-accent">Built differently underneath.</span></h1>
+        <h1 class="hero__title" id="hero-title">Familiar on the surface.<br> <span class="hero__title-accent">Built differently underneath.</span></h1>
         <p class="hero__status">
           <span class="status-dot" aria-hidden="true"></span>
           <span><strong>Status:</strong> Early development. Boots in QEMU. Not usable as a daily operating system or server yet.</span>
@@ -328,7 +328,7 @@
     <div class="wrap">
       <div class="site-footer__top">
         <a class="brand" href="./" aria-label="Forgeframe home">
-          <img class="brand__mark" src="assets/mark.webp" width="28" height="30" alt="">
+          <img class="brand__mark" src="assets/mark.webp" width="28" height="30" alt="" loading="lazy" decoding="async">
           <span class="brand__name">Forgeframe</span>
         </a>
         <p class="site-footer__tagline">Familiar on the surface. Built differently underneath.</p>

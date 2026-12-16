@@ -220,6 +220,10 @@ code {
   margin-left: auto;
 }
 
+.theme-toggle[hidden] {
+  display: none;
+}
+
 .theme-toggle {
   display: inline-grid;
   place-items: center;
