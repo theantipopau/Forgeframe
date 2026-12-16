@@ -23,6 +23,10 @@ BOOT_COMPLETE = "FORGEFRAME: BOOT COMPLETE"
 # logo boot screen was added. Used to report the logo size delta on every run.
 M3B_STRIPPED_RELEASE_BYTES = 286768
 LOGO_BUDGET_BYTES = 150 * 1024
+# Stripped release kernel measured on main at the M3E commit, before the font
+# slice replaced the 5x7 renderer. Used to report the font slice size delta.
+FONT_SLICE_BEFORE_STRIPPED_RELEASE_BYTES = 464160
+FONT_SLICE_BEFORE_COMMIT = "10a7110"
 
 
 def read_text(path: str) -> str:
@@ -80,6 +84,7 @@ def main() -> int:
     parser.add_argument("--elf")
     parser.add_argument("--stripped-elf", default=None)
     parser.add_argument("--logo-manifest", default="build/generated/boot_logo.txt")
+    parser.add_argument("--font-manifest", default="build/generated/console_font.txt")
     parser.add_argument("--image")
     parser.add_argument("--memory", default="256M")
     parser.add_argument("--out", required=True)
@@ -163,6 +168,7 @@ def main() -> int:
     stripped_size = file_size(args.stripped_elf) if args.stripped_elf else None
     manifest = read_manifest(args.image + ".manifest") if smoke_ran else {}
     logo_manifest = read_manifest(args.logo_manifest) if smoke_ran else {}
+    font_manifest = read_manifest(args.font_manifest) if smoke_ran else {}
     esp_files = manifest.get("esp-files-bytes")
     esp_boot = manifest.get("esp-bootx64-efi-bytes")
     esp_config = manifest.get("esp-limine-conf-bytes")
@@ -219,6 +225,33 @@ def main() -> int:
         f"logo-stripped-release-size-delta-bytes={fmt_size(logo_delta)} "
         f"budget-bytes={LOGO_BUDGET_BYTES} within-budget="
         f"{'yes' if logo_within else 'no' if logo_delta is not None else 'unknown'}"
+    )
+    font_data = font_manifest.get("blob-bytes")
+    font_before = FONT_SLICE_BEFORE_STRIPPED_RELEASE_BYTES
+    font_delta = (
+        stripped_size - font_before
+        if stripped_size is not None and font_before > 0
+        else None
+    )
+    lines.append(
+        f"console-font-data-bytes={fmt_size(font_data)} label=embedded-console-font "
+        f"glyphs={fmt_size(font_manifest.get('glyphs'))} "
+        f"low-bitmap-bytes={fmt_size(font_manifest.get('low-bitmap-bytes'))} "
+        f"high-bitmap-bytes={fmt_size(font_manifest.get('high-bitmap-bytes'))}"
+    )
+    lines.append(
+        f"kernel-elf-stripped-release-before-font-bytes="
+        f"{font_before if font_before > 0 else 'unknown'} "
+        f"label=before-font-slice commit={FONT_SLICE_BEFORE_COMMIT}"
+    )
+    lines.append(
+        f"kernel-elf-stripped-release-after-font-bytes={fmt_size(stripped_size)} "
+        "label=after-font-slice"
+    )
+    lines.append(
+        f"font-slice-stripped-release-size-delta-bytes={fmt_size(font_delta)} "
+        f"before-bytes={font_before if font_before > 0 else 'unknown'} "
+        f"after-bytes={fmt_size(stripped_size)}"
     )
     if frames is None:
         lines.append(

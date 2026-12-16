@@ -78,6 +78,9 @@ remain on COM1.
 ## Screenshots
 
 `imgs/boot-screen.png` and `imgs/shell-session.png` are real QEMU screendumps
-captured with `scripts/screenshot.py` at 1280x800. The shell capture uses
-`--send help --send dir` over the COM1 TCP serial backend and waits for the
-shell prompt after each command.
+captured with `scripts/screenshot.py` at 1280x800, with matching 800x600
+captures in `imgs/boot-screen-800x600.png` and
+`imgs/shell-session-800x600.png` (`--resolution 800x600`). The shell captures
+use `--send help --send dir` over the COM1 TCP serial backend and wait for the
+shell prompt after each command. At 1280x800 the shell uses the 16x32
+high-resolution glyphs at 2x; at 800x600 it uses the 8x16 glyphs at 1x.

@@ -19,11 +19,17 @@ tests and how to send changes.
 
 ![Forgeframe boot screen](imgs/boot-screen.png)
 
-*Real boot screen captured from QEMU with `scripts/screenshot.py` (1280x800): the real Forgeframe mark and wordmark rendered on the documented `#0c0f14` background, with the existing status block below.*
+*Real boot screen captured from QEMU with `scripts/screenshot.py` (1280x800): the real Forgeframe mark and wordmark rendered on the documented `#0c0f14` background, with the Forgeframe Console status block below.*
 
 ![Forgeframe shell session](imgs/shell-session.png)
 
-*Real QEMU capture of the built-in shell after `help` and `dir`, mirrored to the framebuffer terminal (`scripts/screenshot.py --send help --send dir`).*
+*Real QEMU capture of the built-in shell after `help` and `dir`, mirrored to the framebuffer terminal with Forgeframe Console 16x32 glyphs at 2x (`scripts/screenshot.py --send help --send dir`).*
+
+| 800x600 boot screen | 800x600 shell session |
+| --- | --- |
+| ![Forgeframe boot screen at 800x600](imgs/boot-screen-800x600.png) | ![Forgeframe shell session at 800x600](imgs/shell-session-800x600.png) |
+
+*Real QEMU captures at 800x600 from `scripts/screenshot.py --resolution 800x600`: the boot screen uses the integer downscale (divisor 2) and the shell uses Forgeframe Console 8x16 glyphs at 1x.*
 
 ![Forgeframe Console font specimen](fonts/console/specimen.png)
 
@@ -116,6 +122,14 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
 - **Boot screen with logo:** the real Forgeframe mark and wordmark render on
   the documented `#0c0f14` background at 1280x800 and downscale at 800x600,
   with malformed-data and too-small-screen fallback checks.
+- **Forgeframe Console font:** an original OFL-1.1 8x16 bitmap font (352
+  glyphs: ASCII, Latin-1, box drawing, block elements and the replacement
+  glyph) compiled at build time into a 29,594-byte blob with a generated 16x32
+  high-resolution form. The kernel validates it as untrusted input, falls back
+  safely on malformed-font fixtures, and uses it for boot status lines and the
+  framebuffer console; the old 5x7 renderer is removed. See
+  [`docs/typography.md`](docs/typography.md) and
+  [`fonts/console/specimen.png`](fonts/console/specimen.png).
 - **Isolated processes:** each ring-3 process has its own lower-half page
   table and guarded stack; a fault kills only that process.
 - **Preemptive scheduler:** multiple live processes share the CPU fairly while
@@ -248,6 +262,21 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   falls back to the text status block for malformed data or a too-small screen;
   truncated, run-past-end and bad-dimension fixtures pass. See
   [`docs/boot-screen.md`](docs/boot-screen.md).
+- **Forgeframe Console font:** `scripts/font_asset.py` validates
+  [`fonts/console/forgeframe-console.txt`](fonts/console/forgeframe-console.txt)
+  (grid sizes, duplicates and required coverage) and writes the `FFFONT1` blob
+  (29,594 bytes: 5,632 low bitmap bytes and 22,528 high bitmap bytes) plus
+  [`fonts/console/specimen.png`](fonts/console/specimen.png) using only the
+  Python standard library. The 16x32 high-resolution bitmap is the documented
+  2x2 nearest-neighbour doubling of the 8x16 source. `kernel/src/font.rs`
+  checks the magic, version, cell size, scale, glyph count, fallback index,
+  reserved field, sorted table, fallback code and every bitmap range before
+  use. Thirteen malformed-font fixtures (truncated, short header, bad magic,
+  version, cell, count, fallback index, reserved, bitmap length, table order,
+  table code, fallback code and trailing data) plus a valid-font fixture
+  (coverage, bounded runs and full 2x2 high-res match) run in the M3B gate.
+  Boot status lines use 8x16 cells at scale 2 or 1; the framebuffer terminal
+  decodes UTF-8 and uses 8x16 at 1x and 16x32 at 2x.
 - **Fault containment:** ring-3 faults, bad pointers and a non-canonical
   `SYSRET` target are contained without a kernel fault.
 
@@ -304,13 +333,16 @@ flowchart LR
 These figures come from `build/logs/resources.txt`, recorded by
 `scripts/test.sh` in a 256 MiB QEMU TCG run. They are **QEMU measurements, not
 hardware results**, and they do not verify a charter target. The current run
-includes the committed M3E exec-from-disk code; the logo budget rows keep the
-committed Gate 2 measurement.
+includes the committed M3E exec-from-disk code and the font slice; the logo
+budget rows keep the committed Gate 2 measurement.
 
 | Measurement | Value |
 | --- | --- |
 | Kernel ELF, test build (`qemu-test-exit`) | 2,583,440 bytes |
 | Stripped release kernel ELF (M3E, committed) | 476,568 bytes |
+| Stripped release kernel ELF before font slice (base `dcbf40f`) | 476,568 bytes |
+| Stripped release kernel ELF after font slice (current run) | 522,536 bytes |
+| Stripped release kernel delta for font slice | 45,968 bytes (522,536 - 476,568; reported in `resources.txt`) |
 | Stripped release kernel ELF (M3D, committed `e09a672`) | 460,064 bytes |
 | Stripped release kernel ELF (M3C, committed `975bfa6`) | 363,624 bytes |
 | Stripped release kernel ELF after logo (Gate 2 commit `df4cd19`) | 330,840 bytes |
@@ -319,17 +351,18 @@ committed Gate 2 measurement.
 | M3C stripped release delta (beyond Gate 2) | 32,784 bytes (363,624 - 330,840) |
 | M3D stripped release delta (beyond M3C) | 96,440 bytes (460,064 - 363,624) |
 | M3E stripped release delta (beyond M3D) | 16,504 bytes (476,568 - 460,064) |
-| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 189,800 bytes; the logo budget was a Gate 2 measurement, while later slices add kernel code |
+| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 235,768 bytes; the logo budget was a Gate 2 measurement, while later slices add kernel code |
+| Embedded console font data | 29,594 bytes (352 glyphs; low 5,632, high 22,528) |
 | Embedded boot logo data | 51,804 bytes (mark 19,810, wordmark 31,982) |
 | Boot image | 34,603,008 bytes (33 MiB) |
-| Files on ESP | 2,989,585 bytes |
+| Files on ESP | 3,279,777 bytes |
 | `BOOTX64.EFI` (Limine) | 405,504 bytes |
 | `limine.conf` | 641 bytes |
-| Frames allocated at `BOOT COMPLETE` | 46 |
-| Frames free / total at 256 MiB | 51,051 / 56,446 |
+| Frames allocated at `BOOT COMPLETE` | 47 |
+| Frames free / total at 256 MiB | 51,035 / 56,446 |
 | Heap mapped / in use at `BOOT COMPLETE` | 0 / 0 bytes |
-| Kernel entry to `BOOT COMPLETE` | 0.109 s approximate under QEMU TCG |
-| Host wall time to `BOOT COMPLETE` | 4.312 s approximate, includes OVMF |
+| Kernel entry to `BOOT COMPLETE` | 0.157 s approximate under QEMU TCG |
+| Host wall time to `BOOT COMPLETE` | 5.360 s approximate, includes OVMF |
 | Kernel entry to shell ready (normal image) | 0.265 s approximate under QEMU TCG |
 
 ## Quick start
@@ -488,8 +521,10 @@ Rust toolchain; `alloc` uses the in-tree heap.
 | `imgs/wordmark_large_transparent.png` | 1064x163 | White wordmark with blue `OS`, 12 px transparent margin |
 | `imgs/app_icon_512.png` | 512x512 | Application icon, transparent corners |
 | `imgs/forgeframe.ico` | 16-256 | Windows icon bundle |
-| `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot (real-logo screen) |
-| `imgs/shell-session.png` | 1280x800 | Real QEMU shell capture after `help` and `dir` |
+| `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot (real-logo screen, Forgeframe Console status block) |
+| `imgs/boot-screen-800x600.png` | 800x600 | Real QEMU boot screenshot at 800x600 (downscale 2) |
+| `imgs/shell-session.png` | 1280x800 | Real QEMU shell capture after `help` and `dir` (Forgeframe Console 16x32 at 2x) |
+| `imgs/shell-session-800x600.png` | 800x600 | Real QEMU shell capture at 800x600 (Forgeframe Console 8x16 at 1x) |
 
 ## Licence
 
