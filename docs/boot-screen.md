@@ -1,7 +1,7 @@
 # Boot screen and Forgeframe shell console
 
-Status: implemented and verified in the working tree; committed as the Gate 2
-boot-screen commit after M3B (`163e11d`).
+Status: implemented and verified; committed as the Gate 2 boot-screen commit
+after M3B (`163e11d`).
 
 ## Brand sources and host conversion
 
@@ -72,8 +72,9 @@ after the user first supplies console input. Until then the boot logo stays
 visible. The terminal handles CR/LF, wrapping, scrolling, backspace, UTF-8
 code points (Latin-1, box drawing and block elements) and the
 `ESC[2J`/`ESC[H` clear-screen sequence, so the real QEMU capture
-`imgs/shell-session.png` shows the shell after `help` and `dir`. Kernel logs
-remain on COM1.
+`imgs/shell-session.png` shows the shell after `dir /disk/bin` and
+`args alpha beta exit=7` (a program run from `/disk/bin`). Kernel logs remain
+on COM1.
 
 ## Screenshots
 
@@ -81,6 +82,8 @@ remain on COM1.
 captured with `scripts/screenshot.py` at 1280x800, with matching 800x600
 captures in `imgs/boot-screen-800x600.png` and
 `imgs/shell-session-800x600.png` (`--resolution 800x600`). The shell captures
-use `--send help --send dir` over the COM1 TCP serial backend and wait for the
+attach a fresh FAT32 scratch image with `--disk <scratch.img>` (the same staged
+`/disk/bin` layout that `scripts/m3e_test.py` uses) and send `dir /disk/bin`
+and `args alpha beta exit=7` over the COM1 TCP serial backend, waiting for the
 shell prompt after each command. At 1280x800 the shell uses the 16x32
 high-resolution glyphs at 2x; at 800x600 it uses the 8x16 glyphs at 1x.
