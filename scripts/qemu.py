@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""The one definition of the Forgeframe test VM.
+
+`smoke_test.py` and `screenshot.py` both launch the same machine. Keeping the
+arguments here means the automated test and the visual check cannot drift apart.
+`scripts/run.sh` is the interactive launcher and uses the same values from the
+shell.
+
+If the machine type, memory size, firmware layout, or disk interface changes,
+change it here once.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+
+MACHINE = "pc"
+MEMORY = "256M"
+SMP = "1"
+TEST_EXIT_DEVICE = ("-device", "isa-debug-exit,iobase=0xf4,iosize=0x04")
+
+
+def find_qemu(explicit: str | None) -> str:
+    """Locate the pinned QEMU, with explicit, environment, and PATH fallbacks."""
+    candidates = []
+    if explicit:
+        candidates.append(explicit)
+    if os.environ.get("QEMU"):
+        candidates.append(os.environ["QEMU"])
+    candidates.append(os.path.join("tools", "qemu", "qemu-system-x86_64.exe"))
+    candidates.append(os.path.join("tools", "qemu", "qemu-system-x86_64"))
+    found = shutil.which("qemu-system-x86_64")
+    if found:
+        candidates.append(found)
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    raise SystemExit(
+        "error: qemu-system-x86_64 not found. Run scripts/fetch-deps.sh, or pass --qemu."
+    )
+
+
+def guest_arguments(
+    *,
+    image: str,
+    ovmf_code: str,
+    ovmf_vars: str,
+    accel: str = "tcg",
+    serial_path: str | None = None,
+    qmp_port: int | None = None,
+    test_exit: bool = False,
+) -> list[str]:
+    """QEMU arguments for one Forgeframe boot.
+
+    `serial_path` sends COM1 to a file (headless); without it, serial is
+    multiplexed onto stdio. `test_exit` adds the QEMU-only exit device, so only
+    the test image should ask for it.
+    """
+    arguments = [
+        "-machine", f"{MACHINE},accel={accel}",
+        "-m", MEMORY,
+        "-smp", SMP,
+        "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
+        "-drive", f"if=pflash,format=raw,file={ovmf_vars}",
+        "-drive", f"file={image},format=raw,media=disk,if=ide,index=0",
+        "-display", "none",
+        "-serial", f"file:{serial_path}" if serial_path else "mon:stdio",
+        "-monitor", "none",
+        "-no-reboot",
+    ]
+    if qmp_port is not None:
+        arguments += ["-qmp", f"tcp:127.0.0.1:{qmp_port},server=on,wait=off"]
+    if test_exit:
+        arguments += list(TEST_EXIT_DEVICE)
+    return arguments
