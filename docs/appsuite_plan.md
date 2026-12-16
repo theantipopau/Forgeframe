@@ -7,7 +7,7 @@ Draft v0.1, 14 December 2026. Short version: [`app-strategy.md`](app-strategy.md
 
 Forgeframe will ship a curated suite of free, open-source Rust applications that cover the everyday roles of the Windows desktop. Apps are ported to Forgeframe by implementing standard Rust platform layers, not by rewriting each app from scratch.
 
-**Running selected Windows programs (.exe) is a planned track.** It requires a user-space compatibility layer: a PE32+ loader and a Win32 API layer that translate calls into Forgeframe's native syscalls. The design and licensing rules are in [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md). Nothing runs Windows programs today; the compatibility list stays empty until named tests pass.
+**Running as many Windows programs (.exe) as possible through a compatibility layer is a planned track.** The runtime choices are an own Rust PE32+ loader and Win32 layer, unmodified Wine on a POSIX layer, or a virtualisation fallback. The options, principles and open maintainer decision are in [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md). Nothing runs Windows programs today; the compatibility list stays empty until named tests pass.
 
 ## 2. Platform layers to build
 
@@ -58,11 +58,11 @@ rustyfiles (MIT) is the chosen basis for the Forgeframe file manager. Its interf
 
 ## 6. Windows compatibility track (planned)
 
-- Status: **Planned** (M8). Design: [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
-- User-space only: a PE32+ loader and a Win32 API layer call Forgeframe's public syscalls. The kernel does not implement the NT kernel ABI or Windows drivers.
-- Order: 64-bit console programs first, then a subset of Win32 GUI programs on the Forgeframe compositor, then NTFS read, SMB and RDP clients.
-- Target a named, small list of programs with written pass criteria. Publish a compatibility list of tested programs only. Never describe Forgeframe as Windows-compatible without test evidence.
-- Study Wine and ReactOS behaviour and documentation. Do not copy their code without a separate recorded licence decision. Never bundle Microsoft DLLs, fonts or other Microsoft files.
+- Status: **Planned** (M8). Options and open runtime decision: [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
+- User-space only: the compatibility layer uses Forgeframe's public syscalls. The kernel does not implement the NT kernel ABI or Windows drivers.
+- Order: first prove one 64-bit console program with a named test; GUI programs follow after the M4 compositor. NTFS read, SMB and RDP clients are native Forgeframe components.
+- Run as many Windows programs as possible, each proven by a named test with written pass criteria and listed publicly. No program is claimed without a passing test; never describe Forgeframe as Windows-compatible without test evidence.
+- Study Wine and ReactOS behaviour and documentation. Do not copy GPL or LGPL code into Forgeframe; if the Wine option is chosen, keep Wine in a separate user-space component. Never bundle Microsoft DLLs, fonts or other Microsoft files.
 - Do not use the Windows name, logos or Microsoft assets in Forgeframe branding.
 
 ## 7. Bundling rules

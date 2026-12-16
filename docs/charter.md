@@ -2,13 +2,11 @@
 
 ## Aim
 
-Forgeframe is a slimline, resource-saving operating system with a Rust kernel.
-It aims to fit into existing Windows environments: a familiar desktop, support
-for running selected Windows programs (`.exe` files), and compatibility with
-common Windows file formats and network services. It ships a curated suite of
-free, open-source Rust apps in place of the usual Windows applications (file
-explorer, terminal, editor, browser and others). The same kernel also runs as a
-lightweight, headless server edition.
+Forgeframe is a lightweight operating system that feels familiar to Windows
+users. It runs as many Windows programs as possible through a compatibility
+layer, ships free Rust apps as the default, uses few resources and boots
+quickly. It also aims to work with common Windows file formats and network
+services and to run the same kernel as a lightweight, headless server edition.
 
 ## Rust-first rule
 
@@ -28,24 +26,42 @@ date.
 | Rust kernel, isolated ring-3 processes, preemptive scheduler, static ELF64 loader | **Done** | M0 to M2; `docs/milestone-2c.md` |
 | RAM-backed read-only filesystem, keyboard input and a simple shell | **In progress** | M3; `docs/roadmap.md` |
 | Familiar desktop, compositor and shared UI toolkit | **Planned** | M4 |
-| Running selected Windows `.exe` programs | **Planned** | M8; [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md) |
+| Running as many Windows `.exe` programs as possible through a compatibility layer | **Planned** | M8; [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md) |
 | Windows file formats and network services (NTFS read, SMB client, RDP client) | **Planned** | M8; [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md) |
 | Curated free, open-source Rust app suite | **Planned** | M7; [`app-strategy.md`](app-strategy.md) |
 | Lightweight headless server edition | **Planned** | M6; this document |
 
 Nothing in this repository runs Windows programs today. The compatibility
-track is a proposed design, not a working feature.
+runtime is open for a maintainer decision in
+[`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
 
 ## Desktop budgets (targets, unverified)
 
-Every number below is a **target**, not a fact. No target has a measurement
-method yet, so no claim is made about any of them.
+Every number below is an **unverified target**, not a fact. Do not present one
+as a result until it is measured with the stated method and recorded with the
+exact VM or hardware configuration, sample count, median and tail values
+following [`hardware-observability.md`](hardware-observability.md). Keep VM
+results and hardware results separate.
 
-- **Installed base system plus core apps:** under 1 GB.
+- **Base desktop install:** under 1 GB for the installed system image plus the
+  base desktop apps. Method: sum the installed files in a clean install, state
+  which apps are included, and report the size in bytes. Unverified until
+  measured.
+- **Kernel entry to shell (QEMU now):** under 1 second in QEMU. Method: take the
+  serial timestamp difference between the `FORGEFRAME: kernel entry` marker and
+  the shell-ready marker under the recorded QEMU TCG configuration, and record
+  it as `kernel-entry-to-shell-seconds` in `build/logs/resources.txt`. Report
+  it as a QEMU measurement, not a hardware result. Unverified as a target until
+  compared with the recorded value.
+- **Power-on to usable desktop (reference hardware later):** under 10 seconds
+  on the named reference hardware. Method: measure from power-on to the first
+  interactive desktop frame (taskbar and Start button ready for input) over at
+  least 20 cold boots on the named reference hardware, using a hardware
+  timestamp or high-speed camera log, and report median and worst case.
+  Unverified until that hardware test runs.
 - **Idle desktop memory:** under 512 MB. This applies from M4.
 - **Idle CPU and wake-ups:** near-zero idle CPU and minimal idle wake-ups.
 - **Desktop smoothness:** a steady 60 fps desktop with no visible stutter.
-- **Boot-to-desktop time:** measured on a VM and on hardware separately.
 
 ## Server-edition targets (targets, unverified)
 
@@ -73,8 +89,9 @@ These principles apply to the planned compatibility subsystem in
   The kernel does not implement the NT kernel ABI or Windows drivers.
 - **Fault containment:** a Windows program that crashes kills only its own
   process. The rest of the system keeps running.
-- **Tested list only:** publish a compatibility list of tested programs only.
-  Every claimed program has a named test with written pass criteria.
+- **Tested list only:** run as many Windows programs as possible, each proven
+  by a named test and listed publicly. No program is claimed without a passing
+  test and written pass criteria.
 - **No Microsoft files:** never bundle or redistribute Microsoft DLLs, fonts or
   other Microsoft files.
 
@@ -99,18 +116,22 @@ These are in force now, or planned for the milestone named.
 
 ## App selection rule
 
-Prefer lightweight apps that share one toolkit. Heavy apps are optional and
-are not part of the base system. The planned Rust app suite is in
+Choose the lightest app that meets the need. Native Rust apps are the default;
+a Windows app through the compatibility layer is a fallback when no good Rust
+app exists. Prefer apps that share one toolkit. Heavy apps are optional and are
+not part of the base system. The planned Rust app suite is in
 [`app-strategy.md`](app-strategy.md). Windows compatibility is a separate
 user-space track, not a reason to weaken the native app rules.
 
 ## Where the numbers come from today
 
-There is no measurement method for any target yet. Every run of
-`scripts/test.sh` records baseline values in `build/logs/resources.txt`: kernel
-ELF (test build) and test boot image sizes, the bytes of the files on the ESP,
-a separate stripped release kernel ELF size, frames allocated at `BOOT COMPLETE`
-from the M1B allocator, `heap-mapped-bytes` and `heap-in-use-bytes` at `BOOT
-COMPLETE` from the M1G heap, and approximate arrival times of the `kernel
-entry` and `BOOT COMPLETE` serial markers under QEMU TCG. They are recorded
-for visibility, not gated, and do not verify a target.
+The boot targets above now state their measurement methods; other targets still
+need one before any claim. Every run of `scripts/test.sh` records baseline
+values in `build/logs/resources.txt`: kernel ELF (test build) and test boot
+image sizes, the bytes of the files on the ESP, a separate stripped release
+kernel ELF size, frames allocated at `BOOT COMPLETE` from the M1B allocator,
+`heap-mapped-bytes` and `heap-in-use-bytes` at `BOOT COMPLETE` from the M1G
+heap, and approximate arrival times of the `kernel entry`, shell-ready and
+`BOOT COMPLETE` serial markers under QEMU TCG. They are recorded for
+visibility, not gated, and do not verify a target until compared with it using
+the stated method.

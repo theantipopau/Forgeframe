@@ -4,6 +4,13 @@ Short version of how Forgeframe gets applications. The longer draft is
 [`appsuite_plan.md`](appsuite_plan.md). This is a plan, not a dependency: the
 tree adds no app and no crate.
 
+## The lightness rule
+
+Choose the lightest app that meets the need. Native Rust apps are the default.
+Use a Windows app through the compatibility layer only as a fallback when no
+good Rust app exists. Heavy apps are optional and are not part of the base
+system.
+
 ## The order
 
 1. **A Rust `std` target for Forgeframe.** Files, threads, time, processes,
@@ -21,20 +28,25 @@ are the model to study.
 
 ## Windows compatibility (planned)
 
-Running selected Windows `.exe` programs is now a **planned track**, not a
-research note. The design is in
+Running as many Windows `.exe` programs as possible through a compatibility
+layer is a **planned track**, not a research note. The options and the open
+runtime decision are in
 [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
 
-- A PE32+ loader and a Win32 API layer run in user space and translate calls
-  into Forgeframe's native syscalls.
-- The kernel does not implement the NT kernel ABI or Windows drivers.
-- The order is 64-bit console programs first, then a subset of Win32 GUI
-  programs on the Forgeframe compositor, then NTFS read, SMB and RDP clients.
+- The compatibility runtime is not chosen yet: an own Rust PE32+ loader and
+  Win32 layer, unmodified Wine on a POSIX layer, or a virtualisation fallback.
+  All options stay in user space, and the kernel does not implement the NT
+  kernel ABI or Windows drivers.
+- The first useful proof is one 64-bit console program with a named test; GUI
+  programs follow after the M4 compositor. NTFS read, SMB and RDP clients are
+  native Forgeframe components independent of the runtime choice.
 - Every claimed program needs a named test with written pass criteria. Publish
-  a compatibility list of tested programs only.
-- Wine and ReactOS are references for behaviour and documentation. Their code
-  is not copied without a separate recorded licence decision. Microsoft DLLs,
-  fonts and other Microsoft files are never bundled.
+  a compatibility list of tested programs only; no program is claimed without
+  a passing test.
+- Wine and ReactOS are references for behaviour and documentation. Their GPL or
+  LGPL code is not copied into the Forgeframe codebase without a separate
+  recorded licence decision. Microsoft DLLs, fonts and other Microsoft files
+  are never bundled.
 
 Nothing runs Windows programs today. The compatibility list is empty until the
 first named test passes.

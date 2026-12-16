@@ -366,7 +366,9 @@ for the next deadline so an idle system sleeps without periodic ticks.
 
 ## M8 - Windows compatibility (planned)
 
-- PE32+ loader and a Win32 API layer in user space; see
+- Run as many Windows programs as possible through a user-space compatibility
+  layer; the runtime choice (own Rust PE32+ loader and Win32 layer, unmodified
+  Wine on a POSIX layer, or virtualisation fallback) is open in
   [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
 - 64-bit console programs first.
 - A subset of Win32 GUI programs on the Forgeframe compositor second.

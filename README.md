@@ -4,12 +4,12 @@
 
 **Familiar on the surface. Built differently underneath.**
 
-Forgeframe is a slimline, resource-saving operating system with a Rust kernel.
-It aims to fit into existing Windows environments with a familiar desktop,
-support for selected Windows programs (`.exe` files), and compatibility with
-common Windows file formats and network services, while shipping a curated
-suite of free, open-source Rust apps and running the same kernel as a
-lightweight, headless server edition.
+Forgeframe is a lightweight operating system with a Rust kernel that aims to
+feel familiar to Windows users. It aims to run as many Windows programs as
+possible through a compatibility layer, work with common Windows file formats
+and network services, ship free open-source Rust apps as the default, use few
+resources and boot quickly. The same kernel also aims to run as a lightweight,
+headless server edition.
 
 **Status:** Early development. Boots in QEMU. Not usable as a daily operating
 system or server yet.
@@ -42,7 +42,7 @@ tests and how to send changes.
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
-| M8 | Windows compatibility | **Planned** | PE32+ loader, console programs, Win32 GUI subset, NTFS read, SMB and RDP clients |
+| M8 | Windows compatibility | **Planned** | User-space compatibility layer for as many Windows programs as possible; runtime decision open; NTFS read, SMB and RDP clients |
 
 M2 is complete: M2A (`8a53b36`), M2B (`8914296`) and M2C (`57891c7`). M3A
 (`4bed792`) and M3B (`163e11d`) are committed, and the real-logo boot screen is
@@ -57,13 +57,16 @@ for the full plan.
 
 ## Three goals
 
-### 1. Fits into Windows environments
+### 1. Feels familiar to Windows users and runs as many Windows programs as possible
 
-**Status: Planned.** Forgeframe aims to offer a familiar desktop, run selected
-Windows programs, and work with common Windows file formats and network
-services. The compatibility design is a user-space PE32+ loader and Win32 API
-layer that calls Forgeframe's own syscalls; the kernel does not implement the
-NT kernel ABI or Windows drivers. See
+**Status: Planned.** Forgeframe aims to offer a familiar desktop and run as many
+Windows programs as possible through a compatibility layer, along with common
+Windows file formats and network services. Every claimed program needs a named
+test and a place on the public list; no program is claimed without a passing
+test. The runtime is open for maintainer decision: an own Rust PE32+ loader and
+Win32 layer, unmodified Wine as a separate user-space component on a POSIX
+layer, or a virtualisation fallback. All options stay in user space; the kernel
+does not implement the NT kernel ABI or Windows drivers. See
 [`docs/adr-0002-windows-compatibility.md`](docs/adr-0002-windows-compatibility.md).
 
 **Forgeframe does not run Windows programs today.** The compatibility list is
@@ -72,8 +75,11 @@ empty until named tests pass.
 ### 2. Free, open-source Rust app suite
 
 **Status: Planned.** Forgeframe aims to ship a curated suite of free,
-open-source Rust apps in place of the usual Windows applications. The plan and
-licensing rules are in [`docs/app-strategy.md`](docs/app-strategy.md).
+open-source Rust apps as the default in place of the usual Windows
+applications. Choose the lightest app that meets the need; native Rust apps are
+the default, and a Windows app through the compatibility layer is a fallback
+only when no good Rust app exists. The plan and licensing rules are in
+[`docs/app-strategy.md`](docs/app-strategy.md).
 
 | Role | Planned app or base | Windows app it replaces |
 | --- | --- | --- |
@@ -87,14 +93,14 @@ licensing rules are in [`docs/app-strategy.md`](docs/app-strategy.md).
 These are candidates, not dependencies. Each licence is verified before
 bundling, and each app needs a named test before it ships.
 
-### 3. Lightweight server edition
+### 3. Uses few resources, boots quickly and scales to a server edition
 
-**Status: Planned.** The same Rust kernel aims to run as a headless server
-edition with a serial or SSH console, no graphics stack loaded, idle memory
-under 128 MiB and a base install under 200 MiB. These are **unverified
-targets**, not measurements. See [`docs/charter.md`](docs/charter.md) for the
-server-edition targets and [`docs/app-strategy.md`](docs/app-strategy.md) for
-the planned server apps.
+**Status: Planned.** Forgeframe aims to use few resources and boot quickly,
+with boot and size targets recorded in [`docs/charter.md`](docs/charter.md).
+Those targets are **unverified** until measured. The same Rust kernel aims to
+run as a headless server edition with a serial or SSH console, no graphics
+stack loaded, idle memory under 128 MiB and a base install under 200 MiB. See
+[`docs/app-strategy.md`](docs/app-strategy.md) for the planned server apps.
 
 ## What works today
 
@@ -226,8 +232,8 @@ flowchart TB
 
     subgraph USER[User space - ring 3]
         NATIVE[Native Forgeframe processes]
-        WIN["Windows compatibility subsystem<br/>PE32+ loader + Win32 API layer<br/>PLANNED"]
-        WEXE["Selected Windows .exe programs<br/>PLANNED"]
+        WIN["Windows compatibility layer<br/>runtime decision open<br/>PLANNED"]
+        WEXE["Tested Windows programs<br/>PLANNED"]
     end
 
     KERNEL --> SYS
@@ -239,9 +245,9 @@ flowchart TB
     class WIN,WEXE planned;
 ```
 
-The planned Windows compatibility subsystem is drawn in user space on purpose:
-it gets no kernel privileges, uses only the public syscall surface, and a
-Windows program that crashes kills only its own process.
+The planned Windows compatibility layer is drawn in user space on purpose: it
+gets no kernel privileges, uses only the public syscall surface, and a Windows
+program that crashes kills only its own process.
 
 ### Roadmap
 
@@ -389,7 +395,7 @@ Rust toolchain; `alloc` uses the in-tree heap.
 - [`docs/charter.md`](docs/charter.md): aim, status labels, desktop and server
   targets, safety principles.
 - [`docs/adr-0002-windows-compatibility.md`](docs/adr-0002-windows-compatibility.md):
-  proposed user-space Windows compatibility design.
+  Windows compatibility options, principles and open runtime decision.
 - [`docs/adr-0003-compositor-and-toolkit.md`](docs/adr-0003-compositor-and-toolkit.md):
   compositor and toolkit architecture for M4.
 - [`docs/design-language.md`](docs/design-language.md): desktop visual design
