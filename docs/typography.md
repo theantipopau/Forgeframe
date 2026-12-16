@@ -105,9 +105,10 @@ UTF-8 into code points, so Latin-1, box drawing and block elements display in
 the framebuffer console as well as ASCII.
 
 Measured kernel size for this slice (`scripts/resources.py`,
-`build/logs/resources.txt`): the stripped release kernel grew from **464,160
-bytes** before the kernel font commit (`10a7110`) to **522,536 bytes** after,
-a **+58,376 byte** delta. The embedded console font blob is 29,594 bytes.
+`build/logs/resources.txt`): the stripped release kernel grew from **476,568
+bytes** before the kernel font commit (M3E commit `dcbf40f`) to **522,536
+bytes** after, a **+45,968 byte** delta. The embedded console font blob is
+29,594 bytes.
 
 ### Specimen
 

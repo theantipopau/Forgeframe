@@ -23,11 +23,10 @@ BOOT_COMPLETE = "FORGEFRAME: BOOT COMPLETE"
 # logo boot screen was added. Used to report the logo size delta on every run.
 M3B_STRIPPED_RELEASE_BYTES = 286768
 LOGO_BUDGET_BYTES = 150 * 1024
-# Stripped release kernel measured at 10a7110, the parent of the font kernel
-# commit on design/fonts (its kernel is identical to main d10d614, before the
-# font slice replaced the 5x7 renderer). Used to report the font size delta.
-FONT_SLICE_BEFORE_STRIPPED_RELEASE_BYTES = 464160
-FONT_SLICE_BEFORE_COMMIT = "10a7110"
+# Stripped release kernel measured on main at the M3E commit (dcbf40f), before
+# the font slice replaced the 5x7 renderer. Used to report the font size delta.
+FONT_SLICE_BEFORE_STRIPPED_RELEASE_BYTES = 476568
+FONT_SLICE_BEFORE_COMMIT = "dcbf40f"
 
 
 def read_text(path: str) -> str:

@@ -134,6 +134,11 @@ def main() -> int:
         help="framebuffer resolution WxH (for example 800x600); default uses QEMU's standard mode",
     )
     parser.add_argument(
+        "--disk",
+        default=None,
+        help="attach a raw FAT32 scratch image as the virtio-blk /disk drive",
+    )
+    parser.add_argument(
         "--send",
         action="append",
         default=[],
@@ -186,6 +191,7 @@ def main() -> int:
             serial_tcp_port=serial_port,
             qmp_port=port,
             resolution=resolution,
+            virtio_blk_disk=args.disk,
         ),
     ]
 
