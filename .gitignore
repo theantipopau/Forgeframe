@@ -1,0 +1,16 @@
+# Build outputs
+/build/
+/kernel/target/
+/logs/
+
+# Local toolchains and downloads (pinned in docs/dependencies.md)
+/tools/
+
+# Generated boot media and serial logs must never be committed
+*.img
+*.log
+*.ppm
+
+# Python bytecode from the scripts
+__pycache__/
+*.pyc

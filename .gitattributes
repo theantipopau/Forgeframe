@@ -1,0 +1,8 @@
+# Keep text files at LF in the working tree so the shell scripts run unchanged
+# after a fresh clone on Windows or Linux.
+* text=auto eol=lf
+
+# Generated media is binary if it is ever force-added.
+*.img binary
+*.fd binary
+*.png binary
