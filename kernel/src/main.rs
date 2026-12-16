@@ -12,12 +12,14 @@
 //!   5. reports the bootloader memory map (entry count and usable total),
 //!   6. builds and publishes the Milestone 1B 4 KiB physical frame allocator
 //!      and proves its exclusions,
-//!   7. draws an original boot screen if a supported framebuffer exists,
-//!   8. prints `BOOT COMPLETE` and halts.
+//!   7. builds kernel page tables from those frames, enables NX and `CR0.WP`,
+//!      verifies the mappings, and switches `CR3` (Milestone 1C),
+//!   8. draws an original boot screen if a supported framebuffer exists,
+//!   9. prints `BOOT COMPLETE` and halts.
 //!
-//! There is no heap, no kernel page table, no timer, no scheduler, and no user
-//! mode. Hardware interrupts stay disabled. Exception handlers report to COM1
-//! and stop the CPU; they do not recover.
+//! There is no heap, no timer, no scheduler, and no user mode. Hardware
+//! interrupts stay disabled. Exception handlers report to COM1 and stop the
+//! CPU; they do not recover.
 
 #![no_std]
 #![no_main]
@@ -33,13 +35,20 @@ mod arch;
 mod exception_tests;
 #[cfg(feature = "m1b-frame-test")]
 mod frame_tests;
+#[cfg(any(
+    feature = "m1c-rodata-test",
+    feature = "m1c-exec-test",
+    feature = "m1c-guard-test",
+    feature = "m1c-hhdm-test"
+))]
+mod m1c_tests;
 mod framebuffer;
 mod limine;
 mod memory;
 mod panic_handler;
 mod serial;
 
-use arch::x86_64::{gdt, halt_forever, idt};
+use arch::x86_64::{gdt, halt_forever, idt, paging};
 
 // One test per image: an M1A test ends in a fault and an M1B test ends in its
 // own exit, so two could never both run. Fail the build instead of producing an
@@ -50,7 +59,11 @@ const _: () = {
         + cfg!(feature = "m1a-df-test") as u8
         + cfg!(feature = "m1a-rsp-test") as u8;
     let m1b = cfg!(feature = "m1b-frame-test") as u8;
-    assert!(m1a + m1b <= 1, "build one test image at a time");
+    let m1c = cfg!(feature = "m1c-rodata-test") as u8
+        + cfg!(feature = "m1c-exec-test") as u8
+        + cfg!(feature = "m1c-guard-test") as u8
+        + cfg!(feature = "m1c-hhdm-test") as u8;
+    assert!(m1a + m1b + m1c <= 1, "build one test image at a time");
 };
 
 // Entry trampoline. This is the only hand-written assembly in the boot path and
@@ -172,6 +185,18 @@ pub extern "C" fn kernel_main() -> ! {
         halt_forever();
     }
 
+    // M1C: build kernel-owned page tables, verify every mapping, then switch
+    // CR3. The framebuffer is drawn after the switch, so its mapping is proved
+    // first. A failure leaves the old CR3 in place and halts.
+    let Some(hhdm_offset) = hhdm else {
+        kprintln!("FORGEFRAME: FATAL: kernel page tables need the direct map offset");
+        halt_forever();
+    };
+    if !paging::install_kernel_tables(hhdm_offset) {
+        kprintln!("FORGEFRAME: FATAL: kernel page tables did not install");
+        halt_forever();
+    }
+
     match limine::framebuffer() {
         Some(fb) => {
             kprintln!(
@@ -259,11 +284,35 @@ fn run_exception_test() {
     frame_tests::run()
 }
 
+#[cfg(feature = "m1c-rodata-test")]
+fn run_exception_test() {
+    m1c_tests::rodata_write()
+}
+
+#[cfg(feature = "m1c-exec-test")]
+fn run_exception_test() {
+    m1c_tests::data_execute()
+}
+
+#[cfg(feature = "m1c-guard-test")]
+fn run_exception_test() {
+    m1c_tests::ist_guard()
+}
+
+#[cfg(feature = "m1c-hhdm-test")]
+fn run_exception_test() {
+    m1c_tests::hhdm_alias()
+}
+
 #[cfg(not(any(
     feature = "m1a-pf-test",
     feature = "m1a-gp-test",
     feature = "m1a-df-test",
     feature = "m1a-rsp-test",
-    feature = "m1b-frame-test"
+    feature = "m1b-frame-test",
+    feature = "m1c-rodata-test",
+    feature = "m1c-exec-test",
+    feature = "m1c-guard-test",
+    feature = "m1c-hhdm-test"
 )))]
 fn run_exception_test() {}

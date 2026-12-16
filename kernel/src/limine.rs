@@ -291,6 +291,40 @@ pub fn framebuffer_rotation(fb: &Framebuffer) -> Option<u64> {
     }
 }
 
+/// Addresses of the bootloader-owned structures the kernel still reads after
+/// the M1C `CR3` switch.
+///
+/// M1C maps these pages explicitly so the framebuffer and HHDM accessors keep
+/// working on the kernel's own tables. Zero means the structure is absent.
+pub fn live_addresses() -> [u64; 5] {
+    let mut addresses = [0u64; 5];
+    // SAFETY: the requests were filled in before handoff and are never mutated.
+    // The framebuffer response and array are valid when the pointer is non-null.
+    unsafe {
+        let framebuffer = &*core::ptr::addr_of!(FRAMEBUFFER_REQUEST);
+        if !framebuffer.response.is_null() {
+            addresses[0] = framebuffer.response as u64;
+            let response = &*framebuffer.response;
+            if !response.framebuffers.is_null() {
+                addresses[1] = response.framebuffers as u64;
+                let first = *response.framebuffers;
+                if !first.is_null() {
+                    addresses[2] = first as u64;
+                }
+            }
+        }
+        let hhdm = &*core::ptr::addr_of!(HHDM_REQUEST);
+        if !hhdm.response.is_null() {
+            addresses[3] = hhdm.response as u64;
+        }
+        let memmap = &*core::ptr::addr_of!(MEMMAP_REQUEST);
+        if !memmap.response.is_null() {
+            addresses[4] = memmap.response as u64;
+        }
+    }
+    addresses
+}
+
 /// The bootloader memory map response, or `None` if unsupported.
 pub fn memmap() -> Option<&'static MemmapResponse> {
     // SAFETY: as in `framebuffer`.

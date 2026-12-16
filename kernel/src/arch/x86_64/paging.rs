@@ -1,24 +1,41 @@
-//! Read-only page-table walk over the *current* (bootloader-built) tables.
+//! Page-table walking and the M1C kernel-owned tables.
 //!
-//! Milestone 1A does not install page tables. It only needs to answer one
-//! question honestly: is this linear address mapped right now? The exception
-//! tests use the answer to pick fault targets, and boot uses it to corroborate
-//! the write probe on the double-fault stack.
+//! The walk half answers one question honestly: is this linear address mapped
+//! right now? Exception tests use it to pick fault targets, and boot uses it to
+//! corroborate the write probe on the double-fault stack. It reads tables
+//! through the Limine direct map (HHDM), so a physical table address `p` is read
+//! at `hhdm + p`; a wrong answer is a diagnostic error, not memory damage.
 //!
-//! The walk reads page tables through the Limine higher-half direct map
-//! (HHDM), so a physical page-table address `p` is read at `hhdm + p`. It never
-//! writes. A wrong answer is therefore a diagnostic error, not memory damage;
-//! the exception tests are still driven by a real CPU access, so a wrong
-//! "not mapped" answer cannot turn into a false pass (the access simply does
-//! not fault, and the test times out or misses its marker).
+//! The build half allocates tables from the M1B frames, maps the kernel image,
+//! the direct map, the boot stack, the framebuffer and the live Limine pages,
+//! verifies all of it through the new root, and only then switches `CR3`.
+//! Kernel-owned table frames are claimed in the allocator, so `free` rejects
+//! them even if a caller has their physical address.
 
-use super::cpu;
+use super::{cpu, gdt};
+use crate::kprintln;
+use crate::limine::{self, memmap_type};
+use crate::memory::frames;
+
+/// Four-level root, for M1C.
+const PML4_SHIFT: u32 = 39;
+const PDPT_SHIFT: u32 = 30;
+const PD_SHIFT: u32 = 21;
+const PT_SHIFT: u32 = 12;
+const ENTRY_FLAGS: u64 = PRESENT | WRITABLE | PWT | PCD | NO_EXECUTE;
+const MIB2: u64 = 2 * 1024 * 1024;
+const KIB512: u64 = 512 * 1024;
+/// Upper bound on page tables one builder may allocate. At 512 MiB the builder
+/// uses fewer than 60; the limit fails the boot instead of allocating forever.
+const MAX_TABLE_FRAMES: usize = 160;
 
 /// Physical-address bits in a page-table entry (bits 51:12).
 const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
+const PWT: u64 = 1 << 3;
+const PCD: u64 = 1 << 4;
 const PAGE_SIZE: u64 = 1 << 7;
 const NO_EXECUTE: u64 = 1 << 63;
 
@@ -40,6 +57,8 @@ pub struct Mapping {
     pub user: bool,
     /// The last entry on the path has the no-execute bit.
     pub no_execute: bool,
+    /// The leaf entry asks for uncached memory (`PCD` or `PWT`).
+    pub uncached: bool,
 }
 
 impl Mapping {
@@ -51,6 +70,7 @@ impl Mapping {
         writable: false,
         user: false,
         no_execute: false,
+        uncached: false,
     };
 }
 
@@ -70,6 +90,14 @@ fn is_canonical(address: u64) -> bool {
 /// `hhdm` is the Limine direct-map offset. Without it the table pages cannot be
 /// read and the result is `walked == false`.
 pub fn probe(address: u64, hhdm: Option<u64>) -> Mapping {
+    probe_from(cpu::read_cr3() & ADDRESS_MASK, address, hhdm)
+}
+
+/// Walk a chosen page-table root instead of the active `CR3`.
+///
+/// M1C uses this to prove the new tables before it switches to them, so a bad
+/// mapping cannot take the kernel down before the check has run.
+pub fn probe_from(root: u64, address: u64, hhdm: Option<u64>) -> Mapping {
     let Some(hhdm) = hhdm else {
         return Mapping::UNKNOWN;
     };
@@ -77,9 +105,10 @@ pub fn probe(address: u64, hhdm: Option<u64>) -> Mapping {
         return Mapping::UNKNOWN;
     }
 
-    let mut table = cpu::read_cr3() & ADDRESS_MASK;
+    let mut table = root & ADDRESS_MASK;
     let mut writable = true;
     let mut user = true;
+    let mut last = 0u64;
 
     // PML4, PDPT, PD, PT. Shift 39, 30, 21, 12.
     for level in 0..4u32 {
@@ -99,10 +128,12 @@ pub fn probe(address: u64, hhdm: Option<u64>) -> Mapping {
                 writable: false,
                 user: false,
                 no_execute: false,
+                uncached: false,
             };
         }
         writable &= entry & WRITABLE != 0;
         user &= entry & USER != 0;
+        last = entry;
 
         // A large page ends the walk at PDPT (1 GiB) or PD (2 MiB). Bit 12 of
         // a large-page entry is PAT, not an address bit, so the base is masked
@@ -119,6 +150,7 @@ pub fn probe(address: u64, hhdm: Option<u64>) -> Mapping {
                 writable,
                 user,
                 no_execute: entry & NO_EXECUTE != 0,
+                uncached: entry & (PWT | PCD) != 0,
             };
         }
         table = entry & ADDRESS_MASK;
@@ -131,7 +163,10 @@ pub fn probe(address: u64, hhdm: Option<u64>) -> Mapping {
         physical: table + (address & 0xfff),
         writable,
         user,
-        no_execute: false,
+        // The NX and caching decisions are on the leaf PTE. Large pages
+        // returned above read them from their own entry.
+        no_execute: last & NO_EXECUTE != 0,
+        uncached: last & (PWT | PCD) != 0,
     }
 }
 
@@ -194,11 +229,787 @@ fn walk_tables(
 /// Read one 64-bit page-table entry from a physical address.
 ///
 /// # Safety
-/// `hhdm` must be a direct map of all physical memory and `physical` must be an
-/// 8-byte-aligned page-table address that the bootloader owns.
+/// `hhdm` must map all physical memory and `physical` must be an 8-byte-aligned
+/// page-table address that the kernel or the bootloader owns and that is not
+/// concurrently modified.
 unsafe fn read_physical_u64(hhdm: u64, physical: u64) -> u64 {
     let pointer = (hhdm + physical) as *const u64;
     // SAFETY: see the function contract. `read_volatile` keeps the read from
     // being reordered or elided around the fault tests.
     unsafe { core::ptr::read_volatile(pointer) }
+}
+
+// ---------------------------------------------------------------------------
+// Milestone 1C: build kernel-owned tables, verify them, then switch CR3.
+// ---------------------------------------------------------------------------
+
+/// Access permissions for one mapping. `bits()` is the page-table form.
+#[derive(Clone, Copy)]
+pub struct Permissions {
+    pub writable: bool,
+    pub no_execute: bool,
+    pub uncached: bool,
+}
+
+impl Permissions {
+    /// Kernel code: read and execute, not writable.
+    pub const fn text() -> Self {
+        Self { writable: false, no_execute: false, uncached: false }
+    }
+
+    /// Constants: read only, no execute.
+    pub const fn read_only() -> Self {
+        Self { writable: false, no_execute: true, uncached: false }
+    }
+
+    /// Data, bss, stacks, page tables: read and write, no execute.
+    pub const fn read_write() -> Self {
+        Self { writable: true, no_execute: true, uncached: false }
+    }
+
+    /// MMIO such as the framebuffer: read and write, no execute, uncached.
+    pub const fn io() -> Self {
+        Self { writable: true, no_execute: true, uncached: true }
+    }
+
+    const fn bits(self) -> u64 {
+        PRESENT
+            | if self.writable { WRITABLE } else { 0 }
+            | if self.no_execute { NO_EXECUTE } else { 0 }
+            | if self.uncached { PWT | PCD } else { 0 }
+    }
+}
+
+enum Step {
+    Table(u64),
+    Large(u64),
+}
+
+/// A page-table tree built from M1B frames.
+///
+/// Every table page is allocated from the frame allocator, zeroed through the
+/// direct map, and recorded. The tree is not active until
+/// [`install_kernel_tables`] switches `CR3` after verification.
+pub struct PageTables {
+    hhdm: u64,
+    root: u64,
+    tables: [u64; MAX_TABLE_FRAMES],
+    table_count: usize,
+    pages: u64,
+}
+
+extern "C" {
+    static __kernel_start: u8;
+    static __text_start: u8;
+    static __text_end: u8;
+    static __rodata_start: u8;
+    static __rodata_end: u8;
+    static __data_start: u8;
+    static __data_end: u8;
+    static __bss_start: u8;
+    static __bss_end: u8;
+    static __ist_guard_start: u8;
+    static __kernel_end: u8;
+}
+
+struct Sections {
+    kernel_start: u64,
+    text_start: u64,
+    text_end: u64,
+    rodata_start: u64,
+    rodata_end: u64,
+    data_start: u64,
+    data_end: u64,
+    bss_start: u64,
+    bss_end: u64,
+    guard_start: u64,
+    kernel_end: u64,
+}
+
+impl Sections {
+    /// Read the linker symbols. These are addresses, not memory reads.
+    fn read() -> Self {
+        Self {
+            kernel_start: core::ptr::addr_of!(__kernel_start) as u64,
+            text_start: core::ptr::addr_of!(__text_start) as u64,
+            text_end: core::ptr::addr_of!(__text_end) as u64,
+            rodata_start: core::ptr::addr_of!(__rodata_start) as u64,
+            rodata_end: core::ptr::addr_of!(__rodata_end) as u64,
+            data_start: core::ptr::addr_of!(__data_start) as u64,
+            data_end: core::ptr::addr_of!(__data_end) as u64,
+            bss_start: core::ptr::addr_of!(__bss_start) as u64,
+            bss_end: core::ptr::addr_of!(__bss_end) as u64,
+            guard_start: core::ptr::addr_of!(__ist_guard_start) as u64,
+            kernel_end: core::ptr::addr_of!(__kernel_end) as u64,
+        }
+    }
+}
+
+impl PageTables {
+    /// Allocate and zero a PML4 frame.
+    ///
+    /// # Safety
+    /// Must run after the frame allocator is published, on one core, with the
+    /// direct map covering every allocated frame.
+    unsafe fn new(hhdm: u64) -> Option<Self> {
+        let mut tables = Self {
+            hhdm,
+            root: 0,
+            tables: [0; MAX_TABLE_FRAMES],
+            table_count: 0,
+            pages: 0,
+        };
+        let root = tables.allocate()?;
+        tables.root = root;
+        Some(tables)
+    }
+
+    fn allocate(&mut self) -> Option<u64> {
+        if self.table_count == MAX_TABLE_FRAMES {
+            return None;
+        }
+        let physical = frames::alloc_frame()?;
+        if !frames::claim_frame(physical) {
+            return None;
+        }
+        // SAFETY: the frame is allocated to this builder for its whole life,
+        // the HHDM alias is present and writable, and no other reference to the
+        // frame exists. Zeroing is required before it becomes a table.
+        unsafe {
+            core::ptr::write_bytes((self.hhdm + physical) as *mut u8, 0, 4096);
+        }
+        self.tables[self.table_count] = physical;
+        self.table_count += 1;
+        Some(physical)
+    }
+
+    fn entry(&self, table: u64, index: u64) -> *mut u64 {
+        (self.hhdm + table + index * 8) as *mut u64
+    }
+
+    fn step(&mut self, table: u64, index: u64) -> Option<Step> {
+        let pointer = self.entry(table, index);
+        // SAFETY: `table` is a table frame owned by this builder and `index`
+        // is below 512, so the 8-byte slot is inside it. The read is volatile so
+        // the compiler cannot reuse a stale entry.
+        let entry = unsafe { core::ptr::read_volatile(pointer) };
+        if entry & PRESENT == 0 {
+            let child = self.allocate()?;
+            // SAFETY: as above; the slot is writable through the direct map.
+            unsafe { core::ptr::write_volatile(pointer, child | PRESENT | WRITABLE) };
+            Some(Step::Table(child))
+        } else if entry & PAGE_SIZE != 0 {
+            Some(Step::Large(entry))
+        } else {
+            Some(Step::Table(entry & ADDRESS_MASK))
+        }
+    }
+
+    fn large_matches(entry: u64, virt: u64, phys: u64, size: u64, perms: Permissions) -> bool {
+        let base = entry & !(size - 1) & ADDRESS_MASK;
+        base + (virt & (size - 1)) == phys && entry & ENTRY_FLAGS == perms.bits()
+    }
+
+    /// Map one 4 KiB page. Returns false on a conflicting mapping, a large page
+    /// with different permissions, or a missing table frame.
+    fn map_4k(&mut self, virt: u64, phys: u64, perms: Permissions) -> bool {
+        if virt & 0xfff != 0 || phys & 0xfff != 0 {
+            return false;
+        }
+        let Some(Step::Table(pdpt)) = self.step(self.root, (virt >> PML4_SHIFT) & 0x1ff) else {
+            return false;
+        };
+        let pd = match self.step(pdpt, (virt >> PDPT_SHIFT) & 0x1ff) {
+            Some(Step::Table(table)) => table,
+            Some(Step::Large(entry)) => {
+                return Self::large_matches(entry, virt, phys, 1 << 30, perms);
+            }
+            None => return false,
+        };
+        let pt = match self.step(pd, (virt >> PD_SHIFT) & 0x1ff) {
+            Some(Step::Table(table)) => table,
+            Some(Step::Large(entry)) => {
+                return Self::large_matches(entry, virt, phys, MIB2, perms);
+            }
+            None => return false,
+        };
+        let pointer = self.entry(pt, (virt >> PT_SHIFT) & 0x1ff);
+        // SAFETY: `pt` is a table frame owned by this builder and the index is
+        // below 512; the slot is writable through the direct map.
+        let old = unsafe { core::ptr::read_volatile(pointer) };
+        let new = phys | perms.bits();
+        if old & PRESENT != 0 {
+            return old == new;
+        }
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile(pointer, new) };
+        self.pages += 1;
+        true
+    }
+
+    /// Map one 2 MiB page. Used for the direct map, where 4 KiB granularity is
+    /// not needed.
+    fn map_2m(&mut self, virt: u64, phys: u64, perms: Permissions) -> bool {
+        if virt & (MIB2 - 1) != 0 || phys & (MIB2 - 1) != 0 {
+            return false;
+        }
+        let Some(Step::Table(pdpt)) = self.step(self.root, (virt >> PML4_SHIFT) & 0x1ff) else {
+            return false;
+        };
+        let pd = match self.step(pdpt, (virt >> PDPT_SHIFT) & 0x1ff) {
+            Some(Step::Table(table)) => table,
+            Some(Step::Large(entry)) => {
+                return Self::large_matches(entry, virt, phys, 1 << 30, perms);
+            }
+            None => return false,
+        };
+        let pointer = self.entry(pd, (virt >> PD_SHIFT) & 0x1ff);
+        // SAFETY: `pd` is a table frame owned by this builder; the slot is
+        // writable through the direct map.
+        let old = unsafe { core::ptr::read_volatile(pointer) };
+        let new = phys | perms.bits() | PAGE_SIZE;
+        if old & PRESENT != 0 {
+            return old == new;
+        }
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile(pointer, new) };
+        self.pages += 1;
+        true
+    }
+
+    /// Make sure a page that the kernel will keep using is mapped at `virt`.
+    fn ensure_page(&mut self, virt: u64) -> bool {
+        let page = virt & !0xfff;
+        let mapping = probe(page, Some(self.hhdm));
+        if !mapping.walked || !mapping.mapped {
+            return false;
+        }
+        self.map_4k(page, mapping.physical & !0xfff, Permissions::read_write())
+    }
+
+    fn check(&self, virt: u64, perms: Permissions) -> bool {
+        let mapping = probe_from(self.root, virt, Some(self.hhdm));
+        mapping.walked
+            && mapping.mapped
+            && mapping.writable == perms.writable
+            && mapping.no_execute == perms.no_execute
+            && mapping.uncached == perms.uncached
+    }
+
+    fn map_section(
+        &mut self,
+        name: &'static str,
+        start: u64,
+        end: u64,
+        skip: Option<u64>,
+        perms: Permissions,
+    ) -> bool {
+        let mut virt = start & !0xfff;
+        let mut pages = 0u64;
+        let mut skipped = 0u64;
+        while virt < end {
+            if skip == Some(virt) {
+                skipped += 1;
+                virt += 4096;
+                continue;
+            }
+            let mapping = probe(virt, Some(self.hhdm));
+            if !mapping.walked || !mapping.mapped || mapping.page_size != 4096 {
+                kprintln!(
+                    "FORGEFRAME: FATAL: m1c section={} virt=0x{:016x} walk={} mapped={} page-size={}",
+                    name,
+                    virt,
+                    yes_no(mapping.walked),
+                    yes_no(mapping.mapped),
+                    mapping.page_size
+                );
+                return false;
+            }
+            if !self.map_4k(virt, mapping.physical & !0xfff, perms) {
+                kprintln!(
+                    "FORGEFRAME: FATAL: m1c section={} virt=0x{:016x} mapping-conflict",
+                    name,
+                    virt
+                );
+                return false;
+            }
+            if !self.check(virt, perms) {
+                let seen = probe_from(self.root, virt, Some(self.hhdm));
+                kprintln!(
+                    "FORGEFRAME: FATAL: m1c section={} virt=0x{:016x} permission-mismatch want-w={} want-nx={} got-walked={} mapped={} writable={} nx={} phys=0x{:x}",
+                    name,
+                    virt,
+                    yes_no(perms.writable),
+                    yes_no(perms.no_execute),
+                    yes_no(seen.walked),
+                    yes_no(seen.mapped),
+                    yes_no(seen.writable),
+                    yes_no(seen.no_execute),
+                    seen.physical
+                );
+                return false;
+            }
+            pages += 1;
+            virt += 4096;
+        }
+        kprintln!(
+            "FORGEFRAME: m1c section={} virt=0x{:016x}..0x{:016x} pages={} skipped={} writable={} nx={} verified=yes",
+            name,
+            start,
+            end,
+            pages,
+            skipped,
+            yes_no(perms.writable),
+            yes_no(perms.no_execute)
+        );
+        true
+    }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
+/// The bootloader-reclaimable entry that contains `physical`, if any.
+fn reclaimable_entry(map: &limine::MemmapResponse, physical: u64) -> Option<(u64, u64)> {
+    for index in 0..map.entry_count {
+        // SAFETY: `index` is below the bootloader-reported count, and the
+        // array is valid for the kernel's lifetime.
+        let pointer = unsafe { *map.entries.add(index as usize) };
+        if pointer.is_null() {
+            continue;
+        }
+        // SAFETY: each entry pointer is bootloader-owned and valid.
+        let entry = unsafe { &*pointer };
+        if entry.type_ != memmap_type::BOOTLOADER_RECLAIMABLE {
+            continue;
+        }
+        if physical >= entry.base && physical < entry.base + entry.length {
+            return Some((entry.base, entry.base + entry.length));
+        }
+    }
+    None
+}
+
+/// Build kernel page tables, prove them, and switch `CR3`.
+///
+/// Returns false after printing `FATAL`; the caller must halt. `CR3` is only
+/// written after every section, the direct map, the framebuffer, the boot
+/// stack, and the live Limine pages have been verified through the new root.
+pub fn install_kernel_tables(hhdm: u64) -> bool {
+    kprintln!();
+    kprintln!("FORGEFRAME: m1c kernel page tables begin");
+
+    let state = cpu::enable_nx_and_wp();
+    kprintln!(
+        "FORGEFRAME: m1c cpu nx-supported={} efer-nxe={} cr0-wp={}",
+        yes_no(state.nx_supported),
+        yes_no(state.efer_nxe),
+        yes_no(state.cr0_wp)
+    );
+    if !state.nx_supported || !state.efer_nxe || !state.cr0_wp {
+        kprintln!("FORGEFRAME: FATAL: m1c NX or CR0.WP is not available, so permissions cannot be enforced");
+        return false;
+    }
+
+    let Some(stats) = frames::stats() else {
+        kprintln!("FORGEFRAME: FATAL: m1c page tables need a published frame allocator");
+        return false;
+    };
+
+    // SAFETY: single core, interrupts disabled, frames published, direct map
+    // present. The builder is the only writer of its tables.
+    let Some(mut tables) = (unsafe { PageTables::new(hhdm) }) else {
+        kprintln!("FORGEFRAME: FATAL: m1c could not allocate the PML4 frame");
+        return false;
+    };
+
+    let symbols = Sections::read();
+    let guard = gdt::ist_guard_start();
+    if symbols.kernel_end < symbols.bss_end || symbols.guard_start != guard
+        || guard + 4096 != gdt::ist_base()
+        || !gdt::ist_layout_ok()
+    {
+        kprintln!(
+            "FORGEFRAME: FATAL: m1c IST guard layout mismatch (symbol=0x{:x} gdt=0x{:x} base=0x{:x})",
+            symbols.guard_start,
+            guard,
+            gdt::ist_base()
+        );
+        return false;
+    }
+
+    // 1. Kernel image, by section, from linker symbols. 4 KiB pages so the
+    //    IST guard page can be left unmapped.
+    let sections: [(&'static str, u64, u64, Option<u64>, Permissions); 5] = [
+        ("limine-requests", symbols.kernel_start, symbols.text_start, None, Permissions::read_write()),
+        ("text", symbols.text_start, symbols.text_end, None, Permissions::text()),
+        ("rodata", symbols.rodata_start, symbols.rodata_end, None, Permissions::read_only()),
+        ("data", symbols.data_start, symbols.data_end, None, Permissions::read_write()),
+        ("bss", symbols.bss_start, symbols.bss_end, Some(guard), Permissions::read_write()),
+    ];
+    for (name, start, end, skip, perms) in sections {
+        if end < start || !tables.map_section(name, start, end, skip, perms) {
+            kprintln!("FORGEFRAME: FATAL: m1c section {} could not be mapped and verified", name);
+            return false;
+        }
+    }
+
+    // 2. Direct map for every managed frame, 2 MiB pages, NX. Bitmaps, page
+    //    tables, the boot stack and all allocated frames live in this range.
+    //    The kernel image's physical pages are left out: the HHDM must not be a
+    //    writable alias that bypasses the `.text`/`.rodata` permissions.
+    let kernel_start_walk = probe(symbols.kernel_start, Some(hhdm));
+    let kernel_end_walk = probe(symbols.bss_end - 1, Some(hhdm));
+    if !kernel_start_walk.walked
+        || !kernel_start_walk.mapped
+        || !kernel_end_walk.walked
+        || !kernel_end_walk.mapped
+    {
+        kprintln!("FORGEFRAME: FATAL: m1c cannot resolve the kernel image physical range");
+        return false;
+    }
+    let kernel_phys_start = kernel_start_walk.physical & !0xfff;
+    let kernel_phys_end = (kernel_end_walk.physical & !0xfff) + 4096;
+    let hhdm_end = (stats.managed_end + MIB2 - 1) & !(MIB2 - 1);
+    if kernel_phys_end <= kernel_phys_start || kernel_phys_end > hhdm_end {
+        kprintln!(
+            "FORGEFRAME: FATAL: m1c kernel image physical range 0x{:x}..0x{:x} is outside 0..0x{:x}",
+            kernel_phys_start,
+            kernel_phys_end,
+            hhdm_end
+        );
+        return false;
+    }
+    let mut virt = hhdm;
+    let mut hhdm_pages = 0u64;
+    let mut hole_pages = 0u64;
+    while virt < hhdm + hhdm_end {
+        let phys = virt - hhdm;
+        let chunk_end = phys + MIB2;
+        if chunk_end <= kernel_phys_start || phys >= kernel_phys_end {
+            if !tables.map_2m(virt, phys, Permissions::read_write())
+                || !tables.check(virt, Permissions::read_write())
+            {
+                kprintln!("FORGEFRAME: FATAL: m1c direct map failed at 0x{:x}", virt);
+                return false;
+            }
+            hhdm_pages += 1;
+        } else {
+            // The chunk holds the kernel image: use 4 KiB pages so its pages can
+            // be left unmapped while the rest of the chunk stays in the map.
+            let mut page = phys;
+            while page < chunk_end {
+                if page < kernel_phys_start || page >= kernel_phys_end {
+                    if !tables.map_4k(hhdm + page, page, Permissions::read_write())
+                        || !tables.check(hhdm + page, Permissions::read_write())
+                    {
+                        kprintln!("FORGEFRAME: FATAL: m1c direct map failed at 0x{:x}", hhdm + page);
+                        return false;
+                    }
+                    hhdm_pages += 1;
+                } else {
+                    hole_pages += 1;
+                }
+                page += 4096;
+            }
+        }
+        virt += MIB2;
+    }
+    for page in (kernel_phys_start..kernel_phys_end).step_by(4096) {
+        let alias = probe_from(tables.root, hhdm + page, Some(hhdm));
+        if !alias.walked || alias.mapped {
+            kprintln!(
+                "FORGEFRAME: FATAL: m1c direct-map alias of kernel page 0x{:x} is present",
+                page
+            );
+            return false;
+        }
+    }
+    kprintln!(
+        "FORGEFRAME: m1c hhdm virt=0x{:016x}..0x{:016x} pages={} writable=yes nx=yes verified=yes",
+        hhdm,
+        hhdm + hhdm_end,
+        hhdm_pages
+    );
+    kprintln!(
+        "FORGEFRAME: m1c hhdm-kernel-hole phys=0x{:x}..0x{:x} pages={} present=no",
+        kernel_phys_start,
+        kernel_phys_end,
+        hole_pages
+    );
+
+    // 3. Framebuffer at the address the bootloader gave, uncached and NX. UC-
+    //    (PCD+PWT) is chosen because M1C does not program IA32_PAT; a later
+    //    slice can switch to write-combining.
+    if let Some(fb) = limine::framebuffer() {
+        let Some(bytes) = fb.pitch.checked_mul(fb.height) else {
+            kprintln!("FORGEFRAME: FATAL: m1c framebuffer size overflows");
+            return false;
+        };
+        let address = fb.address as u64;
+        if address == 0 || bytes == 0 {
+            kprintln!("FORGEFRAME: FATAL: m1c framebuffer has no address or size");
+            return false;
+        }
+        let start = address & !0xfff;
+        let end = (address + bytes + 0xfff) & !0xfff;
+        let mut page = start;
+        let mut frames = 0u64;
+        while page < end {
+            // Limine may cover the framebuffer with a large page; the physical
+            // offset from the walk still names the 4 KiB page to map.
+            let mapping = probe(page, Some(hhdm));
+            if !mapping.walked || !mapping.mapped {
+                kprintln!("FORGEFRAME: FATAL: m1c framebuffer page 0x{:x} is not mapped by Limine", page);
+                return false;
+            }
+            if !tables.map_4k(page, mapping.physical & !0xfff, Permissions::io())
+                || !tables.check(page, Permissions::io())
+            {
+                kprintln!("FORGEFRAME: FATAL: m1c framebuffer page 0x{:x} failed", page);
+                return false;
+            }
+            page += 4096;
+            frames += 1;
+        }
+        kprintln!(
+            "FORGEFRAME: m1c framebuffer virt=0x{:016x}..0x{:016x} frames={} writable=yes nx=yes cache=uncached verified=yes",
+            start,
+            end,
+            frames
+        );
+    } else {
+        kprintln!("FORGEFRAME: m1c framebuffer absent; serial only");
+    }
+
+    // 4. Every bootloader-reclaimable range, page by page: the boot stack and
+    //    the Limine response structures live there. This does not reclaim them.
+    if let Some(map) = limine::memmap() {
+        let mut pages = 0u64;
+        for index in 0..map.entry_count {
+            // SAFETY: `index` is below the bootloader-reported count.
+            let pointer = unsafe { *map.entries.add(index as usize) };
+            if pointer.is_null() {
+                continue;
+            }
+            // SAFETY: each entry is bootloader-owned and valid.
+            let entry = unsafe { &*pointer };
+            if entry.type_ != memmap_type::BOOTLOADER_RECLAIMABLE {
+                continue;
+            }
+            let start = entry.base & !0xfff;
+            let end = (entry.base + entry.length + 0xfff) & !0xfff;
+            let mut phys = start;
+            while phys < end {
+                if !tables.map_4k(hhdm + phys, phys, Permissions::read_write()) {
+                    kprintln!("FORGEFRAME: FATAL: m1c live bootloader page 0x{:x} failed", phys);
+                    return false;
+                }
+                phys += 4096;
+                pages += 1;
+            }
+        }
+        kprintln!(
+            "FORGEFRAME: m1c live-data pages={} source=bootloader-reclaimable reclaim=no",
+            pages
+        );
+    }
+
+    // 5. The full 512 KiB boot stack. The window ends at the page after the
+    //    current RSP and is mapped explicitly; every frame must be unavailable.
+    let rsp = cpu::read_rsp();
+    let Some(rsp_phys) = rsp.checked_sub(hhdm) else {
+        kprintln!("FORGEFRAME: FATAL: m1c RSP 0x{:x} is below the direct map", rsp);
+        return false;
+    };
+    let window_end = (rsp_phys & !0xfff) + 0x1000;
+    let window_start = window_end - KIB512;
+    let mut stack_free = 0u64;
+    let mut stack_pages = 0u64;
+    let mut phys = window_start;
+    while phys < window_end {
+        if frames::is_free_frame(phys / 4096) {
+            stack_free += 1;
+        }
+        if !tables.map_4k(hhdm + phys, phys, Permissions::read_write())
+            || !tables.check(hhdm + phys, Permissions::read_write())
+        {
+            kprintln!("FORGEFRAME: FATAL: m1c boot stack page 0x{:x} failed", phys);
+            return false;
+        }
+        phys += 4096;
+        stack_pages += 1;
+    }
+    let entry_range = limine::memmap().and_then(|map| reclaimable_entry(map, rsp_phys));
+    let (entry_start, entry_end) = entry_range.unwrap_or((window_start, window_end));
+    let mut entry_free = 0u64;
+    for frame in entry_start / 4096..entry_end / 4096 {
+        if frames::is_free_frame(frame) {
+            entry_free += 1;
+        }
+    }
+    kprintln!(
+        "FORGEFRAME: m1c boot-stack rsp=0x{:016x} window=0x{:x}..0x{:x} frames={} free={} entry=0x{:x}..0x{:x} entry-free={} reclaim=forbidden-while-in-use",
+        rsp,
+        window_start,
+        window_end,
+        stack_pages,
+        stack_free,
+        entry_start,
+        entry_end,
+        entry_free
+    );
+    if stack_free != 0 || entry_free != 0 {
+        kprintln!("FORGEFRAME: FATAL: m1c boot stack has an allocatable frame");
+        return false;
+    }
+
+    // 6. Limine pages the kernel still reads after the switch: the framebuffer
+    //    and HHDM response structures. Map them explicitly, then verify.
+    let mut live_pages = 0u64;
+    for address in limine::live_addresses() {
+        if address == 0 {
+            continue;
+        }
+        if !tables.ensure_page(address) || !tables.check(address & !0xfff, Permissions::read_write()) {
+            kprintln!("FORGEFRAME: FATAL: m1c live Limine page 0x{:x} is not usable", address);
+            return false;
+        }
+        live_pages += 1;
+    }
+    kprintln!("FORGEFRAME: m1c limine-pages pages={} verified=yes", live_pages);
+
+    // 7. Guard page: walked, present=no, and no other object lives there (the
+    //    linker reserved it, and the page is inside no mapped section).
+    let guard_mapping = probe_from(tables.root, guard, Some(hhdm));
+    if !guard_mapping.walked || guard_mapping.mapped {
+        kprintln!(
+            "FORGEFRAME: FATAL: m1c guard 0x{:x} walked={} present={} (must be walked and absent)",
+            guard,
+            yes_no(guard_mapping.walked),
+            yes_no(guard_mapping.mapped)
+        );
+        return false;
+    }
+    kprintln!(
+        "FORGEFRAME: m1c guard virt=0x{:016x} bytes=4096 walked=yes present=no source=linker-hole",
+        guard
+    );
+
+    // 8. Nothing used after the switch is left unmapped: every object above
+    //    was mapped and checked through the new root, and the guard is absent.
+    let new_cr3 = tables.root;
+    let old_cr3 = cpu::read_cr3();
+    kprintln!(
+        "FORGEFRAME: m1c cr3 old=0x{:x} new=0x{:x} switching=yes",
+        old_cr3,
+        new_cr3
+    );
+
+    // SAFETY: every mapping used after this point was built and verified above
+    // through the new root: code, stack, data, direct map, framebuffer, live
+    // Limine pages, and the page tables themselves.
+    unsafe { cpu::write_cr3(new_cr3) };
+    let active = cpu::read_cr3();
+    if active != new_cr3 {
+        // SAFETY: the old root is still intact; switch back and fail closed.
+        unsafe { cpu::write_cr3(old_cr3) };
+        kprintln!(
+            "FORGEFRAME: FATAL: m1c CR3 read-back 0x{:x} != 0x{:x}; restored 0x{:x}",
+            active,
+            new_cr3,
+            old_cr3
+        );
+        return false;
+    }
+
+    // 9. Re-verify through the active tables. The walker now reads the new
+    //    tables through the new direct map.
+    let mut active_ok = true;
+    for (name, start, end, skip, perms) in [
+        ("limine-requests", symbols.kernel_start, symbols.text_start, None, Permissions::read_write()),
+        ("text", symbols.text_start, symbols.text_end, None, Permissions::text()),
+        ("rodata", symbols.rodata_start, symbols.rodata_end, None, Permissions::read_only()),
+        ("data", symbols.data_start, symbols.data_end, None, Permissions::read_write()),
+        ("bss", symbols.bss_start, symbols.bss_end, Some(guard), Permissions::read_write()),
+    ] {
+        let mut page = start;
+        while page < end {
+            if Some(page) != skip && !tables.check(page, perms) {
+                kprintln!(
+                    "FORGEFRAME: FATAL: m1c active section={} page=0x{:x} lost its permissions",
+                    name,
+                    page
+                );
+                active_ok = false;
+                break;
+            }
+            page += 4096;
+        }
+        if !active_ok {
+            break;
+        }
+    }
+    active_ok &= tables.check(hhdm, Permissions::read_write());
+    active_ok &= tables.check(hhdm + window_start, Permissions::read_write());
+    active_ok &= tables.check(hhdm + window_end - 4096, Permissions::read_write());
+    if let Some(fb) = limine::framebuffer() {
+        let start = (fb.address as u64) & !0xfff;
+        if let Some(bytes) = fb.pitch.checked_mul(fb.height) {
+            let end = (fb.address as u64 + bytes + 0xfff) & !0xfff;
+            if !tables.check(start, Permissions::io())
+                || !tables.check(end - 4096, Permissions::io())
+            {
+                active_ok = false;
+            }
+        } else {
+            active_ok = false;
+        }
+    }
+    active_ok &= !probe(guard, Some(hhdm)).mapped;
+    active_ok &= !probe(hhdm + kernel_phys_start, Some(hhdm)).mapped;
+    active_ok &= cpu::read_cr3() == new_cr3;
+    if !active_ok {
+        kprintln!("FORGEFRAME: FATAL: m1c active tables failed verification");
+        return false;
+    }
+
+    // 10. Every table frame is allocated and claimed by the kernel, so `free`
+    //     rejects it. This is the invariant the diagnostic sweep relies on.
+    let mut free_tables = 0u64;
+    let mut unowned = 0u64;
+    for index in 0..tables.table_count {
+        let frame = tables.tables[index] / 4096;
+        if frames::is_free_frame(frame) {
+            free_tables += 1;
+        }
+        if !frames::is_owned_frame(frame) {
+            unowned += 1;
+        }
+    }
+    kprintln!(
+        "FORGEFRAME: m1c page-tables frames={} pages={} free={} unowned={} allocated={} verified=yes",
+        tables.table_count,
+        tables.pages,
+        free_tables,
+        unowned,
+        yes_no(free_tables == 0 && unowned == 0)
+    );
+    if free_tables != 0 || unowned != 0 {
+        kprintln!("FORGEFRAME: FATAL: m1c a page-table frame is free or not owned");
+        return false;
+    }
+
+    kprintln!(
+        "FORGEFRAME: m1c CR3 SWITCHED old=0x{:x} new=0x{:x} sections=5 hhdm=yes framebuffer=yes boot-stack=yes guard=yes",
+        old_cr3,
+        new_cr3
+    );
+    kprintln!("FORGEFRAME: m1c page tables active (kernel-owned, NX and WP on)");
+    true
 }

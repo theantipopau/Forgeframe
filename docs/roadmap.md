@@ -1,7 +1,8 @@
 # Roadmap
 
-M0, M1A, and M1B are committed. M1C is the next slice; everything from M1C
-onward is documented, not built, and does not start without approval.
+M0, M1A, and M1B are committed. M1C is implemented and verified in the working
+tree but **not committed**, awaiting review. Everything from M1D onward is
+documented, not built, and does not start without approval.
 
 ## M0 - First boot (done)
 
@@ -47,15 +48,23 @@ M1 is split so each part can be proven before the next one depends on it.
   the counts from the raw memory map. `CR3` is not changed.
 - See `docs/milestone-1b.md`. M1C starts from this commit.
 
-### M1C - Kernel page tables (next, not started)
+### M1C - Kernel page tables (implemented, uncommitted)
 
 - Kernel-owned page tables built from M1B frames, with `CR3` switched to them.
 - Kernel sections mapped by linker symbol: `.text` read+execute, `.rodata`
   read-only NX, `.data`/`.bss` read-write NX.
-- The HHDM ranges the kernel uses, the full boot stack, and the framebuffer
-  mapped with `NX`; the framebuffer is uncached.
-- An unmapped guard page directly below a page-aligned IST stack.
+- The HHDM ranges the kernel uses, the full 512 KiB boot stack, and the
+  framebuffer mapped with `NX`; the framebuffer is uncached.
+- An unmapped guard page directly below the page-aligned IST stack.
+- The kernel image left out of the direct map, so the HHDM is not a writable
+  alias of `.text`/`.rodata`.
+- Page-table frames claimed as kernel-owned, so `free` rejects them.
 - `NX` and `CR0.WP` enabled only after a CPU check and read back.
+- Real fault tests for a `.rodata` write, a `.data` execute, the guard page, and
+  the direct-map alias;
+  the M1B allocator gate still passes on the new tables.
+- See `docs/milestone-1c.md`. The next slice does not start until this one is
+  reviewed and committed.
 
 ### M1D - Time
 
@@ -106,12 +115,11 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**M1C: kernel-owned page tables.** Build them from M1B frames, map the kernel by
-section with the right permissions, map the HHDM ranges and the full boot stack,
-put an unmapped guard page below a page-aligned IST stack, enable `NX` and
-`CR0.WP`, then switch `CR3` and prove every existing gate still passes.
+**Review and commit M1C, then M1D: a timer.** M1C is implemented and verified in
+the working tree; it owns the page tables, enforces section permissions, and has
+an IST guard page. The next slice after it should be a monotonic timer with a
+small deterministic test surface (PIT or LAPIC), because it is independent of
+memory policy and unlocks later scheduling work.
 
-Reason: M1B can hand out frames but the kernel still runs on Limine's tables, so
-it cannot enforce permissions or guard the IST stack. M1C is the smallest slice
-that turns the allocator into a real memory owner without needing a heap, a
-timer, or user mode.
+Reason: a kernel heap can wait until a real caller needs it; a timer is the next
+foundation that later slices (preemption, timeouts, a clock) all depend on.

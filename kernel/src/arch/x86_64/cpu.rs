@@ -55,6 +55,129 @@ pub fn read_cr3() -> u64 {
     value
 }
 
+/// Replace CR3. The new root must map the code, stack, and data that run
+/// immediately after the write.
+///
+/// # Safety
+/// `value` must be a valid PML4 physical address whose mappings cover the
+/// current instruction stream, stack, and every object used before the next
+/// mapping change.
+pub unsafe fn write_cr3(value: u64) {
+    // SAFETY: the caller guarantees the new tables map the running code and
+    // stack. No memory operand is used.
+    unsafe {
+        asm!("mov cr3, {value}", value = in(reg) value, options(nostack, preserves_flags));
+    }
+}
+
+pub fn read_cr0() -> u64 {
+    let value: u64;
+    // SAFETY: read-only control-register access at CPL0.
+    unsafe {
+        asm!("mov {}, cr0", out(reg) value, options(nomem, nostack, preserves_flags));
+    }
+    value
+}
+
+/// Write CR0.
+///
+/// # Safety
+/// The caller must preserve required bits (PE, PG, ET, NE) and must not set a
+/// bit the CPU does not support.
+pub unsafe fn write_cr0(value: u64) {
+    // SAFETY: raw control-register write; the caller owns the bit choice.
+    unsafe {
+        asm!("mov cr0, {value}", value = in(reg) value, options(nostack, preserves_flags));
+    }
+}
+
+/// Extended Feature Enable Register (EFER).
+pub const EFER_MSR: u32 = 0xC000_0080;
+/// No-Execute Enable in EFER.
+pub const EFER_NXE: u64 = 1 << 11;
+/// Write Protect in CR0: supervisor writes honour read-only pages.
+pub const CR0_WP: u64 = 1 << 16;
+
+/// Read one model-specific register.
+pub fn read_msr(msr: u32) -> u64 {
+    let low: u32;
+    let high: u32;
+    // SAFETY: `rdmsr` is a CPL0 read of the named MSR.
+    unsafe {
+        asm!(
+            "rdmsr",
+            in("ecx") msr,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    ((high as u64) << 32) | low as u64
+}
+
+/// Write one model-specific register.
+///
+/// # Safety
+/// Only bits the CPU documents may be changed, and the caller must understand
+/// the effect on the running system.
+pub unsafe fn write_msr(msr: u32, value: u64) {
+    // SAFETY: the caller owns the MSR and the value.
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") value as u32,
+            in("edx") (value >> 32) as u32,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// True when CPUID reports the no-execute feature (leaf 0x80000001, EDX bit 20).
+pub fn supports_nx() -> bool {
+    let max_extended = core::arch::x86_64::__cpuid(0x8000_0000).eax;
+    if max_extended < 0x8000_0001 {
+        return false;
+    }
+    core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20) != 0
+}
+
+/// State after the NX and WP setup, for the boot report.
+#[derive(Clone, Copy)]
+pub struct NxWpState {
+    pub nx_supported: bool,
+    pub efer_nxe: bool,
+    pub cr0_wp: bool,
+}
+
+/// Enable EFER.NXE (after checking CPUID) and CR0.WP, then read both back.
+///
+/// Returning `efer_nxe == false` on a CPU without NX is deliberate: the caller
+/// fails closed instead of running with NX bits that the CPU ignores or faults
+/// on.
+pub fn enable_nx_and_wp() -> NxWpState {
+    let nx_supported = supports_nx();
+    let mut efer_nxe = read_msr(EFER_MSR) & EFER_NXE != 0;
+    if nx_supported && !efer_nxe {
+        // SAFETY: NX is supported; only the NXE enable bit changes.
+        unsafe { write_msr(EFER_MSR, read_msr(EFER_MSR) | EFER_NXE) };
+        efer_nxe = read_msr(EFER_MSR) & EFER_NXE != 0;
+    }
+
+    let cr0 = read_cr0();
+    if cr0 & CR0_WP == 0 {
+        // SAFETY: WP is architectural on x86_64; every other CR0 bit is kept.
+        unsafe { write_cr0(cr0 | CR0_WP) };
+    }
+    let cr0_wp = read_cr0() & CR0_WP != 0;
+
+    NxWpState {
+        nx_supported,
+        efer_nxe,
+        cr0_wp,
+    }
+}
+
 /// Read the active GDT pointer.
 pub fn read_gdtr() -> TablePointer {
     let mut pointer = TablePointer::new(0, 0);

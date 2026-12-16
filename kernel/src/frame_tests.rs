@@ -301,7 +301,10 @@ fn real_map() -> bool {
     );
     ok &= report(count == SAMPLE && aligned && unique && managed && no_reserved, "sample");
     ok &= report(after_alloc.free + SAMPLE as u64 == initial.free, "sample-free-count");
-    ok &= report(after_alloc.allocated == SAMPLE as u64, "sample-allocated-count");
+    ok &= report(
+        after_alloc.allocated == initial.allocated + SAMPLE as u64,
+        "sample-allocated-count",
+    );
 
     // 2. HHDM read/write only after the walk confirms the frame is mapped and
     //    writable there.
@@ -356,10 +359,13 @@ fn real_map() -> bool {
     );
     ok &= report(freed == count, "free-all");
     ok &= report(
-        recovered.free == initial.free && recovered.allocated == 0,
+        recovered.free == initial.free && recovered.allocated == initial.allocated,
         "recovery-counts",
     );
-    ok &= report(allocated_before_recovery == count as u64, "allocated-before-free");
+    ok &= report(
+        allocated_before_recovery == initial.allocated + count as u64,
+        "allocated-before-free",
+    );
     ok &= report(reused_freed, "reuse");
 
     // 4. The bitmap frames are reserved: free must refuse them, and allocation
@@ -383,12 +389,12 @@ fn real_map() -> bool {
             bitmap.end_frame - bitmap.start_frame,
             refused,
             in_sample,
-            yes_no(state.free == initial.free && state.allocated == 0)
+            yes_no(state.free == initial.free && state.allocated == initial.allocated)
         );
         reserved_ok = refused == bitmap.end_frame - bitmap.start_frame
             && in_sample == 0
             && state.free == initial.free
-            && state.allocated == 0;
+            && state.allocated == initial.allocated;
     }
     ok &= report(reserved_ok, "reserved");
 
@@ -468,7 +474,7 @@ fn real_map() -> bool {
     let final_stats = frames::stats().unwrap_or(initial);
     let accounting = final_stats.consistent
         && final_stats.free == initial.free
-        && final_stats.allocated == 0
+        && final_stats.allocated == initial.allocated
         && final_stats.eligible == initial.eligible
         && final_stats.reserved == initial.reserved;
     kprintln!(
@@ -504,9 +510,15 @@ fn full_sweep(initial: Stats) -> bool {
     let exhausted = frames::stats().unwrap_or(initial);
 
     let mut freed = 0u64;
+    let mut protected = 0u64;
     for frame in 0..initial.managed_end / FRAME_SIZE {
-        if frames::free_frame(frame * FRAME_SIZE).is_ok() {
-            freed += 1;
+        match frames::free_frame(frame * FRAME_SIZE) {
+            Ok(()) => freed += 1,
+            // The page tables are kernel-owned; `free` must reject them even
+            // with a valid physical address. This is the test's own guarantee
+            // that it cannot return the tables it runs on to the free list.
+            Err(frames::FreeError::Owned) => protected += 1,
+            Err(_) => {}
         }
     }
     let recovered = frames::stats().unwrap_or(initial);
@@ -515,17 +527,19 @@ fn full_sweep(initial: Stats) -> bool {
         && reserved_returned == 0
         && zero_returned == 0
         && freed == allocated
+        && protected == initial.allocated
         && exhausted.free == 0
-        && exhausted.allocated == initial.free
+        && exhausted.allocated == initial.allocated + initial.free
         && recovered.free == initial.free
-        && recovered.allocated == 0;
+        && recovered.allocated == initial.allocated;
     kprintln!(
-        "FORGEFRAME: m1b sweep allocated={} expected={} reserved-returned={} frame-zero-returned={} freed={} free={} expected-free={} exhausted={} pass={}",
+        "FORGEFRAME: m1b sweep allocated={} expected={} reserved-returned={} frame-zero-returned={} freed={} protected={} free={} expected-free={} exhausted={} pass={}",
         allocated,
         initial.free,
         reserved_returned,
         zero_returned,
         freed,
+        protected,
         recovered.free,
         initial.free,
         yes_no(exhausted.free == 0),

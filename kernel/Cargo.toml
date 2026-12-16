@@ -25,6 +25,12 @@ m1a-rsp-test = ["qemu-test-exit"]
 # Milestone 1B. Boots the normal path, then runs the bounded allocator fixture
 # and the real-map gate. Never enable this for an image meant for hardware.
 m1b-frame-test = ["qemu-test-exit"]
+# Milestone 1C fault tests. Each boots through the CR3 switch, then makes one
+# real access that the new permissions must reject. At most one per image.
+m1c-rodata-test = ["qemu-test-exit"]
+m1c-exec-test = ["qemu-test-exit"]
+m1c-guard-test = ["qemu-test-exit"]
+m1c-hhdm-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

@@ -7,11 +7,16 @@
 #   scripts/build.sh --exception gp     -> build/forgeframe-test-gp.img
 #   scripts/build.sh --exception df     -> build/forgeframe-test-df.img
 #   scripts/build.sh --exception rsp    -> build/forgeframe-test-rsp.img
+#   scripts/build.sh --exception rodata -> build/forgeframe-test-rodata.img
+#   scripts/build.sh --exception exec   -> build/forgeframe-test-exec.img
+#   scripts/build.sh --exception guard  -> build/forgeframe-test-guard.img
+#   scripts/build.sh --exception hhdm   -> build/forgeframe-test-hhdm.img
 #   scripts/build.sh --frame            -> build/forgeframe-test-frame.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
-# exception image also compiles one Milestone 1A fault-injection test. A frame
-# image compiles the Milestone 1B allocator fixture and real-map gate.
+# exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
+# M1C (rodata, exec, guard, hhdm). A frame image compiles the Milestone 1B allocator
+# fixture and real-map gate.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,13 +35,13 @@ while [[ $# -gt 0 ]]; do
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
-                echo "usage: $0 [--test] [--frame] [--exception pf|gp|df|rsp]" >&2
+                echo "usage: $0 [--test] [--frame] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]" >&2
                 exit 2
             fi
             shift
             ;;
         *)
-            echo "usage: $0 [--test] [--frame] [--exception pf|gp|df|rsp]" >&2
+            echo "usage: $0 [--test] [--frame] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]" >&2
             exit 2
             ;;
     esac
@@ -50,15 +55,19 @@ fi
 
 if [[ -n "$EXCEPTION" ]]; then
     case "$EXCEPTION" in
-        pf|gp|df|rsp) ;;
+        pf|gp|df|rsp)
+            FEATURES=(--features "qemu-test-exit,m1a-$EXCEPTION-test")
+            ;;
+        rodata|exec|guard|hhdm)
+            FEATURES=(--features "qemu-test-exit,m1c-$EXCEPTION-test")
+            ;;
         *)
-            echo "error: --exception takes pf, gp, df, or rsp (got '$EXCEPTION')" >&2
+            echo "error: --exception takes pf, gp, df, rsp, rodata, exec, guard, or hhdm (got '$EXCEPTION')" >&2
             exit 2
             ;;
     esac
     TEST=1
     IMAGE="build/forgeframe-test-$EXCEPTION.img"
-    FEATURES=(--features "qemu-test-exit,m1a-$EXCEPTION-test")
 elif [[ $FRAME -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-frame.img"

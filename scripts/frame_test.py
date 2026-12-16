@@ -126,9 +126,30 @@ def check_log(path: str) -> int:
     host_reserved = reserved_frames & host_eligible
     host_free = host_eligible - reserved_frames
 
+    # M1C allocates page tables from the free set before the allocator test
+    # runs. Every count below is expressed relative to that baseline.
+    m1c = re.search(
+        r"FORGEFRAME: m1c page-tables frames=(\d+) pages=(\d+) free=(\d+) "
+        r"unowned=(\d+) allocated=(yes|no) verified=yes",
+        text,
+    )
+    if m1c is None:
+        checks.ok(False, "M1C page tables reported after the switch")
+        pt_frames = 0
+    else:
+        pt_frames = int(m1c.group(1))
+        checks.ok(
+            int(m1c.group(3)) == 0
+            and int(m1c.group(4)) == 0
+            and m1c.group(5) == "yes",
+            "every page-table frame is allocated, owned, and none free",
+        )
+    free_after_tables = len(host_free) - pt_frames
+    checks.ok(free_after_tables >= 0, "page tables fit in the free set")
+
     print(
         f"  host: end={host_end:#x} total={host_total} eligible={len(host_eligible)} "
-        f"reserved={len(host_reserved)} free={len(host_free)}"
+        f"reserved={len(host_reserved)} free={len(host_free)} tables={pt_frames}"
     )
     print(
         f"  kernel: end={k_end:#x} total={k_total} eligible={k_eligible} "
@@ -270,7 +291,7 @@ def check_log(path: str) -> int:
             int(sample.group(7)),
             "sample allocation removed exactly 32 free frames",
         )
-        checks.decimal(int(sample.group(7)), len(host_free), "pre-sample free count")
+        checks.decimal(int(sample.group(7)), free_after_tables, "pre-sample free count")
 
     low_memory = re.search(
         r"FORGEFRAME: m1b low-memory frames=(\d+) free=(\d+) "
@@ -344,40 +365,56 @@ def check_log(path: str) -> int:
         checks.ok(False, "recovery test reported")
     else:
         checks.decimal(int(recovery.group(1)), 32, "freed every sample frame")
-        checks.decimal(int(recovery.group(3)), len(host_free), "expected free count")
-        checks.decimal(int(recovery.group(2)), len(host_free), "free count recovered")
+        checks.decimal(int(recovery.group(3)), free_after_tables, "expected free count")
+        checks.decimal(int(recovery.group(2)), free_after_tables, "free count recovered")
         checks.ok(recovery.group(4) == "yes", "the first freed frame is reused")
-        checks.decimal(int(recovery.group(5)), 0, "nothing allocated after recovery")
+        checks.decimal(int(recovery.group(5)), pt_frames, "only the page tables remain allocated")
 
     cr3 = re.search(
         r"FORGEFRAME: m1b cr3 before=0x([0-9a-f]+) after=0x([0-9a-f]+) unchanged=(yes|no)",
         text,
     )
     boot_cr3 = re.search(r"FORGEFRAME: frames cr3=0x([0-9a-f]+)", text)
-    if cr3 is None or boot_cr3 is None:
-        checks.ok(False, "CR3 reported before and after the tests")
+    switch = re.search(
+        r"FORGEFRAME: m1c cr3 old=0x([0-9a-f]+) new=0x([0-9a-f]+) switching=yes", text
+    )
+    if cr3 is None or boot_cr3 is None or switch is None:
+        checks.ok(False, "CR3 reported before, during, and after the switch")
     else:
         checks.ok(
-            cr3.group(1) == cr3.group(2) == boot_cr3.group(1) and cr3.group(3) == "yes",
-            f"CR3 unchanged at 0x{cr3.group(1)}",
+            cr3.group(1) == cr3.group(2) == switch.group(2) and cr3.group(3) == "yes",
+            f"the frame test runs on the switched CR3 0x{cr3.group(1)}",
         )
+        checks.ok(
+            boot_cr3.group(1) == switch.group(1),
+            "the pre-switch CR3 is the one M1B reported",
+        )
+        checks.ok(
+            switch.group(1) != switch.group(2), "CR3 actually changed"
+        )
+    checks.ok(
+        "FORGEFRAME: m1c CR3 SWITCHED" in text
+        and "FORGEFRAME: m1c page tables active" in text,
+        "the boot switched to kernel page tables and stayed there",
+    )
 
     sweep = re.search(
         r"FORGEFRAME: m1b sweep allocated=(\d+) expected=(\d+) reserved-returned=(\d+) "
-        r"frame-zero-returned=(\d+) freed=(\d+) free=(\d+) expected-free=(\d+) "
-        r"exhausted=(yes|no) pass=(yes|no)",
+        r"frame-zero-returned=(\d+) freed=(\d+) protected=(\d+) free=(\d+) "
+        r"expected-free=(\d+) exhausted=(yes|no) pass=(yes|no)",
         text,
     )
     if sweep is None:
         checks.ok(False, "full allocator sweep reported")
     else:
-        checks.decimal(int(sweep.group(1)), len(host_free), "sweep allocated every free frame")
-        checks.decimal(int(sweep.group(2)), len(host_free), "sweep expected free count")
+        checks.decimal(int(sweep.group(1)), free_after_tables, "sweep allocated every free frame")
+        checks.decimal(int(sweep.group(2)), free_after_tables, "sweep expected free count")
         checks.decimal(int(sweep.group(3)), 0, "sweep never returned a reserved frame")
         checks.decimal(int(sweep.group(4)), 0, "sweep never returned frame 0")
-        checks.decimal(int(sweep.group(5)), len(host_free), "sweep freed every allocated frame")
-        checks.decimal(int(sweep.group(6)), len(host_free), "sweep recovered the free count")
-        checks.ok(sweep.group(8) == "yes" and sweep.group(9) == "yes", "sweep passed")
+        checks.decimal(int(sweep.group(5)), free_after_tables, "sweep freed every ordinary frame")
+        checks.decimal(int(sweep.group(6)), pt_frames, "free rejected every page-table frame as kernel-owned")
+        checks.decimal(int(sweep.group(7)), free_after_tables, "sweep recovered the free count")
+        checks.ok(sweep.group(9) == "yes" and sweep.group(10) == "yes", "sweep passed")
 
     accounting = re.search(
         r"FORGEFRAME: m1b accounting eligible=(\d+) reserved=(\d+) free=(\d+) "
@@ -389,8 +426,8 @@ def check_log(path: str) -> int:
     else:
         checks.decimal(int(accounting.group(1)), k_eligible, "final eligible count")
         checks.decimal(int(accounting.group(2)), k_reserved, "final reserved count")
-        checks.decimal(int(accounting.group(3)), k_free, "final free count")
-        checks.decimal(int(accounting.group(4)), k_allocated, "final allocated count")
+        checks.decimal(int(accounting.group(3)), free_after_tables, "final free count")
+        checks.decimal(int(accounting.group(4)), pt_frames, "page-table frames are the only allocation")
         checks.ok(accounting.group(5) == "yes", "final accounting is consistent")
 
     checks.ok(
@@ -413,7 +450,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--image", required=True)
+    parser.add_argument("--image", help="required unless --log-only is given")
     parser.add_argument("--log", required=True)
     parser.add_argument("--memory", default="256M", help="guest RAM (default: 256M)")
     parser.add_argument("--timeout", type=float, default=120.0)
@@ -426,6 +463,9 @@ def main() -> int:
 
     if args.log_only:
         return check_log(args.log)
+    if not args.image:
+        print("error: --image is required unless --log-only is given", file=sys.stderr)
+        return 2
     if not os.path.isfile(args.image):
         print(f"error: image not found: {args.image}", file=sys.stderr)
         return 2
@@ -452,6 +492,8 @@ def main() -> int:
         "FORGEFRAME: frames map validated",
         "--expect",
         "FORGEFRAME: frames summary",
+        "--expect",
+        "FORGEFRAME: m1c page tables active",
         "--expect",
         "FORGEFRAME: m1b frame-test PASS",
     ]

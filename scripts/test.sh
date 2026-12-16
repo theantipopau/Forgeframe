@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Acceptance test for Milestones 0 and 1A:
+# Acceptance test for Milestones 0, 1A, 1B, and 1C:
 #   1. build the test image (kernel + bootloader + filesystem),
-#   2. boot it in QEMU/OVMF and require the kernel markers plus a clean exit,
+#   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
+#      plus a clean exit,
 #   3. run the same boot again with one marker that can never appear and
 #      require the harness to FAIL. The second run must still show a real boot,
 #      so the failure proves the marker check works, not that the VM was dead,
-#   4. build one image per exception test and require a real #PF, #GP, and #DF
-#      with the reported vector, error code, CR2 (where meaningful), faulting
-#      RIP, and handler stack (see scripts/exception_test.py).
+#   4. build one image per fault test and require a real #PF, #GP, #DF, #UD, or
+#      M1C permission fault with the reported vector, error code, CR2 (where
+#      meaningful), faulting RIP, and handler stack,
+#   5. run the frame allocator gate at 256 and 512 MiB on the new page tables.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,6 +32,7 @@ EXPECT=(
     --expect "FORGEFRAME: memmap entries="
     --expect "FORGEFRAME: memmap usable="
     --expect "FORGEFRAME: frames summary"
+    --expect "FORGEFRAME: m1c page tables active"
     --expect "FORGEFRAME: BOOT COMPLETE"
 )
 
@@ -47,6 +50,22 @@ if [[ $POSITIVE -ne 0 ]]; then
     echo "BUILD: PASS"
     echo "POSITIVE CONTROL: FAIL (see build/logs/smoke.log)"
     echo "SMOKE TEST: FAIL"
+    exit 1
+fi
+
+echo ""
+echo "== positive control at 512 MiB: real boot must pass =="
+python scripts/smoke_test.py \
+    "${EXPECT[@]}" \
+    --image "$IMAGE" \
+    --log build/logs/smoke-512M.log \
+    --memory 512M \
+    --timeout "$TIMEOUT"
+POSITIVE_512=$?
+
+if [[ $POSITIVE_512 -ne 0 ]]; then
+    echo ""
+    echo "SMOKE TEST: FAIL (512 MiB boot, see build/logs/smoke-512M.log)"
     exit 1
 fi
 
@@ -82,25 +101,41 @@ echo "SMOKE TEST: PASS"
 # fault cannot end the normal boot path used above.
 # ---------------------------------------------------------------------------
 EXCEPTION_FAIL=0
-for kind in pf gp df rsp; do
-    echo ""
-    echo "== exception $kind: build the dedicated image =="
-    if ! ./scripts/build.sh --exception "$kind"; then
-        echo "EXCEPTION ${kind^^}: FAIL (image build)"
-        EXCEPTION_FAIL=1
-        continue
-    fi
+for kind in pf gp df rsp rodata exec guard hhdm; do
+    sizes=("")
+    case "$kind" in
+        rodata|exec|guard|hhdm) sizes=("256M" "512M") ;;
+    esac
+    for size in "${sizes[@]}"; do
+        label="$kind"
+        log="build/logs/exception-$kind.log"
+        extra=()
+        if [[ -n "$size" ]]; then
+            label="$kind-$size"
+            log="build/logs/exception-$kind-$size.log"
+            extra=(--memory "$size")
+        fi
 
-    echo ""
-    echo "== exception $kind: run and assert =="
-    python scripts/exception_test.py \
-        --kind "$kind" \
-        --image "build/forgeframe-test-$kind.img" \
-        --log "build/logs/exception-$kind.log" \
-        --timeout "$TIMEOUT"
-    if [[ $? -ne 0 ]]; then
-        EXCEPTION_FAIL=1
-    fi
+        echo ""
+        echo "== exception $label: build the dedicated image =="
+        if ! ./scripts/build.sh --exception "$kind"; then
+            echo "EXCEPTION ${label^^}: FAIL (image build)"
+            EXCEPTION_FAIL=1
+            continue
+        fi
+
+        echo ""
+        echo "== exception $label: run and assert =="
+        python scripts/exception_test.py \
+            --kind "$kind" \
+            --image "build/forgeframe-test-$kind.img" \
+            --log "$log" \
+            --timeout "$TIMEOUT" \
+            "${extra[@]}"
+        if [[ $? -ne 0 ]]; then
+            EXCEPTION_FAIL=1
+        fi
+    done
 done
 
 if [[ $EXCEPTION_FAIL -ne 0 ]]; then
@@ -117,6 +152,10 @@ if python scripts/exception_test.py --kind gp --log-only \
     --log build/logs/exception-pf.log \
     > build/logs/exception-negative-control.log 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #GP gate accepted a #PF log)"
+    exit 1
+fi
+if ! grep -q "EXCEPTION GP: FAIL" build/logs/exception-negative-control.log; then
+    echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
 echo "EXCEPTION NEGATIVE CONTROL: PASS (a #PF log does not satisfy the #GP gate)"
@@ -141,6 +180,10 @@ if python scripts/exception_test.py --kind pf --log-only \
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #PF gate accepted a wrong CR2)"
     exit 1
 fi
+if ! grep -q "EXCEPTION PF: FAIL" build/logs/exception-negative-cr2.txt; then
+    echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
+    exit 1
+fi
 echo "EXCEPTION NEGATIVE CONTROL: PASS (a wrong CR2 fails the #PF gate)"
 
 if ! mutate_hex build/logs/exception-df.log "EXCEPTION handler_stack" 4096 build/logs/exception-negative-ist.log; then
@@ -151,6 +194,10 @@ if python scripts/exception_test.py --kind df --log-only \
     --log build/logs/exception-negative-ist.log \
     > build/logs/exception-negative-ist.txt 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #DF gate accepted a stack outside the IST)"
+    exit 1
+fi
+if ! grep -q "EXCEPTION DF: FAIL" build/logs/exception-negative-ist.txt; then
+    echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
 echo "EXCEPTION NEGATIVE CONTROL: PASS (a #DF handler stack outside the IST fails the gate)"
@@ -165,10 +212,66 @@ if python scripts/exception_test.py --kind rsp --log-only \
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the saved-RSP gate accepted a wrong RSP)"
     exit 1
 fi
+if ! grep -q "EXCEPTION RSP: FAIL" build/logs/exception-negative-rsp.txt; then
+    echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
+    exit 1
+fi
 echo "EXCEPTION NEGATIVE CONTROL: PASS (a wrong saved RSP fails the regression gate)"
 
+# M1C negative controls: the exec gate must not accept a #PF write log, and a
+# mutated guard CR2 must fail the guard gate.
 echo ""
-echo "EXCEPTION TESTS: PASS (pf, gp, df, rsp)"
+echo "== exception negative control: the exec gate must reject the rodata log =="
+if python scripts/exception_test.py --kind exec --log-only \
+    --log build/logs/exception-rodata-256M.log \
+    > build/logs/exception-negative-exec.txt 2>&1; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (the exec gate accepted a rodata log)"
+    exit 1
+fi
+if ! grep -q "EXCEPTION EXEC: FAIL" build/logs/exception-negative-exec.txt; then
+    echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
+    exit 1
+fi
+echo "EXCEPTION NEGATIVE CONTROL: PASS (a rodata log does not satisfy the exec gate)"
+
+echo ""
+echo "== exception negative control: a wrong guard CR2 must fail the gate =="
+if ! mutate_hex build/logs/exception-guard-256M.log "EXCEPTION cr2" 4096 build/logs/exception-negative-guard.log; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the guard CR2)"
+    exit 1
+fi
+if python scripts/exception_test.py --kind guard --log-only \
+    --log build/logs/exception-negative-guard.log \
+    > build/logs/exception-negative-guard.txt 2>&1; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (the guard gate accepted a CR2 outside the guard)"
+    exit 1
+fi
+if ! grep -q "EXCEPTION GUARD: FAIL" build/logs/exception-negative-guard.txt; then
+    echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
+    exit 1
+fi
+echo "EXCEPTION NEGATIVE CONTROL: PASS (a CR2 outside the guard fails the gate)"
+
+echo ""
+echo "== exception negative control: a wrong HHDM alias CR2 must fail the gate =="
+if ! mutate_hex build/logs/exception-hhdm-256M.log "EXCEPTION cr2" 4096 build/logs/exception-negative-hhdm.log; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the HHDM alias CR2)"
+    exit 1
+fi
+if python scripts/exception_test.py --kind hhdm --log-only \
+    --log build/logs/exception-negative-hhdm.log \
+    > build/logs/exception-negative-hhdm.txt 2>&1; then
+    echo "EXCEPTION NEGATIVE CONTROL: FAIL (the HHDM gate accepted a wrong CR2)"
+    exit 1
+fi
+if ! grep -q "EXCEPTION HHDM: FAIL" build/logs/exception-negative-hhdm.txt; then
+    echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
+    exit 1
+fi
+echo "EXCEPTION NEGATIVE CONTROL: PASS (a CR2 outside the direct-map alias fails the gate)"
+
+echo ""
+echo "EXCEPTION TESTS: PASS (pf, gp, df, rsp, rodata, exec, guard, hhdm)"
 
 # ---------------------------------------------------------------------------
 # Milestone 1B: physical frame allocator. One image, two RAM sizes. The gate
@@ -223,6 +326,10 @@ if python scripts/frame_test.py --log-only \
     echo "M1B NEGATIVE CONTROL: FAIL (the gate accepted a wrong total frame count)"
     exit 1
 fi
+if ! grep -q "FRAME ALLOCATOR: FAIL" build/logs/frames-negative-total.txt; then
+    echo "M1B NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
+    exit 1
+fi
 echo "M1B NEGATIVE CONTROL: PASS (a wrong total fails the host-side count check)"
 
 echo ""
@@ -240,6 +347,10 @@ if python scripts/frame_test.py --log-only \
     --log build/logs/frames-negative-object.log \
     > build/logs/frames-negative-object.txt 2>&1; then
     echo "M1B NEGATIVE CONTROL: FAIL (the gate accepted an available protected frame)"
+    exit 1
+fi
+if ! grep -q "FRAME ALLOCATOR: FAIL" build/logs/frames-negative-object.txt; then
+    echo "M1B NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
 echo "M1B NEGATIVE CONTROL: PASS (an available protected frame fails the gate)"

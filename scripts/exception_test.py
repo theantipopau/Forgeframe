@@ -19,6 +19,18 @@ values the kernel reported:
       kernel printed, the IST switch is reported as observed, the interrupted
       RSP is reported unavailable, and CR2 is not presented.
 
+M1C kinds run after the CR3 switch and check the new permissions:
+
+  rodata  write to .rodata: #PF present=1 write=1, CR2 equals the target.
+  exec    instruction fetch from .data: #PF present=1 fetch=1, CR2 equals the
+          called data address.
+  guard   write to the page below the IST stack: #PF present=0 write=1, CR2
+          inside the guard range.
+  hhdm    write through the direct-map alias of a .rodata page: #PF
+          present=0 write=1, CR2 equals hhdm + the target's physical address.
+          The kernel image is absent from the direct map, so the alias cannot
+          bypass the read-only section permission.
+
 A fault that is delivered with the wrong vector, a CR2 that does not match the
 verified target, a handler that ran on the wrong stack, a timeout, a reset, or a
 generic panic all fail. Exit status: 0 pass, 1 fail, 2 usage or environment.
@@ -41,6 +53,8 @@ COMMON_EXPECT = (
     "FORGEFRAME: EXCEPTION READY",
     "FORGEFRAME: memmap entries=",
     "FORGEFRAME: memmap usable=",
+    "FORGEFRAME: m1c page tables active",
+    "FORGEFRAME: m1c CR3 SWITCHED",
     "FORGEFRAME: BOOT COMPLETE",
 )
 
@@ -62,6 +76,26 @@ KIND_EXPECT = {
         "FORGEFRAME: m1a rsp test-stack=",
         "FORGEFRAME: EXCEPTION! name=invalid-opcode",
         "FORGEFRAME: EXCEPTION rsp-regression",
+        "FORGEFRAME: EXCEPTION handler-complete",
+    ),
+    "rodata": (
+        "FORGEFRAME: m1c rodata target=",
+        "FORGEFRAME: EXCEPTION! name=page-fault",
+        "FORGEFRAME: EXCEPTION handler-complete",
+    ),
+    "exec": (
+        "FORGEFRAME: m1c exec target=",
+        "FORGEFRAME: EXCEPTION! name=page-fault",
+        "FORGEFRAME: EXCEPTION handler-complete",
+    ),
+    "guard": (
+        "FORGEFRAME: m1c guard target=",
+        "FORGEFRAME: EXCEPTION! name=page-fault",
+        "FORGEFRAME: EXCEPTION handler-complete",
+    ),
+    "hhdm": (
+        "FORGEFRAME: m1c hhdm target=",
+        "FORGEFRAME: EXCEPTION! name=page-fault",
         "FORGEFRAME: EXCEPTION handler-complete",
     ),
 }
@@ -240,6 +274,118 @@ def check_df(text: str, checks: Checks) -> None:
     )
 
 
+def check_m1c_fault(text: str, checks: Checks, kind: str, target: int, site: int, error: int) -> None:
+    vector = value(text, r"FORGEFRAME: EXCEPTION! name=page-fault vector=(\d+)", "vector", checks, 10)
+    if vector is not None:
+        checks.decimal(vector, 14, "vector")
+    code = value(
+        text,
+        r"FORGEFRAME: EXCEPTION! name=page-fault vector=14 error=0x([0-9a-f]+)",
+        "error code",
+        checks,
+    )
+    if code is not None:
+        checks.hex(code, error, f"error code for {kind}")
+    cr2 = value(
+        text,
+        r"FORGEFRAME: EXCEPTION cr2=0x([0-9a-f]+) meaning=faulting-virtual-address",
+        "CR2",
+        checks,
+    )
+    if cr2 is not None:
+        checks.hex(cr2, target, f"CR2 equals the {kind} target")
+    rip = value(text, r"FORGEFRAME: EXCEPTION rip=0x([0-9a-f]+)", "RIP", checks)
+    if rip is not None:
+        checks.ok(site <= rip < site + 16, f"RIP is inside the fault site [{site:#x}, {site + 16:#x})")
+    checks.ok(
+        "FORGEFRAME: EXCEPTION handler_stack=" in text and "region=other-stack" in text,
+        "handler ran on the interrupted stack, not the IST stack",
+    )
+
+
+def check_rodata(text: str, checks: Checks) -> None:
+    match = re.search(
+        r"FORGEFRAME: m1c rodata target=0x([0-9a-f]+) walk=present mapped=present "
+        r"writable=no nx=yes fault-site=0x([0-9a-f]+)",
+        text,
+    )
+    if match is None:
+        checks.ok(False, "read-only target, permissions and fault site reported")
+        return
+    target, site = int(match.group(1), 16), int(match.group(2), 16)
+    check_m1c_fault(text, checks, "rodata", target, site, 0x3)
+    checks.ok(
+        "FORGEFRAME: EXCEPTION pf-error present=1 write=1 user=0 reserved=0 fetch=0" in text,
+        "page-fault error bits present=1 write=1 fetch=0 (CR0.WP is on)",
+    )
+
+
+def check_exec(text: str, checks: Checks) -> None:
+    match = re.search(
+        r"FORGEFRAME: m1c exec target=0x([0-9a-f]+) walk=present mapped=present "
+        r"writable=yes nx=yes fault-site=0x([0-9a-f]+)",
+        text,
+    )
+    if match is None:
+        checks.ok(False, "data target, permissions and fault site reported")
+        return
+    target, site = int(match.group(1), 16), int(match.group(2), 16)
+    check_m1c_fault(text, checks, "exec", target, site, 0x11)
+    checks.ok(
+        "FORGEFRAME: EXCEPTION pf-error present=1 write=0 user=0 reserved=0 fetch=1" in text,
+        "page-fault error bits present=1 fetch=1 (NX is on)",
+    )
+
+
+def check_guard(text: str, checks: Checks) -> None:
+    match = re.search(
+        r"FORGEFRAME: m1c guard target=0x([0-9a-f]+) range=0x([0-9a-f]+)\.\.0x([0-9a-f]+) "
+        r"walk=present mapped=not-present fault-site=0x([0-9a-f]+)",
+        text,
+    )
+    if match is None:
+        checks.ok(False, "guard address, range, walk result and fault site reported")
+        return
+    target = int(match.group(1), 16)
+    base, end = int(match.group(2), 16), int(match.group(3), 16)
+    site = int(match.group(4), 16)
+    checks.hex(target, base, "guard target is the range start")
+    checks.hex(end - base, 4096, "guard is one page")
+    cr2 = value(
+        text,
+        r"FORGEFRAME: EXCEPTION cr2=0x([0-9a-f]+) meaning=faulting-virtual-address",
+        "CR2",
+        checks,
+    )
+    if cr2 is not None:
+        checks.ok(base <= cr2 < end, f"CR2 {cr2:#x} is inside the guard page [{base:#x}, {end:#x})")
+    check_m1c_fault(text, checks, "guard", target, site, 0x2)
+    checks.ok(
+        "FORGEFRAME: EXCEPTION pf-error present=0 write=1 user=0 reserved=0 fetch=0" in text,
+        "page-fault error bits present=0 write=1 (the guard is unmapped)",
+    )
+
+
+def check_hhdm(text: str, checks: Checks) -> None:
+    match = re.search(
+        r"FORGEFRAME: m1c hhdm target=0x([0-9a-f]+) phys=0x([0-9a-f]+) "
+        r"hhdm=0x([0-9a-f]+) alias=0x([0-9a-f]+) walk=present "
+        r"mapped=not-present fault-site=0x([0-9a-f]+)",
+        text,
+    )
+    if match is None:
+        checks.ok(False, "HHDM alias, physical address, walk result and fault site reported")
+        return
+    phys, hhdm, alias = (int(match.group(index), 16) for index in (2, 3, 4))
+    site = int(match.group(5), 16)
+    checks.hex(alias, hhdm + phys, "alias is the direct map of the target physical page")
+    check_m1c_fault(text, checks, "hhdm", alias, site, 0x2)
+    checks.ok(
+        "FORGEFRAME: EXCEPTION pf-error present=0 write=1" in text,
+        "page-fault error bits present=0 write=1 (the image is absent from the direct map)",
+    )
+
+
 def check_rsp(text: str, checks: Checks) -> None:
     """Saved-RSP regression: the computed value must equal the recorded one."""
     expected = value(
@@ -310,7 +456,16 @@ def check_rsp(text: str, checks: Checks) -> None:
     )
 
 
-CHECKERS = {"pf": check_pf, "gp": check_gp, "df": check_df, "rsp": check_rsp}
+CHECKERS = {
+    "pf": check_pf,
+    "gp": check_gp,
+    "df": check_df,
+    "rsp": check_rsp,
+    "rodata": check_rodata,
+    "exec": check_exec,
+    "guard": check_guard,
+    "hhdm": check_hhdm,
+}
 
 
 def main() -> int:
@@ -321,6 +476,7 @@ def main() -> int:
     parser.add_argument("--image", help="required unless --log-only is given")
     parser.add_argument("--log", required=True)
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--memory", default="256M", help="guest RAM (default: 256M)")
     parser.add_argument(
         "--log-only",
         action="store_true",
@@ -349,6 +505,8 @@ def main() -> int:
         str(args.timeout),
         "--exit-code",
         str(EXCEPTION_EXIT),
+        "--memory",
+        args.memory,
     ]
     for marker in (*COMMON_EXPECT, *KIND_EXPECT[args.kind]):
         marker_command += ["--expect", marker]

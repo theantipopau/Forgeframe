@@ -46,8 +46,14 @@
 //! the boot stack, the framebuffer and every ACPI or reserved range are outside
 //! `USABLE`, so no code path can return them.
 //!
-//! Explicit: the bitmap's own frames. They are eligible by the map, so they are
-//! recorded as a reservation and counted as `reserved`, not as free.
+//! Explicit: the bitmap's own frames and `[0, 1 MiB)` low memory. Both are
+//! eligible by the map, so they are recorded as reservations and counted as
+//! `reserved`, not as free.
+//!
+//! Kernel-owned: a frame allocated for a live kernel object can be claimed with
+//! [`claim_frame`]. M1C claims every page-table frame. A claimed frame stays
+//! counted as allocated and `free` returns [`FreeError::Owned`] for it, so a
+//! caller holding its physical address still cannot return it to the free set.
 //!
 //! Verified before publication: every frame of the kernel image, GDT, TSS, IDT,
 //! IST stack, boot stack, active page tables and framebuffer is checked and must
@@ -78,9 +84,9 @@
 //! trampoline. They stay eligible by the map (the host gate can check that), but
 //! they are never free. The bitmap is placed at or above 1 MiB.
 
-// A normal image builds the allocator and publishes it, but has nothing to
-// allocate yet; the whole API is exercised by the `m1b-frame-test` image and
-// will be used by M1C. Do not let that look like neglect in the build log.
+// A normal image publishes the allocator and M1C allocates page tables from it;
+// the rest of the API is exercised by the `m1b-frame-test` image. Do not let the
+// unused `pub` items look like neglect in the build log.
 #![cfg_attr(not(feature = "m1b-frame-test"), allow(dead_code))]
 
 use core::ptr;
@@ -97,7 +103,8 @@ pub const FRAME_SIZE: u64 = 4096;
 /// `2 * ceil(frames / 8)` bytes and must stay bounded.
 pub const MAX_MANAGED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Upper bound on explicit reservations. M1B needs one (the bitmap).
+/// Upper bound on explicit reservations. M1B needs two (low memory and the
+/// bitmap); the page tables use the owned list instead.
 const MAX_RESERVATIONS: usize = 4;
 
 /// Cap on map entries, so a corrupt response cannot cause a huge scan.
@@ -130,6 +137,8 @@ pub enum FreeError {
     OutOfRange,
     NotEligible,
     Reserved,
+    /// Allocated by the kernel for a live object (for example a page table).
+    Owned,
     AlreadyFree,
 }
 
@@ -306,6 +315,17 @@ impl FrameRange {
         }
     }
 
+    /// True when the frame is eligible, not reserved, and marked used.
+    pub fn is_allocated(&self, frame: u64) -> bool {
+        let Some(index) = self.index_of(frame) else {
+            return false;
+        };
+        // SAFETY: `index` is inside the bitmap.
+        unsafe {
+            get_bit(self.eligible, index) && get_bit(self.used, index) && !self.is_reserved(frame)
+        }
+    }
+
     /// True when the map admits the frame, regardless of allocation state.
     pub fn is_eligible(&self, frame: u64) -> bool {
         let Some(index) = self.index_of(frame) else {
@@ -437,6 +457,57 @@ pub fn validate_entries(entries: &[(u64, u64)]) -> Result<(), &'static str> {
 
 static mut GLOBAL: Option<FrameRange> = None;
 
+/// Frames the kernel has claimed for a live object. The list is append-only and
+/// small: it holds page tables, not general allocations. `free` rejects an entry
+/// before it looks at the bitmaps, so a live page table cannot be returned to
+/// the free set and handed out again.
+const MAX_OWNED_FRAMES: usize = 160;
+static mut OWNED_FRAMES: [u64; MAX_OWNED_FRAMES] = [0; MAX_OWNED_FRAMES];
+static mut OWNED_COUNT: usize = 0;
+
+/// True when `frame` (an absolute frame index) is kernel-owned.
+pub fn is_owned_frame(frame: u64) -> bool {
+    // SAFETY: single core, interrupts disabled. The array is append-only and
+    // the count only grows.
+    let count = unsafe { OWNED_COUNT };
+    for index in 0..count {
+        // SAFETY: `index` is below the recorded count.
+        if unsafe { OWNED_FRAMES[index] } == frame {
+            return true;
+        }
+    }
+    false
+}
+
+/// Claim an already allocated frame for a kernel object.
+///
+/// Returns false when the address is unaligned, when the frame is not currently
+/// allocated to the caller, or when the owned list is full. Claiming the same
+/// frame twice is accepted.
+pub fn claim_frame(physical: u64) -> bool {
+    if physical % FRAME_SIZE != 0 {
+        return false;
+    }
+    let frame = physical / FRAME_SIZE;
+    if is_owned_frame(frame) {
+        return true;
+    }
+    if !with_range(|range| range.is_allocated(frame)).unwrap_or(false) {
+        return false;
+    }
+    // SAFETY: single core, interrupts disabled. `with_range` has returned, so
+    // nothing else touches the allocator lists; an exception handler cannot
+    // allocate, and the append is the only write.
+    unsafe {
+        if OWNED_COUNT == MAX_OWNED_FRAMES {
+            return false;
+        }
+        OWNED_FRAMES[OWNED_COUNT] = frame;
+        OWNED_COUNT += 1;
+    }
+    true
+}
+
 /// Set for the whole of one allocator call. See the module section
 /// "Concurrency and aliasing". An atomic is used instead of a plain flag so the
 /// compiler cannot reorder the guarded access across the acquire/release pair.
@@ -474,6 +545,9 @@ pub fn alloc_frame() -> Option<u64> {
 /// Free one physical frame. Rejects anything the allocator does not own, and
 /// returns [`FreeError::Busy`] on a nested call.
 pub fn free_frame(physical: u64) -> Result<(), FreeError> {
+    if physical % FRAME_SIZE == 0 && is_owned_frame(physical / FRAME_SIZE) {
+        return Err(FreeError::Owned);
+    }
     match with_range(|range| range.free(physical)) {
         Some(result) => result,
         None if BUSY.load(Ordering::Relaxed) => Err(FreeError::Busy),
@@ -732,7 +806,7 @@ pub unsafe fn init(hhdm: Option<u64>) -> bool {
         summary.allocated
     );
     kprintln!(
-        "FORGEFRAME: frames cr3=0x{:x} (read only; M1B installs no page tables)",
+        "FORGEFRAME: frames cr3=0x{:x} (read only here; M1C builds and switches later)",
         cr3
     );
     true

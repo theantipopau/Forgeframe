@@ -17,11 +17,12 @@
 //! There is no user-mode code or data descriptor: this slice has no CPL3, so
 //! `rsp0` in the TSS is never used. `rsp0` is left at 0 and the log says so.
 //!
-//! The IST stack has **no guard page**. It lives in the kernel's `.bss`, which
-//! the bootloader maps as writable data and which contains no unmapped page
-//! directly below the stack. Do not read that as protection: a stack overflow
-//! there corrupts other kernel data. A guard page needs kernel-owned page
-//! tables and is not part of Milestone 1A.
+//! The IST stack lives in its own page-aligned linker region: `.ist_stack` is
+//! 16 KiB, base and top are 4 KiB aligned, and the page directly below it is a
+//! linker-reserved hole (`__ist_guard_start`). No other object may be placed
+//! there. Milestone 1A still runs on Limine's tables, so the guard is only a
+//! reserved range until M1C maps the page tables and leaves it unmapped. The
+//! log says which state is active.
 
 use core::arch::asm;
 use core::mem::size_of;
@@ -85,11 +86,20 @@ static mut TSS: TaskStateSegment = TaskStateSegment {
     iomap_base: size_of::<TaskStateSegment>() as u16,
 };
 
-/// The double-fault stack. Aligned so the IST top is 16-byte aligned.
-#[repr(C, align(16))]
+/// The double-fault stack. Page aligned at both ends, in its own input section
+/// so the linker cannot share its pages with another object.
+#[repr(C, align(4096))]
 struct IstStack([u8; IST_STACK_SIZE]);
 
+#[link_section = ".ist_stack"]
 static mut IST_STACK: IstStack = IstStack([0; IST_STACK_SIZE]);
+
+// Provided by `linker.ld`. The guard is one page with no input section.
+extern "C" {
+    static __ist_guard_start: u8;
+    static __ist_stack_start: u8;
+    static __ist_stack_end: u8;
+}
 
 static mut GDT: [u64; GDT_ENTRY_COUNT] = [0; GDT_ENTRY_COUNT];
 
@@ -111,6 +121,36 @@ pub fn ist_base() -> u64 {
 /// One past the last byte of the dedicated double-fault stack.
 pub fn ist_top() -> u64 {
     ist_base() + IST_STACK_SIZE as u64
+}
+
+/// First byte of the unmapped guard page directly below the IST stack.
+pub fn ist_guard_start() -> u64 {
+    // `addr_of!` takes the linker-defined address; it does not read the
+    // reserved page, so no unsafe block is needed.
+    core::ptr::addr_of!(__ist_guard_start) as u64
+}
+
+/// True when the linked layout puts the stack and guard where M1C expects:
+/// both stack ends page aligned, guard exactly one page, symbols consistent.
+pub fn ist_layout_ok() -> bool {
+    let (stack_start, stack_end) = (
+        core::ptr::addr_of!(__ist_stack_start) as u64,
+        core::ptr::addr_of!(__ist_stack_end) as u64,
+    );
+    // `black_box` keeps the comparison real. The compiler may otherwise fold a
+    // comparison between two distinct symbols to false even when the linker
+    // places them at the same address, which is exactly what this layout does.
+    let base = core::hint::black_box(ist_base());
+    let top = core::hint::black_box(ist_top());
+    let guard = core::hint::black_box(ist_guard_start());
+    let start = core::hint::black_box(stack_start);
+    let end = core::hint::black_box(stack_end);
+    base == start
+        && top == end
+        && end - start == IST_STACK_SIZE as u64
+        && base % 4096 == 0
+        && top % 4096 == 0
+        && guard + 4096 == base
 }
 
 /// True when `stack_pointer` lies inside the dedicated double-fault stack.
@@ -253,12 +293,16 @@ fn verify_registers() -> bool {
         ist_top()
     );
 
+    let layout_ok = ist_layout_ok();
     kprintln!(
-        "FORGEFRAME: ist stack base=0x{:016x} top=0x{:016x} bytes={} aligned16={} guard=none",
+        "FORGEFRAME: ist stack base=0x{:016x} top=0x{:016x} bytes={} aligned16={} aligned4096={} guard=0x{:016x} guard-bytes=4096 layout={}",
         ist_base(),
         ist_top(),
         IST_STACK_SIZE,
-        yes_no(ist_top() % 16 == 0)
+        yes_no(ist_top() % 16 == 0),
+        yes_no(ist_base() % 4096 == 0 && ist_top() % 4096 == 0),
+        ist_guard_start(),
+        if layout_ok { "ok" } else { "BAD" }
     );
 
     let write_ok = probe_ist_write();
@@ -267,7 +311,7 @@ fn verify_registers() -> bool {
         if write_ok { "ok" } else { "FAILED" }
     );
 
-    gdt_ok && tr == TSS_SELECTOR && ist_top() % 16 == 0 && write_ok
+    gdt_ok && tr == TSS_SELECTOR && ist_top() % 16 == 0 && layout_ok && write_ok
 }
 
 /// Write a pattern to the first and last 8 bytes of the IST stack and read it

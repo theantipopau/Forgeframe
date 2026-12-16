@@ -367,3 +367,11 @@ window was visible, because this session cannot see the host screen.
   deliberately unmapped `RSP`.
 - Stack overflow detection of any kind: there is no guard page and no canary.
 - Bare metal, Secure Boot, multiple CPUs, and the visual window.
+
+## Later status (M1C, 2026-12-14, uncommitted)
+
+This record describes the M1A commit. M1C has since moved the IST stack into its
+own page-aligned `.ist_stack` region and left the page directly below it
+unmapped. The guard-page statements above were true for M1A and are superseded
+by [`milestone-1c.md`](milestone-1c.md); they are not rewritten, so the M1A
+evidence stays readable as recorded.
