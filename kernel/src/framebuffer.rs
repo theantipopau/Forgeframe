@@ -845,6 +845,7 @@ struct TerminalBuffer {
     escape: u8,
     utf8_code: u32,
     utf8_need: u8,
+    font: Option<font::ConsoleFont<'static>>,
     grid: [u32; TERM_MAX_COLS * TERM_MAX_ROWS],
 }
 
@@ -862,6 +863,7 @@ impl TerminalBuffer {
             escape: 0,
             utf8_code: 0,
             utf8_need: 0,
+            font: None,
             grid: [0x20; TERM_MAX_COLS * TERM_MAX_ROWS],
         }
     }
@@ -875,6 +877,16 @@ fn terminal_mut() -> &'static mut TerminalBuffer {
     // SAFETY: single core. All callers run with IF=0 in syscall or syscall/shell
     // context; the terminal is only used from those paths in the normal build.
     unsafe { &mut *core::ptr::addr_of_mut!(TERMINAL) }
+}
+
+#[cfg(not(feature = "qemu-test-exit"))]
+fn terminal_font(t: &mut TerminalBuffer) -> font::ConsoleFont<'static> {
+    if let Some(font) = t.font {
+        return font;
+    }
+    let font = font::console_font();
+    t.font = Some(font);
+    font
 }
 
 #[cfg(not(feature = "qemu-test-exit"))]
@@ -1088,7 +1100,7 @@ fn terminal_apply(t: &mut TerminalBuffer, byte: u8) -> TerminalPaint {
 }
 
 #[cfg(not(feature = "qemu-test-exit"))]
-fn terminal_paint_full(t: &TerminalBuffer) {
+fn terminal_paint_full(t: &TerminalBuffer, font: &font::ConsoleFont<'static>) {
     let Some(fb) = crate::limine::framebuffer() else {
         return;
     };
@@ -1096,7 +1108,6 @@ fn terminal_paint_full(t: &TerminalBuffer) {
         return;
     };
     let geometry = terminal_geometry(fb);
-    let font = font::console_font();
     canvas.clear(BACKGROUND);
     let rows = t.rows.min(geometry.rows);
     let cols = t.cols.min(geometry.cols);
@@ -1119,7 +1130,12 @@ fn terminal_paint_full(t: &TerminalBuffer) {
 }
 
 #[cfg(not(feature = "qemu-test-exit"))]
-fn terminal_paint_cell(t: &TerminalBuffer, row: usize, col: usize) {
+fn terminal_paint_cell(
+    t: &TerminalBuffer,
+    row: usize,
+    col: usize,
+    font: &font::ConsoleFont<'static>,
+) {
     let Some(fb) = crate::limine::framebuffer() else {
         return;
     };
@@ -1130,7 +1146,6 @@ fn terminal_paint_cell(t: &TerminalBuffer, row: usize, col: usize) {
     if row >= geometry.rows || col >= geometry.cols {
         return;
     }
-    let font = font::console_font();
     let x = geometry.origin_x + col as i64 * geometry.cell_w;
     let y = geometry.origin_y + row as i64 * geometry.cell_h;
     canvas.fill_rect(x, y, geometry.cell_w, geometry.cell_h, BACKGROUND);
@@ -1152,15 +1167,22 @@ pub fn terminal_user_byte(byte: u8) {
     let paint = terminal_apply(t, byte);
     if t.input_seen && !t.active {
         t.active = true;
-        terminal_paint_full(t);
+        let font = terminal_font(t);
+        terminal_paint_full(t, &font);
         return;
     }
     if !t.active {
         return;
     }
     match paint {
-        TerminalPaint::Full => terminal_paint_full(t),
-        TerminalPaint::Cell(row, col) => terminal_paint_cell(t, row, col),
+        TerminalPaint::Full => {
+            let font = terminal_font(t);
+            terminal_paint_full(t, &font);
+        }
+        TerminalPaint::Cell(row, col) => {
+            let font = terminal_font(t);
+            terminal_paint_cell(t, row, col, &font);
+        }
         TerminalPaint::None => {}
     }
 }
