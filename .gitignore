@@ -1,10 +1,21 @@
 # Build outputs
 /build/
 /kernel/target/
+/user/target/
 /logs/
 
 # Local toolchains and downloads (pinned in docs/dependencies.md)
 /tools/
+
+# Local agent state
+.freebuff/
+.agent/
+.agents/
+.claude/
+.codex/
+.cursor/
+.windsurf/
+.aider*
 
 # Generated boot media and serial logs must never be committed
 *.img
