@@ -1,7 +1,10 @@
 //! Kernel-owned IDT with stubs for every architectural exception vector.
 //!
-//! Vectors 0..31 are present from [`init`]. Vector 8 (double fault) uses IST1;
-//! every other exception vector uses the stack that was interrupted. Vectors
+//! Vectors 0..31 are present from [`init`]. Vector 8 (double fault) uses IST1
+//! and vector 2 (NMI) uses IST2; every other exception vector uses the stack
+//! that was interrupted. No IRQ vector uses an IST slot (M1F): an IRQ runs on
+//! the stack it interrupted, and reusing an IST entry on nesting would overwrite
+//! the interrupted frame. Vectors
 //! 32..255 stay absent until Milestone 1D calls [`install_irq_gates`], which
 //! adds interrupt gates for the 16 remapped PIC lines (32..47). Any other
 //! vector is still absent on purpose: a stray software vector becomes a #GP (or
@@ -132,6 +135,16 @@ global_asm!(
         jmp isr_common
     .endm
 
+    /* The double-fault stub also captures CR2. A #DF raised while delivering a
+     * #PF leaves CR2 at the last page-fault address, which is how an overflow
+     * of the kernel stack guard is identified (M1F). */
+    .global isr_8
+    isr_8:
+        mov r10, rsp
+        mov rdx, cr2
+        push 8
+        jmp isr_common
+
     isr_no_error 0
     isr_no_error 1
     isr_no_error 2
@@ -140,7 +153,6 @@ global_asm!(
     isr_no_error 5
     isr_no_error 6
     isr_no_error 7
-    isr_with_error 8
     isr_no_error 9
     isr_with_error 10
     isr_with_error 11
@@ -307,10 +319,10 @@ pub unsafe fn init() -> bool {
         for (vector, entry) in (*idt).0.iter_mut().enumerate() {
             *entry = if vector < 32 {
                 let handler = isr_vector_table[vector];
-                let ist = if vector == 8 {
-                    gdt::DOUBLE_FAULT_IST_INDEX
-                } else {
-                    0
+                let ist = match vector {
+                    2 => gdt::NMI_IST_INDEX,
+                    8 => gdt::DOUBLE_FAULT_IST_INDEX,
+                    _ => 0,
                 };
                 IdtEntry::interrupt_gate(handler, ist)
             } else {
@@ -327,7 +339,16 @@ pub unsafe fn init() -> bool {
 
     let idtr = cpu::read_idtr();
     let expected_base = core::ptr::addr_of!(IDT) as u64;
-    let ok = idtr.base() == expected_base && idtr.limit() == 4095;
+    // Read back the two IST gates from the live IDT: NMI must name IST2 and
+    // #DF must name IST1. A wrong slot would run a fault on the wrong stack.
+    // SAFETY: the IDT is installed and single-threaded boot owns it; indices 2
+    // and 8 are inside its 256 entries.
+    let (nmi_ist, df_ist) = unsafe {
+        let idt = &*core::ptr::addr_of!(IDT);
+        (idt.0[2].ist & 0x7, idt.0[8].ist & 0x7)
+    };
+    let ist_ok = nmi_ist == gdt::NMI_IST_INDEX && df_ist == gdt::DOUBLE_FAULT_IST_INDEX;
+    let ok = idtr.base() == expected_base && idtr.limit() == 4095 && ist_ok;
     kprintln!(
         "FORGEFRAME: idt installed read-back base=0x{:016x} limit=0x{:x} match={}",
         idtr.base(),
@@ -335,7 +356,16 @@ pub unsafe fn init() -> bool {
         if ok { "yes" } else { "no" }
     );
     kprintln!(
-        "FORGEFRAME: idt gates vectors 0..31 present (vector 8 uses ist{}), other vectors absent until a milestone installs them (M1D: 32..47, M1E: 64 and 255); interrupt gates clear IF on entry",
+        "FORGEFRAME: idt ist gates read-back vector=2 ist={} vector=8 ist={} expected=ist{},ist{} match={}",
+        nmi_ist,
+        df_ist,
+        gdt::NMI_IST_INDEX,
+        gdt::DOUBLE_FAULT_IST_INDEX,
+        if ist_ok { "yes" } else { "no" }
+    );
+    kprintln!(
+        "FORGEFRAME: idt gates vectors 0..31 present (vector 2 uses ist{}, vector 8 uses ist{}), other vectors absent until a milestone installs them (M1D: 32..47, M1E: 64 and 255); interrupt gates clear IF on entry",
+        gdt::NMI_IST_INDEX,
         gdt::DOUBLE_FAULT_IST_INDEX
     );
     ok
@@ -365,11 +395,15 @@ pub unsafe fn install_irq_gates() -> bool {
 
     let mut present = 0u32;
     let mut matched = 0u32;
+    let mut ist_zero = 0u32;
     for offset in 0..16usize {
         // SAFETY: `IDT` has 256 entries and `32 + offset` is below 48.
         let entry = unsafe { &(*core::ptr::addr_of!(IDT)).0[32 + offset] };
         if entry.type_attr & 0x80 != 0 {
             present += 1;
+        }
+        if entry.ist == 0 {
+            ist_zero += 1;
         }
         // SAFETY: reading the handler table the stubs were generated into.
         let handler = unsafe { irq_vector_table[offset] };
@@ -381,12 +415,14 @@ pub unsafe fn install_irq_gates() -> bool {
         }
     }
 
-    let ok = present == 16 && matched == 16;
+    // Every IRQ gate must have `ist == 0`: no IRQ may run on an IST stack.
+    let ok = present == 16 && matched == 16 && ist_zero == 16;
     kprintln!(
-        "FORGEFRAME: m1d idt gates vectors=32..47 present={} handler-match={} selector=0x{:04x} ist=0 base=0x{:016x}",
+        "FORGEFRAME: m1d idt gates vectors=32..47 present={} handler-match={} selector=0x{:04x} ist=0 ist-zero={}/16 base=0x{:016x}",
         present,
         matched,
         KERNEL_CODE_SELECTOR,
+        ist_zero,
         idt_base()
     );
     ok
@@ -415,11 +451,15 @@ pub unsafe fn install_apic_gates() -> bool {
 
     let mut present = 0u32;
     let mut matched = 0u32;
+    let mut ist_zero = 0u32;
     for (index, vector) in vectors.iter().enumerate() {
         // SAFETY: `IDT` has 256 entries and both vectors are below 256.
         let entry = unsafe { &(*core::ptr::addr_of!(IDT)).0[*vector] };
         if entry.type_attr & 0x80 != 0 {
             present += 1;
+        }
+        if entry.ist == 0 {
+            ist_zero += 1;
         }
         // SAFETY: reading the handler table the stubs were generated into.
         let handler = unsafe { apic_vector_table[index] };
@@ -431,12 +471,14 @@ pub unsafe fn install_apic_gates() -> bool {
         }
     }
 
-    let ok = present == 2 && matched == 2;
+    // The APIC vectors are IRQs: neither may run on an IST stack.
+    let ok = present == 2 && matched == 2 && ist_zero == 2;
     kprintln!(
-        "FORGEFRAME: m1e idt gates vectors=64,255 present={} handler-match={} selector=0x{:04x} ist=0 base=0x{:016x}",
+        "FORGEFRAME: m1e idt gates vectors=64,255 present={} handler-match={} selector=0x{:04x} ist=0 ist-zero={}/2 base=0x{:016x}",
         present,
         matched,
         KERNEL_CODE_SELECTOR,
+        ist_zero,
         idt_base()
     );
     ok

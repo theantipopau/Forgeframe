@@ -46,7 +46,7 @@ SETUP = (
     "FORGEFRAME: m1e idt gates vectors=64,255 present=2 handler-match=2",
     "FORGEFRAME: m1e pic remapped primary=0x20..0x27 secondary=0x28..0x2f",
     "FORGEFRAME: m1e apic global-enable=",
-    "FORGEFRAME: m1e apic mmio virt=",
+    "FORGEFRAME: m1f apic mmio virt=",
     "FORGEFRAME: m1e apic mode=xapic",
     "FORGEFRAME: m1e calibrated window-us=10000",
     "FORGEFRAME: m1e interrupts enabled if=yes tick-vector=64",
@@ -176,7 +176,7 @@ def positive(text: str, exit_code: int | None, timed_out: bool, marks: dict[str,
             (
                 # The MMIO page is mapped with the rest of the kernel tables,
                 # before the timer setup starts.
-                "FORGEFRAME: m1e apic mmio",
+                "FORGEFRAME: m1f apic mmio",
                 "FORGEFRAME: m1e idt gates",
                 "FORGEFRAME: m1e pic remapped",
                 "FORGEFRAME: m1e apic mode=xapic",
@@ -202,6 +202,32 @@ def positive(text: str, exit_code: int | None, timed_out: bool, marks: dict[str,
             if "global-enable=already-set" in text
             else "EN was clear, so the kernel set it before programming SVR"
         )
+    )
+
+    # M1F: the MMIO page lives in the higher half with PCD+PWT and NX, and the
+    # lower-half identity mapping must be gone. The active-tables line from
+    # `lapic::init` is the one that checks both through the walker.
+    mmio = re.search(
+        r"FORGEFRAME: m1f apic mmio virt=0x([0-9a-f]+) phys=0x([0-9a-f]+) page=4k "
+        r"walked=yes writable=yes pcd=yes pwt=yes nx=yes identity-mapped=(yes|no) "
+        r"verified=(yes|no)",
+        text,
+    )
+    if mmio is None:
+        checks.ok(False, "APIC MMIO walk line reported with PCD+PWT+NX and identity state")
+    else:
+        virt = int(mmio.group(1), 16)
+        phys = int(mmio.group(2), 16)
+        checks.ok(
+            virt >= 0xFFFF_8000_0000_0000,
+            f"APIC MMIO virtual address 0x{virt:x} is in the higher half",
+        )
+        checks.ok(phys != virt, f"the APIC is not identity mapped (virt=0x{virt:x} phys=0x{phys:x})")
+        checks.ok(mmio.group(3) == "no", "the lower-half identity mapping is not present")
+        checks.ok(mmio.group(4) == "yes", "the higher-half mapping is verified by the page walker")
+    checks.ok(
+        "pcd=yes pwt=yes nx=yes walker=verified identity-mapped=no" in text,
+        "the table builder walked the higher-half APIC page with PCD+PWT+NX and no identity alias",
     )
 
     calibration = re.search(
@@ -303,7 +329,7 @@ def negative(text: str, exit_code: int | None, timed_out: bool) -> int:
         in_order(
             text,
             (
-                "FORGEFRAME: m1e apic mmio",
+                "FORGEFRAME: m1f apic mmio",
                 "FORGEFRAME: m1e idt gates",
                 "FORGEFRAME: m1e pic remapped",
                 "FORGEFRAME: m1e calibrated",

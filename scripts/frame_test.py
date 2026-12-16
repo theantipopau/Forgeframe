@@ -37,6 +37,7 @@ REQUIRED_OBJECTS = (
     "tss",
     "idt",
     "ist",
+    "nmi-ist",
     "boot-stack",
 )
 
@@ -144,12 +145,60 @@ def check_log(path: str) -> int:
             and m1c.group(5) == "yes",
             "every page-table frame is allocated, owned, and none free",
         )
-    free_after_tables = len(host_free) - pt_frames
-    checks.ok(free_after_tables >= 0, "page tables fit in the free set")
+    # M1F allocates the 16-frame guarded kernel stack from the same free set
+    # after the page tables. The kernel prints every frame; the host checks that
+    # all 16 are distinct, aligned, owned, and inside the raw free set.
+    stack_prepare = re.search(
+        r"FORGEFRAME: m1f kernel stack prepare frames=(\d+) .*"
+        r"guard-present=no .* owned=(\d+)",
+        text,
+    )
+    stack_frame_lines = [
+        int(value, 16)
+        for value in re.findall(
+            r"FORGEFRAME: m1f kernel stack frame=\d+ phys=0x([0-9a-f]+) owned=yes",
+            text,
+        )
+    ]
+    if stack_prepare is None:
+        checks.ok(False, "M1F kernel stack frames reported")
+        stack_frames = 0
+    else:
+        declared = int(stack_prepare.group(1))
+        owned = int(stack_prepare.group(2))
+        valid = (
+            declared == 16
+            and owned == 16
+            and len(stack_frame_lines) == 16
+            and len(set(stack_frame_lines)) == 16
+            and all(frame % FRAME_SIZE == 0 for frame in stack_frame_lines)
+            and all(frame // FRAME_SIZE in host_free for frame in stack_frame_lines)
+        )
+        checks.ok(
+            declared == 16 and owned == 16,
+            f"kernel stack is 16 owned frames (frames={declared} owned={owned})",
+        )
+        checks.ok(
+            len(stack_frame_lines) == 16 and len(set(stack_frame_lines)) == 16,
+            f"16 distinct kernel stack frames reported ({len(stack_frame_lines)} lines)",
+        )
+        checks.ok(
+            all(frame % FRAME_SIZE == 0 for frame in stack_frame_lines),
+            "every kernel stack frame is page aligned",
+        )
+        checks.ok(
+            all(frame // FRAME_SIZE in host_free for frame in stack_frame_lines),
+            "every kernel stack frame comes from the host-side free set",
+        )
+        stack_frames = declared if valid else 0
+
+    fixed_allocated = pt_frames + stack_frames
+    free_after_tables = len(host_free) - fixed_allocated
+    checks.ok(free_after_tables >= 0, "page tables and the kernel stack fit in the free set")
 
     print(
         f"  host: end={host_end:#x} total={host_total} eligible={len(host_eligible)} "
-        f"reserved={len(host_reserved)} free={len(host_free)} tables={pt_frames}"
+        f"reserved={len(host_reserved)} free={len(host_free)} tables={pt_frames} stack={stack_frames}"
     )
     print(
         f"  kernel: end={k_end:#x} total={k_total} eligible={k_eligible} "
@@ -368,7 +417,11 @@ def check_log(path: str) -> int:
         checks.decimal(int(recovery.group(3)), free_after_tables, "expected free count")
         checks.decimal(int(recovery.group(2)), free_after_tables, "free count recovered")
         checks.ok(recovery.group(4) == "yes", "the first freed frame is reused")
-        checks.decimal(int(recovery.group(5)), pt_frames, "only the page tables remain allocated")
+        checks.decimal(
+            int(recovery.group(5)),
+            fixed_allocated,
+            "only page-table and kernel-stack frames remain allocated",
+        )
 
     cr3 = re.search(
         r"FORGEFRAME: m1b cr3 before=0x([0-9a-f]+) after=0x([0-9a-f]+) unchanged=(yes|no)",
@@ -412,7 +465,11 @@ def check_log(path: str) -> int:
         checks.decimal(int(sweep.group(3)), 0, "sweep never returned a reserved frame")
         checks.decimal(int(sweep.group(4)), 0, "sweep never returned frame 0")
         checks.decimal(int(sweep.group(5)), free_after_tables, "sweep freed every ordinary frame")
-        checks.decimal(int(sweep.group(6)), pt_frames, "free rejected every page-table frame as kernel-owned")
+        checks.decimal(
+            int(sweep.group(6)),
+            fixed_allocated,
+            "free rejected every page-table and kernel-stack frame as kernel-owned",
+        )
         checks.decimal(int(sweep.group(7)), free_after_tables, "sweep recovered the free count")
         checks.ok(sweep.group(9) == "yes" and sweep.group(10) == "yes", "sweep passed")
 
@@ -427,7 +484,11 @@ def check_log(path: str) -> int:
         checks.decimal(int(accounting.group(1)), k_eligible, "final eligible count")
         checks.decimal(int(accounting.group(2)), k_reserved, "final reserved count")
         checks.decimal(int(accounting.group(3)), free_after_tables, "final free count")
-        checks.decimal(int(accounting.group(4)), pt_frames, "page-table frames are the only allocation")
+        checks.decimal(
+            int(accounting.group(4)),
+            fixed_allocated,
+            "page-table and kernel-stack frames are the only allocation",
+        )
         checks.ok(accounting.group(5) == "yes", "final accounting is consistent")
 
     checks.ok(

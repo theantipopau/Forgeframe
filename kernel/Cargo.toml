@@ -50,6 +50,11 @@ m1d-masked-test = ["qemu-test-exit", "legacy-pic-timer"]
 # and exits with a pass status. On a CPU model without x2APIC it reports NOT
 # VERIFIED with its own exit status instead of passing.
 m1d-x2apic-test = ["qemu-test-exit"]
+# Milestone 1F stack gates. The overflow image recurses into the kernel-stack
+# guard and must be reported as a kernel stack overflow; the load image uses
+# the deep stack legally while the APIC timer runs. One per image.
+m1f-stack-overflow-test = ["qemu-test-exit"]
+m1f-stack-load-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

@@ -15,9 +15,10 @@ values the kernel reported:
       and the frame must satisfy the 64-bit alignment rule frame + 56 == RSP & !15.
   gp  vector 13, error code 0x28 (selector index 5), RIP is inside the declared
       fault site, CR2 is explicitly not presented, handler stack is not IST.
-  df  vector 8, error code 0, the handler stack lies inside the IST range the
+  df  vector 8, error code 0, the handler stack lies inside the IST1 range the
       kernel printed, the IST switch is reported as observed, the interrupted
-      RSP is reported unavailable, and CR2 is not presented.
+      RSP is reported unavailable, CR2 is captured as the last page-fault
+      address, and the report is not labelled as a kernel stack overflow.
 
 M1C kinds run after the CR3 switch and check the new permissions:
 
@@ -55,6 +56,7 @@ COMMON_EXPECT = (
     "FORGEFRAME: memmap usable=",
     "FORGEFRAME: m1c page tables active",
     "FORGEFRAME: m1c CR3 SWITCHED",
+    "FORGEFRAME: m1f stack switch",
     "FORGEFRAME: BOOT COMPLETE",
 )
 
@@ -267,7 +269,16 @@ def check_df(text: str, checks: Checks) -> None:
         "FORGEFRAME: EXCEPTION interrupted_rsp=unavailable" in text,
         "interrupted RSP is reported unavailable, not guessed",
     )
-    checks.ok("FORGEFRAME: EXCEPTION cr2=not-read" in text, "CR2 is not presented for #DF")
+    checks.ok(
+        "FORGEFRAME: EXCEPTION cr2=0x" in text
+        and "meaning=last-page-fault" in text,
+        "CR2 is captured as the last page-fault address for #DF",
+    )
+    checks.ok(
+        "FORGEFRAME: EXCEPTION kernel-stack-overflow=no" in text,
+        "the unrelated #DF is not labelled a kernel stack overflow",
+    )
+    checks.ok('label="kernel stack overflow"' not in text, "no overflow label on the unrelated #DF")
     checks.ok(
         "FORGEFRAME: EXCEPTION df-frame=saved-cpu-frame-untrusted" in text,
         "saved #DF frame is labelled untrusted",

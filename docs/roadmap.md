@@ -1,7 +1,7 @@
 # Roadmap
 
-M0, M1A, M1B, M1C, and M1D are committed. M1E is implemented and verified in
-the working tree but **not committed**, awaiting review. Everything from M2
+M0, M1A, M1B, M1C, M1D, and M1E are committed. M1F is implemented and verified
+in the working tree but **not committed**, awaiting review. Everything from M2
 onward is documented, not built, and does not start without approval.
 
 ## M0 - First boot (done)
@@ -85,7 +85,7 @@ M1 is split so each part can be proven before the next one depends on it.
   QEMU CPU model.
 - See `docs/milestone-1d.md`.
 
-### M1E - Local APIC timer (implemented, uncommitted)
+### M1E - Local APIC timer (committed as `1c8c37c`)
 
 - The APIC MMIO page is mapped uncached and NX at the `IA32_APIC_BASE` address,
   and its frame is reserved before the allocator admits anything.
@@ -102,6 +102,28 @@ M1 is split so each part can be proven before the next one depends on it.
 - `legacy-pic-timer` keeps the M1D path buildable and its gate passing.
 - Tick gate at 256 and 512 MiB plus a masked negative control.
 - See `docs/milestone-1e.md`.
+
+### M1F - Guarded kernel stack and higher-half APIC mapping (implemented, uncommitted)
+
+- Kernel execution leaves the Limine boot stack for a 64 KiB stack allocated
+  from M1B frames, mapped RW NX in the higher half with an unmapped guard page
+  directly below it. The trampoline that moves RSP never returns to code that
+  still uses the boot stack, and RSP is aligned for the Rust call.
+- #DF stays on IST1. NMI gets its own IST2 stack with a separate guard page. No
+  IRQ vector uses an IST slot, so nesting cannot overwrite an interrupted frame
+  on a shared IST entry.
+- A #DF whose CR2 or saved RSP is inside the kernel-stack guard page is labelled
+  "kernel stack overflow". The overflow image is delivered as #DF on IST1 after
+  the #PF on the guard cannot be pushed on the exhausted stack.
+- The xAPIC MMIO page moves from the identity address to `0xffffffffa0000000`,
+  with PCD+PWT and NX, checked by a page walk before first use; the physical
+  base still comes from `IA32_APIC_BASE`. The lower-half identity mapping is
+  proved absent by the walker.
+- The Limine boot stack is not reclaimed; the docs record why it cannot be
+  reclaimed yet.
+- Overflow and deep legal load gates, normal-boot switch log, and all earlier
+  gates at 256 and 512 MiB.
+- See `docs/milestone-1f.md`.
 
 ## M2 - User mode
 
@@ -148,11 +170,13 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**Review and commit M1E, then add a guarded kernel stack for interrupts.** The
-APIC timer now interrupts whatever code is running on the boot stack. If that
-code faults during an interrupt, the frame lands on the same stack, and a
-recursive fault has nowhere safe to go. A dedicated interrupt stack with a guard
-page removes that failure mode before anything starts allocating.
+**Review and commit M1F, then add the x2APIC timer path.** A modern test machine
+may hand the kernel over in x2APIC mode, and the current APIC timer fails closed
+in that case because x2APIC has no MMIO page and x2APIC to xAPIC is an illegal
+transition. The startup code already detects the mode and refuses safely; the
+missing piece is an MSR-based timer path, a gate that runs it under `-cpu max`,
+and a rule that never attempts the illegal transition.
 
-Reason: the heap can wait until a real caller needs it. Every future caller
-depends on interrupts being safe, and the timer made that dependency real.
+Reason: the heap can wait until a real caller needs it. Without x2APIC support,
+the M5 hardware bring-up can fail at boot on the target machine before any of
+its drivers run.

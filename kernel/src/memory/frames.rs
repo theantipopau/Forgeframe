@@ -51,13 +51,14 @@
 //! `reserved`, not as free.
 //!
 //! Kernel-owned: a frame allocated for a live kernel object can be claimed with
-//! [`claim_frame`]. M1C claims every page-table frame. A claimed frame stays
-//! counted as allocated and `free` returns [`FreeError::Owned`] for it, so a
-//! caller holding its physical address still cannot return it to the free set.
+//! [`claim_frame`]. M1C claims every page-table frame and M1F claims every
+//! kernel-stack frame. A claimed frame stays counted as allocated and `free`
+//! returns [`FreeError::Owned`] for it, so a caller holding its physical address
+//! still cannot return it to the free set.
 //!
 //! Verified before publication: every frame of the kernel image, GDT, TSS, IDT,
-//! IST stack, boot stack, active page tables and framebuffer is checked and must
-//! not be free. A single contradiction fails the boot.
+//! IST stacks, boot stack, active page tables and framebuffer is checked and
+//! must not be free. A single contradiction fails the boot.
 //!
 //! # Concurrency and aliasing
 //!
@@ -989,7 +990,7 @@ fn verify_objects(
     }
 
     // Kernel-owned tables and stacks: translate through the active tables.
-    let objects: [(&'static str, u64, u64); 4] = [
+    let objects: [(&'static str, u64, u64); 5] = [
         ("gdt", crate::arch::x86_64::gdt::gdt_base(), 40),
         ("tss", crate::arch::x86_64::gdt::tss_base(), 104),
         ("idt", crate::arch::x86_64::idt::idt_base(), 4096),
@@ -997,6 +998,11 @@ fn verify_objects(
             "ist",
             crate::arch::x86_64::gdt::ist_base(),
             crate::arch::x86_64::gdt::ist_top() - crate::arch::x86_64::gdt::ist_base(),
+        ),
+        (
+            "nmi-ist",
+            crate::arch::x86_64::gdt::nmi_base(),
+            crate::arch::x86_64::gdt::nmi_top() - crate::arch::x86_64::gdt::nmi_base(),
         ),
     ];
     for (name, virtual_base, bytes) in objects {

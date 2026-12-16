@@ -15,6 +15,7 @@ pub mod lapic;
 pub mod paging;
 pub mod pic;
 pub mod pit;
+pub mod stack;
 
 /// COM1 base port (16550-compatible UART).
 pub const COM1: u16 = 0x3F8;
@@ -48,6 +49,11 @@ pub const QEMU_X2APIC_UNVERIFIED: u32 = 0x16;
 /// Exit value for a passed M1E APIC timer gate. QEMU turns it into status 47.
 #[cfg(feature = "m1e-timer-test")]
 pub const QEMU_APIC_TIMER_EXIT_CODE: u32 = 0x17;
+
+/// Exit value for a passed M1F deep-stack load gate. QEMU turns it into
+/// status 51, so it cannot be confused with a normal boot or a fault report.
+#[cfg(feature = "m1f-stack-load-test")]
+pub const QEMU_STACK_LOAD_EXIT_CODE: u32 = 0x19;
 
 /// Write one byte to an I/O port.
 ///

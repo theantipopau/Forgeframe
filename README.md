@@ -8,7 +8,7 @@ Forgeframe is an independent desktop operating system. It boots its own kernel
 and will run its own user processes, services, and desktop shell. It is not a
 Linux distribution, not a Windows shell replacement, and not a mock-up.
 
-## Milestones 0, 1A, 1B, 1C, 1D (complete) and 1E (implemented)
+## Milestones 0 through 1F (1F implemented, not committed)
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -18,7 +18,8 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
 - confirms that the bootloader honoured the requested Limine protocol base
   revision,
 - installs its own GDT, TSS, and IDT, with a dedicated 16 KiB IST stack for the
-  double fault, and verifies the tables by reading them back,
+  double fault and a separate 16 KiB IST stack for NMI (vector 2), each with
+  its own unmapped guard page, and verifies the tables by reading them back,
 - reports the bootloader memory map: 34 entries and 202 MiB usable in the
   recorded 1A run (the entry count moves with the image size), labelled as
   bootloader data and reported before the frame allocator is built,
@@ -29,12 +30,20 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
 - builds its own page tables from those frames, maps the kernel by section with
   `NX` permissions, maps the direct map without the kernel image, maps the
   512 KiB boot stack and the framebuffer, leaves an unmapped guard page below
-  the IST stack, claims its page-table frames as kernel-owned, enables
+  each IST stack, claims its page-table frames as kernel-owned, enables
   `CR0.WP`, and switches `CR3` after every mapping is verified,
-- maps the local APIC page uncached and non-executable at the address from
-  `IA32_APIC_BASE`, keeps the APIC globally enabled, enables it in software
-  through the spurious-interrupt vector register, and calibrates its timer
-  against PIT channel 2 (measured count `628213` per 10 ms window here),
+- allocates a 64 KiB kernel stack from those frames and maps it RW NX in the
+  higher half at `0xffffffff90000000`, with an unmapped guard page directly
+  below it, and proves both through the page-table walker,
+- maps the local APIC page in the higher-half MMIO window at
+  `0xffffffffa0000000` (physical base from `IA32_APIC_BASE`, here `0xfee00000`)
+  with PCD+PWT and NX, proves the lower-half identity mapping is gone, keeps the
+  APIC globally enabled, enables it in software through the spurious-interrupt
+  vector register, and calibrates its timer against PIT channel 2 (measured
+  count `631712` per 10 ms window here),
+- moves RSP from the Limine boot stack to the kernel stack through a trampoline
+  that never returns to code still using the boot stack, before any timer or
+  interrupt is enabled, and logs the old and new RSP,
 - remaps the 8259 PICs to vectors 32..47 and masks every line, then runs a
   periodic tick on vector 64 and sends EOI to the APIC; the handler only
   increments an atomic and writes the EOI register,
@@ -57,8 +66,9 @@ Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md),
 [`docs/milestone-1a.md`](docs/milestone-1a.md),
 [`docs/milestone-1b.md`](docs/milestone-1b.md),
 [`docs/milestone-1c.md`](docs/milestone-1c.md),
-[`docs/milestone-1d.md`](docs/milestone-1d.md), and
-[`docs/milestone-1e.md`](docs/milestone-1e.md).
+[`docs/milestone-1d.md`](docs/milestone-1d.md),
+[`docs/milestone-1e.md`](docs/milestone-1e.md), and
+[`docs/milestone-1f.md`](docs/milestone-1f.md).
 
 ## Prerequisites
 
@@ -124,6 +134,16 @@ scripts/build.sh --apic-masked
 python scripts/apic_timer_test.py --image build/forgeframe-test-apic-masked.img \
     --log build/logs/apic-timer-masked.log --timeout 30 --expect-timeout
 
+# 4f. M1F stack gates: overflow must be labelled, deep legal load must pass
+scripts/build.sh --stack-overflow
+python scripts/stack_test.py --kind overflow \
+    --image build/forgeframe-test-stack-overflow.img \
+    --log build/logs/m1f-overflow.log
+scripts/build.sh --stack-load
+python scripts/stack_test.py --kind load \
+    --image build/forgeframe-test-stack-load.img \
+    --log build/logs/m1f-load-256M.log --memory 256M
+
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
 ```
@@ -178,13 +198,23 @@ rate from the host wall clock and says it is approximate. A second image runs
 the same wait with IRQ0 masked and must fail by timeout, not pass.
 
 Then it boots the M1E APIC timer image at both sizes. `scripts/apic_timer_test.py`
-requires the APIC IDT gates, the software enable through SVR, the uncached NX
-page mapping, the PIT calibration, a periodic vector above 32, and `IF=1`
-before `INTERRUPT READY`; it then requires the wait and pass lines, a delta of
-at least 100 ticks, monotonic samples, at least one `hlt` return, both 8259
-masks at `0xff`, and no stray PIC vector. A second image runs with the APIC
-timer LVT masked and must fail by timeout. The measured count, the reload and
-the achieved rate are reported as approximate under TCG.
+requires the APIC IDT gates, the software enable through SVR, the higher-half
+PCD+PWT+NX page mapping with the identity mapping absent, the PIT calibration,
+a periodic vector above 32, and `IF=1` before `INTERRUPT READY`; it then
+requires the wait and pass lines, a delta of at least 100 ticks, monotonic
+samples, at least one `hlt` return, both 8259 masks at `0xff`, and no stray PIC
+vector. A second image runs with the APIC timer LVT masked and must fail by
+timeout. The measured count, the reload and the achieved rate are reported as
+approximate under TCG.
+
+Then it boots the two M1F images. `scripts/stack_test.py --kind overflow`
+requires the recursive stack overflow to arrive as #DF on IST1, labelled
+`"kernel stack overflow"`, with CR2 and the saved RSP inside the guard page and
+exit status 35. `--kind load` requires the deep legal stack use to span 5 APIC
+ticks with at least 16 KiB of headroom above the guard, no fault, and exit
+status 51, at 256 MiB and 512 MiB. The normal boot must show the switch from
+the Limine boot stack to the kernel stack, and the APIC walk must show the
+higher-half page with PCD+PWT+NX and `identity-mapped=no`.
 
 ## Boot flow
 
@@ -194,11 +224,14 @@ the achieved rate are reported as approximate under TCG.
    requested protocol structures, exits boot services, and jumps to `_start`.
 3. `_start` enables SSE, aligns the stack, and calls `kernel_main` (Rust).
 4. `kernel_main` installs the GDT, TSS, and IDT, reads them back, verifies the
-   double-fault stack, reports the memory map, builds the physical frame
-   allocator and proves its exclusions, builds kernel page tables and switches
-   `CR3`, remaps the PICs and starts the PIT, installs the IRQ gates, enables
-   interrupts, draws the boot screen, prints `BOOT COMPLETE`, and sleeps in
-   `hlt` (or asks QEMU to exit in a test build).
+   double-fault and NMI stacks, reports the memory map, builds the physical
+   frame allocator and proves its exclusions, builds kernel page tables and
+   switches `CR3`, allocates and maps the guarded kernel stack and the
+   higher-half APIC page, and then moves RSP to the kernel stack through a
+   trampoline that never returns to the Limine stack. The continuation starts
+   the local APIC timer (or the legacy 8259/PIT path when built with
+   `legacy-pic-timer`), enables interrupts, draws the boot screen, prints
+   `BOOT COMPLETE`, and sleeps in `hlt` (or asks QEMU to exit in a test build).
 
 The image is built by `scripts/mkimage.py`: a raw 33 MiB disk with an MBR and a
 FAT16 EFI System Partition. It is written directly because `xorriso` and
@@ -228,10 +261,11 @@ kernel/                 freestanding kernel crate (no_std, no alloc)
   src/m1c_tests.rs      M1C permission and IST guard tests (test images only)
   src/m1d_tests.rs      M1D tick gate and its masked negative control
   src/m1e_tests.rs      M1E APIC tick gate and its masked negative control
+  src/m1f_tests.rs      M1F stack overflow and deep legal load tests
   src/timer.rs          tick source selection, IRQ dispatch, EOI, sti
   src/arch/x86_64/      port I/O, hlt/sti, test exit, GDT/TSS/IDT, fault reports,
-                        page-table walk, builder and CR3 switch, 8259, PIT and
-                        the local APIC timer
+                        page-table walk, builder and CR3 switch, guard stack,
+                        8259, PIT and the local APIC timer
 boot/limine.conf        bootloader configuration
 scripts/
   fetch-deps.sh         download and verify pinned tools
@@ -243,6 +277,7 @@ scripts/
   frame_test.py         allocator gate: recomputes counts from the raw map
   timer_test.py         PIC timer gate: ticks across hlt, and a masked negative control
   apic_timer_test.py    APIC timer gate: calibration, EOI, masks, and the masked control
+  stack_test.py         M1F gates: stack overflow report and deep legal stack load
   x2apic_test.py        x2APIC to disabled transition on an x2APIC CPU model
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
@@ -261,6 +296,8 @@ docs/
   milestone-1b.md       physical frame allocator: design, gates, frame counts
   milestone-1c.md       kernel page tables: mappings, CR3 switch, fault gates
   milestone-1d.md       timer: PIC remap, PIT rate, handler contract, tick gate
+  milestone-1e.md       local APIC timer: SVR enable, calibration, tick gate
+  milestone-1f.md       guarded kernel stack, NMI IST, higher-half APIC mapping
   roadmap.md
 ```
 
@@ -276,15 +313,17 @@ docs/
   start trampoline, not for general allocation. M1C owns the page tables and
   direct-map layout, but there is still no heap and no reclaim of bootloader or
   ACPI memory; the HHDM offset and the memory map are still Limine's.
-- **Timer interrupts only.** IRQ0 (the PIT) is the only unmasked line. The
-  handler counts ticks and sends EOI; nothing waits on the count yet, so there
-  is no sleep API, no scheduler, no user mode, no filesystem, no persistence,
-  no input, and no networking. The kernel sleeps in `hlt` and wakes on each
-  tick. One CPU only.
+- **Timer interrupts only.** The default build takes the tick from the local
+  APIC timer on vector 64; the 8259/PIT path is kept behind `legacy-pic-timer`.
+  The handler counts ticks and sends EOI; nothing waits on the count yet, so
+  there is no sleep API, no scheduler, no user mode, no filesystem, no
+  persistence, no input, and no networking. The kernel sleeps in `hlt` and wakes
+  on each tick. One CPU only.
 - **Exceptions are diagnostic only.** #PF, #GP, and #DF report and stop the CPU;
-  there is no recovery. The double-fault stack now has an unmapped guard page
-  below its own page-aligned region, and the kernel runs on its own page tables
-  (M1C, `4ff0397`).
+  there is no recovery. The kernel runs on a 64 KiB guarded kernel stack in the
+  higher half; #DF and NMI have their own 16 KiB IST stacks with guard pages;
+  an overflow of the kernel stack is labelled "kernel stack overflow". The
+  Limine boot stack is no longer used but is not reclaimed.
 - **The windowed path was started, not seen.** In the Milestone 1A session
   `scripts/run.sh` booted to `BOOT COMPLETE` with no SDL or video error, but no
   window was observed. Do not read this README as evidence that the GUI window

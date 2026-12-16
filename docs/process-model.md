@@ -70,7 +70,10 @@ the process and keeps running.
 ## What M0 and M1 must preserve
 
 - Kernel code and data stay in the higher half so user space can occupy the
-  lower half.
+  lower half. Kernel stacks and kernel MMIO are in the higher half too: the
+  64 KiB kernel stack is at `0xffffffff90000000` with a guard page below it,
+  and the local APIC page is at `0xffffffffa0000000`, not identity mapped
+  (M1F). No kernel mapping may return to the lower half.
 - Syscall entry must be able to run without relying on the user stack.
 - The exception path reports a fault and halts (M1A, done). Recovering a user
   fault and reaping only that process is part of M2 (see `docs/roadmap.md`).

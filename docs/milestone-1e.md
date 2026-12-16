@@ -1,6 +1,7 @@
 # Milestone 1E: the local APIC timer
 
-Status: implemented and verified in the working tree. Not committed.
+Status: committed as `1c8c37c`. M1F later moved the APIC page to the higher
+half; see `docs/milestone-1f.md`.
 
 M1D took its tick from the 8259 PIC and the PIT. M1E moves the tick to the
 local APIC timer, which is what a multiprocessor kernel and per-CPU timekeeping
@@ -45,6 +46,9 @@ kernel fails the boot with a clear message. It does not attempt the illegal
 x2APIC to xAPIC transition. OVMF on this machine does not leave x2APIC on.
 
 ## The MMIO page
+
+> M1F removed the lower-half identity mapping described in this section and
+> mapped the page at `0xffffffffa0000000`; see `docs/milestone-1f.md`.
 
 The base comes from `IA32_APIC_BASE`, not a constant; it is `0xfee00000` here.
 M1C maps the page identity at that address with `PCD` and `PWT` (uncached) and

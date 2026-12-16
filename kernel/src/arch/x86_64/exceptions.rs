@@ -42,15 +42,19 @@
 //! mismatch is reported as `frame-check=INCONSISTENT` and the value is not
 //! presented as reliable.
 //!
-//! `CR2` is meaningful only for `#PF`. It is captured by the `#PF` stub before
-//! anything can overwrite it, and it is reported as "not-read" for every other
-//! vector, including `#DF`.
+//! `CR2` is meaningful for `#PF` and, as the last page-fault address, for `#DF`.
+//! Both stubs capture it before anything can overwrite it. Every other vector
+//! reports it as "not-read".
 //!
-//! A double fault runs on the IST stack. The CPU still saves an `RSP` slot, but
-//! the frame describes the second delivery attempt, so the handler reports the
-//! interrupted RSP as unavailable and labels the saved value untrusted.
+//! A double fault runs on IST1 and NMI runs on IST2. The CPU still saves an
+//! `RSP` slot for `#DF`, but the frame describes the second delivery attempt,
+//! so the handler reports the interrupted RSP as unavailable and labels the
+//! saved value untrusted. When that saved RSP or `CR2` lies inside the M1F
+//! kernel-stack guard page, the report is labelled "kernel stack overflow":
+//! the first fault was a stack push into the guard, and the second fault during
+//! its delivery escalated to `#DF`.
 
-use crate::arch::x86_64::gdt;
+use crate::arch::x86_64::{gdt, stack};
 #[cfg(not(feature = "qemu-test-exit"))]
 use crate::arch::x86_64::halt_forever;
 #[cfg(feature = "qemu-test-exit")]
@@ -123,7 +127,9 @@ pub extern "C" fn forgeframe_exception_dispatch(
 
     // Handler stack, captured by the stub before it pushed the vector. Distinct
     // from the interrupted stack.
-    let in_ist = gdt::ist_contains(handler_stack);
+    let in_df_ist = gdt::ist_contains(handler_stack);
+    let in_nmi_ist = gdt::nmi_contains(handler_stack);
+    let in_ist = in_df_ist || in_nmi_ist;
     kprintln!(
         "FORGEFRAME: EXCEPTION handler_stack=0x{:016x} label=handler-entry-stack region={}",
         handler_stack,
@@ -133,7 +139,21 @@ pub extern "C" fn forgeframe_exception_dispatch(
         "FORGEFRAME: EXCEPTION ist=0x{:016x}..0x{:016x} contains_handler_stack={}",
         gdt::ist_base(),
         gdt::ist_top(),
-        yes_no(in_ist)
+        yes_no(in_df_ist)
+    );
+    kprintln!(
+        "FORGEFRAME: EXCEPTION nmi-ist=0x{:016x}..0x{:016x} contains_handler_stack={}",
+        gdt::nmi_base(),
+        gdt::nmi_top(),
+        yes_no(in_nmi_ist)
+    );
+    kprintln!(
+        "FORGEFRAME: EXCEPTION kernel-stack=0x{:016x}..0x{:016x} guard=0x{:016x}..0x{:016x} contains_handler_stack={}",
+        stack::KERNEL_STACK_BASE,
+        stack::KERNEL_STACK_TOP,
+        stack::KERNEL_STACK_GUARD_START,
+        stack::KERNEL_STACK_GUARD_END,
+        yes_no(stack::contains(handler_stack))
     );
 
     // The CPU pushes SS:RSP unconditionally in 64-bit mode, and aligns the push
@@ -208,6 +228,39 @@ pub extern "C" fn forgeframe_exception_dispatch(
             bit(frame.error_code, 5),
             bit(frame.error_code, 6)
         );
+    } else if is_double_fault {
+        if cr2_capture == CR2_NOT_CAPTURED {
+            kprintln!("FORGEFRAME: EXCEPTION cr2=unavailable reason=stub-did-not-capture");
+        } else {
+            kprintln!(
+                "FORGEFRAME: EXCEPTION cr2=0x{:016x} meaning=last-page-fault captured=at-stub-entry",
+                cr2_capture
+            );
+        }
+        // A push into the unmapped kernel-stack guard faults once; delivering
+        // that #PF on the same stack faults again and escalates to #DF. CR2
+        // then holds the guard address, and the saved RSP may also be inside
+        // the guard. Either one is proof of a kernel stack overflow.
+        let cr2_in_guard = cr2_capture != CR2_NOT_CAPTURED && stack::guard_contains(cr2_capture);
+        let saved_rsp_in_guard = stack::guard_contains(saved_rsp);
+        let overflow = cr2_in_guard || saved_rsp_in_guard;
+        let fault_address = if cr2_in_guard { cr2_capture } else { saved_rsp };
+        kprintln!(
+            "FORGEFRAME: EXCEPTION kernel-stack-overflow={} guard=0x{:016x}..0x{:016x} cr2-in-guard={} saved-rsp-in-guard={}",
+            yes_no(overflow),
+            stack::KERNEL_STACK_GUARD_START,
+            stack::KERNEL_STACK_GUARD_END,
+            yes_no(cr2_in_guard),
+            yes_no(saved_rsp_in_guard)
+        );
+        if overflow {
+            kprintln!(
+                "FORGEFRAME: EXCEPTION label=\"kernel stack overflow\" fault-address=0x{:016x} address-in-guard=yes stack=0x{:016x}..0x{:016x}",
+                fault_address,
+                stack::KERNEL_STACK_BASE,
+                stack::KERNEL_STACK_TOP
+            );
+        }
     } else {
         kprintln!(
             "FORGEFRAME: EXCEPTION cr2=not-read reason=vector-{}-has-no-cr2-meaning",

@@ -68,9 +68,10 @@ SECTIONS
         *(.bss .bss.*)
         *(COMMON)
 
-        /* IST guard: one page that no object may use. M1C leaves it unmapped.
-         * The stack itself is page aligned and exactly 16 KiB, in its own
-         * input section, so no other object shares its pages. */
+        /* IST guards: one page below each IST stack that no object may use.
+         * M1C leaves both unmapped. Each stack is page aligned and exactly
+         * 16 KiB, in its own input section, so no other object shares its
+         * pages. IST1 is the double-fault stack; IST2 is the NMI stack. */
         . = ALIGN(4096);
         __ist_guard_start = .;
         . += 4096;
@@ -78,6 +79,14 @@ SECTIONS
         KEEP(*(.ist_stack))
         . = ALIGN(4096);
         __ist_stack_end = .;
+
+        . = ALIGN(4096);
+        __nmi_guard_start = .;
+        . += 4096;
+        __nmi_stack_start = .;
+        KEEP(*(.nmi_stack))
+        . = ALIGN(4096);
+        __nmi_stack_end = .;
         __bss_end = .;
     } :data
 

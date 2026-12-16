@@ -7,12 +7,13 @@
 //! at `hhdm + p`; a wrong answer is a diagnostic error, not memory damage.
 //!
 //! The build half allocates tables from the M1B frames, maps the kernel image,
-//! the direct map, the boot stack, the framebuffer and the live Limine pages,
-//! verifies all of it through the new root, and only then switches `CR3`.
-//! Kernel-owned table frames are claimed in the allocator, so `free` rejects
-//! them even if a caller has their physical address.
+//! the direct map, the boot stack, the framebuffer, the live Limine pages, the
+//! M1F guarded kernel stack and the higher-half local APIC MMIO page, verifies
+//! all of it through the new root, and only then switches `CR3`. Kernel-owned
+//! table frames are claimed in the allocator, so `free` rejects them even if a
+//! caller has their physical address.
 
-use super::{cpu, gdt};
+use super::{cpu, gdt, stack};
 use crate::kprintln;
 use crate::limine::{self, memmap_type};
 use crate::memory::frames;
@@ -28,6 +29,19 @@ const KIB512: u64 = 512 * 1024;
 /// Upper bound on page tables one builder may allocate. At 512 MiB the builder
 /// uses fewer than 60; the limit fails the boot instead of allocating forever.
 const MAX_TABLE_FRAMES: usize = 160;
+
+/// Higher-half virtual window for the local APIC MMIO page (M1F).
+///
+/// The three fixed kernel virtual windows are: image at `0xffff_ffff_8000_0000`
+/// (linker), guarded stack at `0xffff_ffff_9000_0000`, APIC MMIO at
+/// `0xffff_ffff_a000_0000`.
+///
+/// `docs/process-model.md` reserves the lower half for user space, so the xAPIC
+/// page is no longer identity mapped. The physical page still comes from
+/// `IA32_APIC_BASE`; only its offset is added to this base. The window is in
+/// the same 1 GiB region as the kernel image, far above the image and the
+/// kernel stack, and nothing else may map these pages.
+pub const APIC_MMIO_VIRT_BASE: u64 = 0xffff_ffff_a000_0000;
 
 /// Physical-address bits in a page-table entry (bits 51:12).
 const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
@@ -59,6 +73,10 @@ pub struct Mapping {
     pub no_execute: bool,
     /// The leaf entry asks for uncached memory (`PCD` or `PWT`).
     pub uncached: bool,
+    /// The leaf entry sets page-level cache disable (M1F checks both bits).
+    pub pcd: bool,
+    /// The leaf entry sets page-level write-through (M1F checks both bits).
+    pub pwt: bool,
 }
 
 impl Mapping {
@@ -71,6 +89,8 @@ impl Mapping {
         user: false,
         no_execute: false,
         uncached: false,
+        pcd: false,
+        pwt: false,
     };
 }
 
@@ -129,6 +149,8 @@ pub fn probe_from(root: u64, address: u64, hhdm: Option<u64>) -> Mapping {
                 user: false,
                 no_execute: false,
                 uncached: false,
+                pcd: false,
+                pwt: false,
             };
         }
         writable &= entry & WRITABLE != 0;
@@ -151,6 +173,8 @@ pub fn probe_from(root: u64, address: u64, hhdm: Option<u64>) -> Mapping {
                 user,
                 no_execute: entry & NO_EXECUTE != 0,
                 uncached: entry & (PWT | PCD) != 0,
+                pcd: entry & PCD != 0,
+                pwt: entry & PWT != 0,
             };
         }
         table = entry & ADDRESS_MASK;
@@ -167,6 +191,8 @@ pub fn probe_from(root: u64, address: u64, hhdm: Option<u64>) -> Mapping {
         // returned above read them from their own entry.
         no_execute: last & NO_EXECUTE != 0,
         uncached: last & (PWT | PCD) != 0,
+        pcd: last & PCD != 0,
+        pwt: last & PWT != 0,
     }
 }
 
@@ -309,6 +335,7 @@ extern "C" {
     static __bss_start: u8;
     static __bss_end: u8;
     static __ist_guard_start: u8;
+    static __nmi_guard_start: u8;
     static __kernel_end: u8;
 }
 
@@ -323,6 +350,7 @@ struct Sections {
     bss_start: u64,
     bss_end: u64,
     guard_start: u64,
+    nmi_guard_start: u64,
     kernel_end: u64,
 }
 
@@ -340,6 +368,7 @@ impl Sections {
             bss_start: core::ptr::addr_of!(__bss_start) as u64,
             bss_end: core::ptr::addr_of!(__bss_end) as u64,
             guard_start: core::ptr::addr_of!(__ist_guard_start) as u64,
+            nmi_guard_start: core::ptr::addr_of!(__nmi_guard_start) as u64,
             kernel_end: core::ptr::addr_of!(__kernel_end) as u64,
         }
     }
@@ -385,6 +414,25 @@ impl PageTables {
 
     fn entry(&self, table: u64, index: u64) -> *mut u64 {
         (self.hhdm + table + index * 8) as *mut u64
+    }
+
+    /// The physical root address this builder installs in `CR3`.
+    pub fn root(&self) -> u64 {
+        self.root
+    }
+
+    /// Map one page and verify it through this builder's root.
+    ///
+    /// M1F maps the kernel stack this way, so the mapping is walked before
+    /// `CR3` switches to it.
+    pub fn map_verified(&mut self, virt: u64, phys: u64, perms: Permissions) -> bool {
+        self.map_4k(virt, phys, perms) && self.check(virt, perms)
+    }
+
+    /// True when the walk through this builder's root reaches no mapping.
+    pub fn is_absent(&self, virt: u64) -> bool {
+        let mapping = probe_from(self.root, virt, Some(self.hhdm));
+        mapping.walked && !mapping.mapped
     }
 
     fn step(&mut self, table: u64, index: u64) -> Option<Step> {
@@ -501,14 +549,14 @@ impl PageTables {
         name: &'static str,
         start: u64,
         end: u64,
-        skip: Option<u64>,
+        skip: &[u64],
         perms: Permissions,
     ) -> bool {
         let mut virt = start & !0xfff;
         let mut pages = 0u64;
         let mut skipped = 0u64;
         while virt < end {
-            if skip == Some(virt) {
+            if skip.contains(&virt) {
                 skipped += 1;
                 virt += 4096;
                 continue;
@@ -630,27 +678,34 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
 
     let symbols = Sections::read();
     let guard = gdt::ist_guard_start();
-    if symbols.kernel_end < symbols.bss_end || symbols.guard_start != guard
+    let nmi_guard = gdt::nmi_guard_start();
+    if symbols.kernel_end < symbols.bss_end
+        || symbols.guard_start != guard
         || guard + 4096 != gdt::ist_base()
         || !gdt::ist_layout_ok()
+        || symbols.nmi_guard_start != nmi_guard
+        || nmi_guard + 4096 != gdt::nmi_base()
+        || !gdt::nmi_layout_ok()
     {
         kprintln!(
-            "FORGEFRAME: FATAL: m1c IST guard layout mismatch (symbol=0x{:x} gdt=0x{:x} base=0x{:x})",
+            "FORGEFRAME: FATAL: m1f IST guard layout mismatch (ist-symbol=0x{:x} ist=0x{:x} nmi-symbol=0x{:x} nmi=0x{:x})",
             symbols.guard_start,
             guard,
-            gdt::ist_base()
+            symbols.nmi_guard_start,
+            nmi_guard
         );
         return false;
     }
 
     // 1. Kernel image, by section, from linker symbols. 4 KiB pages so the
     //    IST guard page can be left unmapped.
-    let sections: [(&'static str, u64, u64, Option<u64>, Permissions); 5] = [
-        ("limine-requests", symbols.kernel_start, symbols.text_start, None, Permissions::read_write()),
-        ("text", symbols.text_start, symbols.text_end, None, Permissions::text()),
-        ("rodata", symbols.rodata_start, symbols.rodata_end, None, Permissions::read_only()),
-        ("data", symbols.data_start, symbols.data_end, None, Permissions::read_write()),
-        ("bss", symbols.bss_start, symbols.bss_end, Some(guard), Permissions::read_write()),
+    let guards = [guard, nmi_guard];
+    let sections: [(&'static str, u64, u64, &[u64], Permissions); 5] = [
+        ("limine-requests", symbols.kernel_start, symbols.text_start, &[], Permissions::read_write()),
+        ("text", symbols.text_start, symbols.text_end, &[], Permissions::text()),
+        ("rodata", symbols.rodata_start, symbols.rodata_end, &[], Permissions::read_only()),
+        ("data", symbols.data_start, symbols.data_end, &[], Permissions::read_write()),
+        ("bss", symbols.bss_start, symbols.bss_end, &guards, Permissions::read_write()),
     ];
     for (name, start, end, skip, perms) in sections {
         if end < start || !tables.map_section(name, start, end, skip, perms) {
@@ -787,27 +842,67 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
         kprintln!("FORGEFRAME: m1c framebuffer absent; serial only");
     }
 
-    // 3b. Local APIC MMIO page: identity mapped, uncached (PCD+PWT) and NX. The
-    //     base comes from IA32_APIC_BASE, not a constant, so a CPU that puts the
-    //     APIC somewhere else still works. The frame is reserved before the
-    //     allocator admits anything (frames::init), so it cannot be handed out.
+    // 3b. Local APIC MMIO page: higher-half, uncached (PCD+PWT) and NX (M1F).
+    //     The physical base comes from IA32_APIC_BASE, not a constant, so a CPU
+    //     that puts the APIC somewhere else still works. The frame is reserved
+    //     before the allocator admits anything (frames::init), so it cannot be
+    //     handed out. The lower-half identity mapping is absent and this is
+    //     proved through the new root before the mapping is accepted.
     if let Some(apic_base) = cpu::apic_base() {
-        let page = apic_base & !0xfff;
-        let existing = probe(page, Some(hhdm));
-        if existing.mapped {
-            kprintln!("FORGEFRAME: FATAL: m1e apic page 0x{:x} is already mapped", page);
+        let physical = apic_base & !0xfff;
+        let virt = APIC_MMIO_VIRT_BASE + (apic_base & 0xfff);
+        let identity = probe_from(tables.root, physical, Some(hhdm));
+        if !identity.walked || identity.mapped {
+            kprintln!(
+                "FORGEFRAME: FATAL: m1f apic identity page 0x{:x} is mapped or not walkable (walked={} mapped={})",
+                physical,
+                yes_no(identity.walked),
+                yes_no(identity.mapped)
+            );
             return false;
         }
-        if !tables.map_4k(page, page, Permissions::io()) || !tables.check(page, Permissions::io()) {
-            kprintln!("FORGEFRAME: FATAL: m1e apic page 0x{:x} failed to map", page);
+        if !tables.map_verified(virt, physical, Permissions::io()) {
+            kprintln!(
+                "FORGEFRAME: FATAL: m1f apic page virt=0x{:x} phys=0x{:x} failed to map and verify",
+                virt,
+                physical
+            );
+            return false;
+        }
+        let active = probe_from(tables.root, virt, Some(hhdm));
+        if !active.walked
+            || !active.mapped
+            || active.physical != physical
+            || !active.writable
+            || !active.pcd
+            || !active.pwt
+            || !active.no_execute
+        {
+            kprintln!(
+                "FORGEFRAME: FATAL: m1f apic page walked phys=0x{:x} writable={} pcd={} pwt={} nx={}",
+                active.physical,
+                yes_no(active.writable),
+                yes_no(active.pcd),
+                yes_no(active.pwt),
+                yes_no(active.no_execute)
+            );
             return false;
         }
         kprintln!(
-            "FORGEFRAME: m1e apic mmio virt=0x{:x} phys=0x{:x} pages=1 writable=yes nx=yes cache=uncached verified=yes",
-            page, page
+            "FORGEFRAME: m1f apic mmio virt=0x{:x} phys=0x{:x} pages=1 writable=yes pcd=yes pwt=yes nx=yes walker=verified identity-mapped=no",
+            virt, physical
         );
     } else {
-        kprintln!("FORGEFRAME: m1e apic absent; no MMIO page mapped");
+        kprintln!("FORGEFRAME: m1f apic absent; no MMIO page mapped");
+    }
+
+    // 3c. M1F: the guarded kernel stack. Sixteen frames from M1B, mapped RW NX
+    //     and walked through this root before CR3 switches; the page below the
+    //     stack is left unmapped. kernel_main moves RSP here after the switch.
+    // SAFETY: the frame allocator is published, interrupts are disabled, this
+    // is the only call, and this builder becomes the active root below.
+    if !unsafe { stack::prepare(&mut tables, hhdm) } {
+        return false;
     }
 
     // 4. Every bootloader-reclaimable range, page by page: the boot stack and
@@ -919,9 +1014,24 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
         );
         return false;
     }
+    let nmi_guard_mapping = probe_from(tables.root, nmi_guard, Some(hhdm));
+    if !nmi_guard_mapping.walked || nmi_guard_mapping.mapped {
+        kprintln!(
+            "FORGEFRAME: FATAL: m1f nmi guard 0x{:x} walked={} present={} (must be walked and absent)",
+            nmi_guard,
+            yes_no(nmi_guard_mapping.walked),
+            yes_no(nmi_guard_mapping.mapped)
+        );
+        return false;
+    }
     kprintln!(
         "FORGEFRAME: m1c guard virt=0x{:016x} bytes=4096 walked=yes present=no source=linker-hole",
         guard
+    );
+    kprintln!(
+        "FORGEFRAME: m1f guards ist=0x{:016x} nmi=0x{:016x} bytes=4096 walked=yes present=no source=linker-hole",
+        guard,
+        nmi_guard
     );
 
     // 8. Nothing used after the switch is left unmapped: every object above
@@ -955,15 +1065,15 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
     //    tables through the new direct map.
     let mut active_ok = true;
     for (name, start, end, skip, perms) in [
-        ("limine-requests", symbols.kernel_start, symbols.text_start, None, Permissions::read_write()),
-        ("text", symbols.text_start, symbols.text_end, None, Permissions::text()),
-        ("rodata", symbols.rodata_start, symbols.rodata_end, None, Permissions::read_only()),
-        ("data", symbols.data_start, symbols.data_end, None, Permissions::read_write()),
-        ("bss", symbols.bss_start, symbols.bss_end, Some(guard), Permissions::read_write()),
+        ("limine-requests", symbols.kernel_start, symbols.text_start, &[][..], Permissions::read_write()),
+        ("text", symbols.text_start, symbols.text_end, &[][..], Permissions::text()),
+        ("rodata", symbols.rodata_start, symbols.rodata_end, &[][..], Permissions::read_only()),
+        ("data", symbols.data_start, symbols.data_end, &[][..], Permissions::read_write()),
+        ("bss", symbols.bss_start, symbols.bss_end, &guards[..], Permissions::read_write()),
     ] {
         let mut page = start;
         while page < end {
-            if Some(page) != skip && !tables.check(page, perms) {
+            if !skip.contains(&page) && !tables.check(page, perms) {
                 kprintln!(
                     "FORGEFRAME: FATAL: m1c active section={} page=0x{:x} lost its permissions",
                     name,
@@ -994,7 +1104,34 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
             active_ok = false;
         }
     }
-    active_ok &= !probe(guard, Some(hhdm)).mapped;
+    for page in (stack::KERNEL_STACK_BASE..stack::KERNEL_STACK_TOP).step_by(4096) {
+        let mapping = probe(page, Some(hhdm));
+        if !mapping.walked || !mapping.mapped || !mapping.writable || !mapping.no_execute {
+            kprintln!(
+                "FORGEFRAME: FATAL: m1f active kernel stack page 0x{:x} is not mapped RW NX",
+                page
+            );
+            active_ok = false;
+            break;
+        }
+    }
+    for (name, absent_at) in [
+        ("ist-guard", guard),
+        ("nmi-guard", nmi_guard),
+        ("kernel-stack-guard", stack::KERNEL_STACK_GUARD_START),
+    ] {
+        let mapping = probe(absent_at, Some(hhdm));
+        if !mapping.walked || mapping.mapped {
+            kprintln!(
+                "FORGEFRAME: FATAL: m1f active guard {} 0x{:x} walked={} present={}",
+                name,
+                absent_at,
+                yes_no(mapping.walked),
+                yes_no(mapping.mapped)
+            );
+            active_ok = false;
+        }
+    }
     active_ok &= !probe(hhdm + kernel_phys_start, Some(hhdm)).mapped;
     active_ok &= cpu::read_cr3() == new_cr3;
     if !active_ok {

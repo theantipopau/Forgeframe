@@ -1,7 +1,9 @@
 //! Milestone 1E: the local APIC timer in xAPIC mode.
 //!
-//! The APIC is reached through its MMIO page, which M1C maps uncached and
-//! non-executable at the address in `IA32_APIC_BASE`. This module never touches
+//! The APIC is reached through its MMIO page, which M1F maps uncached and
+//! non-executable in the higher-half MMIO window. The physical base still comes
+//! from `IA32_APIC_BASE`; the lower-half identity mapping is gone. This module
+//! never touches
 //! the global enable bit unless the firmware left the APIC off: a global
 //! disable would reset SVR, TPR, every LVT entry and the timer, and the audit in
 //! `docs/milestone-1d.md` shows the only legal way out of x2APIC is one write
@@ -118,27 +120,38 @@ pub fn init() -> Option<u64> {
         kprintln!("FORGEFRAME: m1e apic global-enable=already-set action=keep reason=disable-resets-svr-lvt-tpr-and-timer");
     }
 
-    BASE.store(state.base, Ordering::Relaxed);
+    // The physical page is mapped in the higher-half MMIO window (M1F). The
+    // identity mapping must be absent: the lower half belongs to user space.
+    let virt = paging::APIC_MMIO_VIRT_BASE + (state.base & 0xfff);
+    BASE.store(virt, Ordering::Relaxed);
 
-    let mapping = paging::probe(state.base, limine::hhdm_offset());
+    let mapping = paging::probe(virt, limine::hhdm_offset());
+    let identity = paging::probe(state.base, limine::hhdm_offset());
+    let identity_absent = identity.walked && !identity.mapped;
     let mapping_ok = mapping.walked
         && mapping.mapped
         && mapping.physical == state.base
         && mapping.writable
-        && mapping.uncached
-        && mapping.no_execute;
+        && mapping.pcd
+        && mapping.pwt
+        && mapping.no_execute
+        && identity_absent;
     kprintln!(
-        "FORGEFRAME: m1e apic mmio virt=0x{:x} phys=0x{:x} page=4k walked={} writable={} nx={} cache={} verified={}",
+        "FORGEFRAME: m1f apic mmio virt=0x{:x} phys=0x{:x} page=4k walked={} writable={} pcd={} pwt={} nx={} identity-mapped={} verified={}",
+        virt,
         state.base,
-        mapping.physical,
         yes_no(mapping.walked),
         yes_no(mapping.writable),
+        yes_no(mapping.pcd),
+        yes_no(mapping.pwt),
         yes_no(mapping.no_execute),
-        if mapping.uncached { "uncached" } else { "cached" },
+        yes_no(!identity_absent),
         yes_no(mapping_ok)
     );
     if !mapping_ok {
-        kprintln!("FORGEFRAME: FATAL: m1e the APIC page is not mapped writable, uncached and NX");
+        kprintln!(
+            "FORGEFRAME: FATAL: m1f the APIC page is not mapped writable, PCD+PWT, NX in the higher half, or its identity mapping is still present"
+        );
         return None;
     }
 

@@ -11,7 +11,11 @@
 #      meaningful), faulting RIP, and handler stack,
 #   5. run the frame allocator gate at 256 and 512 MiB on the new page tables,
 #   6. run the M1D timer gate at 256 and 512 MiB, then its negative control:
-#      an image with IRQ0 masked must fail by timeout, not pass.
+#      an image with IRQ0 masked must fail by timeout, not pass,
+#   7. run the M1E APIC timer gate at 256 and 512 MiB and its masked control,
+#   8. run the M1F stack gates: the overflow image must report a kernel stack
+#      overflow on IST1, and the deep legal load must advance ticks at 256 and
+#      512 MiB.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,6 +39,8 @@ EXPECT=(
     --expect "FORGEFRAME: memmap usable="
     --expect "FORGEFRAME: frames summary"
     --expect "FORGEFRAME: m1c page tables active"
+    --expect "FORGEFRAME: m1f kernel stack prepare"
+    --expect "FORGEFRAME: m1f stack switch"
     --expect "FORGEFRAME: m1e interrupts enabled if=yes"
     --expect "FORGEFRAME: INTERRUPT READY"
     --expect "FORGEFRAME: BOOT COMPLETE"
@@ -488,3 +494,74 @@ if [[ $? -ne 0 ]]; then
     exit 1
 fi
 echo "APIC TIMER NEGATIVE CONTROL: PASS (LVT masked made no progress; the gate failed by timeout)"
+
+# ---------------------------------------------------------------------------
+# Milestone 1F: the guarded kernel stack and the higher-half APIC mapping. The
+# normal boot above already moved to the new stack. The overflow image must be
+# delivered as #DF on IST1 and labelled "kernel stack overflow" with an address
+# inside the guard page; the deep legal load must finish with ticks advancing.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M1F stack overflow: build the dedicated image =="
+if ! ./scripts/build.sh --stack-overflow; then
+    echo "M1F STACK OVERFLOW: FAIL (image build)"
+    exit 1
+fi
+python scripts/stack_test.py \
+    --kind overflow \
+    --image build/forgeframe-test-stack-overflow.img \
+    --log build/logs/m1f-overflow.log \
+    --timeout "$TIMEOUT"
+if [[ $? -ne 0 ]]; then
+    echo "M1F STACK OVERFLOW: FAIL (see build/logs/m1f-overflow.log)"
+    exit 1
+fi
+
+# Negative control: a wrong overflow label must make the gate fail.
+echo ""
+echo "== M1F negative control: a wrong overflow label must fail the gate =="
+if ! sed 's/label="kernel stack overflow"/label="unrelated overflow"/' \
+    build/logs/m1f-overflow.log > build/logs/m1f-negative-overflow.log; then
+    echo "M1F NEGATIVE CONTROL: FAIL (could not mutate the overflow label)"
+    exit 1
+fi
+if cmp -s build/logs/m1f-overflow.log build/logs/m1f-negative-overflow.log; then
+    echo "M1F NEGATIVE CONTROL: FAIL (the overflow label was not mutated)"
+    exit 1
+fi
+if python scripts/stack_test.py --kind overflow --log-only \
+    --log build/logs/m1f-negative-overflow.log \
+    > build/logs/m1f-negative-overflow.txt 2>&1; then
+    echo "M1F NEGATIVE CONTROL: FAIL (the gate accepted a wrong overflow label)"
+    exit 1
+fi
+if ! grep -q "M1F STACK OVERFLOW: FAIL" build/logs/m1f-negative-overflow.txt; then
+    echo "M1F NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
+    exit 1
+fi
+echo "M1F NEGATIVE CONTROL: PASS (a wrong overflow label fails the gate)"
+
+echo ""
+echo "== M1F deep stack load: build the dedicated image =="
+if ! ./scripts/build.sh --stack-load; then
+    echo "M1F STACK LOAD: FAIL (image build)"
+    exit 1
+fi
+STACK_LOAD_FAIL=0
+for size in 256M 512M; do
+    python scripts/stack_test.py \
+        --kind load \
+        --image build/forgeframe-test-stack-load.img \
+        --log "build/logs/m1f-load-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        STACK_LOAD_FAIL=1
+    fi
+done
+if [[ $STACK_LOAD_FAIL -ne 0 ]]; then
+    echo "M1F STACK LOAD: FAIL (see build/logs/m1f-load-*.log)"
+    exit 1
+fi
+echo ""
+echo "M1F STACK: PASS (overflow labelled on IST1, deep load with ticks at 256 MiB and 512 MiB)"

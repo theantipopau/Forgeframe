@@ -1,4 +1,4 @@
-//! Forgeframe OS kernel, Milestones 0, 1A, and 1B.
+//! Forgeframe OS kernel, Milestones 0 through 1F.
 //!
 //! The bootloader (Limine, UEFI x86_64) loads this ELF, sets up a stack and a
 //! higher-half direct map, then jumps to `_start`. This kernel:
@@ -8,16 +8,18 @@
 //!   2. initialises COM1 and reports every boot fact on serial,
 //!   3. confirms the Limine base revision it asked for was honoured,
 //!   4. installs a kernel-owned GDT, TSS, and IDT (Milestone 1A), with a
-//!      dedicated IST stack for the double fault,
+//!      dedicated IST stack for the double fault and one for NMI,
 //!   5. reports the bootloader memory map (entry count and usable total),
 //!   6. builds and publishes the Milestone 1B 4 KiB physical frame allocator
 //!      and proves its exclusions,
 //!   7. builds kernel page tables from those frames, enables NX and `CR0.WP`,
 //!      verifies the mappings, and switches `CR3` (Milestone 1C),
-//!   8. remaps the 8259 PICs to vectors 32..47, starts PIT channel 0 at 100 Hz,
-//!      installs the IRQ gates, and only then enables interrupts (Milestone 1D),
-//!   9. draws an original boot screen if a supported framebuffer exists,
-//!  10. prints `BOOT COMPLETE` and sleeps in `hlt` until the next timer tick.
+//!   8. starts the tick source (Milestone 1D PIC fallback or Milestone 1E local
+//!      APIC timer), installs its gates, and only then enables interrupts,
+//!   9. moves RSP to the guarded 64 KiB kernel stack and never returns to the
+//!      Limine boot stack (Milestone 1F),
+//!  10. draws an original boot screen if a supported framebuffer exists,
+//!  11. prints `BOOT COMPLETE` and sleeps in `hlt` until the next timer tick.
 //!
 //! There is no heap, no scheduler, and no user mode. The timer handler only
 //! increments an atomic. Exception handlers report to COM1 and stop the CPU;
@@ -26,6 +28,8 @@
 #![no_std]
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
+
+use core::sync::atomic::{AtomicU64, Ordering};
 
 mod arch;
 #[cfg(any(
@@ -52,6 +56,11 @@ mod m1c_tests;
 mod m1d_tests;
 #[cfg(any(feature = "m1e-timer-test", feature = "m1e-masked-test"))]
 mod m1e_tests;
+#[cfg(any(
+    feature = "m1f-stack-overflow-test",
+    feature = "m1f-stack-load-test"
+))]
+mod m1f_tests;
 mod framebuffer;
 mod limine;
 mod memory;
@@ -59,7 +68,7 @@ mod panic_handler;
 mod serial;
 mod timer;
 
-use arch::x86_64::{gdt, halt_forever, idt, paging};
+use arch::x86_64::{gdt, halt_forever, idt, paging, stack};
 #[cfg(feature = "legacy-pic-timer")]
 use arch::x86_64::pic;
 
@@ -81,13 +90,19 @@ const _: () = {
         + cfg!(feature = "m1d-x2apic-test") as u8;
     let m1e = cfg!(feature = "m1e-timer-test") as u8
         + cfg!(feature = "m1e-masked-test") as u8;
+    let m1f = cfg!(feature = "m1f-stack-overflow-test") as u8
+        + cfg!(feature = "m1f-stack-load-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * m1e;
     assert!(
-        m1a + m1b + m1c + m1d + m1e <= 1 && legacy_conflict == 0,
+        m1a + m1b + m1c + m1d + m1e + m1f <= 1 && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
 };
+
+/// Usable bytes reported before the M1F stack switch. The continuation reads
+/// this instead of printing the memory map a second time.
+static USABLE_BYTES: AtomicU64 = AtomicU64::new(0);
 
 // Entry trampoline. This is the only hand-written assembly in the boot path and
 // it stays deliberately small:
@@ -198,7 +213,9 @@ pub extern "C" fn kernel_main() -> ! {
             halt_forever();
         }
     };
-    let usable_mib = usable_bytes / (1024 * 1024);
+    // Read by the continuation after the M1F stack switch. The boot screen
+    // needs the same number, and the report must not run twice.
+    USABLE_BYTES.store(usable_bytes, Ordering::Relaxed);
 
     // SAFETY: single-threaded boot, at CPL0, interrupts disabled, after the
     // GDT/IDT are installed and before any allocation or framebuffer access.
@@ -219,6 +236,29 @@ pub extern "C" fn kernel_main() -> ! {
         kprintln!("FORGEFRAME: FATAL: kernel page tables did not install");
         halt_forever();
     }
+
+    // M1F: the guarded kernel stack is mapped and verified. Leave the Limine
+    // boot stack for good: the trampoline sets RSP to the new top and calls the
+    // continuation, which never returns to this frame.
+    //
+    // SAFETY: `install_kernel_tables` built and verified the stack mapping
+    // through the new root, switched CR3, and re-verified it through the active
+    // root. Interrupts are still disabled.
+    unsafe { stack::switch() }
+}
+
+/// Continuation after the M1F stack switch.
+///
+/// `old_rsp` is the boot-stack RSP the trampoline left and `entry_rsp` is the
+/// RSP the `call` left at this entry. Both are reported, neither is used. This
+/// function owns the rest of the boot and never returns to `kernel_main`, so no
+/// code resumes on the boot stack.
+#[no_mangle]
+pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -> ! {
+    if !stack::report_switch(old_rsp, entry_rsp) {
+        halt_forever();
+    }
+    let usable_mib = USABLE_BYTES.load(Ordering::Relaxed) / (1024 * 1024);
 
     // M1D/M1E: the first hardware interrupts. The default build uses the local
     // APIC timer; `legacy-pic-timer` keeps the 8259 path as the fallback. The
@@ -377,6 +417,16 @@ fn run_exception_test() {
     m1e_tests::timer_masked()
 }
 
+#[cfg(feature = "m1f-stack-overflow-test")]
+fn run_exception_test() {
+    m1f_tests::stack_overflow()
+}
+
+#[cfg(feature = "m1f-stack-load-test")]
+fn run_exception_test() {
+    m1f_tests::stack_load()
+}
+
 #[cfg(not(any(
     feature = "m1a-pf-test",
     feature = "m1a-gp-test",
@@ -391,6 +441,8 @@ fn run_exception_test() {
     feature = "m1d-masked-test",
     feature = "m1d-x2apic-test",
     feature = "m1e-timer-test",
-    feature = "m1e-masked-test"
+    feature = "m1e-masked-test",
+    feature = "m1f-stack-overflow-test",
+    feature = "m1f-stack-load-test"
 )))]
 fn run_exception_test() {}
