@@ -458,11 +458,12 @@ pub fn validate_entries(entries: &[(u64, u64)]) -> Result<(), &'static str> {
 
 static mut GLOBAL: Option<FrameRange> = None;
 
-/// Frames the kernel has claimed for a live object. The list is append-only and
-/// small: it holds page tables, not general allocations. `free` rejects an entry
-/// before it looks at the bitmaps, so a live page table cannot be returned to
-/// the free set and handed out again.
-const MAX_OWNED_FRAMES: usize = 160;
+/// Frames the kernel has claimed for a live object. The list is append-only.
+/// It covers page tables, the kernel stack, and (M1G) every heap page, up to the
+/// 16 MiB heap cap plus room for its page tables. `free` rejects an entry before
+/// it looks at the bitmaps, so a live page table, stack page or heap page cannot
+/// be returned to the free set and handed out again.
+const MAX_OWNED_FRAMES: usize = 4608;
 static mut OWNED_FRAMES: [u64; MAX_OWNED_FRAMES] = [0; MAX_OWNED_FRAMES];
 static mut OWNED_COUNT: usize = 0;
 

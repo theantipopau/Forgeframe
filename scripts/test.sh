@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M1F:
+# Acceptance test for Forgeframe milestones M0 through M1G:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -16,10 +16,14 @@
 #   8. run the M1F stack gates: the overflow image must report a kernel stack
 #      overflow on IST1, and the deep legal load must advance ticks at 256 and
 #      512 MiB,
-#   9. record a resource baseline to build/logs/resources.txt on every run,
-#      including early failures. It includes the bytes of the files on the ESP
-#      and the size of a separate stripped release kernel ELF. These numbers
-#      are recorded, not gated.
+#   9. run the M1G heap gate at 256 and 512 MiB (Box, Vec, String, size classes,
+#      pages, alignments, exhaustion and recovery), then its negative controls:
+#      timer-handler allocation refused, poison use-after-free detected, and a
+#      clear out-of-memory panic at the cap,
+#  10. record a resource baseline to build/logs/resources.txt on every run,
+#      including early failures. It includes the bytes of the files on the ESP,
+#      the size of a separate stripped release kernel ELF, and the heap stats
+#      at BOOT COMPLETE. These numbers are recorded, not gated.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -652,3 +656,89 @@ if [[ $STACK_LOAD_FAIL -ne 0 ]]; then
 fi
 echo ""
 echo "M1F STACK: PASS (overflow labelled on IST1, deep load with ticks at 256 MiB and 512 MiB)"
+
+# ---------------------------------------------------------------------------
+# Milestone 1G: the kernel heap and the Rust alloc crate. The functional image
+# exercises Box, Vec growth, String, every size class, whole pages, alignments
+# 1..4096, the guard page, the 16 MiB cap exhaustion and recovery, at 256 and
+# 512 MiB. The negative controls must fail clearly, not time out.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M1G heap: build the dedicated image =="
+if ! ./scripts/build.sh --heap; then
+    echo "M1G HEAP: FAIL (image build)"
+    exit 1
+fi
+
+HEAP_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M1G heap: $size =="
+    python scripts/heap_test.py \
+        --kind functional \
+        --image build/forgeframe-test-heap.img \
+        --log "build/logs/heap-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        HEAP_FAIL=1
+    fi
+done
+if [[ $HEAP_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M1G HEAP: FAIL (see build/logs/heap-*.log)"
+    exit 1
+fi
+echo ""
+echo "M1G HEAP: PASS (256 MiB and 512 MiB)"
+
+echo ""
+echo "== M1G negative control: allocation from the timer handler must be refused =="
+if ! ./scripts/build.sh --heap-irq-alloc; then
+    echo "M1G HEAP IRQ-ALLOC NEGATIVE: FAIL (image build)"
+    exit 1
+fi
+python scripts/heap_test.py \
+    --kind irq-alloc \
+    --image build/forgeframe-test-heap-irq-alloc.img \
+    --log build/logs/heap-irq-alloc.log \
+    --timeout 45
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M1G HEAP IRQ-ALLOC NEGATIVE: FAIL (see build/logs/heap-irq-alloc.log)"
+    exit 1
+fi
+
+echo ""
+echo "== M1G negative control: a deliberate use-after-free must be caught by poison =="
+if ! ./scripts/build.sh --heap-uaf; then
+    echo "M1G HEAP UAF NEGATIVE: FAIL (image build)"
+    exit 1
+fi
+python scripts/heap_test.py \
+    --kind uaf \
+    --image build/forgeframe-test-heap-uaf.img \
+    --log build/logs/heap-uaf.log \
+    --timeout 45
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M1G HEAP UAF NEGATIVE: FAIL (see build/logs/heap-uaf.log)"
+    exit 1
+fi
+
+echo ""
+echo "== M1G out-of-memory panic: Box::new at the cap must report a clear OOM panic =="
+if ! ./scripts/build.sh --heap-oom-panic; then
+    echo "M1G HEAP OOM PANIC: FAIL (image build)"
+    exit 1
+fi
+python scripts/heap_test.py \
+    --kind oom-panic \
+    --image build/forgeframe-test-heap-oom-panic.img \
+    --log build/logs/heap-oom-panic.log \
+    --timeout 45
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M1G HEAP OOM PANIC: FAIL (see build/logs/heap-oom-panic.log)"
+    exit 1
+fi

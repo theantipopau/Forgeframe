@@ -101,6 +101,11 @@ def main() -> int:
         r"frames-free=(\d+) frames-total=(\d+)",
         log,
     )
+    heap = re.search(
+        r"FORGEFRAME: resources at-boot-complete .*"
+        r"heap-mapped-bytes=(\d+) heap-in-use-bytes=(\d+)",
+        log,
+    )
     stamps = read_timestamps(args.timestamps)
     entry = stamps.get(KERNEL_ENTRY)
     complete = stamps.get(BOOT_COMPLETE)
@@ -135,6 +140,12 @@ def main() -> int:
             f"{frames.group(1)} frames-free={frames.group(2)} "
             f"frames-total={frames.group(3)} source=m1b-allocator"
         )
+    if heap is None:
+        lines.append("heap-mapped-bytes=unknown source=m1g-heap")
+        lines.append("heap-in-use-bytes=unknown source=m1g-heap")
+    else:
+        lines.append(f"heap-mapped-bytes={heap.group(1)} source=m1g-heap")
+        lines.append(f"heap-in-use-bytes={heap.group(2)} source=m1g-heap")
     lines.append(f"kernel-entry-seconds={seconds(entry)} {provisional}")
     lines.append(f"boot-complete-seconds={seconds(complete)} {provisional}")
     lines.append(

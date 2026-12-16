@@ -182,10 +182,15 @@ pub fn action(vector: u64, primary_isr: u8, secondary_isr: u8) -> Action {
 /// and executes `iretq`.
 #[no_mangle]
 pub extern "C" fn forgeframe_irq_dispatch(vector: u64) {
+    // M1G: an interrupt context must never allocate. The flag is checked by
+    // the heap allocator, which fails closed with a clear FATAL line instead
+    // of taking its critical section inside the handler.
+    crate::heap::enter_interrupt_context();
     #[cfg(feature = "legacy-pic-timer")]
     pic_dispatch(vector);
     #[cfg(not(feature = "legacy-pic-timer"))]
     apic_dispatch(vector);
+    crate::heap::leave_interrupt_context();
 }
 
 /// Tick and spurious handling for the local APIC timer.
@@ -195,6 +200,25 @@ fn apic_dispatch(vector: u64) {
         // The M1D rule holds: an atomic and the EOI register, nothing else.
         TICKS.fetch_add(1, Ordering::Relaxed);
         lapic::eoi();
+        #[cfg(feature = "m1g-irq-alloc-test")]
+        if crate::m1g_tests::irq_alloc_armed() {
+            // Negative control: allocation from the timer handler must be
+            // detected and refused by the heap, never succeed. A direct
+            // allocator call is used because the optimizer may eliminate an
+            // unused Box allocation under the global-allocator contract.
+            let layout = core::alloc::Layout::from_size_align(16, 16).unwrap();
+            let pointer = unsafe {
+                <crate::heap::HeapAllocator as core::alloc::GlobalAlloc>::alloc(
+                    &crate::heap::HeapAllocator,
+                    layout,
+                )
+            };
+            kprintln!(
+                "FORGEFRAME: FATAL: m1g heap allocation from interrupt context was NOT refused pointer=0x{:016x}",
+                pointer as u64
+            );
+            crate::arch::x86_64::halt_forever();
+        }
     } else if vector == lapic::SPURIOUS_VECTOR {
         // No EOI for the spurious vector: there is no in-service state, and an
         // EOI would clear a real interrupt.

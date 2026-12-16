@@ -55,8 +55,8 @@ pub unsafe fn enable_interrupts() {
     unsafe { asm!("sti", options(nomem, nostack)) };
 }
 
-/// True when RFLAGS.IF is set.
-pub fn interrupts_enabled() -> bool {
+/// Read RFLAGS.
+pub fn read_rflags() -> u64 {
     let flags: u64;
     // SAFETY: `pushfq` writes the flags to the stack and `pop` reads them back;
     // the stack pointer ends where it started. `nostack` is not claimed because
@@ -64,7 +64,37 @@ pub fn interrupts_enabled() -> bool {
     unsafe {
         asm!("pushfq", "pop {}", out(reg) flags, options(preserves_flags));
     }
-    flags & (1 << 9) != 0
+    flags
+}
+
+/// True when RFLAGS.IF is set.
+pub fn interrupts_enabled() -> bool {
+    read_rflags() & (1 << 9) != 0
+}
+
+/// Restore the interrupt flag saved by a caller that ran `cli`.
+///
+/// Enables interrupts only when the saved RFLAGS had `IF` set, so a critical
+/// section entered with interrupts already disabled leaves them disabled.
+pub fn restore_interrupts(flags: u64) {
+    if flags & (1 << 9) != 0 {
+        // SAFETY: `flags` came from `read_rflags` in this kernel after the IDT
+        // gates and interrupt sources were ready; setting IF only re-enables
+        // the state that was already active.
+        unsafe { enable_interrupts() };
+    }
+}
+
+/// Invalidate one linear page in the translation lookaside buffer.
+///
+/// Needed after changing a present leaf entry in the active page tables (the
+/// M1G heap maps pages on demand after the CR3 switch).
+pub fn invlpg(address: u64) {
+    // SAFETY: `invlpg` only discards cached translations for `address`; it
+    // changes no memory and is CPL0-only.
+    unsafe {
+        asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags));
+    }
 }
 
 /// Halt until the next interrupt. Returns on any wake-up: a maskable interrupt,

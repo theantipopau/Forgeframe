@@ -11,7 +11,7 @@ Linux distribution, not a Windows shell replacement, and not a mock-up.
 The product charter and resource targets (all unverified) are in
 [`docs/charter.md`](docs/charter.md).
 
-## Milestones 0 through 1F
+## Milestones 0 through 1G
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -47,6 +47,14 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
 - moves RSP from the Limine boot stack to the kernel stack through a trampoline
   that never returns to code still using the boot stack, before any timer or
   interrupt is enabled, and logs the old and new RSP,
+- verifies and publishes the kernel heap: a fixed 16 MiB higher-half window at
+  `0xffffffffb0000000..0xffffffffb1000000` with an unmapped guard page directly
+  below it (`0xffffffffaffff000..0xffffffffb0000000`), pages mapped RW NX on
+  demand from M1B frames and claimed as kernel-owned, in-tree size classes from
+  16 bytes to 2 KiB and whole pages for larger allocations, alignment up to
+  4096, clean refusal above 4096, refused allocation from interrupt context,
+  test-only poisoned freed memory, and a hard 16 MiB cap (normal boot reports
+  `heap-mapped-bytes=0 heap-in-use-bytes=0` at `BOOT COMPLETE`),
 - remaps the 8259 PICs to vectors 32..47 and masks every line, then runs a
   periodic tick on vector 64 and sends EOI to the APIC; the handler only
   increments an atomic and writes the EOI register,
@@ -58,7 +66,11 @@ tick.
 A real page fault, general protection fault, or double fault now prints the
 vector, error code, faulting RIP, handler stack, and (for #PF) CR2 to COM1, then
 stops the CPU. A headless test boots each fault in its own image and asserts
-those values. There is no recovery: a fault is a diagnostic stop.
+those values. There is no recovery: a fault is a diagnostic stop. An allocation
+that reaches the cap or runs out of memory returns null, prints a heap-specific
+`heap out of memory: allocation size=... returned null ...` report, and raises a
+clear panic over serial (`FORGEFRAME: PANIC`, `memory allocation of N bytes
+failed`) instead of corrupting memory or silently resetting.
 
 A headless smoke test boots the image through OVMF, captures the serial log,
 enforces a timeout, and requires the kernel markers plus a deliberate kernel
@@ -70,8 +82,9 @@ Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md),
 [`docs/milestone-1b.md`](docs/milestone-1b.md),
 [`docs/milestone-1c.md`](docs/milestone-1c.md),
 [`docs/milestone-1d.md`](docs/milestone-1d.md),
-[`docs/milestone-1e.md`](docs/milestone-1e.md), and
-[`docs/milestone-1f.md`](docs/milestone-1f.md).
+[`docs/milestone-1e.md`](docs/milestone-1e.md),
+[`docs/milestone-1f.md`](docs/milestone-1f.md), and
+[`docs/milestone-1g.md`](docs/milestone-1g.md).
 
 ## Prerequisites
 
@@ -146,6 +159,24 @@ scripts/build.sh --stack-load
 python scripts/stack_test.py --kind load \
     --image build/forgeframe-test-stack-load.img \
     --log build/logs/m1f-load-256M.log --memory 256M
+
+# 4g. M1G heap gate and its negative controls
+scripts/build.sh --heap
+python scripts/heap_test.py --kind functional \
+    --image build/forgeframe-test-heap.img \
+    --log build/logs/heap-256M.log --memory 256M
+scripts/build.sh --heap-irq-alloc
+python scripts/heap_test.py --kind irq-alloc \
+    --image build/forgeframe-test-heap-irq-alloc.img \
+    --log build/logs/heap-irq-alloc.log --timeout 45
+scripts/build.sh --heap-uaf
+python scripts/heap_test.py --kind uaf \
+    --image build/forgeframe-test-heap-uaf.img \
+    --log build/logs/heap-uaf.log --timeout 45
+scripts/build.sh --heap-oom-panic
+python scripts/heap_test.py --kind oom-panic \
+    --image build/forgeframe-test-heap-oom-panic.img \
+    --log build/logs/heap-oom-panic.log --timeout 45
 
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
@@ -222,13 +253,28 @@ and exit status 51, at 256 MiB and 512 MiB. The normal boot must show the switch
 from the Limine boot stack to the kernel stack, and the APIC walk must show the
 higher-half page with PCD+PWT+NX and `identity-mapped=no`.
 
+Then it boots the M1G heap image at 256 MiB and 512 MiB. `scripts/heap_test.py`
+requires the walked-absent guard page, the 16 MiB window and cap, on-demand
+mapped bytes, `Box`/`Vec` growth/`String`/`format!`, 8 cycles of 64 blocks in
+every size class from 16 to 2048 bytes, whole-page allocations mapped RW NX,
+all alignments 1..4096, clean refusal at 8192 with unchanged state, a layout
+above 16 MiB refused with a heap out-of-memory report, in-use returning to its
+starting zero, exhaustion to the cap with a clean null, and allocation working
+again after everything is freed. Three negative controls must stop clearly
+before timeout: an allocation from the timer handler refused with
+`reason=interrupt-context`, a deliberate use-after-free caught by the poison
+check (`reason=poison-corrupted`), and `Box::new` at the cap printing a
+heap-specific out-of-memory report and clear `PANIC` (`memory allocation of N
+bytes failed`).
+
 Every run also records a resource baseline in `build/logs/resources.txt`: the
 kernel ELF (test build) and test image sizes in bytes, the bytes of the files
 on the ESP, the size of a separate stripped release kernel ELF (no test
-features), the frames allocated at `BOOT COMPLETE` from the M1B allocator, and
-the approximate host times of the `kernel entry` and `BOOT COMPLETE` serial
-markers under QEMU TCG. The suite records these values and does not gate on
-them; a missing input becomes `unknown`.
+features), the frames allocated at `BOOT COMPLETE` from the M1B allocator,
+`heap-mapped-bytes` and `heap-in-use-bytes` from the M1G heap, and the
+approximate host times of the `kernel entry` and `BOOT COMPLETE` serial markers
+under QEMU TCG. The suite records these values and does not gate on them; a
+missing input becomes `unknown`.
 
 ## Boot flow
 
@@ -242,10 +288,11 @@ them; a missing input becomes `unknown`.
    frame allocator and proves its exclusions, builds kernel page tables and
    switches `CR3`, allocates and maps the guarded kernel stack and the
    higher-half APIC page, and then moves RSP to the kernel stack through a
-   trampoline that never returns to the Limine stack. The continuation starts
-   the local APIC timer (or the legacy 8259/PIT path when built with
-   `legacy-pic-timer`), enables interrupts, draws the boot screen, prints
-   `BOOT COMPLETE`, and sleeps in `hlt` (or asks QEMU to exit in a test build).
+   trampoline that never returns to the Limine stack. The continuation verifies
+   the heap guard and window and publishes the M1G kernel heap, starts the local
+   APIC timer (or the legacy 8259/PIT path when built with `legacy-pic-timer`),
+   enables interrupts, draws the boot screen, prints `BOOT COMPLETE`, and sleeps
+   in `hlt` (or asks QEMU to exit in a test build).
 
 The image is built by `scripts/mkimage.py`: a raw 33 MiB disk with an MBR and a
 FAT16 EFI System Partition. It is written directly because `xorriso` and
@@ -256,10 +303,10 @@ FAT16 EFI System Partition. It is written directly because `xorriso` and
 ```
 README.md
 imgs/                   brand assets (banner, marks, wordmark, app icon)
-kernel/                 freestanding kernel crate (no_std, no alloc)
-  Cargo.toml            one binary; test-only features (test exit, one per M1A
-                        or M1C fault test, one for the M1B gate); at most one
-                        test per image
+kernel/                 freestanding kernel crate (no_std, Rust alloc on in-tree heap)
+  Cargo.toml            one binary; test-only features (test exit, one per M1A,
+                        M1C, M1F or M1G test, one for the M1B/M1E gates); at
+                        most one test per image
   rust-toolchain.toml   Rust 1.100.0 + x86_64-unknown-none
   linker.ld             higher-half layout, .limine_requests section
   .cargo/config.toml    target flags (static, kernel code model, link script)
@@ -267,6 +314,7 @@ kernel/                 freestanding kernel crate (no_std, no alloc)
   src/limine.rs         Limine protocol structures and accessors
   src/memory.rs         memory map reporting and the frame allocator module
   src/memory/frames.rs  4 KiB physical frame allocator (M1B)
+  src/heap.rs           M1G kernel heap: window, guard, classes, pages, poison
   src/framebuffer.rs    boot screen, 5x7 glyph data defined here
   src/serial.rs         16550 COM1 driver and kprint!/kprintln!
   src/panic_handler.rs  panic marker and halt
@@ -276,6 +324,7 @@ kernel/                 freestanding kernel crate (no_std, no alloc)
   src/m1d_tests.rs      M1D tick gate and its masked negative control
   src/m1e_tests.rs      M1E APIC tick gate and its masked negative control
   src/m1f_tests.rs      M1F stack overflow and deep legal load tests
+  src/m1g_tests.rs      M1G heap gate and negative controls
   src/timer.rs          tick source selection, IRQ dispatch, EOI, sti
   src/arch/x86_64/      port I/O, hlt/sti, test exit, GDT/TSS/IDT, fault reports,
                         page-table walk, builder and CR3 switch, guard stack,
@@ -292,6 +341,7 @@ scripts/
   timer_test.py         PIC timer gate: ticks across hlt, and a masked negative control
   apic_timer_test.py    APIC timer gate: calibration, EOI, masks, and the masked control
   stack_test.py         M1F gates: stack overflow report and deep legal stack load
+  heap_test.py          M1G heap gate and negative controls
   x2apic_test.py        x2APIC to disabled transition on an x2APIC CPU model
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
@@ -312,6 +362,7 @@ docs/
   milestone-1d.md       timer: PIC remap, PIT rate, handler contract, tick gate
   milestone-1e.md       local APIC timer: SVR enable, calibration, tick gate
   milestone-1f.md       guarded kernel stack, NMI IST, higher-half APIC mapping
+  milestone-1g.md       kernel heap: window, classes, poison, interrupt rules
   roadmap.md
 ```
 
@@ -322,11 +373,17 @@ docs/
   GPU acceleration. The framebuffer is a linear pixel buffer, not a display
   driver.
 - **UEFI only.** No BIOS/legacy boot, no Secure Boot support, no ISO image.
-- **Physical frames and page tables.** M1B allocates 4 KiB frames from Limine
-  `USABLE` ranges. Frame 0 and the first 1 MiB are reserved for a future AP
-  start trampoline, not for general allocation. M1C owns the page tables and
-  direct-map layout, but there is still no heap and no reclaim of bootloader or
-  ACPI memory; the HHDM offset and the memory map are still Limine's.
+- **Physical frames, page tables, and heap.** M1B allocates 4 KiB frames from
+  Limine `USABLE` ranges. Frame 0 and the first 1 MiB are reserved for a future
+  AP start trampoline, not for general allocation. M1C owns the page tables and
+  direct-map layout. M1G provides a fixed 16 MiB guarded kernel heap at
+  `0xffffffffb0000000..0xffffffffb1000000` with RW NX pages mapped on demand
+  and frames claimed as kernel-owned. Heap pages are never returned to the
+  frame allocator and slab pages stay with their size class, so mapped bytes do
+  not shrink after first use. There is still no reclaim of bootloader or ACPI
+  memory; the HHDM offset and the memory map are still Limine's. There is no
+  per-user allocation, per-CPU cache, or SMP support; out-of-memory is a panic
+  stop.
 - **Timer interrupts only.** The default build takes the tick from the local
   APIC timer on vector 64; the 8259/PIT path is kept behind `legacy-pic-timer`.
   The handler counts ticks and sends EOI; nothing waits on the count yet, so
@@ -392,7 +449,10 @@ M1A (exception handling) is committed as `eec3719`. M1B (4 KiB physical frames)
 is committed as `795f28f`. M1C (kernel page tables) is committed as `4ff0397`.
 M1D (the 8259/PIT timer) is committed as `5b50380`. M1E (the local APIC timer)
 is committed as `1c8c37c`. M1F (guarded kernel stack and higher-half APIC
-mapping) is committed as `5157253`. The app strategy is in
+mapping) is committed as `5157253`. M1G (the kernel heap) is committed and M1
+is complete. The app strategy is in
 [`docs/app-strategy.md`](docs/app-strategy.md); the product charter is in
 [`docs/charter.md`](docs/charter.md); the rest of M1-M6 is in
-[`docs/roadmap.md`](docs/roadmap.md). The next step is the x2APIC timer path.
+[`docs/roadmap.md`](docs/roadmap.md). The next step is the first M2 slice:
+isolated per-process page tables and a minimal ring-3 process with fault
+containment.

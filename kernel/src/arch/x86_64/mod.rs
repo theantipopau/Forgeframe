@@ -55,6 +55,10 @@ pub const QEMU_APIC_TIMER_EXIT_CODE: u32 = 0x17;
 #[cfg(feature = "m1f-stack-load-test")]
 pub const QEMU_STACK_LOAD_EXIT_CODE: u32 = 0x19;
 
+/// Exit value for a passed M1G heap gate. QEMU turns it into status 53.
+#[cfg(feature = "m1g-heap-test")]
+pub const QEMU_HEAP_EXIT_CODE: u32 = 0x1A;
+
 /// Write one byte to an I/O port.
 ///
 /// # Safety

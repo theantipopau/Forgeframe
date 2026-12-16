@@ -32,17 +32,17 @@ These are in force now, or planned for the milestone named.
   kernel maps its text read+execute and its data read-write NX, with `CR0.WP`
   enabled (M1C).
 - **Guard pages (in force):** an unmapped guard page sits directly below the
-  kernel stack and below each of the #DF and NMI IST stacks (M1C, M1F). User
-  stacks follow the same rule in M2.
+  kernel stack, below each of the #DF and NMI IST stacks, and below the kernel
+  heap (M1C, M1F, M1G). User stacks follow the same rule in M2.
 - **Isolated user processes (planned for M2):** each process gets its own
   lower-half address space, and a fault in one process must kill only that
   process. This is the plan in [`process-model.md`](process-model.md); M2 has
   not started.
 - **Failures visible and contained (in force for kernel faults, extended in
   M2):** a fault prints its kind, address, and handler context on serial
-  instead of failing silently. A kernel fault stops the machine with a
-  diagnostic report; once M2 exists, a user fault reaps only that process and
-  the system keeps running.
+  instead of failing silently. A kernel fault or an out-of-memory panic stops
+  the machine with a diagnostic report over serial, never a silent reset; once
+  M2 exists, a user fault reaps only that process and the system keeps running.
 
 ## App selection rule
 
@@ -55,6 +55,7 @@ There is no measurement method for any target yet. Every run of
 `scripts/test.sh` records baseline values in `build/logs/resources.txt`: kernel
 ELF (test build) and test boot image sizes, the bytes of the files on the ESP,
 a separate stripped release kernel ELF size, frames allocated at `BOOT COMPLETE`
-from the M1B allocator, and approximate arrival times of the `kernel entry` and
-`BOOT COMPLETE` serial markers under QEMU TCG. They are recorded for
-visibility, not gated, and do not verify a target.
+from the M1B allocator, `heap-mapped-bytes` and `heap-in-use-bytes` at `BOOT
+COMPLETE` from the M1G heap, and approximate arrival times of the `kernel
+entry` and `BOOT COMPLETE` serial markers under QEMU TCG. They are recorded
+for visibility, not gated, and do not verify a target.

@@ -1,8 +1,8 @@
 # Process and syscall plan
 
-This is a plan for M2, not implemented code. M0 has a single ring-0 execution
-context and no syscalls. The plan exists now because M1's memory and exception
-work must not close the door on it.
+This is a plan for M2, not implemented code. M1 still has a single ring-0
+execution context and no syscalls; M1G adds a kernel-only heap. The plan exists
+now because M1's memory and exception work must not close the door on it.
 
 ## Address spaces
 
@@ -70,10 +70,14 @@ the process and keeps running.
 ## What M0 and M1 must preserve
 
 - Kernel code and data stay in the higher half so user space can occupy the
-  lower half. Kernel stacks and kernel MMIO are in the higher half too: the
-  64 KiB kernel stack is at `0xffffffff90000000` with a guard page below it,
-  and the local APIC page is at `0xffffffffa0000000`, not identity mapped
-  (M1F). No kernel mapping may return to the lower half.
+  lower half. Kernel stacks, the kernel heap, and kernel MMIO are in the higher
+  half too: the 64 KiB kernel stack is at `0xffffffff90000000` with a guard
+  page below it, the local APIC page is at `0xffffffffa0000000`, not identity
+  mapped (M1F), and the 16 MiB kernel heap window is
+  `0xffffffffb0000000..0xffffffffb1000000` with an unmapped guard page at
+  `0xffffffffaffff000..0xffffffffb0000000` (M1G). The heap is kernel-only; user
+  allocation is out of scope for M1G. No kernel mapping may return to the lower
+  half.
 - Syscall entry must be able to run without relying on the user stack.
 - The exception path reports a fault and halts (M1A, done). Recovering a user
   fault and reaping only that process is part of M2 (see `docs/roadmap.md`).

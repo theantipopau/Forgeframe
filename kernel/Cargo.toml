@@ -55,6 +55,14 @@ m1d-x2apic-test = ["qemu-test-exit"]
 # the deep stack legally while the APIC timer runs. One per image.
 m1f-stack-overflow-test = ["qemu-test-exit"]
 m1f-stack-load-test = ["qemu-test-exit"]
+# Milestone 1G heap gates. `m1g-heap-test` exercises Box, Vec, String, every
+# size class, whole-page allocations, alignments and exhaustion; the other
+# three are negative controls for interrupt-context allocation, use-after-free
+# poison detection, and the out-of-memory panic. One per image.
+m1g-heap-test = ["qemu-test-exit"]
+m1g-irq-alloc-test = ["qemu-test-exit"]
+m1g-uaf-test = ["qemu-test-exit"]
+m1g-oom-panic-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

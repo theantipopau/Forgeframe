@@ -9,7 +9,7 @@ installed system-wide.
 | Dependency | Version | Licence | Used for | What it provides |
 | --- | --- | --- | --- | --- |
 | Rust toolchain | 1.100.0, pinned by `kernel/rust-toolchain.toml` | MIT OR Apache-2.0 | Compiling the kernel | `rustc`, `cargo`, `rust-lld` |
-| `x86_64-unknown-none` target | ships with 1.100.0 | MIT OR Apache-2.0 | Kernel target | `core` for a freestanding x86_64 target; no `std`, no `alloc` |
+| `x86_64-unknown-none` target | ships with 1.100.0 | MIT OR Apache-2.0 | Kernel target | `core` and `alloc` for a freestanding x86_64 target; no `std` |
 | Limine | 12.11.3 (`limine-binary.zip`, sha256 `e441f2c36038c3f59077f3ca0c4f1c67b90044353fad091d1ea2781f40d85cdd`) | BSD-2-Clause | Booting the kernel | `BOOTX64.EFI` (UEFI x86_64 loader) and the boot protocol implementation |
 | OVMF (edk2 via `rust-osdev/ovmf-prebuilt`) | `edk2-stable202611-r1` (`-bin.tar.xz`, sha256 `b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554`) | BSD-2-Clause-Patent | UEFI firmware in the VM | `x64/code.fd` (3,653,632 bytes) and `x64/vars.fd` (540,672 bytes) |
 | QEMU for Windows x86_64 | 10.2.0, build `20251224` (`qemu-w64-setup-20251224.exe`, sha512 `f37d9ee8f498879b7ca92a9959d30ce7971f9894f584de574f2ac6f5ba925a7265e9d8556d0f56bc75e4e384fc7cac6baed78a89c2e42cdbef109724f01ec16c`) | GPL-2.0 | Running the VM | `qemu-system-x86_64.exe`, BIOS/VGA ROMs, `isa-debug-exit` |
@@ -17,8 +17,10 @@ installed system-wide.
 | 7-Zip | host install | LGPL-2.1-or-later | Unpacking the QEMU installer and the OVMF archive | Never invoked by the kernel or the image itself |
 | Git Bash (MSYS2) | host install | GPL-2.0-or-later | Shell for the scripts | Bash, `curl`, `sha256sum`, `unzip` |
 
-The kernel links **no external crates**. The only Rust dependency is `core`,
-which ships with the pinned toolchain.
+The kernel links **no external crates**. The only Rust dependencies are `core`
+and `alloc`, which ship with the pinned toolchain. `alloc` (`Box`, `Vec`,
+`String`) is backed by the in-tree M1G heap in `kernel/src/heap.rs`; no
+allocator crate is downloaded or linked.
 
 ## Verification environment
 

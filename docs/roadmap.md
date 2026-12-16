@@ -1,7 +1,8 @@
 # Roadmap
 
-M0, M1A, M1B, M1C, M1D, M1E, and M1F are committed. Everything from M2 onward
-is documented, not built, and does not start without approval.
+M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, and the Gate 1 fixes are committed. M1
+is complete. Everything from M2 onward is documented, not built, and does not
+start without approval.
 
 ## M0 - First boot (done)
 
@@ -124,6 +125,32 @@ M1 is split so each part can be proven before the next one depends on it.
   gates at 256 and 512 MiB.
 - See `docs/milestone-1f.md`.
 
+### M1G - Kernel heap (done, committed)
+
+- An in-tree allocator in `kernel/src/heap.rs`; the Rust `alloc` crate (`Box`,
+  `Vec`, `String`) works without external crates.
+- Fixed higher-half window `0xffffffffb0000000..0xffffffffb1000000` with an
+  unmapped guard page directly below it and a hard 16 MiB cap. Pages are mapped
+  on demand from M1B frames, RW NX, and every heap frame is claimed as
+  kernel-owned.
+- Small allocations use eight power-of-two size classes from 16 bytes to
+  2 KiB; larger allocations and alignment 4096 use whole pages. Alignment up to
+  4096 is honoured; larger alignments are refused cleanly with no state change,
+  and a size above 16 MiB returns null with a clear heap out-of-memory report.
+- Allocation and free from interrupt context fail closed with a clear `FATAL`
+  line. Allocator state is guarded by a short `cli`/RFLAGS critical section;
+  the single-core reason is documented.
+- Test builds fill freed memory with `0xA5` and check it on reuse. Out-of-memory
+  or the cap returns null and prints a heap-specific out-of-memory line;
+  `Box`/`Vec`/`String` then report a clear panic over serial and halt without a
+  reset.
+- `heap-mapped-bytes` and `heap-in-use-bytes` at `BOOT COMPLETE` in
+  `build/logs/resources.txt`.
+- Heap functional/exhaustion gates at 256 and 512 MiB, guard proof by the page
+  walker, interrupt-context and poison negative controls, and OOM panic gate;
+  all earlier gates still pass at 256 and 512 MiB including x2APIC `-cpu max`.
+- See `docs/milestone-1g.md`. M1G is committed and M1 is complete.
+
 ## M2 - User mode
 
 - Isolated address spaces per process.
@@ -176,13 +203,15 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**Add the x2APIC timer path.** A modern test machine may hand the kernel over
-in x2APIC mode, and the current APIC timer fails closed in that case because
-x2APIC has no MMIO page and x2APIC to xAPIC is an illegal transition. The
-startup code already detects the mode and refuses safely; the missing piece is
-an MSR-based timer path, a gate that runs it under `-cpu max`, and a rule that
-never attempts the illegal transition.
+**First M2 slice: isolated per-process page tables and a minimal ring-3
+process.** Give one user process its own lower-half address space with the
+kernel higher half shared, a guarded per-process kernel stack selected on
+entry, and the `exit`/`write` syscalls. Then prove each user fault (unmapped
+write, jump to a kernel address, divide by zero, stack guard overflow) kills
+only that process and prints a reason while the kernel keeps running.
 
-Reason: the heap can wait until a real caller needs it. Without x2APIC support,
-the M5 hardware bring-up can fail at boot on the target machine before any of
-its drivers run.
+Reason: every other M2 item (scheduler, ELF loader, shell, compositor) depends
+on separate address spaces and a safe ring-3 entry and exit boundary. Proving
+fault containment first gives the scheduler a safe thing to switch between.
+The x2APIC timer path remains a prerequisite for M5 hardware bring-up; it is
+still a separate task after M2 has its first slice.

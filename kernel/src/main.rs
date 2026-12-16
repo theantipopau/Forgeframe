@@ -1,4 +1,4 @@
-//! Forgeframe OS kernel, Milestones 0 through 1F.
+//! Forgeframe OS kernel, Milestones 0 through 1G.
 //!
 //! The bootloader (Limine, UEFI x86_64) loads this ELF, sets up a stack and a
 //! higher-half direct map, then jumps to `_start`. This kernel:
@@ -16,18 +16,22 @@
 //!      verifies the mappings, and switches `CR3` (Milestone 1C),
 //!   8. starts the tick source (Milestone 1D PIC fallback or Milestone 1E local
 //!      APIC timer), installs its gates, and only then enables interrupts,
-//!   9. moves RSP to the guarded 64 KiB kernel stack and never returns to the
+//!  9. moves RSP to the guarded 64 KiB kernel stack and never returns to the
 //!      Limine boot stack (Milestone 1F),
-//!  10. draws an original boot screen if a supported framebuffer exists,
-//!  11. prints `BOOT COMPLETE` and sleeps in `hlt` until the next timer tick.
+//! 10. verifies the guarded M1G heap window and publishes the kernel heap for
+//!      the Rust `alloc` crate,
+//! 11. draws an original boot screen if a supported framebuffer exists,
+//! 12. prints `BOOT COMPLETE` and sleeps in `hlt` until the next timer tick.
 //!
-//! There is no heap, no scheduler, and no user mode. The timer handler only
-//! increments an atomic. Exception handlers report to COM1 and stop the CPU;
-//! they do not recover.
+//! There is no scheduler and no user mode. The timer handler only increments an
+//! atomic. Exception handlers report to COM1 and stop the CPU; they do not
+//! recover.
 
 #![no_std]
 #![no_main]
 #![deny(unsafe_op_in_unsafe_fn)]
+
+extern crate alloc;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -61,12 +65,24 @@ mod m1e_tests;
     feature = "m1f-stack-load-test"
 ))]
 mod m1f_tests;
+#[cfg(any(
+    feature = "m1g-heap-test",
+    feature = "m1g-irq-alloc-test",
+    feature = "m1g-uaf-test",
+    feature = "m1g-oom-panic-test"
+))]
+mod m1g_tests;
 mod framebuffer;
+mod heap;
 mod limine;
 mod memory;
 mod panic_handler;
 mod serial;
 mod timer;
+
+/// The M1G global allocator for `alloc` (`Box`, `Vec`, `String`).
+#[global_allocator]
+static GLOBAL_ALLOCATOR: heap::HeapAllocator = heap::HeapAllocator;
 
 use arch::x86_64::{gdt, halt_forever, idt, paging, stack};
 #[cfg(feature = "legacy-pic-timer")]
@@ -92,10 +108,14 @@ const _: () = {
         + cfg!(feature = "m1e-masked-test") as u8;
     let m1f = cfg!(feature = "m1f-stack-overflow-test") as u8
         + cfg!(feature = "m1f-stack-load-test") as u8;
+    let m1g = cfg!(feature = "m1g-heap-test") as u8
+        + cfg!(feature = "m1g-irq-alloc-test") as u8
+        + cfg!(feature = "m1g-uaf-test") as u8
+        + cfg!(feature = "m1g-oom-panic-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * m1e;
     assert!(
-        m1a + m1b + m1c + m1d + m1e + m1f <= 1 && legacy_conflict == 0,
+        m1a + m1b + m1c + m1d + m1e + m1f + m1g <= 1 && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
 };
@@ -258,6 +278,11 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     if !stack::report_switch(old_rsp, entry_rsp) {
         halt_forever();
     }
+    // M1G: prove the heap guard and window absent through the active page
+    // tables, then publish the heap. Interrupts are still disabled.
+    if !heap::init() {
+        halt_forever();
+    }
     let usable_mib = USABLE_BYTES.load(Ordering::Relaxed) / (1024 * 1024);
 
     // M1D/M1E: the first hardware interrupts. The default build uses the local
@@ -320,15 +345,18 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
         }
     }
 
-    // Resource baseline for scripts/test.sh: the M1B allocator state at the
-    // end of boot, after the page tables and the kernel stack are allocated.
+    // Resource baseline for scripts/test.sh: the M1B allocator state and the
+    // M1G heap state at the end of boot.
     if let Some(stats) = memory::frames::stats() {
+        let heap_stats = heap::stats();
         kprintln!(
-            "FORGEFRAME: resources at-boot-complete frames-allocated={} frames-free={} frames-total={} consistent={} source=m1b-allocator",
+            "FORGEFRAME: resources at-boot-complete frames-allocated={} frames-free={} frames-total={} consistent={} heap-mapped-bytes={} heap-in-use-bytes={} source=m1b-allocator+m1g-heap",
             stats.allocated,
             stats.free,
             stats.total,
-            if stats.consistent { "yes" } else { "no" }
+            if stats.consistent { "yes" } else { "no" },
+            heap_stats.mapped_bytes,
+            heap_stats.in_use_bytes
         );
     }
     kprintln!("FORGEFRAME: BOOT COMPLETE");
@@ -438,6 +466,26 @@ fn run_exception_test() {
     m1f_tests::stack_load()
 }
 
+#[cfg(feature = "m1g-heap-test")]
+fn run_exception_test() {
+    m1g_tests::heap_functional()
+}
+
+#[cfg(feature = "m1g-irq-alloc-test")]
+fn run_exception_test() {
+    m1g_tests::irq_allocation_control()
+}
+
+#[cfg(feature = "m1g-uaf-test")]
+fn run_exception_test() {
+    m1g_tests::use_after_free_control()
+}
+
+#[cfg(feature = "m1g-oom-panic-test")]
+fn run_exception_test() {
+    m1g_tests::oom_panic_control()
+}
+
 #[cfg(not(any(
     feature = "m1a-pf-test",
     feature = "m1a-gp-test",
@@ -454,6 +502,10 @@ fn run_exception_test() {
     feature = "m1e-timer-test",
     feature = "m1e-masked-test",
     feature = "m1f-stack-overflow-test",
-    feature = "m1f-stack-load-test"
+    feature = "m1f-stack-load-test",
+    feature = "m1g-heap-test",
+    feature = "m1g-irq-alloc-test",
+    feature = "m1g-uaf-test",
+    feature = "m1g-oom-panic-test"
 )))]
 fn run_exception_test() {}

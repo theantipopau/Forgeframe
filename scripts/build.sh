@@ -19,12 +19,18 @@
 #   scripts/build.sh --apic-masked      -> build/forgeframe-test-apic-masked.img
 #   scripts/build.sh --stack-overflow   -> build/forgeframe-test-stack-overflow.img
 #   scripts/build.sh --stack-load       -> build/forgeframe-test-stack-load.img
+#   scripts/build.sh --heap             -> build/forgeframe-test-heap.img
+#   scripts/build.sh --heap-irq-alloc   -> build/forgeframe-test-heap-irq-alloc.img
+#   scripts/build.sh --heap-uaf         -> build/forgeframe-test-heap-uaf.img
+#   scripts/build.sh --heap-oom-panic   -> build/forgeframe-test-heap-oom-panic.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
 # exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
 # M1C (rodata, exec, guard, hhdm). A frame image compiles the Milestone 1B allocator
 # fixture and real-map gate. A timer image compiles the M1D tick gate, or its
-# IRQ0-masked negative control.
+# IRQ0-masked negative control. A heap image compiles the M1G heap gate or one of
+# its negative controls (interrupt-context allocation, poison use-after-free,
+# out-of-memory panic).
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,7 +48,11 @@ APIC_TIMER=0
 APIC_MASKED=0
 STACK_OVERFLOW=0
 STACK_LOAD=0
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+HEAP=0
+HEAP_IRQ_ALLOC=0
+HEAP_UAF=0
+HEAP_OOM_PANIC=0
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -55,6 +65,10 @@ while [[ $# -gt 0 ]]; do
         --apic-masked) APIC_MASKED=1 ;;
         --stack-overflow) STACK_OVERFLOW=1 ;;
         --stack-load) STACK_LOAD=1 ;;
+        --heap) HEAP=1 ;;
+        --heap-irq-alloc) HEAP_IRQ_ALLOC=1 ;;
+        --heap-uaf) HEAP_UAF=1 ;;
+        --heap-oom-panic) HEAP_OOM_PANIC=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
@@ -71,9 +85,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --exception" >&2
     exit 2
 fi
 
@@ -124,6 +138,22 @@ elif [[ $STACK_LOAD -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-stack-load.img"
     FEATURES=(--features qemu-test-exit,m1f-stack-load-test)
+elif [[ $HEAP -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-heap.img"
+    FEATURES=(--features qemu-test-exit,m1g-heap-test)
+elif [[ $HEAP_IRQ_ALLOC -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-heap-irq-alloc.img"
+    FEATURES=(--features qemu-test-exit,m1g-irq-alloc-test)
+elif [[ $HEAP_UAF -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-heap-uaf.img"
+    FEATURES=(--features qemu-test-exit,m1g-uaf-test)
+elif [[ $HEAP_OOM_PANIC -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-heap-oom-panic.img"
+    FEATURES=(--features qemu-test-exit,m1g-oom-panic-test)
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)

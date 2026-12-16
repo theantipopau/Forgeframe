@@ -97,6 +97,8 @@ pub extern "C" fn forgeframe_exception_dispatch(
     handler_stack: u64,
     cr2_capture: u64,
 ) -> ! {
+    // M1G: an exception context must never allocate; the heap refuses it.
+    crate::heap::enter_interrupt_context();
     // SAFETY: the stub built this frame on the current stack and has not
     // returned; the pointer is 8-byte aligned because the CPU pushes 8-byte
     // values. The frame is never written here.

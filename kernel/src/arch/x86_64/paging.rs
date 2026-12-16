@@ -435,6 +435,8 @@ impl PageTables {
         mapping.walked && !mapping.mapped
     }
 
+    // (The M1G heap maps pages later through `map_active_4k` below.)
+
     fn step(&mut self, table: u64, index: u64) -> Option<Step> {
         let pointer = self.entry(table, index);
         // SAFETY: `table` is a table frame owned by this builder and `index`
@@ -620,6 +622,73 @@ fn yes_no(value: bool) -> &'static str {
     } else {
         "no"
     }
+}
+
+/// Map one 4 KiB page into the active page tables (M1G on-demand heap mapping).
+///
+/// Walks from the live `CR3` through the direct map. A missing intermediate
+/// table is allocated from M1B frames, claimed as kernel-owned, zeroed and
+/// linked as writable. The leaf must be absent (or already equal); after the
+/// write `invlpg` discards any cached translation and a walk through the active
+/// root verifies present, physical address, writable, NX and cache bits.
+///
+/// Returns false on a large-page conflict, an unaligned argument, a frame or
+/// table allocation failure, or a failed verification. A data frame that could
+/// not be mapped is not left claimed; any intermediate table already installed
+/// stays valid and owned.
+pub fn map_active_4k(virt: u64, phys: u64, perms: Permissions, hhdm: u64) -> bool {
+    if virt & 0xfff != 0 || phys & 0xfff != 0 {
+        return false;
+    }
+    let mut table = cpu::read_cr3() & ADDRESS_MASK;
+    for shift in [PML4_SHIFT, PDPT_SHIFT, PD_SHIFT] {
+        let index = (virt >> shift) & 0x1ff;
+        // SAFETY: `table` is a page-table page reached from the active root,
+        // the direct map has been verified by M1C, and the slot is inside the
+        // page. Volatile reads/writes keep the walk ordered against the CPU.
+        let pointer = (hhdm + table + index * 8) as *mut u64;
+        // SAFETY: as above.
+        let entry = unsafe { core::ptr::read_volatile(pointer) };
+        if entry & PRESENT == 0 {
+            let Some(child) = frames::alloc_frame() else {
+                return false;
+            };
+            if !frames::claim_frame(child) {
+                let _ = frames::free_frame(child);
+                return false;
+            }
+            // SAFETY: `child` is ours, mapped by the HHDM, and not referenced
+            // elsewhere; zeroing is required before it becomes a table.
+            unsafe {
+                core::ptr::write_bytes((hhdm + child) as *mut u8, 0, 4096);
+            }
+            // SAFETY: the slot belongs to `table` and is writable through HHDM.
+            unsafe { core::ptr::write_volatile(pointer, child | PRESENT | WRITABLE) };
+            table = child;
+        } else {
+            if entry & PAGE_SIZE != 0 {
+                return false;
+            }
+            table = entry & ADDRESS_MASK;
+        }
+    }
+    let pointer = (hhdm + table + ((virt >> PT_SHIFT) & 0x1ff) * 8) as *mut u64;
+    // SAFETY: `pointer` is the leaf slot for `virt` in an active table page.
+    let old = unsafe { core::ptr::read_volatile(pointer) };
+    let new = phys | perms.bits();
+    if old & PRESENT != 0 {
+        return old == new;
+    }
+    // SAFETY: as above.
+    unsafe { core::ptr::write_volatile(pointer, new) };
+    cpu::invlpg(virt);
+    let mapping = probe(virt, Some(hhdm));
+    mapping.walked
+        && mapping.mapped
+        && mapping.physical == phys
+        && mapping.writable == perms.writable
+        && mapping.no_execute == perms.no_execute
+        && mapping.uncached == perms.uncached
 }
 
 /// The bootloader-reclaimable entry that contains `physical`, if any.
@@ -1024,6 +1093,16 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
         );
         return false;
     }
+    let heap_guard_mapping = probe_from(tables.root, crate::heap::HEAP_GUARD_START, Some(hhdm));
+    if !heap_guard_mapping.walked || heap_guard_mapping.mapped {
+        kprintln!(
+            "FORGEFRAME: FATAL: m1g heap guard 0x{:x} walked={} present={} (must be walked and absent)",
+            crate::heap::HEAP_GUARD_START,
+            yes_no(heap_guard_mapping.walked),
+            yes_no(heap_guard_mapping.mapped)
+        );
+        return false;
+    }
     kprintln!(
         "FORGEFRAME: m1c guard virt=0x{:016x} bytes=4096 walked=yes present=no source=linker-hole",
         guard
@@ -1032,6 +1111,10 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
         "FORGEFRAME: m1f guards ist=0x{:016x} nmi=0x{:016x} bytes=4096 walked=yes present=no source=linker-hole",
         guard,
         nmi_guard
+    );
+    kprintln!(
+        "FORGEFRAME: m1g guards heap=0x{:016x} bytes=4096 walked=yes present=no source=virtual-window",
+        crate::heap::HEAP_GUARD_START
     );
 
     // 8. Nothing used after the switch is left unmapped: every object above
@@ -1119,6 +1202,7 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
         ("ist-guard", guard),
         ("nmi-guard", nmi_guard),
         ("kernel-stack-guard", stack::KERNEL_STACK_GUARD_START),
+        ("heap-guard", crate::heap::HEAP_GUARD_START),
     ] {
         let mapping = probe(absent_at, Some(hhdm));
         if !mapping.walked || mapping.mapped {
