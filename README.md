@@ -340,7 +340,7 @@ budget rows keep the committed Gate 2 measurement.
 | --- | --- |
 | Kernel ELF, test build (`qemu-test-exit`) | 2,583,440 bytes |
 | Stripped release kernel ELF (M3E, committed) | 476,568 bytes |
-| Stripped release kernel ELF before font slice (base `dcbf40f`) | 476,568 bytes |
+| Stripped release kernel ELF before font slice (M3E commit `dcbf40f`) | 476,568 bytes |
 | Stripped release kernel ELF after font slice (current run) | 522,536 bytes |
 | Stripped release kernel delta for font slice | 45,968 bytes (522,536 - 476,568; reported in `resources.txt`) |
 | Stripped release kernel ELF (M3D, committed `e09a672`) | 460,064 bytes |

@@ -1,7 +1,7 @@
 # Forgeframe typography
 
-Status: console bitmap font implemented (working tree); vector font plans are
-planned for M4D and later. This document adds no GUI code.
+Status: console bitmap font implemented; vector font plans are planned for
+M4D and later. This document adds no GUI code.
 
 ## Family
 
