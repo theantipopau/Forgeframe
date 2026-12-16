@@ -10,6 +10,13 @@ free, open-source Rust apps in place of the usual Windows applications (file
 explorer, terminal, editor, browser and others). The same kernel also runs as a
 lightweight, headless server edition.
 
+## Rust-first rule
+
+Every base-system component is Rust. Any non-Rust component needs a recorded
+exception with its reason before it enters the base system. The rule applies
+to the kernel, drivers, services, shell, compositor, shared UI toolkit and base
+apps.
+
 ## Status
 
 The status labels are **Done**, **In progress** and **Planned**. A Done claim

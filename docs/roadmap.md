@@ -6,9 +6,11 @@ is `8914296`, M2C (preemptive scheduler and multiple live processes) is
 `57891c7`, and M3A (read-only RAM filesystem) is `4bed792`. **M2 is complete**
 (see `docs/milestone-2c.md`). **M3 is in progress.** M3B (ACPI MADT/IOAPIC
 interrupt routing, COM1/PS2 console input and a built-in shell with restart
-supervisor) is implemented and verified at 256 MiB and 512 MiB in the working
-tree, not yet committed (see `docs/milestone-3b.md`). M3C (virtio-blk and a
-writable filesystem) is next; M4 to M8 are **planned**.
+supervisor) is committed as `163e11d`, and the Gate 2 real-logo boot screen is
+committed as `df4cd19`. M3C (PCI enumeration and modern virtio-blk) is
+implemented and verified at 256 MiB and 512 MiB in the working tree, not yet
+committed (see `docs/milestone-3c.md`). M3D (FAT32 on virtio-blk) is next,
+then M3E (exec from disk) before M4; M4 to M8 are **planned**.
 
 ## M0 - First boot (done)
 
@@ -275,21 +277,56 @@ M1 is split so each part can be proven before the next one depends on it.
   and a built-in user-space shell with line editing and a kernel restart
   supervisor (limit 3 restarts). The supervisor loop is the first step towards
   the M6 server edition service supervisor. See `docs/milestone-3b.md`.
-- Virtual block storage (virtio-blk) and a writable, persistent filesystem
-  (next slice, M3C).
+- M3C (third slice, implemented and verified at 256/512 MiB in the working tree, not yet committed): PCI enumeration with MCFG ECAM/legacy fallback and modern virtio-blk. See `docs/milestone-3c.md`.
+- M3D (next slice, planned): FAT32 filesystem and VFS on virtio-blk.
+- M3E (planned, before M4): exec from disk. Load an ELF64 program from `/disk` with an argument page. M3E must complete before M4 starts.
 
 ## M4 - Desktop slice (planned)
 
-- Resource targets for this milestone are in [`charter.md`](charter.md); they
-  are unverified targets, not claims.
-- One shared UI toolkit and theme for all apps.
-- User-space compositor, two independent windows, keyboard focus.
-- Taskbar, app launcher, clock.
+M3E (exec from disk) must complete before M4 starts. Resource targets for this
+milestone are in [`charter.md`](charter.md); they are unverified targets, not
+claims. The design direction and process model are in
+[`design-language.md`](design-language.md) and
+[`adr-0003-compositor-and-toolkit.md`](adr-0003-compositor-and-toolkit.md).
+
+### M4A - Framebuffer compositor and window model
+
+- User-space framebuffer compositor and window model.
+- One shared buffer per app; no cross-app pixel or input access.
+- Window chrome and placement: rounded corners, title-bar layout, move and
+  resize constraints, damage-tracked redraw.
+
+### M4B - Input (mouse and keyboard focus)
+
+- Mouse pointer, click-to-focus and keyboard focus.
+- Keyboard navigation and focus order, Alt+Tab, snap invocation and the
+  Windows-familiar shortcuts (Win+E, Win+D, Win+arrows, Win+X, Win+L).
+
+### M4C - Taskbar, Start menu and Quick Settings
+
+- Centred taskbar with Start, search, pinned and running apps, plus tray and
+  clock on the right.
+- Start menu with search, pinned grid and recommended area.
+- Quick Settings and notification flyouts.
+
+### M4D - Shared toolkit and theme
+
+- One shared Rust UI toolkit and theme for all base apps.
+- Light and dark themes, accent colour, 100/125/150/200 percent scaling,
+  keyboard navigation and high-contrast mode.
+- Own icons, logo, colours, wallpapers, sounds, motion timing and app names
+  under [`design-language.md`](design-language.md).
+
+### M4E - Files app on the rustyfiles design
+
 - Basic file manager: open a folder, switch windows, copy a file. rustyfiles
-  (MIT) is the design basis; see `docs/app-strategy.md`.
-- Tickless idle, after the scheduler: program the timer only for the next
-  deadline so an idle system sleeps without periodic ticks.
-- Prove the workflow end to end, not screen by screen.
+  (MIT) is the design basis; see [`app-strategy.md`](app-strategy.md).
+
+**Acceptance test:** open a folder, switch windows and copy a file. Prove the
+workflow end to end, not screen by screen.
+
+Tickless idle remains part of M4: after the scheduler, program the timer only
+for the next deadline so an idle system sleeps without periodic ticks.
 
 ## M5 - Networking and storage (planned)
 
@@ -338,16 +375,18 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**M3C: virtio-blk and a writable, persistent filesystem slice.** Add a
-virtio-blk block device on the PCI bus, sector read/write with explicit queue
-and request limits, and a small persistent filesystem with named files and
-fsck-style image validation, seeded from the M3A RAM files. Keep the M2B ELF
-loader as the only process-creation path; `exec`, pipes, redirection and
-environment variables stay out of scope until argument-page and program-loading
-designs exist. The shell and supervisor already give the interactive console a
-testable base.
+**M3D: FAT32 filesystem on modern virtio-blk.** Build on the M3C sector driver
+with a FAT32 mount/read/write implementation, directory entries, file creation,
+fsck-style validation and clean unmount, seeded from the M3A RAM files. FAT32 is
+recommended because Windows can read and write it, so scratch disk images can
+be inspected and populated on the host without custom tools. Keep raw block
+access behind kernel filesystem syscalls; normal processes never receive raw
+disk access. Keep the M2B ELF loader as the only process-creation path; `exec`,
+pipes, redirection and environment variables stay out of scope until
+argument-page and program-loading designs exist.
 
-Reason: M3B completes the interactive input path and built-in shell; persistent
-storage is the next dependency for the VM slice and for M5/M6 hardware work.
-Generalising the M3B restart supervisor into the M6 service supervisor belongs
-with the M6 server edition, after storage and networking exist.
+Reason: M3C completes PCI enumeration and the virtio-blk block layer; a
+Windows-readable persistent filesystem is the next dependency for the VM slice,
+the host-visible scratch disk workflow and M5/M6 storage work. Generalising the
+M3B restart supervisor into the M6 service supervisor belongs with the M6
+server edition, after storage and networking exist.
