@@ -13,7 +13,7 @@ installed system-wide.
 | Limine | 12.11.3 (`limine-binary.zip`, sha256 `e441f2c36038c3f59077f3ca0c4f1c67b90044353fad091d1ea2781f40d85cdd`) | BSD-2-Clause | Booting the kernel | `BOOTX64.EFI` (UEFI x86_64 loader) and the boot protocol implementation |
 | OVMF (edk2 via `rust-osdev/ovmf-prebuilt`) | `edk2-stable202611-r1` (`-bin.tar.xz`, sha256 `b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554`) | BSD-2-Clause-Patent | UEFI firmware in the VM | `x64/code.fd` (3,653,632 bytes) and `x64/vars.fd` (540,672 bytes) |
 | QEMU for Windows x86_64 | 10.2.0, build `20251224` (`qemu-w64-setup-20251224.exe`, sha512 `f37d9ee8f498879b7ca92a9959d30ce7971f9894f584de574f2ac6f5ba925a7265e9d8556d0f56bc75e4e384fc7cac6baed78a89c2e42cdbef109724f01ec16c`) | GPL-2.0 | Running the VM | `qemu-system-x86_64.exe`, BIOS/VGA ROMs, `isa-debug-exit` |
-| Python | 3.12 (host) | PSF-2.0 | Image builder, logo converter, smoke test, screenshot tool | `scripts/*.py` need no third-party packages; `scripts/logo_asset.py` uses only the Python standard library (PNG decode, palette/RLE encode) |
+| Python | 3.12 (host) | PSF-2.0 | Image builder, logo converter, font compiler, smoke test, screenshot tool | `scripts/*.py` need no third-party packages; `scripts/logo_asset.py` and `scripts/font_asset.py` use only the Python standard library (PNG decode, palette/RLE encode, glyph-source validation, bitmap compile and PNG specimen writer) |
 | 7-Zip | host install | LGPL-2.1-or-later | Unpacking the QEMU installer and the OVMF archive | Never invoked by the kernel or the image itself |
 | Git Bash (MSYS2) | host install | GPL-2.0-or-later | Shell for the scripts | Bash, `curl`, `sha256sum`, `unzip` |
 
@@ -54,11 +54,32 @@ These cost real debugging time, so they are recorded rather than hidden.
 3. **No `xorriso` or `mtools` on the host**, so a FAT16 EFI System Partition
    image is written directly by `scripts/mkimage.py` instead of an ISO.
 
+## Fonts
+
+- Font files and font sources are **separate from the code licence**:
+  Forgeframe fonts are licensed **SIL Open Font License 1.1 (OFL-1.1)** with
+  Reserved Font Name **"Forgeframe"**. See [`fonts/OFL.txt`](../fonts/OFL.txt).
+- **Forgeframe Console** (8x16 + generated 16x32 bitmap) is original data in
+  [`fonts/console/forgeframe-console.txt`](../fonts/console/forgeframe-console.txt),
+  validated and compiled by `scripts/font_asset.py` (Python standard library
+  only). No third-party console font is used.
+- **Forgeframe Mono** (vector, planned M4D) is a custom build of Iosevka
+  (OFL-1.1, no Reserved Font Name declared in its `LICENSE.md` checked
+  2026-12-16). **Forgeframe Sans** (vector, planned M4D or later) derives from
+  Inter (OFL-1.1, no Reserved Font Name declared in its `LICENSE.txt` checked
+  2026-12-16); the derivative is named Forgeframe Sans. Pin the upstream
+  release, hashes, full licence text and copyright notices at M4D. No vector
+  font binaries are bundled yet. Plans and base evaluation are in
+  [`typography.md`](typography.md).
+- No Microsoft font (Segoe UI, Cascadia or any other) is shipped, embedded or
+  copied, and no outline is traced from another font. Cascadia is excluded
+  unless its own licence is checked and recorded before use.
+
 ## Not used
 
 - No GRUB, no systemd-boot, no UEFI shell.
 - No Linux kernel, no Windows kernel components, no Windows binaries in the
   boot path.
 - No third-party Rust crates.
-- No fonts, icons, sounds, or images from other operating systems. The 5x7 glyphs
-  in `kernel/src/framebuffer.rs` are defined as data in this repository.
+- No icons, sounds, or images from other operating systems. The console font
+  glyphs are original data in this repository (OFL-1.1, RFN "Forgeframe").

@@ -262,6 +262,12 @@ if ! python scripts/logo_asset.py --out build/generated/boot_logo.bin --manifest
     exit 1
 fi
 
+echo "== console font asset (host-only Python standard library) =="
+if ! python scripts/font_asset.py --out build/generated/console_font.bin --manifest build/generated/console_font.txt; then
+    echo "error: console font conversion failed" >&2
+    exit 1
+fi
+
 echo "== cargo build (x86_64-unknown-none, release) =="
 (
     cd kernel
