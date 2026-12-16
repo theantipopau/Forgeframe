@@ -1,11 +1,10 @@
 # Roadmap
 
-M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, M2A and M2B are
-committed. M1 is complete; M2A is `26982da` and M2B (static ELF64 loader) is
-`8c63981`. M2C (preemptive scheduler and multiple live processes) is
-implemented and verified at 256 MiB and 512 MiB. **M2 is complete** (see
-`docs/milestone-2c.md`). M3 is documented, not built, and does not start
-without approval.
+M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, M2A, M2B and M2C are
+committed. **M1 is complete.** M2A is `26982da`, M2B (static ELF64 loader) is
+`8c63981`, and M2C (preemptive scheduler and multiple live processes) is
+`b96811b`. **M2 is complete** (see `docs/milestone-2c.md`). **M3 is in
+progress.** M4 to M8 are **planned**.
 
 ## M0 - First boot (done)
 
@@ -210,7 +209,7 @@ M1 is split so each part can be proven before the next one depends on it.
   x2APIC on `-cpu max`.
 - See `docs/milestone-2b.md`.
 
-### M2C - Preemptive scheduler and multiple processes (implemented, verified, uncommitted)
+### M2C - Preemptive scheduler and multiple processes (done, committed as `b96811b`)
 
 - Single core, static bounded process table of 8 PCBs with pid, state
   (`Ready`/`Running`/`Blocked`/`Zombie`), parent pid, CR3 root, guarded per-slot
@@ -249,19 +248,22 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ### Remaining M2 items after M2C
 
-- `read` and anonymous `map` syscalls are planned for M3 and later slices.
-- Tickless idle: program the timer only for the next deadline, so an idle
-  system sleeps without periodic ticks; the M2C idle task halts with periodic
-  ticks still advancing.
+- No remaining M2 items. M2 is complete.
+- `read` and anonymous `map` syscalls remain planned for M3 and later slices.
+- Tickless idle moves to M4, after the M2C scheduler: program the timer only
+  for the next deadline so an idle system sleeps without periodic ticks. The
+  M2C idle task still halts with periodic ticks advancing.
 
-## M3 - Interactive VM
+## M3 - Interactive VM (in progress)
 
+- M3A (first slice): RAM-backed read-only filesystem with `open`, `read` and
+  `close`, a host-generated image and malformed-image refusal. No writable
+  disk and no new process-creation path.
 - Keyboard input.
-- RAM-backed filesystem (no new on-disk format).
 - A simple user-space shell.
 - Virtual block storage (virtio-blk) and persistence.
 
-## M4 - Desktop slice
+## M4 - Desktop slice (planned)
 
 - Resource targets for this milestone are in [`charter.md`](charter.md); they
   are unverified targets, not claims.
@@ -270,28 +272,54 @@ M1 is split so each part can be proven before the next one depends on it.
 - Taskbar, app launcher, clock.
 - Basic file manager: open a folder, switch windows, copy a file. rustyfiles
   (MIT) is the design basis; see `docs/app-strategy.md`.
+- Tickless idle, after the scheduler: program the timer only for the next
+  deadline so an idle system sleeps without periodic ticks.
 - Prove the workflow end to end, not screen by screen.
 
-## M5 - Hardware bring-up
+## M5 - Networking and storage (planned)
 
-- A separately approved test machine (candidate: Ryzen 7 9800X3D, Radeon RX
-  9070 XT; a future compatibility target, not a dependency).
-- Device inventory with identity, bound driver, state, and failure reason.
+- virtio-net and a TCP/IP stack.
+- A persistent on-disk filesystem.
+- Hardware bring-up items: a separately approved test machine (candidate:
+  Ryzen 7 9800X3D, Radeon RX 9070 XT; a future compatibility target, not a
+  dependency), a device inventory with identity, bound driver, state and
+  failure reason, explicit driver targets, and repeatable benchmarks with
+  sample counts, medians and tail latencies reported separately from VM
+  results.
 - x2APIC timer path required; firmware may hand over in x2APIC mode on modern
   hardware. M1E currently fails closed in that case.
-- Explicit driver targets and repeatable benchmarks with sample counts, medians,
-  and tail latencies, reported separately from VM results.
 
-## M6 - App strategy
+## M6 - Server edition (planned)
 
-- A Rust `std` target for Forgeframe, then a `winit` plus `softbuffer` backend
-  on the user-space compositor, then a curated suite of ported open-source Rust
-  apps.
+- Headless boot profile, with no graphics stack loaded.
+- Service supervisor for server apps.
+- Remote console over serial or SSH.
+- First server apps: SSH server, lightweight web server, DNS resolver,
+  container or service runner, and system monitoring. Candidates and licence
+  checks are in [`app-strategy.md`](app-strategy.md).
+- Targets are in [`charter.md`](charter.md); they are unverified targets, not
+  claims.
+
+## M7 - Rust app suite (planned)
+
+- A Rust `std` target for Forgeframe.
+- A `winit` plus `softbuffer` backend on the user-space compositor.
+- A curated suite of ported open-source Rust apps, including the file manager,
+  terminal, editor, browser and others in [`app-strategy.md`](app-strategy.md).
 - Redox OS is the reference for how to sequence this.
-- Windows binary compatibility is a separate research track. It is not claimed
-  without test evidence.
-- Every bundled app's licence is verified at its pinned version. See
-  `docs/app-strategy.md`.
+- Every bundled app's licence is verified at its pinned version before it
+  ships.
+
+## M8 - Windows compatibility (planned)
+
+- PE32+ loader and a Win32 API layer in user space; see
+  [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
+- 64-bit console programs first.
+- A subset of Win32 GUI programs on the Forgeframe compositor second.
+- NTFS read, SMB client and RDP client third.
+- The kernel does not implement the NT kernel ABI or Windows drivers. No
+  Windows program is claimed without a named test and written pass criteria.
+  The compatibility list contains tested programs only.
 
 ## Recommended next task
 

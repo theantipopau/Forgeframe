@@ -2,13 +2,34 @@
 
 ## Aim
 
-Forgeframe is a slimline desktop operating system that saves resources. It
-should feel familiar to Windows users. It runs a curated suite of free Rust
-applications, looks polished, runs smoothly, and is safe by design. It does
-not run Windows `.exe` programs; that stays a separate research track
-([`app-strategy.md`](app-strategy.md)).
+Forgeframe is a slimline, resource-saving operating system with a Rust kernel.
+It aims to fit into existing Windows environments: a familiar desktop, support
+for running selected Windows programs (`.exe` files), and compatibility with
+common Windows file formats and network services. It ships a curated suite of
+free, open-source Rust apps in place of the usual Windows applications (file
+explorer, terminal, editor, browser and others). The same kernel also runs as a
+lightweight, headless server edition.
 
-## Budgets (targets, unverified)
+## Status
+
+The status labels are **Done**, **In progress** and **Planned**. A Done claim
+needs a passing gate in this repository. Planned work is not a promise of a
+date.
+
+| Capability | Status | Where it is defined |
+| --- | --- | --- |
+| Rust kernel, isolated ring-3 processes, preemptive scheduler, static ELF64 loader | **Done** | M0 to M2; `docs/milestone-2c.md` |
+| RAM-backed read-only filesystem, keyboard input and a simple shell | **In progress** | M3; `docs/roadmap.md` |
+| Familiar desktop, compositor and shared UI toolkit | **Planned** | M4 |
+| Running selected Windows `.exe` programs | **Planned** | M8; [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md) |
+| Windows file formats and network services (NTFS read, SMB client, RDP client) | **Planned** | M8; [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md) |
+| Curated free, open-source Rust app suite | **Planned** | M7; [`app-strategy.md`](app-strategy.md) |
+| Lightweight headless server edition | **Planned** | M6; this document |
+
+Nothing in this repository runs Windows programs today. The compatibility
+track is a proposed design, not a working feature.
+
+## Desktop budgets (targets, unverified)
 
 Every number below is a **target**, not a fact. No target has a measurement
 method yet, so no claim is made about any of them.
@@ -19,10 +40,36 @@ method yet, so no claim is made about any of them.
 - **Desktop smoothness:** a steady 60 fps desktop with no visible stutter.
 - **Boot-to-desktop time:** measured on a VM and on hardware separately.
 
+## Server-edition targets (targets, unverified)
+
+These are targets for the planned headless server edition. They are not
+measured and not verified.
+
+- **Console:** headless with a serial or SSH console.
+- **Idle memory:** under 128 MiB.
+- **Base install:** under 200 MiB.
+- **Graphics:** no graphics stack loaded.
+
 Each target gains a measurement method before any claim is made, following
 [`hardware-observability.md`](hardware-observability.md): state the exact VM or
 hardware, the workload, the sample count, median and tail values, and keep VM
 results separate from hardware results.
+
+## Windows-compatibility principles
+
+These principles apply to the planned compatibility subsystem in
+[`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
+
+- **User space only:** compatibility runs in user space with the same isolation
+  as native programs.
+- **No kernel privileges:** the compatibility layer gets no kernel privileges.
+  The kernel does not implement the NT kernel ABI or Windows drivers.
+- **Fault containment:** a Windows program that crashes kills only its own
+  process. The rest of the system keeps running.
+- **Tested list only:** publish a compatibility list of tested programs only.
+  Every claimed program has a named test with written pass criteria.
+- **No Microsoft files:** never bundle or redistribute Microsoft DLLs, fonts or
+  other Microsoft files.
 
 ## Safety principles
 
@@ -30,24 +77,25 @@ These are in force now, or planned for the milestone named.
 
 - **W^X (in force):** no page is writable and executable at the same time. The
   kernel maps its text read+execute and its data read-write NX, with `CR0.WP`
-  enabled (M1C).
+  enabled (M1C). User ELF segments follow the same rule (M2B).
 - **Guard pages (in force):** an unmapped guard page sits directly below the
-  kernel stack, below each of the #DF and NMI IST stacks, and below the kernel
-  heap (M1C, M1F, M1G). User stacks follow the same rule in M2.
-- **Isolated user processes (planned for M2):** each process gets its own
-  lower-half address space, and a fault in one process must kill only that
-  process. This is the plan in [`process-model.md`](process-model.md); M2 has
-  not started.
-- **Failures visible and contained (in force for kernel faults, extended in
-  M2):** a fault prints its kind, address, and handler context on serial
-  instead of failing silently. A kernel fault or an out-of-memory panic stops
-  the machine with a diagnostic report over serial, never a silent reset; once
-  M2 exists, a user fault reaps only that process and the system keeps running.
+  kernel stack, below each of the #DF and NMI IST stacks, below the kernel heap
+  (M1C, M1F, M1G), and below every user stack (M2A).
+- **Isolated user processes (in force):** each process gets its own lower-half
+  address space, and a fault in one process kills only that process (M2A). The
+  M2C scheduler keeps that containment across multiple live processes.
+- **Failures visible and contained (in force):** a kernel fault prints its kind,
+  address, and handler context on serial instead of failing silently. A kernel
+  fault or an out-of-memory panic stops the machine with a diagnostic report
+  over serial, never a silent reset. A user fault reaps only that process and
+  the system keeps running.
 
 ## App selection rule
 
 Prefer lightweight apps that share one toolkit. Heavy apps are optional and
-are not part of the base system.
+are not part of the base system. The planned Rust app suite is in
+[`app-strategy.md`](app-strategy.md). Windows compatibility is a separate
+user-space track, not a reason to weaken the native app rules.
 
 ## Where the numbers come from today
 

@@ -6,8 +6,8 @@ hardware was used.
 
 Scope: a single-core allocator for 4 KiB physical frames. Limine's `CR3` and
 mappings are untouched. There are no kernel page tables, no kernel heap, no
-reclaim of bootloader memory, and no user mode. This slice is deliberately left
-**uncommitted** for review; M1C has not started.
+reclaim of bootloader memory, and no user mode. This slice was recorded before
+its commit and is now committed as `795f28f`.
 
 ## Baseline
 

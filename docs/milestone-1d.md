@@ -6,8 +6,8 @@ hardware was used.
 
 Scope: legacy 8259 PIC remap, PIT channel 0, IRQ0 on vector 32, a monotonic tick
 counter, and an `hlt` idle loop. There is no LAPIC timer, IOAPIC, HPET, ACPI
-parsing, scheduler, sleep API, heap, or user mode. This slice is **uncommitted**
-for review and is not pushed.
+parsing, scheduler, sleep API, heap, or user mode. This slice is now
+committed as `5b50380` and was not pushed.
 
 ## What changed
 

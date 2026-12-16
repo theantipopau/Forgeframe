@@ -1,7 +1,7 @@
 # Process and syscall model
 
-Status: M2 is complete. M2A (`26982da`), M2B (`8c63981`) and M2C (uncommitted
-by request) are implemented and verified at 256 MiB and 512 MiB. M2C provides a
+Status: M2 is complete. M2A (`26982da`), M2B (`8c63981`) and M2C (`b96811b`)
+are implemented and verified at 256 MiB and 512 MiB. M2C provides a
 single-core preemptive round-robin scheduler with multiple live processes; the
 M2B static ELF64 loader remains the only process creation path. Details and
 evidence are in `docs/milestone-2a.md`, `docs/milestone-2b.md` and
@@ -104,6 +104,18 @@ evidence are in `docs/milestone-2a.md`, `docs/milestone-2b.md` and
 
 M2 uses one thread per process. Kernel threads are not exposed. This is a
 deliberate limit, recorded so it is not mistaken for an oversight.
+
+## Windows programs (planned)
+
+Windows programs are planned to run as ordinary Forgeframe processes through
+the user-space compatibility subsystem in
+[`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md). They
+have the same address-space rules, W^X mappings, guard pages and fault
+containment as native processes. A Windows program that crashes kills only
+its own process. The compatibility layer uses only the public syscall surface
+and gets no kernel privileges; the kernel does not implement the NT kernel ABI
+or Windows drivers. This is planned work: Forgeframe does not run Windows
+programs today.
 
 ## Syscall ABI (M2 version)
 

@@ -342,7 +342,7 @@ All twelve waves reported `free-equal=yes`, `heap-equal=yes`, `live=0`,
 | M2B gate and host negative controls | PASS | full `scripts/test.sh` exited 0, 256/512 MiB and both host-checker controls |
 | x2APIC `-cpu max` gate | PASS | full `scripts/test.sh` exited 0, log `build/logs/m2c-final-test.log` |
 | Full suite zero warnings | PASS | `grep -c 'warning:' build/logs/m2c-final-test.log` = 0; TEST_EXIT=0 |
-| Commit M2C | NOT RUN | left uncommitted by request |
+| Commit M2C | PASS | committed locally as `b96811b`; nothing pushed |
 | Push | NOT RUN | not performed |
 
 ## Is M2 complete?

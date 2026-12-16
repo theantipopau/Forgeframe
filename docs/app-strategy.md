@@ -19,6 +19,26 @@ Redox OS is the reference. It is a Rust operating system that has already built
 its `std` target and ported a desktop suite, so its sequence and its pain points
 are the model to study.
 
+## Windows compatibility (planned)
+
+Running selected Windows `.exe` programs is now a **planned track**, not a
+research note. The design is in
+[`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
+
+- A PE32+ loader and a Win32 API layer run in user space and translate calls
+  into Forgeframe's native syscalls.
+- The kernel does not implement the NT kernel ABI or Windows drivers.
+- The order is 64-bit console programs first, then a subset of Win32 GUI
+  programs on the Forgeframe compositor, then NTFS read, SMB and RDP clients.
+- Every claimed program needs a named test with written pass criteria. Publish
+  a compatibility list of tested programs only.
+- Wine and ReactOS are references for behaviour and documentation. Their code
+  is not copied without a separate recorded licence decision. Microsoft DLLs,
+  fonts and other Microsoft files are never bundled.
+
+Nothing runs Windows programs today. The compatibility list is empty until the
+first named test passes.
+
 ## The file manager
 
 The M4 file manager uses **rustyfiles** (MIT,
@@ -39,12 +59,40 @@ dependency.
   that notice, and [`dependencies.md`](dependencies.md) records the same pin
   when code is actually vendored. No crate or source is a dependency now.
 
-## Windows binaries
+## Planned desktop apps
 
-Running existing Windows `.exe` programs is a **separate research track**. It
-needs a loader, a Win32 API layer, and a large runtime surface. It is not
-promised, and Forgeframe must not be described as Windows-compatible without
-test evidence. A virtual machine for selected apps is the fallback.
+The suite replaces the usual Windows applications with free, open-source Rust
+apps. Each entry is a candidate, not a dependency. The licence is verified at
+the pinned version before bundling.
+
+| Role | Planned app or base | Replaces | Status |
+| --- | --- | --- | --- |
+| File explorer | rustyfiles (MIT) design basis, UI rewritten | File Explorer | Planned |
+| Terminal | A Rust terminal emulator on the native PTY/serial layer | Windows Terminal | Planned |
+| Text editor | A small Rust editor on the shared toolkit | Notepad | Planned |
+| Browser | A Rust browser engine or a native shell around one | Edge | Planned |
+| Image viewer | A Rust image viewer | Photos | Planned |
+| Settings | A native settings app | Settings | Planned |
+
+The list is deliberately short. A role enters the suite only when it has a
+named smoke test and a verified licence.
+
+## Planned server apps
+
+The server edition is planned for M6. These are **candidates**, not
+dependencies. Each licence must be verified at the pinned version before
+bundling, and each app needs a named test on Forgeframe.
+
+| Role | Candidate | Why it fits | Licence |
+| --- | --- | --- | --- |
+| SSH server | `russh` plus a small Forgeframe server | Rust SSH library; the server policy stays in this repository | To verify before bundling |
+| Lightweight web server | `axum` | Small Rust HTTP service layer | To verify before bundling |
+| DNS resolver | `hickory-dns` | Rust DNS resolver and server components | To verify before bundling |
+| Container or service runner | `youki` | Rust OCI runtime; useful as a service-runner reference | To verify before bundling |
+| System monitoring | `bottom` or `sysinfo` | Rust monitoring UI and system-information library | To verify before bundling |
+
+Prefer Rust projects. A candidate is not a dependency until it is pinned,
+licensed, tested and recorded in [`dependencies.md`](dependencies.md).
 
 ## Licensing and bundling
 
@@ -55,3 +103,5 @@ test evidence. A virtual machine for selected apps is the fallback.
 - Prefer apps whose platform code is already isolated behind `winit`,
   `softbuffer`, or `wgpu`.
 - Each app needs a smoke test on Forgeframe before it enters an image.
+- Windows compatibility follows the separate licensing rules in
+  [`adr-0002-windows-compatibility.md`](adr-0002-windows-compatibility.md).
