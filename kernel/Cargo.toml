@@ -70,6 +70,11 @@ m1g-oom-panic-test = ["qemu-test-exit"]
 m2a-gate-test = ["qemu-test-exit"]
 m2a-neg-user-bit = ["qemu-test-exit"]
 m2a-neg-kernel-user-bit = ["qemu-test-exit"]
+# Milestone 2B ELF loader gate. `m2b-gate-test` runs the malformed-file
+# refusal suite (33 broken ELFs), then hello and every M2A case loaded from
+# ELF, the data/bss/stack and W^X cases, the zeroing fill/scan pair and a final
+# no-leak check. Never enable this for an image meant for hardware.
+m2b-gate-test = ["qemu-test-exit"]
 
 [profile.dev]
 panic = "abort"

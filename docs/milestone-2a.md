@@ -1,10 +1,14 @@
 # Milestone 2A: first isolated user process
 
-Status: implemented and verified at 256 MiB and 512 MiB. Left uncommitted by
-request; nothing was pushed. M2A is single-core, one process at a time, with no
-scheduler. The full `scripts/test.sh` suite passed with exit status 0 and zero
-compiler warnings (`build/logs/m2a-gate-precommit.log`), including all M0/M1
-gates and the M1D x2APIC gate on `-cpu max`.
+Historical note: M2B replaced the flat-binary path with the static ELF64 loader
+and removed `scripts/flat_binary.py`. See `docs/milestone-2b.md`.
+
+Status: implemented, verified at 256 MiB and 512 MiB, and committed locally by
+Gate 1 as `26982da43ce5811c468df2f23e481d3e6ece1deb`; nothing was pushed. M2A is
+single-core, one process at a time, with no scheduler. The full
+`scripts/test.sh` suite passed with exit status 0 and zero compiler warnings
+(`build/logs/m2a-gate-precommit.log`), including all M0/M1 gates and the M1D
+x2APIC gate on `-cpu max`.
 
 M2A adds the first ring-3 execution context, a separate address space per
 process, the two initial syscalls (`exit` and `write`), and fault containment.

@@ -72,6 +72,7 @@ mod m1f_tests;
     feature = "m1g-oom-panic-test"
 ))]
 mod m1g_tests;
+mod elf;
 mod framebuffer;
 mod heap;
 mod limine;
@@ -81,6 +82,8 @@ mod limine;
     feature = "m2a-neg-kernel-user-bit"
 ))]
 mod m2a_tests;
+#[cfg(feature = "m2b-gate-test")]
+mod m2b_tests;
 mod memory;
 mod panic_handler;
 mod process;
@@ -122,10 +125,11 @@ const _: () = {
     let m2a = cfg!(feature = "m2a-gate-test") as u8
         + cfg!(feature = "m2a-neg-user-bit") as u8
         + cfg!(feature = "m2a-neg-kernel-user-bit") as u8;
+    let m2b = cfg!(feature = "m2b-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * m1e;
     assert!(
-        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a <= 1 && legacy_conflict == 0,
+        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b <= 1 && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
 };
@@ -365,9 +369,13 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     }
     #[cfg(feature = "m2a-gate-test")]
     m2a_tests::record_baseline();
+    #[cfg(feature = "m2b-gate-test")]
+    m2b_tests::record_baseline();
     process::run_hello();
     #[cfg(feature = "m2a-gate-test")]
     m2a_tests::run_gate();
+    #[cfg(feature = "m2b-gate-test")]
+    m2b_tests::run_gate();
 
     // Resource baseline for scripts/test.sh: the M1B allocator state and the
     // M1G heap state at the end of boot.
@@ -515,6 +523,11 @@ fn run_exception_test() {
     m2a_tests::finish_gate()
 }
 
+#[cfg(feature = "m2b-gate-test")]
+fn run_exception_test() {
+    m2b_tests::finish_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -543,6 +556,7 @@ fn run_exception_test() {
     feature = "m1g-oom-panic-test",
     feature = "m2a-gate-test",
     feature = "m2a-neg-user-bit",
-    feature = "m2a-neg-kernel-user-bit"
+    feature = "m2a-neg-kernel-user-bit",
+    feature = "m2b-gate-test"
 )))]
 fn run_exception_test() {}

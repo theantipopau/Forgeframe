@@ -1,9 +1,9 @@
 # Roadmap
 
-M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, and the Gate 1 fixes are committed. M1
-is complete. M2A (first isolated user process) is implemented and verified at
-256 MiB and 512 MiB, left uncommitted by request. Everything after M2A is
-documented, not built, and does not start without approval.
+M0, M1A, M1B, M1C, M1D, M1E, M1F, M1G, the Gate 1 fixes, and M2A are committed.
+M1 is complete and M2A is `26982da`. M2B (static ELF64 loader) is implemented
+and verified at 256 MiB and 512 MiB, left uncommitted by request. Everything
+after M2B is documented, not built, and does not start without approval.
 
 ## M0 - First boot (done)
 
@@ -154,14 +154,14 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## M2 - User mode
 
-### M2A - First isolated user process (implemented, verified, uncommitted)
+### M2A - First isolated user process (implemented, verified, committed as `26982da`)
 
 - One process at a time on one core, with a per-process page-table root sharing
   the supervisor-only kernel higher half and mapping only lower-half user RX
   code, one RW NX user stack with an unmapped guard below it, and a guarded
   private supervisor kernel stack in PML4 slot 510. W^X is enforced.
 - Tiny `no_std` flat user binary at `0x400000`, built in-repo and embedded in
-  the kernel; the ELF loader remains M2B.
+  the kernel (superseded by the M2B static ELF64 loader).
 - Ring-3 GDT descriptors in SYSRET order (`0x18` user data, `0x20` user code),
   documented `IA32_STAR`/`LSTAR`/`FMASK`, an entry stub that swaps to the
   process kernel stack before anything else, and a pre-SYSRET check of saved
@@ -181,13 +181,38 @@ M1 is split so each part can be proven before the next one depends on it.
   two mapping-invariant negative controls. Existing M0/M1 gates still pass.
 - See `docs/milestone-2a.md`.
 
+### M2B - Static ELF64 loader (implemented, verified, uncommitted)
+
+- Static, non-PIE ELF64 x86_64 `ET_EXEC` user programs at the fixed lower-half
+  address `0x400000`, built in-repo (`hello.elf` and `user.elf`) and embedded in
+  the kernel; no external kernel crates.
+- Untrusted validation before any frame or page-table allocation: magic, class,
+  data encoding, version, machine, `ET_EXEC` type, ELF64 header sizes; program
+  header table bounds and checked arithmetic; `PT_LOAD` file range, address
+  overflow/user-half exit, `p_filesz <= p_memsz`, alignment, page overlap;
+  W^X; `PT_INTERP`/`PT_DYNAMIC`; entry inside an executable `PT_LOAD`; and
+  documented limits (32 program headers, 8 `PT_LOAD` segments, 64 mapped pages
+  / 256 KiB). Every refusal has a stable reason code.
+- Only the loader reads raw file bytes, and only after a per-read bounds check.
+  Each `PT_LOAD` page maps as R, R+X or R+W; `p_filesz` bytes are copied and
+  the rest of `p_memsz` and any partial page are zero. Every user, page-table,
+  user-stack and kernel-stack frame is zeroed before mapping; teardown frees
+  frames without zeroing them again.
+- Real 256 MiB and 512 MiB gates: 33 malformed ELFs refused with expected codes
+  and unchanged frames/heap; all M2A cases loaded from ELF; `.text`/`.rodata`/
+  `.data`/`.bss` data, zero-BSS and whole-stack zero checks; `.rodata` write and
+  `.data` jump each kill only their process; marker fill/scan zeroing test with
+  zero matches; host-side independent ELF parse checks logged segment addresses,
+  sizes and permissions; no frame or heap leaks. Flat-binary path and
+  `scripts/flat_binary.py` removed. All M0/M1/M2A gates still pass, including
+  x2APIC on `-cpu max`.
+- See `docs/milestone-2b.md`.
+
 ### Remaining M2 work (planned)
 
-- M2B: ELF loader for a static user binary (ELF64 `PT_LOAD` mapping with W^X
-  and entry from `e_entry`), still one live process at a time.
 - The rest of the syscall ABI (`read`, `mmap`-like, `yield`, `wait`).
 - A scheduler that picks the next runnable process and switches its address
-  space and kernel stack.
+  space and kernel stack (M2C).
 - Process lifecycle (`block`, `reap`, parent/child status).
 - Tickless idle: program the timer only for the next deadline, so an idle
   system sleeps.
@@ -233,14 +258,17 @@ M1 is split so each part can be proven before the next one depends on it.
 
 ## Recommended next task
 
-**M2B: static ELF loader.** Replace the embedded flat binary with an ELF64
-loader for `x86_64`: validate the header and program headers, map `PT_LOAD`
-segments through the M2A process page-table builder with W^X, set the entry
-from `e_entry`, and keep the same guarded stack, syscall boundary, fault
-containment, and single-process rule.
+**M2C: scheduler and multiple live processes.** Add a bounded process table and
+per-process control blocks; keep each process's page-table root, guarded kernel
+stack and user context; add a timer-driven scheduler that switches CR3 and the
+kernel stack between runnable processes; add `yield` and `wait` (and the
+lifecycle needed to keep exit status for a parent) without changing the M2B
+ELF validation or the one-process ELF loading path. Start with two embedded
+ELF processes and prove that a fault or exit in one leaves the other running,
+then add the remaining syscall surface and tickless idle.
 
-Reason: M2A proved the address space, ring-3 boundary, syscalls, and fault
-containment with one flat binary. The ELF loader is the next dependency for a
-real user program and later scheduler, and it does not need filesystem or
-multi-process support yet. The x2APIC timer path remains a separate task after
-M2 for M5 hardware bring-up.
+Reason: M2B now loads real static ELF64 programs one at a time with validated
+segments, W^X and zeroed frames. The next dependency for an interactive system
+is more than one live process, which needs a scheduler and process lifecycle;
+it does not need a filesystem yet because the ELF images can stay embedded.
+The x2APIC timer path remains a separate task after M2 for M5 hardware bring-up.

@@ -3,11 +3,15 @@ name = "forgeframe-user"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Forgeframe Milestone 2A tiny no_std user test program (flat binary at 0x400000)"
+description = "Forgeframe Milestone 2B static ELF64 user test programs"
 
 [[bin]]
 name = "forgeframe-user"
 path = "src/main.rs"
+
+[[bin]]
+name = "forgeframe-hello"
+path = "src/hello.rs"
 
 [profile.release]
 panic = "abort"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M2A:
+# Acceptance test for Forgeframe milestones M0 through M2B:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -25,7 +25,13 @@
 #      timer loop, zero frame/heap leaks), then its two negative controls at
 #      both sizes: a user page without the user bit and a kernel page with the
 #      user bit must both fail clearly with a FATAL line, not time out,
-#  11. record a resource baseline to build/logs/resources.txt on every run,
+#  11. run the M2B static ELF64 loader gate at 256 and 512 MiB (embedded ELF
+#      programs, malformed-file refusal suite with expected reason codes,
+#      M2A cases from ELF, data/bss/stack and W^X isolation, zeroing fill/scan,
+#      host-side independent ELF parse of logged segments, zero frame/heap
+#      leaks), then negative controls on the host ELF checker so a mutated
+#      segment permission or page range must fail it,
+#  12. record a resource baseline to build/logs/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -749,12 +755,13 @@ if [[ $? -ne 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Milestone 2A: the first isolated ring-3 user process. One flat embedded user
-# binary, one process at a time, per-process page tables with a guarded user
-# stack and guarded kernel stack. The gate runs hello, the four isolation
-# cases, bad pointers, the forced non-canonical SYSRET return and a ring-3
-# timer loop in one boot, then proves no frames or heap bytes leaked. Both
-# negative controls break one address-space invariant and must fail clearly.
+# Milestone 2A: the first isolated ring-3 user process. A static ELF64 user
+# program embedded in the kernel, one process at a time, per-process page
+# tables with a guarded user stack and guarded kernel stack. The gate runs
+# hello, the four isolation cases, bad pointers, the forced non-canonical
+# SYSRET return and a ring-3 timer loop in one boot, then proves no frames or
+# heap bytes leaked. Both negative controls break one address-space invariant
+# and must fail clearly.
 # ---------------------------------------------------------------------------
 echo ""
 echo "== M2A user process: build the dedicated image =="
@@ -812,3 +819,94 @@ echo ""
 echo "M2A NEGATIVE CONTROLS: PASS (user bit and kernel user bit violations caught at 256 MiB and 512 MiB)"
 echo ""
 echo "M2A: PASS (all isolated user-process gates, 256 MiB and 512 MiB)"
+
+# ---------------------------------------------------------------------------
+# Milestone 2B: the static ELF64 loader. The kernel embeds two static ET_EXEC
+# x86_64 programs and a pack of malformed ELFs. The gate loads hello and the
+# M2A cases from ELF, refuses every malformed file with its expected reason
+# code and unchanged frames/heap, checks data/bss/stack and W^X isolation,
+# runs a marker fill/scan zeroing test, matches the logged segment addresses,
+# sizes and permissions against an independent host ELF parser, and proves no
+# frames or heap bytes leaked. Host-checker negative controls mutate a real
+# gate log and require the checker to reject it.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M2B static ELF64 loader gate: build the dedicated image =="
+if ! ./scripts/build.sh --m2b-gate; then
+    echo "M2B GATE: FAIL (image build)"
+    exit 1
+fi
+
+M2B_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M2B static ELF64 loader gate: $size =="
+    python scripts/m2b_test.py \
+        --kind gate \
+        --image build/forgeframe-test-m2b-gate.img \
+        --log "build/logs/m2b-gate-$size.log" \
+        --memory "$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M2B_FAIL=1
+    fi
+done
+if [[ $M2B_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M2B GATE: FAIL (see build/logs/m2b-gate-*.log)"
+    exit 1
+fi
+echo ""
+echo "M2B GATE: PASS (256 MiB and 512 MiB)"
+
+echo ""
+echo "== M2B negative control: host ELF checker must reject a mutated segment permission =="
+if ! sed '0,/perms=r-x/s//perms=rw-/' \
+    build/logs/m2b-gate-256M.log > build/logs/m2b-negative-perms.log; then
+    echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (could not mutate the permission)"
+    exit 1
+fi
+if cmp -s build/logs/m2b-gate-256M.log build/logs/m2b-negative-perms.log; then
+    echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (the permission was not mutated)"
+    exit 1
+fi
+if python scripts/elf_check.py \
+    --log build/logs/m2b-negative-perms.log \
+    --elf hello.elf=build/user/hello.elf \
+    --elf user.elf=build/user/user.elf \
+    > build/logs/m2b-negative-perms.txt 2>&1; then
+    echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (the checker accepted a wrong permission)"
+    exit 1
+fi
+if ! grep -q "HOST ELF CHECK: FAIL" build/logs/m2b-negative-perms.txt; then
+    echo "M2B HOST CHECK NEGATIVE CONTROL: INVALID (the checker did not run and reject the log)"
+    exit 1
+fi
+echo "M2B HOST CHECK NEGATIVE CONTROL: PASS (a wrong logged permission fails the host ELF check)"
+
+echo ""
+echo "== M2B negative control: host ELF checker must reject a mutated segment page range =="
+if ! sed '0,/vaddr=0x0000000000400000/s//vaddr=0x0000000000401000/' \
+    build/logs/m2b-gate-256M.log > build/logs/m2b-negative-vaddr.log; then
+    echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (could not mutate the segment address)"
+    exit 1
+fi
+if cmp -s build/logs/m2b-gate-256M.log build/logs/m2b-negative-vaddr.log; then
+    echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (the segment address was not mutated)"
+    exit 1
+fi
+if python scripts/elf_check.py \
+    --log build/logs/m2b-negative-vaddr.log \
+    --elf hello.elf=build/user/hello.elf \
+    --elf user.elf=build/user/user.elf \
+    > build/logs/m2b-negative-vaddr.txt 2>&1; then
+    echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (the checker accepted a wrong segment address)"
+    exit 1
+fi
+if ! grep -q "HOST ELF CHECK: FAIL" build/logs/m2b-negative-vaddr.txt; then
+    echo "M2B HOST CHECK NEGATIVE CONTROL: INVALID (the checker did not run and reject the log)"
+    exit 1
+fi
+echo "M2B HOST CHECK NEGATIVE CONTROL: PASS (a wrong logged segment page range fails the host ELF check)"
+echo ""
+echo "M2B: PASS (static ELF64 loader gates, 256 MiB and 512 MiB)"

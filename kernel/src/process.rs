@@ -1,19 +1,24 @@
-//! Milestone 2A: the first isolated user process.
+//! Milestone 2B: one isolated ring-3 process loaded from a static ELF64.
 //!
 //! One process at a time, single core, no scheduler. Each process gets a fresh
 //! page-table root that shares the kernel higher half (supervisor-only) and maps
-//! only:
+//! only the validated `PT_LOAD` segments of one embedded static ELF64 image,
+//! plus:
 //!
 //! | virtual range | bytes | mapping |
 //! | --- | --- | --- |
-//! | `0x0000_0000_0040_0000..` | code image | RX, user |
+//! | ELF `PT_LOAD` pages | <= 256 KiB | per segment: R, RX, or RW; user |
 //! | `0x0000_0000_007f_f000..0x0000_0000_0080_0000` | 4 KiB user stack | RW NX, user |
 //! | `0x0000_0000_007f_e000..0x0000_0000_007f_f000` | 4 KiB user stack guard | never mapped |
 //! | `0xffff_ff00_0000_0000..0xffff_ff00_0000_1000` | 4 KiB process stack guard | never mapped |
 //! | `0xffff_ff00_0000_1000..0xffff_ff00_0000_5000` | 16 KiB process kernel stack | RW NX, supervisor |
 //!
-//! The user program is a tiny no_std flat binary linked at 0x400000 and
-//! embedded in the kernel (`build/user/user.bin`). An ELF loader is M2B.
+//! The embedded images are built as static, non-PIE ELF64 executables at
+//! `0x400000`: `build/user/hello.elf` for the normal-boot hello and
+//! `build/user/user.elf` for the test cases. [`crate::elf`] is the only code
+//! that reads raw ELF bytes; it validates the whole file before the process
+//! allocates a page table or frame. Every mapped user and page-table frame is
+//! zeroed before mapping; teardown frees frames without zeroing them again.
 //!
 //! # Ring 3 boundary
 //!
@@ -63,13 +68,12 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::x86_64::exceptions::{vector_name, ExceptionFrame};
 use crate::arch::x86_64::{cpu, gdt, halt_forever, paging};
+use crate::elf;
 use crate::kprintln;
 use crate::limine;
 use crate::memory::frames;
 use crate::serial;
 
-/// Lower-half address of the flat user binary.
-pub const USER_CODE_BASE: u64 = 0x0040_0000;
 /// User stack page: one writable, non-executable page.
 pub const USER_STACK_BASE: u64 = 0x7f_f000;
 /// One past the last byte of the user stack.
@@ -106,14 +110,13 @@ pub const FMASK_VALUE: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18);
 /// Test-only non-canonical return address forced into saved RCX.
 pub const NONCANONICAL_RETURN: u64 = 0x0000_8000_0000_0000;
 
-const MAX_USER_CODE_PAGES: usize = 16;
-const MAX_USER_FRAMES: usize = MAX_USER_CODE_PAGES + 1;
+const MAX_USER_FRAMES: usize = elf::MAX_LOAD_PAGES + 1;
 
-/// The embedded flat binary built from `user/` by `scripts/build-user.sh`.
-static USER_PROGRAM: &[u8] = include_bytes!("../../build/user/user.bin");
+/// The embedded static ELF64 programs built by `scripts/build-user.sh`.
+static HELLO_ELF: &[u8] = include_bytes!("../../build/user/hello.elf");
+static USER_ELF: &[u8] = include_bytes!("../../build/user/user.elf");
 
 const _: () = {
-    assert!(USER_CODE_BASE == 0x400000);
     assert!(USER_STACK_BASE == 0x7ff000);
     assert!(USER_STACK_TOP == 0x800000);
     assert!(USER_STACK_GUARD_START + 4096 == USER_STACK_BASE);
@@ -123,7 +126,7 @@ const _: () = {
     assert!(((STAR_VALUE >> 48) & 0xffff) + 8 == gdt::USER_DATA_SELECTOR as u64);
     assert!(((STAR_VALUE >> 32) & 0xffff) == gdt::KERNEL_CODE_SELECTOR as u64);
     assert!(FMASK_VALUE == 0x0004_0700);
-    assert!(MAX_USER_FRAMES <= 17);
+    assert!(MAX_USER_FRAMES <= 65);
 };
 
 /// The user RSP / kernel stack top swap word used by the SYSCALL stub.
@@ -276,6 +279,13 @@ pub struct ProcessResult {
     pub pid: u64,
     pub name: &'static str,
     pub outcome: Outcome,
+    /// Physical user frames used by this process (ELF pages then stack), kept
+    /// after teardown so the M2B zeroing gate can prove the next process reuses
+    /// the same frames before they are zeroed for mapping.
+    #[cfg(feature = "m2b-gate-test")]
+    pub user_frames: [u64; MAX_USER_FRAMES],
+    #[cfg(feature = "m2b-gate-test")]
+    pub user_frame_count: usize,
 }
 
 struct CurrentProcess {
@@ -673,8 +683,31 @@ fn map_process_page(
     }
 }
 
-/// Create, run and tear down one user process. One process at a time.
+/// Validate one ELF image as the loader would, without allocating a process or
+/// any frames. The M2B malformed-file gate calls this for every broken fixture.
+#[cfg(feature = "m2b-gate-test")]
+pub fn validate_elf(image: &[u8]) -> Result<(), &'static str> {
+    elf::validate(image, USER_STACK_GUARD_START, USER_STACK_TOP).map(|_| ())
+}
+
+/// Run one test process from the embedded multi-case ELF.
+#[cfg_attr(
+    not(any(feature = "m2a-gate-test", feature = "m2b-gate-test")),
+    allow(dead_code)
+)]
 pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool) -> ProcessResult {
+    run_elf_process(name, "user.elf", USER_ELF, case, inject_noncanonical_return)
+}
+
+/// Create, load, run and tear down one static ELF64 process. One process at a
+/// time, single core, interrupts disabled during setup and teardown.
+fn run_elf_process(
+    name: &'static str,
+    elf_label: &'static str,
+    image: &[u8],
+    case: u64,
+    inject_noncanonical_return: bool,
+) -> ProcessResult {
     if !INITIALIZED.load(Ordering::SeqCst) {
         fatal("process subsystem is not initialised");
     }
@@ -684,16 +717,27 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
     let Some(kernel_root) = paging::kernel_root() else {
         fatal("no kernel page-table root");
     };
-    if USER_PROGRAM.is_empty() || USER_PROGRAM.len() > MAX_USER_CODE_PAGES * 4096 {
-        fatal("embedded user binary size is invalid");
-    }
-    let code_pages = (USER_PROGRAM.len() + 4095) / 4096;
+    // Validate the whole untrusted image before the first page-table frame or
+    // user-frame allocation. A refusal leaves frame and heap state unchanged.
+    let validated = match elf::validate(image, USER_STACK_GUARD_START, USER_STACK_TOP) {
+        Ok(validated) => validated,
+        Err(reason) => {
+            kprintln!(
+                "FORGEFRAME: FATAL: m2b embedded elf invalid elf={} reason={}",
+                elf_label,
+                reason
+            );
+            halt_forever();
+        }
+    };
+
     let pid = NEXT_PID.fetch_add(1, Ordering::SeqCst);
     kprintln!(
-        "FORGEFRAME: m2a process create pid={} name={} case={}",
+        "FORGEFRAME: m2a process create pid={} name={} case={} elf={}",
         pid,
         name,
-        case
+        case,
+        elf_label
     );
 
     let saved_flags = cpu::read_rflags();
@@ -704,38 +748,8 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
     let Some(mut tables) = (unsafe { paging::ProcessTables::new_process(hhdm, kernel_root) }) else {
         fatal("could not create the process page-table root");
     };
-    let mut user_frames = [0u64; MAX_USER_FRAMES];
-    let mut user_frame_count = 0usize;
 
-    // Code pages, RX and user-accessible. W^X is enforced in map_4k.
-    for page_index in 0..code_pages {
-        let frame = alloc_zeroed_frame(hhdm);
-        let virt = USER_CODE_BASE + (page_index as u64) * 4096;
-        let offset = page_index * 4096;
-        let end = core::cmp::min(offset + 4096, USER_PROGRAM.len());
-        let bytes = &USER_PROGRAM[offset..end];
-        // SAFETY: the frame is owned by this process and mapped by the HHDM.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                (hhdm + frame) as *mut u8,
-                bytes.len(),
-            );
-        }
-        map_process_page(
-            &mut tables,
-            virt,
-            frame,
-            false,
-            false,
-            true,
-            "user-code",
-        );
-        user_frames[user_frame_count] = frame;
-        user_frame_count += 1;
-    }
-
-    // One writable, non-executable user stack page.
+    // One writable, non-executable user stack page (allocated zeroed).
     let stack_frame = alloc_zeroed_frame(hhdm);
     map_process_page(
         &mut tables,
@@ -746,8 +760,6 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
         true,
         "user-stack",
     );
-    user_frames[user_frame_count] = stack_frame;
-    user_frame_count += 1;
 
     // Guarded per-process kernel stack (higher half, supervisor-only).
     let mut kernel_stack_frames = [0u64; PROCESS_KERNEL_STACK_PAGES as usize];
@@ -765,6 +777,40 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
         );
         kernel_stack_frames[index] = frame;
     }
+
+    // The ELF loader is the only code that reads raw image bytes. It allocates
+    // and zeroes each segment frame before mapping and copies p_filesz bytes.
+    let loaded = match elf::load_into(image, &validated, hhdm, &mut tables) {
+        Ok(loaded) => loaded,
+        Err(elf::LoadError::OutOfFrames) => {
+            fatal("frame allocator ran out while loading the ELF image");
+        }
+        Err(elf::LoadError::MapFailed(virt)) => {
+            kprintln!(
+                "FORGEFRAME: FATAL: m2b could not map ELF page virt=0x{:016x} pid={}",
+                virt,
+                pid
+            );
+            halt_forever();
+        }
+        Err(elf::LoadError::Refused(reason)) => {
+            kprintln!(
+                "FORGEFRAME: FATAL: m2b ELF copy refused pid={} reason={}",
+                pid,
+                reason
+            );
+            halt_forever();
+        }
+    };
+
+    let mut user_frames = [0u64; MAX_USER_FRAMES];
+    let mut user_frame_count = 0usize;
+    for index in 0..loaded.frame_count {
+        user_frames[user_frame_count] = loaded.frames[index];
+        user_frame_count += 1;
+    }
+    user_frames[user_frame_count] = stack_frame;
+    user_frame_count += 1;
 
     // Both guards must be walked and absent through this process root.
     for (label, guard) in [
@@ -803,26 +849,45 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
             halt_forever();
         }
     };
-    if lower_pages as usize != code_pages + 1 {
+    if lower_pages != loaded.page_count + 1 {
         kprintln!(
-            "FORGEFRAME: FATAL: m2a process has {} lower-half pages, expected {} (code {} + stack 1)",
+            "FORGEFRAME: FATAL: m2b process has {} lower-half pages, expected {} (elf {} + stack 1)",
             lower_pages,
-            code_pages + 1,
-            code_pages
+            loaded.page_count + 1,
+            loaded.page_count
         );
         halt_forever();
     }
 
-    let code_end = USER_CODE_BASE + (code_pages as u64) * 4096;
-    let code_map = paging::probe_from(tables.root(), USER_CODE_BASE, Some(hhdm));
+    let mut image_ok = loaded.segment_count > 0;
+    for segment in loaded.segments() {
+        let (want_writable, want_no_execute) = match segment.perms() {
+            "r--" => (false, true),
+            "r-x" => (false, false),
+            "rw-" => (true, true),
+            _ => (true, false),
+        };
+        let mut page = segment.page_start;
+        while page < segment.page_end {
+            let mapping = paging::probe_from(tables.root(), page, Some(hhdm));
+            if !mapping.walked
+                || !mapping.mapped
+                || !mapping.user
+                || mapping.writable != want_writable
+                || mapping.no_execute != want_no_execute
+            {
+                image_ok = false;
+                break;
+            }
+            page += 4096;
+        }
+        if !image_ok {
+            break;
+        }
+    }
     let stack_map = paging::probe_from(tables.root(), USER_STACK_BASE, Some(hhdm));
     let kernel_stack_map =
         paging::probe_from(tables.root(), PROCESS_KERNEL_STACK_BASE, Some(hhdm));
-    let code_ok = code_map.walked
-        && code_map.mapped
-        && code_map.user
-        && !code_map.writable
-        && !code_map.no_execute;
     let stack_ok = stack_map.walked
         && stack_map.mapped
         && stack_map.user
@@ -833,23 +898,52 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
         && !kernel_stack_map.user
         && kernel_stack_map.writable
         && kernel_stack_map.no_execute;
-    if !code_ok || !stack_ok || !kernel_stack_ok {
+    if !image_ok || !stack_ok || !kernel_stack_ok {
         kprintln!(
-            "FORGEFRAME: FATAL: m2a process mapping permissions pid={} code-ok={} stack-ok={} kernel-stack-ok={}",
+            "FORGEFRAME: FATAL: m2b process mapping permissions pid={} image-ok={} stack-ok={} kernel-stack-ok={}",
             pid,
-            yes_no(code_ok),
+            yes_no(image_ok),
             yes_no(stack_ok),
             yes_no(kernel_stack_ok)
         );
         halt_forever();
     }
+
     kprintln!(
-        "FORGEFRAME: m2a address space pid={} root=0x{:x} code=0x{:016x}..0x{:016x} pages={} perms=rx-user stack=0x{:016x}..0x{:016x} perms=rw-nx-user guard=0x{:016x}..0x{:016x} present=no kernel-stack=0x{:016x}..0x{:016x} pages={} perms=rw-nx-supervisor guard=0x{:016x}..0x{:016x} present=no lower-pages={} table-frames={} user-frames={} kernel-stack-frames={} w-x=ok",
+        "FORGEFRAME: m2b load pid={} name={} elf={} entry=0x{:016x} bytes={} segments={} pages={}",
+        pid,
+        name,
+        elf_label,
+        loaded.entry,
+        loaded.file_bytes,
+        loaded.segment_count,
+        loaded.page_count
+    );
+    for (index, segment) in loaded.segments().iter().enumerate() {
+        kprintln!(
+            "FORGEFRAME: m2b segment pid={} elf={} index={} flags=0x{:x} perms={} offset=0x{:x} vaddr=0x{:016x} map-start=0x{:016x} map-end=0x{:016x} filesz={} memsz={} pages={}",
+            pid,
+            elf_label,
+            index,
+            segment.flags,
+            segment.perms(),
+            segment.offset,
+            segment.vaddr,
+            segment.page_start,
+            segment.page_end,
+            segment.filesz,
+            segment.memsz,
+            segment.pages
+        );
+    }
+    kprintln!(
+        "FORGEFRAME: m2a address space pid={} root=0x{:x} elf={} entry=0x{:016x} segments={} lower-pages={} stack=0x{:016x}..0x{:016x} perms=rw-nx-user guard=0x{:016x}..0x{:016x} present=no kernel-stack=0x{:016x}..0x{:016x} pages={} perms=rw-nx-supervisor guard=0x{:016x}..0x{:016x} present=no table-frames={} user-frames={} kernel-stack-frames={} w-x=ok",
         pid,
         tables.root(),
-        USER_CODE_BASE,
-        code_end,
-        code_pages,
+        elf_label,
+        loaded.entry,
+        loaded.segment_count,
+        lower_pages,
         USER_STACK_BASE,
         USER_STACK_TOP,
         USER_STACK_GUARD_START,
@@ -859,7 +953,6 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
         PROCESS_KERNEL_STACK_PAGES,
         PROCESS_KERNEL_STACK_GUARD_START,
         PROCESS_KERNEL_STACK_BASE,
-        lower_pages,
         tables.table_frame_count(),
         user_frame_count,
         PROCESS_KERNEL_STACK_PAGES
@@ -904,7 +997,7 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
     // SAFETY: entry address, user stack and argument are the verified process
     // layout, and the saved kernel continuation is on the main kernel stack.
     let _resume_value = unsafe {
-        forgeframe_enter_user(USER_CODE_BASE, USER_STACK_TOP - 8, case)
+        forgeframe_enter_user(loaded.entry, USER_STACK_TOP - 8, case)
     };
 
     // Back on the main kernel stack. Switch to the kernel root before freeing
@@ -992,13 +1085,21 @@ pub fn run_user(name: &'static str, case: u64, inject_noncanonical_return: bool)
     }
 
     cpu::restore_interrupts(saved_flags);
-    ProcessResult { pid, name, outcome }
+    ProcessResult {
+        pid,
+        name,
+        outcome,
+        #[cfg(feature = "m2b-gate-test")]
+        user_frames,
+        #[cfg(feature = "m2b-gate-test")]
+        user_frame_count,
+    }
 }
 
-/// Normal boot: run the embedded hello program once, prove status 0, and return
-/// to the kernel so boot can continue to BOOT COMPLETE.
+/// Normal boot: load and run the embedded hello ELF once, prove status 0, and
+/// return to the kernel so boot can continue to BOOT COMPLETE.
 pub fn run_hello() {
-    let result = run_user("hello", 0, false);
+    let result = run_elf_process("hello", "hello.elf", HELLO_ELF, 0, false);
     match result.outcome {
         Outcome::Exited(0) => {
             kprintln!(

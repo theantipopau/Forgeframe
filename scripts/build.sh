@@ -26,6 +26,7 @@
 #   scripts/build.sh --m2a-gate         -> build/forgeframe-test-m2a-gate.img
 #   scripts/build.sh --m2a-neg-user-bit -> build/forgeframe-test-m2a-neg-user-bit.img
 #   scripts/build.sh --m2a-neg-kernel-user-bit -> build/forgeframe-test-m2a-neg-kernel-user-bit.img
+#   scripts/build.sh --m2b-gate         -> build/forgeframe-test-m2b-gate.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
 # exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
@@ -34,7 +35,9 @@
 # IRQ0-masked negative control. A heap image compiles the M1G heap gate or one of
 # its negative controls (interrupt-context allocation, poison use-after-free,
 # out-of-memory panic). An M2A image compiles the isolated user-process gate or
-# one of its address-space invariant negative controls.
+# one of its address-space invariant negative controls. An M2B image compiles
+# the static ELF64 loader gate: malformed-file refusal suite, all M2A cases from
+# ELF, data/bss/stack and W^X isolation, zeroing fill/scan and no-leak checks.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -59,7 +62,8 @@ HEAP_OOM_PANIC=0
 M2A_GATE=0
 M2A_NEG_USER_BIT=0
 M2A_NEG_KERNEL_USER_BIT=0
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+M2B_GATE=0
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -79,6 +83,7 @@ while [[ $# -gt 0 ]]; do
         --m2a-gate) M2A_GATE=1 ;;
         --m2a-neg-user-bit) M2A_NEG_USER_BIT=1 ;;
         --m2a-neg-kernel-user-bit) M2A_NEG_KERNEL_USER_BIT=1 ;;
+        --m2b-gate) M2B_GATE=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
@@ -95,9 +100,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --exception" >&2
     exit 2
 fi
 
@@ -176,6 +181,10 @@ elif [[ $M2A_NEG_KERNEL_USER_BIT -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-m2a-neg-kernel-user-bit.img"
     FEATURES=(--features qemu-test-exit,m2a-neg-kernel-user-bit)
+elif [[ $M2B_GATE -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m2b-gate.img"
+    FEATURES=(--features qemu-test-exit,m2b-gate-test)
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)
@@ -198,7 +207,7 @@ if [[ $missing -ne 0 ]]; then
     exit 2
 fi
 
-echo "== user program (no_std flat binary at 0x400000) =="
+echo "== user programs (static ELF64 ET_EXEC at 0x400000) =="
 if ! ./scripts/build-user.sh; then
     echo "error: user program build failed" >&2
     exit 1

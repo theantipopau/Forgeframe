@@ -63,6 +63,10 @@ pub const QEMU_HEAP_EXIT_CODE: u32 = 0x1A;
 #[cfg(feature = "m2a-gate-test")]
 pub const QEMU_M2A_EXIT_CODE: u32 = 0x1B;
 
+/// Exit value for a passed M2B ELF-loader gate. QEMU turns it into status 57.
+#[cfg(feature = "m2b-gate-test")]
+pub const QEMU_M2B_EXIT_CODE: u32 = 0x1C;
+
 /// Write one byte to an I/O port.
 ///
 /// # Safety

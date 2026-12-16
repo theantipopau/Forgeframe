@@ -11,7 +11,7 @@ Linux distribution, not a Windows shell replacement, and not a mock-up.
 The product charter and resource targets (all unverified) are in
 [`docs/charter.md`](docs/charter.md).
 
-## Milestones 0 through 2A
+## Milestones 0 through 2B
 
 This tree builds a UEFI-bootable disk image that contains Limine and a
 freestanding x86_64 kernel written in this repository. On boot, the kernel:
@@ -63,21 +63,40 @@ freestanding x86_64 kernel written in this repository. On boot, the kernel:
 - enables SMEP (and SMAP when the CPU supports it), programs
   `IA32_STAR`/`LSTAR`/`FMASK` and `EFER.SCE` with read-back, builds a fresh
   process page table that shares the supervisor kernel higher half and maps
-  only RX user code at `0x400000`, one RW NX user stack page at `0x7ff000`
-  with an unmapped guard page below it, a guarded process kernel stack in
-  PML4 slot 510, and nothing else, then enters ring 3 through `iretq`,
-- runs the embedded tiny `no_std` flat user program (hello case): ring 3 calls
-  `write(1, ...)` through `SYSCALL` with the entry stub switching to the
-  process kernel stack, prints `FORGEFRAME: m2a user hello`, calls
-  `exit(0)`, and the kernel logs the exit status, tears down all 15 process
-  frames and continues boot,
-- runs the M2A gate image before `BOOT COMPLETE`: four isolation cases
-  (unmapped write, jump to a kernel address, divide by zero, user stack guard
-  overflow) each kill only their process with a logged reason, bad write
-  pointers and an unknown syscall return errors without a kernel fault, a
-  forced non-canonical RCX is refused before `SYSRET`, a ring-3 busy loop
-  advances timer ticks and exits 0, and free frames plus heap in-use bytes
-  return to the pre-process baseline,
+  only the ELF `PT_LOAD` pages (R, R+X or R+W) plus one RW NX user stack page
+  at `0x7ff000` with an unmapped guard page below it and a guarded process
+  kernel stack in PML4 slot 510, then enters ring 3 through `iretq`,
+- validates embedded static, non-PIE ELF64 `ET_EXEC` x86_64 user programs as
+  untrusted input before allocating a frame or page table: ELF64 header
+  identity and sizes, program-header table bounds and checked arithmetic,
+  `PT_LOAD` file range, user-half and overflow checks, `p_filesz <= p_memsz`,
+  alignment, page overlap, W^X, no `PT_INTERP`/`PT_DYNAMIC`, executable entry,
+  and documented limits (32 program headers, 8 `PT_LOAD` segments, 64 mapped
+  pages / 256 KiB), each refusal with a stable reason code,
+- maps each `PT_LOAD` page as R, R+X or R+W through the process page-table
+  builder, zeroes every user, page-table, user-stack and kernel-stack frame
+  before mapping, copies `p_filesz` bytes, and leaves the rest of `p_memsz`
+  and any partial page zero; teardown frees frames without zeroing them again,
+- loads and runs the embedded static ELF64 `hello.elf` in ring 3: the program
+  calls `write(1, ...)` through `SYSCALL` with the entry stub switching to the
+  process kernel stack, prints `FORGEFRAME: m2a user hello`, calls `exit(0)`,
+  and the kernel logs the exit status, tears down all 16 process frames
+  (4 user, 4 kernel stack, 8 page-table), and continues boot,
+- runs the M2A gate image before `BOOT COMPLETE` with every case loaded from
+  the embedded ELF: four isolation cases (unmapped write, jump to a kernel
+  address, divide by zero, user stack guard overflow) each kill only their
+  process with a logged reason, bad write pointers and an unknown syscall
+  return errors without a kernel fault, a forced non-canonical RCX is refused
+  before `SYSRET`, a ring-3 busy loop advances timer ticks and exits 0, and
+  free frames plus heap in-use bytes return to the pre-process baseline,
+- runs the M2B gate image before `BOOT COMPLETE`: 33 malformed ELFs are refused
+  with their expected reason codes while frames and heap stay unchanged; all
+  M2A cases pass from ELF; a `.text`/`.rodata`/`.data`/`.bss` program checks
+  its data, zero BSS and whole zero stack; a `.rodata` write and a jump into
+  `.data` each kill only that process; a marker fill process is followed by a
+  scan process that finds zero markers in the same reused physical frames;
+  and an independent host ELF parser checks the kernel's logged segment
+  addresses, sizes and permissions,
 - prints `FORGEFRAME: BOOT COMPLETE` and sleeps in `hlt` until the next timer
   tick.
 
@@ -106,8 +125,9 @@ Status and evidence: [`docs/milestone-0.md`](docs/milestone-0.md),
 [`docs/milestone-1d.md`](docs/milestone-1d.md),
 [`docs/milestone-1e.md`](docs/milestone-1e.md),
 [`docs/milestone-1f.md`](docs/milestone-1f.md),
-[`docs/milestone-1g.md`](docs/milestone-1g.md), and
-[`docs/milestone-2a.md`](docs/milestone-2a.md).
+[`docs/milestone-1g.md`](docs/milestone-1g.md),
+[`docs/milestone-2a.md`](docs/milestone-2a.md), and
+[`docs/milestone-2b.md`](docs/milestone-2b.md).
 
 ## Prerequisites
 
@@ -215,6 +235,14 @@ python scripts/m2a_test.py --kind neg-kernel-user-bit \
     --image build/forgeframe-test-m2a-neg-kernel-user-bit.img \
     --log build/logs/m2a-neg-kernel-user-bit-256M.log --memory 256M --timeout 45
 
+# 4i. M2B static ELF64 loader gate at one RAM size, then host ELF check
+scripts/build.sh --m2b-gate
+python scripts/m2b_test.py --kind gate \
+    --image build/forgeframe-test-m2b-gate.img \
+    --log build/logs/m2b-gate-256M.log --memory 256M --timeout 120
+python scripts/elf_check.py --log build/logs/m2b-gate-256M.log \
+    --elf hello.elf=build/user/hello.elf --elf user.elf=build/user/user.elf
+
 # 5. Capture the boot screen as PNG (QEMU screendump, no display needed)
 python scripts/screenshot.py --image build/forgeframe.img --png build/boot-screen.png
 ```
@@ -306,19 +334,36 @@ check (`reason=poison-corrupted`), and `Box::new` at the cap printing a
 heap-specific out-of-memory report and clear `PANIC` (`memory allocation of N
 bytes failed`).
 
-Then it boots the M2A user-process image at 256 MiB and 512 MiB.
-`scripts/m2a_test.py` requires SMEP and SMAP enabled with explicit copy
-helpers, the documented `STAR`/`LSTAR`/`FMASK` read-back, hello's serial write
-and status 0 before `BOOT COMPLETE`, four isolation processes killed with the
-right fault kind, address, and reason while the kernel continues, rejected bad
-write pointers and an unknown syscall with no kernel fault, a forced
-non-canonical RCX refused before `SYSRET` without a ring-0 fault, a ring-3 busy
-loop with ticks advancing and exit 0, all eight processes tearing down with
-`failed=0`, free frames and heap in-use bytes equal to the pre-process
-baseline, and no ring-0 `EXCEPTION!`, `PANIC`, or `FATAL` line. Two negative
-controls at both sizes break the address-space invariants on purpose (a user
-page without the user bit, and a kernel page with the user bit); each must
-print a clear `FATAL` line before the timeout and must not print `M2A PASS`.
+Then it boots the M2A user-process image at 256 MiB and 512 MiB with every
+case loaded from the embedded ELF. `scripts/m2a_test.py` requires SMEP and SMAP
+enabled with explicit copy helpers, the documented `STAR`/`LSTAR`/`FMASK`
+read-back, hello's serial write and status 0 before `BOOT COMPLETE`, four
+isolation processes killed with the right fault kind, address, and reason while
+the kernel continues, rejected bad write pointers and an unknown syscall with
+no kernel fault, a forced non-canonical RCX refused before `SYSRET` without a
+ring-0 fault, a ring-3 busy loop with ticks advancing and exit 0, all eight
+processes tearing down with `failed=0`, free frames and heap in-use bytes equal
+to the pre-process baseline, and no ring-0 `EXCEPTION!`, `PANIC`, or `FATAL`
+line. Two negative controls at both sizes break the address-space invariants on
+purpose (a user page without the user bit, and a kernel page with the user
+bit); each must print a clear `FATAL` line before the timeout and must not
+print `M2A PASS`.
+
+It also boots the M2B static ELF64 loader image at 256 MiB and 512 MiB.
+`scripts/m2b_test.py` requires the embedded ELF files and malformed pack to be
+parsed independently by `scripts/elf_check.py`, every load and segment log to
+match the parsed ELF entry, file size, page count, extent, sizes, flags and
+permissions, all 33 malformed fixtures to be refused with their expected stable
+reason codes while free frames and heap in-use bytes stay unchanged, hello and
+all M2A cases from ELF, the `.text`/`.rodata`/`.data`/`.bss` data/BSS/whole-stack
+zero check, `.rodata` write and `.data` jump faults that kill only their
+process, the marker fill/scan zeroing pair proving zero matches in the same
+reused physical frames, all 13 processes
+tearing down with `failed=0`, and free frames and heap in-use bytes returning to
+the pre-process baseline. Two host-check negative controls mutate a real gate
+log (a wrong segment permission, then a wrong segment page address) and require
+`scripts/elf_check.py` to fail. The flat-binary script and path are removed;
+no flat path remains in the kernel or build scripts.
 
 Every run also records a resource baseline in `build/logs/resources.txt`: the
 kernel ELF (test build) and test image sizes in bytes, the bytes of the files
@@ -345,9 +390,10 @@ missing input becomes `unknown`.
    the heap guard and window and publishes the M1G kernel heap, starts the local
    APIC timer (or the legacy 8259/PIT path when built with `legacy-pic-timer`),
    enables interrupts, draws the boot screen, enables SMEP/SMAP and the M2A
-   syscall MSRs, runs the embedded ring-3 hello program, tears it down, prints
-   `BOOT COMPLETE`, and sleeps in `hlt` (or asks QEMU to exit in a test build;
-   the M2A gate image runs its extra isolation cases before `BOOT COMPLETE`).
+   syscall MSRs, validates and loads the embedded static ELF64 `hello.elf` into
+   ring 3, tears it down, prints `BOOT COMPLETE`, and sleeps in `hlt` (or asks
+   QEMU to exit in a test build; the M2A and M2B gate images run their extra
+   cases before `BOOT COMPLETE`).
 
 The image is built by `scripts/mkimage.py`: a raw 33 MiB disk with an MBR and a
 FAT16 EFI System Partition. It is written directly because `xorriso` and
@@ -360,8 +406,8 @@ README.md
 imgs/                   brand assets (banner, marks, wordmark, app icon)
 kernel/                 freestanding kernel crate (no_std, Rust alloc on in-tree heap)
   Cargo.toml            one binary; test-only features (test exit, one per M1A,
-                        M1C, M1F, M1G or M2A test, one for the M1B/M1E gates);
-                        at most one test per image
+                        M1C, M1F, M1G, M2A or M2B test, one for the M1B/M1E
+                        gates); at most one test per image
   rust-toolchain.toml   Rust 1.100.0 + x86_64-unknown-none
   linker.ld             higher-half layout, .limine_requests section
   .cargo/config.toml    target flags (static, kernel code model, link script)
@@ -380,10 +426,13 @@ kernel/                 freestanding kernel crate (no_std, Rust alloc on in-tree
   src/m1e_tests.rs      M1E APIC tick gate and its masked negative control
   src/m1f_tests.rs      M1F stack overflow and deep legal load tests
   src/m1g_tests.rs      M1G heap gate and negative controls
-  src/process.rs        M2A process address space, ring-3 boundary, syscalls, teardown
+  src/elf.rs            M2B untrusted static ELF64 validator and PT_LOAD loader
+  src/process.rs        M2A/M2B process address space, ring-3 boundary, syscalls, teardown
   src/m2a_tests.rs      M2A isolation gate and invariant negative controls
+  src/m2b_tests.rs      M2B ELF loader gate: malformed suite, ELF cases, zeroing, no-leak
   src/timer.rs          tick source selection, IRQ dispatch, EOI, sti
-user/                   tiny no_std flat user program built at fixed 0x400000
+user/                   static non-PIE ELF64 ET_EXEC programs built at fixed 0x400000
+                        (hello.elf and user.elf, no_std, in-repo)
   src/arch/x86_64/      port I/O, hlt/sti, test exit, GDT/TSS/IDT, fault reports,
                         page-table walk, builder and CR3 switch, guard stack,
                         8259, PIT and the local APIC timer
@@ -401,8 +450,10 @@ scripts/
   stack_test.py         M1F gates: stack overflow report and deep legal stack load
   heap_test.py          M1G heap gate and negative controls
   m2a_test.py           M2A user-process gate and mapping negative controls
-  build-user.sh         build the user program and extract the flat binary
-  flat_binary.py        validate the user flat binary layout
+  m2b_test.py           M2B static ELF64 loader gate and host-check assertions
+  m2b_fixtures.py       generate the 33 malformed ELF fixtures and embedded pack
+  elf_check.py          independent host ELF64 parser and segment-log checker
+  build-user.sh         build hello.elf and user.elf, then the malformed fixtures
   x2apic_test.py        x2APIC to disabled transition on an x2APIC CPU model
   mkimage.py            MBR + FAT16 + long-filename image writer
   screenshot.py         QEMU screendump to PNG
@@ -414,7 +465,7 @@ docs/
   dependencies.md
   app-strategy.md       Rust std target, winit/softbuffer, curated app suite (plan)
   appsuite_plan.md      longer app-suite and licensing draft (plan)
-  process-model.md      process model and M2A design; remaining M2 plan
+  process-model.md      process model and M2A/M2B design; remaining M2 plan
   hardware-observability.md  what "better" means for devices and timing (M5, not built)
   milestone-0.md
   milestone-1a.md       exception handling: design, gates, real fault output
@@ -425,6 +476,7 @@ docs/
   milestone-1f.md       guarded kernel stack, NMI IST, higher-half APIC mapping
   milestone-1g.md       kernel heap: window, classes, poison, interrupt rules
   milestone-2a.md       first isolated ring-3 process, syscalls, fault containment
+  milestone-2b.md       static ELF64 loader, validation, zeroing, ELF gates
   roadmap.md
 ```
 
@@ -450,12 +502,12 @@ docs/
   APIC timer on vector 64; the 8259/PIT path is kept behind `legacy-pic-timer`.
   The handler counts ticks and sends EOI; nothing waits on the count yet, so
   there is no sleep API, no scheduler, no filesystem, no persistence, no input,
-  and no networking. M2A has one ring-3 process at a time, no second live
-  process, and no ELF loader: the embedded flat binary is selected by a case
-  number in RDI. The kernel sleeps in `hlt` and wakes on each tick. One CPU
-  only.
+  and no networking. M2B has one ring-3 process at a time and no second live
+  process or scheduler: two static ELF64 programs are embedded in the kernel
+  and loaded one at a time (no filesystem, dynamic linking, PIE or ASLR). The
+  kernel sleeps in `hlt` and wakes on each tick. One CPU only.
 - **Ring-0 exceptions are diagnostic only.** A ring-0 #PF, #GP, or #DF reports
-  and stops the CPU. M2A ring-3 faults kill only the process and return to the
+  and stops the CPU. M2B ring-3 faults kill only the process and return to the
   kernel. The kernel runs on a 64 KiB guarded kernel stack in the higher half;
   #DF and NMI have their own 16 KiB IST stacks with guard pages; a double fault
   is labelled "kernel stack overflow" only when CR2 is in the kernel-stack
@@ -514,10 +566,11 @@ is committed as `795f28f`. M1C (kernel page tables) is committed as `4ff0397`.
 M1D (the 8259/PIT timer) is committed as `5b50380`. M1E (the local APIC timer)
 is committed as `1c8c37c`. M1F (guarded kernel stack and higher-half APIC
 mapping) is committed as `5157253`. M1G (the kernel heap) is committed as
-`175bec7` and M1 is complete. M2A (first isolated user process) is implemented
-and verified at 256 MiB and 512 MiB, left uncommitted. The app strategy is in
+`175bec7` and M1 is complete. M2A (first isolated user process) is committed as
+`26982da`. M2B (static ELF64 loader) is implemented and verified at 256 MiB and
+512 MiB, left uncommitted by request. The app strategy is in
 [`docs/app-strategy.md`](docs/app-strategy.md); the product charter is in
 [`docs/charter.md`](docs/charter.md); the rest of M1-M6 is in
-[`docs/roadmap.md`](docs/roadmap.md). The recommended next M2 slice is M2B: a
-static ELF64 loader using the M2A process page-table builder, ring-3 boundary,
-and fault containment.
+[`docs/roadmap.md`](docs/roadmap.md). The recommended next M2 slice is M2C: a
+scheduler and multiple live processes using the M2B ELF loader, the M2A
+process page-table builder, ring-3 boundary, and fault containment.

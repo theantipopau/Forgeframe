@@ -1,5 +1,6 @@
-# Build configuration for the tiny M2A user program. Run cargo from user/ so
-# this file and rust-toolchain.toml are picked up. scripts/build-user.sh does it.
+# Build configuration for the M2B static ELF64 user programs. Run cargo from
+# user/ so this file and rust-toolchain.toml are picked up. scripts/build-user.sh
+# does it.
 
 [target.x86_64-unknown-none]
 rustflags = [

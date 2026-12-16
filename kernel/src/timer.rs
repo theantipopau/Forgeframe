@@ -70,7 +70,8 @@ static PIC_STRAY: AtomicU64 = AtomicU64::new(0);
     feature = "m1e-timer-test",
     feature = "m1e-masked-test",
     feature = "m1f-stack-load-test",
-    feature = "m2a-gate-test"
+    feature = "m2a-gate-test",
+    feature = "m2b-gate-test"
 ))]
 #[inline]
 pub fn ticks() -> u64 {

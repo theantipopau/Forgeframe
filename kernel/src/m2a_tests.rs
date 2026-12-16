@@ -236,7 +236,7 @@ pub fn negative_control() -> ! {
         )
     } else {
         // Deliberately map a lower-half user page without the user bit.
-        tables.map_4k(process::USER_CODE_BASE, frame, false, false, false)
+        tables.map_4k(0x0040_0000, frame, false, false, false)
     };
     if !mapped {
         kprintln!(

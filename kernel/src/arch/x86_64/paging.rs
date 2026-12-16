@@ -1284,16 +1284,19 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
 /// PML4 index reserved for the per-process kernel stack. The kernel root must
 /// leave it absent; every process maps its private guarded kernel stack there.
 pub const PROCESS_STACK_PML4_INDEX: u64 = 510;
-/// Upper bound on page-table frames a process may allocate. A process uses at
-/// most eight for code, user stack and the guarded kernel stack.
-pub const MAX_PROCESS_TABLES: usize = 16;
+/// Upper bound on page-table frames a process may allocate. An M2B image maps
+/// at most 64 ELF pages, plus the user stack and the guarded kernel stack; even
+/// if every leaf needed its own PDPT, PD and PT, 199 table frames is the worst
+/// case. 208 leaves room and keeps the per-process table list bounded.
+pub const MAX_PROCESS_TABLES: usize = 208;
 
 /// One process address space.
 ///
 /// The root shares the kernel higher-half PML4 entries (supervisor-only) and
 /// owns the lower half plus the private process-kernel-stack PML4 slot. Every
-/// table frame is allocated from M1B and tracked here, but **not** claimed as
-/// kernel-owned: teardown returns all of them to the frame allocator.
+/// table frame is allocated from M1B, zeroed before use, and tracked here, but
+/// **not** claimed as kernel-owned: teardown returns all of them to the frame
+/// allocator without zeroing (allocation zeroes before mapping).
 pub struct ProcessTables {
     hhdm: u64,
     root: u64,
