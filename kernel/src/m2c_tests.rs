@@ -16,7 +16,7 @@ use crate::heap;
 use crate::kprintln;
 use crate::memory::frames;
 use crate::process::{self, CRASH_STATUS_BASE};
-use crate::sched::{self, RunRecord, SpawnError, FAIRNESS_SLICE_TOLERANCE, FAIRNESS_TICK_TOLERANCE, MAX_PROCESSES, TIME_SLICE_TICKS};
+use crate::sched::{self, RunRecord, SpawnError, FAIRNESS_PERCENT, MAX_PROCESSES, TIME_SLICE_TICKS};
 
 // These numbers must match user/src/m2c.rs.
 const CASE_SIMPLE_EXIT: u64 = 1;
@@ -163,16 +163,13 @@ fn check_both_exited_zero(a: &RunRecord, b: &RunRecord) -> bool {
     !a.killed && !b.killed && a.status == 0 && b.status == 0
 }
 
-fn run_fairness(passed: &mut u32, total: &mut u32) {
-    let a = spawn_or_fail("busy-a", CASE_BUSY, 0);
-    let b = spawn_or_fail("busy-b", CASE_BUSY, 0);
-    sched::run_until_no_live();
-    let ra = history_or_fail(a, "busy-a-history");
-    let rb = history_or_fail(b, "busy-b-history");
-    let both = check_both_exited_zero(&ra, &rb);
+fn fairness_verdict(ra: &RunRecord, rb: &RunRecord) -> (bool, u64, u64, u64, u64) {
+    let both = check_both_exited_zero(ra, rb);
     let no_yield = ra.yields == 0 && rb.yields == 0;
     let slice_diff = ra.slices.abs_diff(rb.slices);
     let tick_diff = ra.run_ticks.abs_diff(rb.run_ticks);
+    let slice_limit = sched::fairness_slice_limit(ra.slices.max(rb.slices));
+    let tick_limit = sched::fairness_tick_limit(ra.run_ticks.max(rb.run_ticks));
     let progressed = ra.slices >= 2
         && rb.slices >= 2
         && ra.preemptions >= 1
@@ -182,11 +179,21 @@ fn run_fairness(passed: &mut u32, total: &mut u32) {
     let fair = both
         && no_yield
         && progressed
-        && slice_diff <= FAIRNESS_SLICE_TOLERANCE
-        && tick_diff <= FAIRNESS_TICK_TOLERANCE;
+        && slice_diff <= slice_limit
+        && tick_diff <= tick_limit;
+    (fair, slice_diff, tick_diff, slice_limit, tick_limit)
+}
+
+fn run_fairness(passed: &mut u32, total: &mut u32) {
+    let a = spawn_or_fail("busy-a", CASE_BUSY, 0);
+    let b = spawn_or_fail("busy-b", CASE_BUSY, 0);
+    sched::run_until_no_live();
+    let ra = history_or_fail(a, "busy-a-history");
+    let rb = history_or_fail(b, "busy-b-history");
+    let (fair, slice_diff, tick_diff, slice_limit, tick_limit) = fairness_verdict(&ra, &rb);
     require(fair, "fairness-two-busy", passed, total);
     kprintln!(
-        "FORGEFRAME: m2c fairness busy-a-pid={} busy-b-pid={} a-slices={} b-slices={} slice-diff={} a-run-ticks={} b-run-ticks={} tick-diff={} a-preemptions={} b-preemptions={} a-yields={} b-yields={} tolerance-slices={} tolerance-ticks={} non-yielding=yes both-progressed=yes fair={}",
+        "FORGEFRAME: m2c fairness busy-a-pid={} busy-b-pid={} a-slices={} b-slices={} slice-diff={} a-run-ticks={} b-run-ticks={} tick-diff={} a-preemptions={} b-preemptions={} a-yields={} b-yields={} tolerance-slices={} tolerance-ticks={} tolerance-percent={} non-yielding=yes both-progressed=yes fair={}",
         a,
         b,
         ra.slices,
@@ -199,11 +206,41 @@ fn run_fairness(passed: &mut u32, total: &mut u32) {
         rb.preemptions,
         ra.yields,
         rb.yields,
-        FAIRNESS_SLICE_TOLERANCE,
-        FAIRNESS_TICK_TOLERANCE,
+        slice_limit,
+        tick_limit,
+        FAIRNESS_PERCENT,
         yes_no(fair)
     );
     wave_check("fairness", passed, total);
+}
+
+fn run_fairness_negative_control(passed: &mut u32, total: &mut u32) {
+    sched::set_unfair_slice_mode(true);
+    let a = spawn_or_fail("unfair-a", CASE_BUSY, 0);
+    let b = spawn_or_fail("unfair-b", CASE_BUSY, 0);
+    sched::run_until_no_live();
+    sched::set_unfair_slice_mode(false);
+    let ra = history_or_fail(a, "unfair-a-history");
+    let rb = history_or_fail(b, "unfair-b-history");
+    let (fair, slice_diff, tick_diff, slice_limit, tick_limit) = fairness_verdict(&ra, &rb);
+    let rejected = !fair && slice_diff > slice_limit;
+    require(rejected, "fairness-negative-control", passed, total);
+    kprintln!(
+        "FORGEFRAME: m2c fairness-negative-control unfair-a-pid={} unfair-b-pid={} a-slices={} b-slices={} slice-diff={} a-run-ticks={} b-run-ticks={} tick-diff={} tolerance-slices={} tolerance-ticks={} unfair-slice-ticks=4,1 fair={} rejected={}",
+        a,
+        b,
+        ra.slices,
+        rb.slices,
+        slice_diff,
+        ra.run_ticks,
+        rb.run_ticks,
+        tick_diff,
+        slice_limit,
+        tick_limit,
+        yes_no(fair),
+        yes_no(rejected)
+    );
+    wave_check("fairness-negative-control", passed, total);
 }
 
 fn run_fault_containment(passed: &mut u32, total: &mut u32) {
@@ -643,6 +680,7 @@ pub fn run_gate() {
     run_orphan(&mut passed, &mut total);
     run_yield(&mut passed, &mut total);
     run_wait_immediate(&mut passed, &mut total);
+    run_fairness_negative_control(&mut passed, &mut total);
     run_idle_task(&mut passed, &mut total);
 
     let Some(stats) = frames::stats() else {

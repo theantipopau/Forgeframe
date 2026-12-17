@@ -275,11 +275,29 @@ FORGEFRAME: M2C PASS checks=95/95 processes=31 hello=yes fairness=yes non-yieldi
 
 ### Fairness figures
 
-Documented tolerance: slice count difference at most **2** and run-tick count
-difference at most **6** (two slices allow one finish skew plus one boundary
-slice; six ticks allow the two-slice window plus final-partial-slice ticks).
-Both busy processes are identical non-yielding workloads (`yields=0`) and both
-make progress (two completion markers in the serial log).
+Fairness was later hardened after one M2C 512 MiB run failed under host load
+with slices 85/81 (diff 4) and ticks 168/160 (diff 8). Under QEMU TCG the
+APIC timer follows host time while the guest instruction rate changes with
+host load, so the old fixed tolerances (2 slices / 6 ticks) were too tight.
+The gate now uses a proportional tolerance: slice and run-tick differences
+must be at most **10%** of the longer run, with floors of **4 slices** and
+**8 ticks** (`FAIRNESS_PERCENT=10`, `FAIRNESS_SLICE_FLOOR=4`,
+`FAIRNESS_TICK_FLOOR=8`). Both busy processes are identical non-yielding
+workloads (`yields=0`) and both make progress (two completion markers in the
+serial log). The fairness line now reports `tolerance-slices`,
+`tolerance-ticks` and `tolerance-percent=10`; the host checks the formula and
+the bounds.
+
+Ten consecutive 512 MiB runs all passed: slices 68-71 per process, slice diff
+0-2 (limit 6-7), run ticks 134-140, tick diff 0-3 (limit 13-14). A
+negative-control wave (`fairness-negative-control`) runs the same busy pair
+with a deliberately unfair scheduler mode (4-tick slices for `unfair-a` and
+1-tick slices for `unfair-b`). In all ten runs the fairness predicate rejected
+it: slices 34-35 vs 136-140, diff 102-106 > limit 13-14, `fair=no
+rejected=yes`, and the gate reported `M2C PASS checks=101/101 processes=33`.
+
+Original M2C excerpts below use the older fixed-tolerance log format; the
+measured slice and tick figures are unchanged by the tolerance formula.
 
 | RAM | busy-a slices / ticks / preemptions | busy-b slices / ticks / preemptions | slice diff | tick diff | result |
 | --- | --- | --- | --- | --- | --- |

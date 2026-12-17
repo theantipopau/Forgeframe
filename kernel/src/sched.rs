@@ -60,13 +60,36 @@ pub const MAX_PROCESSES: usize = 8;
 /// is about 20 ms per slice.
 pub const TIME_SLICE_TICKS: u64 = 2;
 /// Fairness tolerance used by the M2C gate: slice count and run-tick count
-/// must differ by no more than these bounds for equal busy-loop workloads.
-/// Two slices allow a one-slice finish skew plus one boundary slice; six ticks
-/// allow the two-slice window plus up to two ticks in a final partial slice.
+/// may differ by at most 10% of the longer run, with small absolute floors.
+///
+/// Under QEMU TCG the APIC timer follows host time while the guest
+/// instruction rate changes with host load. Equal busy-loop processes can
+/// therefore finish a few slices apart when the host is busy; a fixed
+/// 2-slice/6-tick tolerance failed once with a 4-slice and 8-tick skew.
+/// Ten percent still rejects a real unfair scheduler (for example unequal
+/// 4-tick/1-tick slices, or a 3:1 CPU share) while tolerating host jitter.
 #[cfg(feature = "m2c-gate-test")]
-pub const FAIRNESS_SLICE_TOLERANCE: u64 = 2;
+pub const FAIRNESS_PERCENT: u64 = 10;
 #[cfg(feature = "m2c-gate-test")]
-pub const FAIRNESS_TICK_TOLERANCE: u64 = 6;
+pub const FAIRNESS_SLICE_FLOOR: u64 = 4;
+#[cfg(feature = "m2c-gate-test")]
+pub const FAIRNESS_TICK_FLOOR: u64 = 8;
+#[cfg(feature = "m2c-gate-test")]
+pub fn fairness_slice_limit(max_slices: u64) -> u64 {
+    ((max_slices * FAIRNESS_PERCENT) / 100).max(FAIRNESS_SLICE_FLOOR)
+}
+#[cfg(feature = "m2c-gate-test")]
+pub fn fairness_tick_limit(max_ticks: u64) -> u64 {
+    ((max_ticks * FAIRNESS_PERCENT) / 100).max(FAIRNESS_TICK_FLOOR)
+}
+/// M2C negative-control switch: deliberately unequal slice lengths for the
+/// `unfair-a`/`unfair-b` busy pair (4 ticks and 1 tick).
+#[cfg(feature = "m2c-gate-test")]
+static UNFAIR_SLICE_MODE: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "m2c-gate-test")]
+pub fn set_unfair_slice_mode(enabled: bool) {
+    UNFAIR_SLICE_MODE.store(enabled, Ordering::SeqCst);
+}
 
 const NO_SLOT: usize = usize::MAX;
 const HISTORY_SIZE: usize = 128;
@@ -1020,7 +1043,21 @@ pub fn on_timer_tick(frame: *mut TrapFrame) {
         let pcb = pcb_mut(slot);
         pcb.run_ticks += 1;
         pcb.slice_used += 1;
-        if pcb.slice_used >= TIME_SLICE_TICKS || sleeper_ready {
+        #[cfg(feature = "m2c-gate-test")]
+        let slice_limit = if UNFAIR_SLICE_MODE.load(Ordering::Relaxed) {
+            if pcb.name == "unfair-a" {
+                4
+            } else if pcb.name == "unfair-b" {
+                1
+            } else {
+                TIME_SLICE_TICKS
+            }
+        } else {
+            TIME_SLICE_TICKS
+        };
+        #[cfg(not(feature = "m2c-gate-test"))]
+        let slice_limit = TIME_SLICE_TICKS;
+        if pcb.slice_used >= slice_limit || sleeper_ready {
             pcb.saved = *trap;
             // SAFETY: current process's FPU area, IF=0, CPL0.
             unsafe { pcb.fpu.save() };

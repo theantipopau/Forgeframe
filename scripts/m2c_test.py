@@ -4,7 +4,10 @@
 Boots `m2c-gate-test` (exit status 59) at the chosen RAM size and checks the
 real serial log:
   * two non-yielding busy processes run round robin and finish with a fair
-    share of slices and run ticks within the documented tolerance,
+    share of slices and run ticks within the documented proportional
+    tolerance (10% of the longer run, floors 4 slices / 8 ticks),
+  * a deliberately unfair scheduler (4-tick `unfair-a` vs 1-tick `unfair-b`
+    slices) fails the same fairness check as a negative control,
   * one process crashes (divide by zero) while another keeps running and exits
     normally,
   * wait returns the status of a normal exit and of a crash, rejects a
@@ -56,6 +59,7 @@ GATE_EXPECT = (
     "FORGEFRAME: m2c gate baseline free-frames=",
     "FORGEFRAME: m2c scheduler init max-processes=8 time-slice-ticks=2 ",
     "FORGEFRAME: m2c fairness ",
+    "FORGEFRAME: m2c fairness-negative-control ",
     "FORGEFRAME: m2c fault-containment ",
     "FORGEFRAME: m2c wait-normal ",
     "FORGEFRAME: m2c wait-crash ",
@@ -104,6 +108,8 @@ EXPECTED_SPAWN_NAMES = [
     "wait-parent-immediate",
     "child-exit7-immediate",
     "spawn-during-zombie",
+    "unfair-a",
+    "unfair-b",
 ]
 
 EXPECTED_WAVES = [
@@ -119,6 +125,7 @@ EXPECTED_WAVES = [
     "orphan",
     "yield-proof",
     "wait-immediate",
+    "fairness-negative-control",
 ]
 
 CRASH_DIVIDE_STATUS = "4000000000000007"
@@ -361,7 +368,7 @@ def check_gate(text: str, checks: Checks) -> None:
         r"a-run-ticks=([0-9]+) b-run-ticks=([0-9]+) tick-diff=([0-9]+) "
         r"a-preemptions=([0-9]+) b-preemptions=([0-9]+) "
         r"a-yields=([0-9]+) b-yields=([0-9]+) "
-        r"tolerance-slices=2 tolerance-ticks=6 "
+        r"tolerance-slices=([0-9]+) tolerance-ticks=([0-9]+) tolerance-percent=10 "
         r"non-yielding=yes both-progressed=yes fair=yes",
         text,
     )
@@ -373,29 +380,65 @@ def check_gate(text: str, checks: Checks) -> None:
         a_tk, b_tk, tk_diff = (int(fairness.group(i)) for i in (6, 7, 8))
         a_pr, b_pr = int(fairness.group(9)), int(fairness.group(10))
         a_y, b_y = int(fairness.group(11)), int(fairness.group(12))
+        tol_sl, tol_tk = int(fairness.group(13)), int(fairness.group(14))
+        expected_sl_tol = max(4, max(a_sl, b_sl) * 10 // 100)
+        expected_tk_tol = max(8, max(a_tk, b_tk) * 10 // 100)
         checks.ok(
             a_pid == spawn_pids[0] and b_pid == spawn_pids[1],
             "fairness pids match busy-a and busy-b spawns",
         )
         checks.ok(
-            sl_diff == abs(a_sl - b_sl) <= 2
-            and tk_diff == abs(a_tk - b_tk) <= 6
+            sl_diff == abs(a_sl - b_sl) <= tol_sl
+            and tk_diff == abs(a_tk - b_tk) <= tol_tk
+            and tol_sl == expected_sl_tol
+            and tol_tk == expected_tk_tol
             and a_sl >= 2 and b_sl >= 2
             and a_tk >= 2 and b_tk >= 2
             and a_pr >= 1 and b_pr >= 1
             and a_y == 0 and b_y == 0,
-            f"fairness within tolerance: slices {a_sl}/{b_sl} diff={sl_diff}<=2, "
-            f"ticks {a_tk}/{b_tk} diff={tk_diff}<=6, preemptions {a_pr}/{b_pr}, yields 0/0",
+            f"fairness within 10% tolerance: slices {a_sl}/{b_sl} diff={sl_diff}<={tol_sl}, "
+            f"ticks {a_tk}/{b_tk} diff={tk_diff}<={tol_tk}, preemptions {a_pr}/{b_pr}, yields 0/0",
         )
         print(
             f"  fairness figures: busy-a pid={a_pid} slices={a_sl} run-ticks={a_tk} "
             f"preemptions={a_pr}; busy-b pid={b_pid} slices={b_sl} run-ticks={b_tk} "
-            f"preemptions={b_pr}; slice-diff={sl_diff} tick-diff={tk_diff}"
+            f"preemptions={b_pr}; slice-diff={sl_diff}<={tol_sl} tick-diff={tk_diff}<={tol_tk}"
         )
         checks.ok(
             "FORGEFRAME: m2c user busy done" in text
             and text.count("FORGEFRAME: m2c user busy done") >= 2,
             "both non-yielding busy processes wrote their completion message",
+        )
+
+    # --- Fairness negative control (deliberately unequal slice lengths) -----
+    neg = search(
+        r"FORGEFRAME: m2c fairness-negative-control unfair-a-pid=([0-9]+) "
+        r"unfair-b-pid=([0-9]+) a-slices=([0-9]+) b-slices=([0-9]+) "
+        r"slice-diff=([0-9]+) a-run-ticks=([0-9]+) b-run-ticks=([0-9]+) "
+        r"tick-diff=([0-9]+) tolerance-slices=([0-9]+) tolerance-ticks=([0-9]+) "
+        r"unfair-slice-ticks=4,1 fair=no rejected=yes",
+        text,
+    )
+    if neg is None:
+        checks.ok(False, "fairness negative-control line")
+    else:
+        n_a_pid, n_b_pid = int(neg.group(1)), int(neg.group(2))
+        n_a_sl, n_b_sl, n_sl_diff = (int(neg.group(i)) for i in (3, 4, 5))
+        n_tol_sl = int(neg.group(9))
+        checks.ok(
+            n_a_pid == spawn_pids[31] and n_b_pid == spawn_pids[32],
+            "negative-control pids match unfair-a and unfair-b spawns",
+        )
+        checks.ok(
+            n_sl_diff == abs(n_a_sl - n_b_sl) > n_tol_sl
+            and n_tol_sl == max(4, max(n_a_sl, n_b_sl) * 10 // 100),
+            f"deliberately unfair scheduler rejected: slices {n_a_sl}/{n_b_sl} "
+            f"diff={n_sl_diff}>{n_tol_sl}",
+        )
+        print(
+            f"  fairness negative control: unfair-a pid={n_a_pid} slices={n_a_sl} "
+            f"run-ticks={int(neg.group(6))}; unfair-b pid={n_b_pid} slices={n_b_sl} "
+            f"run-ticks={int(neg.group(7))}; slice-diff={n_sl_diff}>{n_tol_sl}"
         )
 
     # --- Fault containment --------------------------------------------------
