@@ -71,11 +71,6 @@ import webp_lossless
 ROOT = os.path.dirname(SCRIPT_DIR)
 SRC_DIR = os.path.join(ROOT, "assets", "brand", "src")
 
-BRAND_ORANGE = "#ff8a3d"
-BRAND_INK = "#1b2430"
-BOOT_BG = "#0c0f14"
-TILE_BORDER = "#3a4a5e"
-
 LOGO_BUDGET_BYTES = 150 * 1024
 
 MARK_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
@@ -192,7 +187,6 @@ _ALLOWED_ATTRS = {
     "polygon": {"points", "fill"},
     "image": {"href", "x", "y", "width", "height"},
 }
-_SHAPE_TAGS = {"path", "rect", "circle", "polygon", "image"}
 _TRANSFORM_RE = re.compile(r"\s*(translate|scale)\s*\(([^)]*)\)\s*,?\s*")
 _NUMBER_RE = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _HEX_COLOUR_RE = re.compile(r"^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$")
@@ -260,8 +254,6 @@ def _parse_transform(text: str, where: str) -> tuple[float, float, float, float]
             a *= sx
             d *= sy
         position = match.end()
-    if not (-1e-9 <= position <= len(text)):
-        raise BrandError(f"{where}: bad transform")
     return (a, d, e, f)
 
 
@@ -758,7 +750,6 @@ SHEET_BG = (12, 15, 20)
 SHEET_TEXT = (232, 235, 241)
 SHEET_MUTED = (154, 167, 184)
 SHEET_DIM = (78, 92, 110)
-SHEET_ORANGE = (255, 138, 61)
 SHEET_BLUE = (76, 154, 255)
 SHEET_INK = (27, 36, 48)
 SHEET_PANEL_BORDER = (58, 74, 94)
@@ -910,7 +901,6 @@ def _write_bytes(root: str, relative: str, data: bytes) -> None:
 
 
 def _render_suite(
-    repo_root: str,
     out_root: str,
     glyphs: tuple[dict[int, list[str]], dict[int, list[str]]],
 ) -> None:
@@ -1053,7 +1043,7 @@ def _render_brand_sheet(
     lockup = render_svg(_source_path("lockup_horizontal.svg"), 712, 128)
     lockup_x = margin + (inner - 712) // 2
     sheet.blend_raster(lockup_x, y + 32, lockup)
-    _draw_centre(sheet, glyphs, "712 X 128 - TRANSPARENT PNG FOR DARK BACKGROUNDS AND BOOT SCREENS", width // 2, y + 32 + 128 + 24, SHEET_MUTED)
+    _draw_centre(sheet, glyphs, "712 X 128 - TRANSPARENT PNG FOR DARK BACKGROUNDS", width // 2, y + 32 + 128 + 24, SHEET_MUTED)
     y += lockup_panel_h + gap
 
     # App icon and dark-background mark on light panels.
@@ -1184,7 +1174,7 @@ def build(out_root: str, repo_root: str, include_sheet: bool = True, quiet: bool
     emit("build/generated/boot_logo.txt", manifest_text)
 
     # Reference suite and review sheet.
-    _render_suite(repo_root, out_root, glyphs)
+    _render_suite(out_root, glyphs)
     written.append("imgs/img_suite.png")
     if include_sheet:
         _render_brand_sheet(repo_root, out_root, glyphs)

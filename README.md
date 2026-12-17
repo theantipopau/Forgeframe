@@ -374,11 +374,11 @@ budget rows keep the committed Gate 2 measurement.
 
 | Measurement | Value |
 | --- | --- |
-| Kernel ELF, test build (`qemu-test-exit`) | 2,949,640 bytes |
+| Kernel ELF, test build (`qemu-test-exit`) | 3,170,088 bytes |
 | Stripped release kernel ELF (M3E, committed) | 476,568 bytes |
 | Stripped release kernel ELF before font slice (M3E commit `dcbf40f`) | 476,568 bytes |
-| Stripped release kernel ELF after font slice (current run) | 539,104 bytes |
-| Stripped release kernel delta for font slice | 62,536 bytes (539,104 - 476,568; reported in `resources.txt`) |
+| Stripped release kernel ELF after font slice (current run) | 564,120 bytes |
+| Stripped release kernel delta for font slice | 87,552 bytes (564,120 - 476,568; reported in `resources.txt`) |
 | Stripped release kernel ELF (M3D, committed `e09a672`) | 460,064 bytes |
 | Stripped release kernel ELF (M3C, committed `975bfa6`) | 363,624 bytes |
 | Stripped release kernel ELF after logo (Gate 2 commit `df4cd19`) | 330,840 bytes |
@@ -387,11 +387,11 @@ budget rows keep the committed Gate 2 measurement.
 | M3C stripped release delta (beyond Gate 2) | 32,784 bytes (363,624 - 330,840) |
 | M3D stripped release delta (beyond M3C) | 96,440 bytes (460,064 - 363,624) |
 | M3E stripped release delta (beyond M3D) | 16,504 bytes (476,568 - 460,064) |
-| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 252,336 bytes; the logo budget was a Gate 2 measurement, while later slices add kernel code |
+| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 277,352 bytes (564,120 - 286,768); the logo budget was a Gate 2 measurement, while later slices add kernel code |
 | Embedded console font data | 29,594 bytes (352 glyphs; low 5,632, high 22,528) |
 | Embedded boot logo data | 34,462 bytes (mark 2,468, wordmark 31,982) |
 | Boot image | 34,603,008 bytes (33 MiB) |
-| Files on ESP | 3,355,785 bytes |
+| Files on ESP | 3,576,233 bytes |
 | `BOOTX64.EFI` (Limine) | 405,504 bytes |
 | `limine.conf` | 641 bytes |
 | Frames allocated at `BOOT COMPLETE` | 47 |

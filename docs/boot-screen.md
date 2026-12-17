@@ -32,9 +32,10 @@ the stripped release kernel grew from 286,768 bytes at M3B to 330,840 bytes, a
 44,072-byte delta within the 150 KiB logo budget (153,600 bytes). Later
 milestones add kernel code: `scripts/test.sh` still records the cumulative
 stripped-size change from M3B as `logo-stripped-release-size-delta-bytes` in
-`build/logs/resources.txt`; with M3E and the font slice it is 252,336 bytes, so
-that cumulative row reports `within-budget=no` even though the boot logo blob
-is unchanged and the Gate 2 measurement itself was within budget.
+`build/logs/resources.txt`; with M3E, the font slice and brand v2 it is
+277,352 bytes, so that cumulative row reports `within-budget=no` even though
+the embedded boot logo blob is 34,462 bytes, within its own 150 KiB budget,
+and the Gate 2 measurement itself was within budget.
 
 ## Kernel rendering
 
