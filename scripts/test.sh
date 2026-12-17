@@ -1230,6 +1230,20 @@ fi
 echo "FONT GAP CHECK: PASS (box drawing grid rendered edge to edge with no gaps)"
 
 # ---------------------------------------------------------------------------
+# Font confusable-glyph check: renders 20 look-alike pairs in both faces and
+# requires the documented minimum pixel difference (see PAIRS in the script).
+# ---------------------------------------------------------------------------
+echo ""
+echo "== font confusable-glyph check: 8x16 and 16x32 look-alike pairs =="
+if ! python scripts/font_confusables.py \
+    --source fonts/console/forgeframe-console.txt \
+    --high-source fonts/console/forgeframe-console-16x32.txt; then
+    echo "FONT CONFUSABLE CHECK: FAIL"
+    exit 1
+fi
+echo "FONT CONFUSABLE CHECK: PASS (20 look-alike pairs meet minimum pixel difference in 8x16 and 16x32)"
+
+# ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no
 # m3c-gate-test feature: its kernel must not contain the gate-only block
 # syscall handler, and calling the old number 9 or the reserved test-range

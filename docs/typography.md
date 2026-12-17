@@ -73,7 +73,11 @@ straight diagonals on `k v w x y z 7 / \`. Its 16x32 cell has cap top at row 6,
 x-height top at row 12, ascender top at row 4, baseline at rows 24..25 and
 underscores below the baseline; descenders reach row 31. Caps are 12 pixels
 wide (columns 2..13), round lower-case letters 10 wide (columns 3..12), `w`
-12 wide and `m` 10 wide. No ASCII glyph uses pixel doubling.
+12 wide and `m` 10 wide. No ASCII glyph uses pixel doubling. Lower-case `a` is a
+double-storey `a` with a right-hand stem from x-height to baseline and a closed
+lower bowl, matching the 8x16 `a`; lower-case `f` has a curved hook turning
+right at the top (rows 8..11), a crossbar at x-height and no full-width top bar,
+so its top is shorter than `F`.
 
 Box-drawing lines share fixed centres (light at column 4 / row 8, heavy at
 columns 3..4 / rows 7..8, double at columns 2 and 6 / rows 6 and 10) so cells
@@ -175,6 +179,49 @@ The check passes on the V2 source (44 horizontal and 35 vertical gallery joins
 verified; 134 double/single/diagonal style transitions skipped) and fails on
 the pre-V2 `origin/main` source, which had edge-contact gaps and a wrong
 `U+259F` fill.
+
+### Confusable-glyph check
+
+`scripts/font_confusables.py` (Python standard library only, run by
+`scripts/test.sh`) checks 20 look-alike pairs in both faces: `a/o`, `a/e`,
+`c/e`, `f/F`, `f/t`, `i/l`, `l/1`, `1/I`, `l/I`, `0/O`, `o/O`, `rn/m`, `cl/d`,
+`vv/w`, `5/S`, `8/B`, `2/Z`, `g/q`, `u/v` and `n/h`. It renders each operand
+from the font source on its native cell grid (`#` ink, `.` blank); two-letter
+operands (`rn`, `cl`, `vv`) are placed side by side in two cells. It aligns
+both renders at the top-left, pads the narrower one with blank cells, and
+counts the pixels that are ink in one render and blank in the other (symmetric
+difference). Each face and pair has a documented minimum:
+
+| Pair | 8x16 minimum | 16x32 minimum |
+| --- | ---: | ---: |
+| `a/o` | 5 | 12 |
+| `a/e` | 4 | 10 |
+| `c/e` | 4 | 16 |
+| `f/F` | 12 | 112 |
+| `f/t` | 16 | 72 |
+| `i/l` | 5 | 16 |
+| `l/1` | 5 | 16 |
+| `1/I` | 5 | 10 |
+| `l/I` | 5 | 18 |
+| `0/O` | 4 | 60 |
+| `o/O` | 16 | 60 |
+| `rn/m` | 20 | 80 |
+| `cl/d` | 16 | 60 |
+| `vv/w` | 16 | 90 |
+| `5/S` | 8 | 48 |
+| `8/B` | 10 | 44 |
+| `2/Z` | 10 | 44 |
+| `g/q` | 10 | 32 |
+| `u/v` | 8 | 48 |
+| `n/h` | 4 | 16 |
+
+The check fails on the pre-review 16x32 face in two places: `a`/`o` differs
+by 4 pixels (minimum 12) because `a` was an `o` with a notch, and `f`/`F`
+differs by 110 pixels (minimum 112) because `f` had a capital-style top bar.
+After the redraw `a`/`o` differs by 16, `a`/`e` by 13, `f`/`F` by 116 and
+`f`/`t` by 84. The check passes on the 8x16 face and on the fixed 16x32 face.
+Every other hand-drawn lower-case glyph was compared with its upper-case and
+look-alike partners at native size; none read wrongly.
 
 ### Specimen and comparison sheet
 
