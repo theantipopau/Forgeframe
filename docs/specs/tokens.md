@@ -12,20 +12,23 @@ radii, type scales, focus width or motion timings.
   names are adopted unchanged as the canonical names below; the `Theme`
   field names match the token names one-to-one. **No colour, spacing, radius
   or typography token is renamed.**
-- Two toolkit changes are required to match this specification:
-  - `color_accent_text` is dark ink `#0c1420` in both themes. White on
-    `#4c9aff` is only 2.85:1 and fails the text contrast target; `#0c1420` is
-    6.49:1.
-  - Add `color_selection_text`. A selected list row uses `color_selection`
-    behind `color_selection_text`, not `color_accent_text`. White on light
-    `color_selection` `#bfd6ff` is only 1.47:1; the dark ink alternative is
-    12.56:1.
-- New tokens required for M4C and M4D: `color_selection_text`,
-  `motion_fast_ms`, `motion_normal_ms`, `motion_slow_ms` and `focus_width`.
-  The motion tokens and `focus_width` are defined below.
 - A colour is a `u32` in `0x00RRGGBB` form (matching `ui::draw::Color`). Values
   are written `#rrggbb` in this document. Layout values are logical pixels at
   100% display scale.
+- The M4D toolkit's provisional values are its own; where they differ from
+  this specification, the delta table below is the exact change list.
+
+## Toolkit delta table
+
+| Item | Toolkit now | Required by this specification |
+| --- | --- | --- |
+| `color_accent_text` | `#ffffff` in both themes | `#0c1420` in both themes (6.49:1 on `#4c9aff`; white is only 2.85:1) |
+| `color_selection_text` | absent; the list widget draws selected text in `color_accent_text` | add dark `#ffffff`, light `#0c1420`, high-contrast `#000000`; draw selected list text in it (light selection is 12.56:1, white was 1.47:1) |
+| `focus_width` | absent; widgets draw a 1 px focused border | add `focus_width` 2 px (3 px high contrast) and draw the focus ring with it |
+| `motion_fast_ms`, `motion_normal_ms`, `motion_slow_ms` | absent | add 90, 160 and 220 ms |
+| High-contrast theme | absent; only `DARK` and `LIGHT` | add the high-contrast column as a theme with the same token names |
+| All existing names and other values | `ACCENT`, 20 colour tokens, 5 spacing tokens, 3 radius tokens, 2 typography tokens | unchanged; canonical names and values are the tables in this document |
+
 - One accent colour drives highlight, selection and key controls. The default
   accent is `#4c9aff` in every theme. When the accent becomes user-selectable,
   `color_accent_text` must be recomputed to meet at least 4.5:1 against the
@@ -144,6 +147,13 @@ The taskbar spans the full screen width and has square corners (radius 0).
   scale 2 selects the hand-drawn 16x32 ASCII bitmap.
 
 ## Focus and motion
+
+Focus is drawn with `color_focus`, a contrast outline (white in dark, dark in
+light, yellow in high contrast). It is deliberately not an accent hue: the
+accent cannot meet the 3:1 focus-ring contrast target on both light and dark
+surfaces. The single accent still drives highlights, selection fills,
+toggled/key controls and active or running indicators, so one user accent
+still controls the accent treatment across themes.
 
 | Token | Value | Use |
 | --- | --- | --- |

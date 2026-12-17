@@ -8,8 +8,12 @@ and [`tokens.md`](tokens.md). It adds no code.
 Surface details are in [`taskbar.md`](taskbar.md),
 [`start-menu.md`](start-menu.md),
 [`quick-settings.md`](quick-settings.md) and
-[`notifications.md`](notifications.md). All dimensions are logical pixels at
-100% display scale. `W` and `H` are the screen width and height.
+[`notifications.md`](notifications.md). This document owns all shared rules:
+metrics, flyout geometry, state machine, dismissal reasons, focus and log
+formats. Surface documents state only their own contents and deltas.
+
+All dimensions are logical pixels at 100% display scale. `W` and `H` are the
+screen width and height.
 
 ## Process and ownership
 
@@ -29,31 +33,43 @@ Surface details are in [`taskbar.md`](taskbar.md),
   app windows keep running and the serial console stays available. The gate
   must show no kernel fault.
 
-## Shared layout metrics
+## Shared metrics and geometry
+
+### Shell metrics
 
 | Metric | Value |
 | --- | --- |
-| Taskbar height | 48 |
-| Taskbar top | `H - 48` |
-| Flyout bottom gap | 8 above the taskbar (`y + h = H - 56`) |
+| Taskbar height | 48; top at `H - 48` |
+| Taskbar icon button | 40x40, 24x24 icon box (Start icon 16x16) |
+| Search button | 96x32; 16x16 icon and `Search` label (48 px) |
+| Tray Quick Settings button | 64x40; three 16x16 glyphs |
+| Tray notifications button | 40x40; 16x16 bell glyph |
+| Clock button | 64x40; `HH:MM` text 40x16 |
 | Flyout screen margin | 8 from left, right and top |
+| Flyout bottom gap | 8 above the taskbar (`y + h = H - 56`) |
 | Flyout fill / border / radius | `color_surface`, 1 px `color_border`, `radius_lg` (12) |
 | Focus ring | `focus_width` inside the control, `color_focus` |
-| Body text | `font_scale_body` (8x16 cell) |
-| Heading text | `font_scale_heading` (16x32 cell), clock time only |
+| Body text / heading text | `font_scale_body` (8x16) / `font_scale_heading` (16x32, clock only) |
 | Standard button hit target | at least 40x40 |
 
-Flyout sizes at 100%:
+### Flyout sizes and positions
 
 | Flyout | Size | Position |
 | --- | --- | --- |
-| Start menu | 560 wide, `272 + grid_h` high; 348 high for 6 pinned apps (`grid_h = 76`) | `x = (W - w) / 2`, bottom at `H - 56` |
-| Quick Settings | 384 x 196 | `x = W - 8 - 384`, bottom at `H - 56` |
-| Notifications | 384 x 480, height capped at `H - 64` | `x = W - 8 - 384`, bottom at `H - 56` |
+| Start menu | 560 wide, `272 + grid_h` high; `grid_h = rows * 76 + (rows - 1) * 8`; 348 high for 6 pinned apps | `x = (W - 560) / 2`, `y = H - 56 - h` |
+| Quick Settings | 384 x 196 | `x = W - 8 - 384`, `y = H - 56 - 196` |
+| Notifications | 384 x `min(480, H - 64)` | `x = W - 8 - 384`, `y = H - 56 - h` |
 
-On 1280x800: Start at (360, 396), Quick Settings at (888, 548),
-Notifications at (888, 264). On 800x600: Start at (120, 196), Quick Settings
-at (408, 348), Notifications at (408, 64). All fit inside the 8 px margins.
+Positions at the two gates (Start height 348, Notifications height 480):
+
+| Screen | Start | Quick Settings | Notifications |
+| --- | --- | --- | --- |
+| 1280x800 | (360, 396) | (888, 548) | (888, 264) |
+| 800x600 | (120, 196) | (408, 348) | (408, 64) |
+
+All flyouts fit inside the 8 px margins at 800x600 and above. On a screen
+shorter than 544 px the notification content is clipped to the capped height;
+the M4C gates use 800x600 and 1280x800.
 
 The compositor clips flyout surfaces to `radius_lg` rounded corners so the
 desktop behind is visible at the corners; the taskbar has square corners
@@ -99,6 +115,9 @@ implementation may pick names, but the gate must prove the behaviour.
    - A pointer press outside the open flyout (on an app window or the empty
      desktop) sends the shell a dismiss event and consumes that press; it does
      not also click the app.
+   - When focus moves to an app window by any other path (Alt+Tab or
+     compositor activation), the compositor sends the shell the same dismiss
+     event; the shell closes with reason `focus`.
    - A lone Win press and release (no other key held and no Win shortcut fired)
      toggles Start. Win+A toggles Quick Settings and Win+N toggles the
      notification flyout. Win+D closes any open flyout. Win+E, Win+arrows,
@@ -106,25 +125,43 @@ implementation may pick names, but the gate must prove the behaviour.
 6. **Wall-clock source.** The taskbar clock and calendar need UTC wall time.
    The kernel exposes it to user space (for example an extension of
    `SYS_SYSINFO` or a small syscall) backed by the CMOS RTC, plus the existing
-   tick counter. If the source is missing or invalid, the shell shows
-   `--:--`, `Date unavailable` and `Calendar unavailable` and logs
-   `FORGEFRAME: m4c shell clock source=none`; it never shows a fake time.
+   tick counter. At startup the shell logs `clock source=rtc time=<HH:MM>
+   date=<YYYY-MM-DD>` when the source is valid, or `clock source=none` when it
+   is missing or invalid. With no source the shell shows `--:--`,
+   `Date unavailable` and `Calendar unavailable`; it never shows a fake time.
 
-## State machine and dismissal
+## State machine and close reasons
 
 The shell has one open-surface state: `Closed`, `Start`, `QuickSettings` or
 `Notifications`. At most one flyout is open.
 
 | Trigger | Closed | Same flyout open | Other flyout open |
 | --- | --- | --- | --- |
-| Start button or Search button | open Start, focus search | close Start | close other, open Start |
-| Win tap | open Start, focus search | close Start | close other, open Start |
-| Tray Quick Settings button or Win+A | open Quick Settings | close Quick Settings | close other, open Quick Settings |
-| Clock button or Win+N | open Notifications | close Notifications | close other, open Notifications |
-| Escape (flyout focused) | no-op | close | n/a |
-| Outside press | no-op | close, consume the press | n/a |
-| Win+D | no-op | close flyout, compositor toggles desktop | n/a |
-| App launch from Start | n/a | close Start, then attempt launch | n/a |
+| Start or Search button | open Start, focus search | close Start (`button`) | close other (`switch`), open Start |
+| Win tap | open Start, focus search | close Start (`shortcut`) | close other (`switch`), open Start |
+| Quick Settings tray button | open Quick Settings | close Quick Settings (`button`) | close other (`switch`), open Quick Settings |
+| Win+A | open Quick Settings | close Quick Settings (`shortcut`) | close other (`switch`), open Quick Settings |
+| Notifications tray button or clock button | open Notifications | close Notifications (`button`) | close other (`switch`), open Notifications |
+| Win+N | open Notifications | close Notifications (`shortcut`) | close other (`switch`), open Notifications |
+| Escape (flyout focused) | no-op | close (`escape`) | n/a |
+| Outside press | no-op | close (`outside`), consume press | n/a |
+| Focus moves to an app (Alt+Tab) | no-op | close (`focus`) | n/a |
+| Win+D | no-op | close (`shortcut`), toggle desktop | n/a |
+| Taskbar app button | launch or activate | Start closes (`launch`), then launch/activate; panel closes (`taskbar`), then launch/activate | same |
+| App activated in Start | n/a | close Start (`launch`), then launch | n/a |
+
+Close reasons:
+
+| Reason | Meaning |
+| --- | --- |
+| `button` | Pointer click on the flyout's own taskbar trigger |
+| `escape` | Escape key while the flyout has focus |
+| `outside` | Pointer press outside the open flyout (app window or desktop) |
+| `focus` | Focus moved to an app window (Alt+Tab or activation) |
+| `switch` | Another flyout opened |
+| `launch` | Start closed because a taskbar app button or Start result was activated |
+| `shortcut` | Win tap closed Start, Win+A/N closed that panel, or Win+D closed a flyout |
+| `taskbar` | Taskbar app button clicked while Quick Settings or Notifications was open |
 
 - Opening a flyout draws it completely and sends one full-surface damage
   update. Hover, pressed and focus changes damage only the changed controls.
@@ -139,8 +176,8 @@ The shell has one open-surface state: `Closed`, `Start`, `QuickSettings` or
   outside cancels without activating. Dragging off and back on restores the
   pressed state. Disabled controls never hover, press or take focus.
 - Pointer coordinates inside a flyout are relative to the panel; controls
-  hit-test only inside their bounds. Wheel events affect only the notification
-  list.
+  hit-test only inside their bounds. Wheel events affect only lists that
+  scroll.
 
 ## Keyboard and text entry
 
@@ -161,24 +198,24 @@ The shell has one open-surface state: `Closed`, `Start`, `QuickSettings` or
 
 ## Logs
 
-Every line starts with `FORGEFRAME: m4c shell ` on COM1:
+Every line starts with `FORGEFRAME: m4c shell ` on COM1. Surface documents
+use these formats and do not redefine them.
 
 - `ready pid=<pid>`
 - `taskbar shown w=<W> h=48`
+- `taskbar-run state=<running|focused|none> name=<name>`
 - `start-open trigger=<button|search|win>`
-- `start-close reason=<button|escape|outside|launch|switch|shortcut>`
+- `start-close reason=<button|escape|outside|focus|launch|switch|shortcut|taskbar>`
 - `panel-open name=<quick-settings|notifications> trigger=<tray|clock|key>`
-- `panel-close name=<quick-settings|notifications> reason=<button|escape|outside|switch|shortcut>`
+- `panel-close name=<quick-settings|notifications> reason=<button|escape|outside|focus|switch|shortcut|taskbar>`
 - `app-launch name=<name> result=<ok|code>` where `code` is the negative
   spawn error when launch fails
-- `taskbar-run state=<running|focused|none> name=<name>` when a taskbar app
-  indicator changes
-- `quick-toggle name=dnd on=<0|1>`
+- `quick-toggle name=<dnd|network|sound> on=<0|1>`
 - `notification-add count=<n>`
 - `notification-dismiss count=<n>`
 - `notifications-clear count=0`
-- `clock source=<rtc|none> time=<HH:MM> date=<YYYY-MM-DD>` (only when a clock
-  source is present)
+- `clock source=rtc time=<HH:MM> date=<YYYY-MM-DD>` or `clock source=none`
+  at startup
 - `idle action=input-read` once on entering the idle block
 
 ## Quality rules
@@ -219,15 +256,20 @@ runs) that boots the desktop profile and drives QMP input and real QEMU
 screenshots to check:
 
 - taskbar pixels and layout at 1280x800 and 800x600, including the centred
-  group and tray/clock area;
+  group with 2 pinned and up to 4 running buttons, and the tray with Quick
+  Settings, notifications and clock buttons;
 - Start open, search focus, typing a filter, result row, Escape and outside
   click dismissal, and Win tap toggle;
-- clicking a pinned app closes Start and adds a notification on launch
-  failure;
+- clicking a pinned app closes Start with reason `launch` and adds a
+  notification on launch failure;
 - Quick Settings open from the tray, Do Not Disturb toggle changes state and
   logs, disabled tiles do not toggle;
-- notification flyout from the clock shows the notification row, row dismissal
-  and Clear all produce the empty state;
+- notification flyout opens from both the tray notifications button and the
+  clock, shows the notification row, row dismissal and Clear all produce the
+  empty state and defined focus result;
+- Alt+Tab while a flyout is open closes it with reason `focus`;
+- clicking a taskbar app button while a flyout is open closes it with reason
+  `taskbar` or `launch` and performs the app action;
 - a running app window gets a taskbar button; clicking activates and
   minimizes it; running and focused indicators change;
 - idle window with no minute boundary: zero shell buffer updates, zero

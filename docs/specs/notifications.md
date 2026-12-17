@@ -1,18 +1,22 @@
 # M4C notification flyout specification
 
-Status: **Specification** for M4C. Shared rules are in
-[`shell.md`](shell.md); tokens are in [`tokens.md`](tokens.md). Dimensions
-are logical pixels at 100%. `W` and `H` are the screen size.
+Status: **Specification** for M4C. Shared rules, metrics, open and close
+reasons and log formats are in [`shell.md`](shell.md); tokens are in
+[`tokens.md`](tokens.md). Dimensions are logical pixels at 100% display scale.
+`W` and `H` are the screen size.
 
 ## Surface and layout
 
-- Flyout surface 384x480 (height capped at `H - 64`), fill `color_surface`,
-  1 px `color_border`, clipped to `radius_lg` (12) by the compositor.
-- Position: `x = W - 8 - 384`, bottom edge 8 px above the taskbar:
-  `y = H - 56 - 480`. On 1280x800 that is (888, 264); on 800x600 it is
-  (408, 64).
+- Flyout surface 384 wide, height `h = min(480, H - 64)`, fill
+  `color_surface`, 1 px `color_border`, clipped to `radius_lg` (12) by the
+  compositor.
+- Position: `x = W - 8 - 384`, `y = H - 56 - h`. With the full 480 height that
+  is (888, 264) on 1280x800 and (408, 64) on 800x600. On screens shorter than
+  544 px the content is clipped to the capped height.
 - Inner padding 16 on all sides. Sections from top to bottom: clock and date,
   calendar, notifications.
+- Opens from the tray notifications button, the taskbar clock button or
+  Win+N; closes for the reasons in [`shell.md`](shell.md).
 
 ## Clock and date
 
@@ -70,30 +74,33 @@ are logical pixels at 100%. `W` and `H` are the screen size.
     title `<App label>` and body `Not installed yet` for spawn error `-5` or
     `Could not start (code <code>)` otherwise. There is no toast banner and no
     app-to-shell notification protocol in M4C.
-- Interactions:
+- Dismissal and focus:
   - Clicking a row, or Enter/Space on the focused row, removes that
-    notification. Later notifications move up; `count` decreases; log
-    `FORGEFRAME: m4c shell notification-dismiss count=<n>`.
-  - `Clear all` removes all notifications; log
-    `FORGEFRAME: m4c shell notifications-clear count=0`.
+    notification, shifts later rows up and decreases `count`. Focus moves to
+    the row now at the same index (the next newer notification), or to the
+    previous row when the last row was removed. When the list becomes empty,
+    focus is cleared (no control); the empty state shows and the flyout still
+    closes with Escape, the clock, the tray button or an outside press.
+  - `Clear all` removes all notifications, shows the empty state, removes the
+    button and clears focus. Focusing `Clear all` via keyboard and pressing
+    Enter or Space does the same.
   - If more than four notifications exist, the pointer wheel scrolls the list
-    by one row (clamped to `0..count - 4`), and moving keyboard focus past
-    the visible edge scrolls by one row to keep the focused row visible. The
-    focused row is always visible.
+    by one row (clamped to `0..count - 4`), and moving focus to a row outside
+    the visible window scrolls by one row to keep it visible. The focused row
+    is always visible. After a removal, scroll clamps to the new maximum.
   - Dismissing or clearing damages only the list area and header button.
   - Closing the flyout keeps stored notifications. Reopening shows them with
     scroll at the top.
 
 ## Input and focus
 
-- Opens from the taskbar clock button or Win+N; a second trigger or Win+N
-  closes it. Opening Start or Quick Settings closes it with reason `switch`.
-  Escape, an outside press and Win+D close it.
 - On open, focus goes to the first notification row when any exist, otherwise
-  no control has focus and Escape, clock or outside press close the flyout.
-  Tab and Shift+Tab move through notification rows and `Clear all` and wrap.
-  Up and Down move between rows; Up from the first row goes to no focus change
-  (clamped).
+  no control has focus and Escape, clock, tray button or outside press close
+  the flyout.
+- The arrow and Tab order is the rows in order followed by `Clear all` when it
+  is visible. Down and Tab move forward and wrap to the first row after
+  `Clear all`; Up and Shift+Tab move back and wrap from the first row to
+  `Clear all`. Enter and Space activate the focused row or `Clear all`.
 - Pointer events use flyout-local coordinates; clicking the clock/date,
   calendar or empty space does nothing and does not close the panel.
 - The calendar is read-only in M4C. There is no month navigation, no
@@ -101,8 +108,6 @@ are logical pixels at 100%. `W` and `H` are the screen size.
 
 ## Logs
 
-- `FORGEFRAME: m4c shell panel-open name=notifications trigger=<clock|key>`
-- `FORGEFRAME: m4c shell panel-close name=notifications reason=<button|escape|outside|switch|shortcut>`
-- `FORGEFRAME: m4c shell notification-add count=<n>`
-- `FORGEFRAME: m4c shell notification-dismiss count=<n>`
-- `FORGEFRAME: m4c shell notifications-clear count=0`
+Notifications use the shared lines in [`shell.md`](shell.md): `panel-open name=notifications`,
+`panel-close name=notifications`, `notification-add`, `notification-dismiss`
+and `notifications-clear`.
