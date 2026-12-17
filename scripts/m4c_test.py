@@ -246,7 +246,7 @@ def check_taskbar_initial(checks: m4a.Checks, w: int, h: int, px: bytes) -> None
     expect("taskbar left margin blank surface", 8, ty + 20, SURFACE)
     checks.ok(g["total"][0] == 416, f"centre group width is 416 px at {w}x{h} (got {g['total'][0]})")
     expect("Start button normal background", start[0] + 4, start[1] + 20, SURFACE)
-    expect("Start mark glyph pixel", start[0] + 14, start[1] + 14, TEXT)
+    expect("Start mark glyph pixel", start[0] + 16, start[1] + 15, TEXT)
     expect("Search button fill color_surface_alt", search[0] + 48, search[1] + 4, SURFACE_ALT)
     expect("Search button 1 px border", search[0] + 48, search[1], THEME_BORDER)
     search_rect = (search[0], search[1], 96, 32)
@@ -315,7 +315,7 @@ def check_start_initial(checks: m4a.Checks, w: int, h: int, px: bytes, sx: int, 
         "empty search field shows the muted Search apps placeholder",
     )
     expect("Files pinned grid glyph pixel", 50, 102, TEXT)
-    expect("Settings pinned grid glyph pixel", 490, 102, TEXT)
+    expect("Settings pinned grid glyph pixel", 501, 102, TEXT)
     checks.ok(
         count_region(px, w, (sx + 20, sy + 88, 80, 76), TEXT) > 30,
         "Files pinned cell draws its 32x32 glyph and label in color_text",
@@ -576,6 +576,10 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
     checks.ok(
         "FORGEFRAME: m4c shell app-launch name=Terminal result=-5" in log,
         "missing pinned app fails to launch with -5",
+    )
+    checks.ok(
+        "FORGEFRAME: icons result=ok icons=18 glyphs=144 bytes=30346" in log,
+        "shell and Files logged the validated FFICON1 icon set",
     )
     checks.ok(
         "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files" in log,

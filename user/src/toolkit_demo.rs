@@ -20,6 +20,7 @@ use core::arch::global_asm;
 use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
+use ui::icons;
 use ui::theme::{self, Theme};
 use ui::widgets::{Button, ButtonState, Label, List, TextBuffer, TextField};
 
@@ -870,6 +871,164 @@ fn probe_fixture(
     put(b"\r\n");
 }
 
+const ICON_PROBE_LEN: usize = icons::ICON_BLOB.len();
+static mut PROBE_ICON: [u8; ICON_PROBE_LEN] = [0; ICON_PROBE_LEN];
+static mut PROBE_ICON_PIXELS: [u32; 32 * 32] = [0; 32 * 32];
+
+fn probe_icon_fixture(
+    name: &'static str,
+    data: &[u8],
+    expected: &'static str,
+    failures: &mut u64,
+    passed: &mut usize,
+) {
+    let set = icons::IconSet::from_blob(data);
+    let pixels: &mut [u32; 32 * 32] = unsafe { &mut *core::ptr::addr_of_mut!(PROBE_ICON_PIXELS) };
+    let mut index = 0usize;
+    while index < pixels.len() {
+        pixels[index] = 0;
+        index += 1;
+    }
+    let mut canvas = Canvas::new(&mut pixels[..], 32, 32);
+    let drawn = set.draw_box(
+        &mut canvas,
+        0,
+        0,
+        16,
+        icons::DISPLAY_SCALE_PERCENT,
+        0,
+        &theme::DARK,
+        0x00FF_FFFF,
+    );
+    let mut any = false;
+    for pixel in pixels.iter() {
+        if *pixel != 0 {
+            any = true;
+        }
+    }
+    let pass = !set.is_valid()
+        && set.reason() == expected
+        && !drawn
+        && !any
+        && set.glyph(0, 0, 0).is_none();
+    if pass {
+        *passed += 1;
+    } else {
+        *failures += 1;
+    }
+    put(b"FORGEFRAME: m4d icon-probe fixture name=");
+    put(name.as_bytes());
+    put(b" expected=");
+    put(expected.as_bytes());
+    put(b" actual=");
+    put(set.reason().as_bytes());
+    put(b" fallback=placeholder pass=");
+    put(if pass { b"yes" } else { b"no" });
+    put(b"\r\n");
+}
+
+fn run_icon_probe(failures: &mut u64) {
+    let mut icon_failures = 0u64;
+    let mut passed = 0usize;
+    let mut valid_ok = false;
+    let mut glyph_draw_ok = false;
+    if let Ok(set) = icons::IconSet::parse(icons::ICON_BLOB) {
+        valid_ok = set.is_valid()
+            && set.icon_count() == 18
+            && set.glyph_count() == 144
+            && set.byte_len() == 30346
+            && set.glyph(0, 0, 0).is_some()
+            && set.glyph(0, 3, 1).is_some()
+            && set.glyph(18, 0, 0).is_none()
+            && set.glyph(0, 4, 0).is_none()
+            && set.glyph(0, 0, 2).is_none()
+            && icons::size_index_for(16, 100) == 0
+            && icons::size_index_for(16, 125) == 1
+            && icons::size_index_for(24, 150) == 2
+            && icons::size_index_for(32, 200) == 3
+            && icons::theme_index(&theme::DARK) == 0
+            && icons::theme_index(&theme::LIGHT) == 1
+            && icons::theme_index(&theme::HIGH_CONTRAST) == 2;
+        let pixels: &mut [u32; 32 * 32] =
+            unsafe { &mut *core::ptr::addr_of_mut!(PROBE_ICON_PIXELS) };
+        let mut index = 0usize;
+        while index < pixels.len() {
+            pixels[index] = 0;
+            index += 1;
+        }
+        let mut canvas = Canvas::new(&mut pixels[..], 32, 32);
+        let drawn = set.draw_box(
+            &mut canvas,
+            0,
+            0,
+            16,
+            icons::DISPLAY_SCALE_PERCENT,
+            0,
+            &theme::DARK,
+            0x00FF_FFFF,
+        );
+        let mut any = false;
+        for pixel in pixels.iter() {
+            if *pixel != 0 {
+                any = true;
+            }
+        }
+        glyph_draw_ok = drawn && any;
+    }
+    if !valid_ok {
+        icon_failures += 1;
+        put(b"FORGEFRAME: m4d icon-probe valid=no\r\n");
+    }
+    if !glyph_draw_ok {
+        icon_failures += 1;
+        put(b"FORGEFRAME: m4d icon-probe glyph-draw=no\r\n");
+    }
+
+    let base = icons::ICON_BLOB;
+    let stream_offset =
+        u32::from_le_bytes([base[64], base[65], base[66], base[67]]) as usize;
+    let bad: &mut [u8; ICON_PROBE_LEN] = unsafe { &mut *core::ptr::addr_of_mut!(PROBE_ICON) };
+    bad.copy_from_slice(base);
+    bad[0] ^= 1;
+    probe_icon_fixture("bad-magic", &bad[..], "bad-magic", &mut icon_failures, &mut passed);
+    bad.copy_from_slice(base);
+    bad[8] = 2;
+    probe_icon_fixture("bad-version", &bad[..], "bad-version", &mut icon_failures, &mut passed);
+    bad.copy_from_slice(base);
+    bad[13] = 1;
+    probe_icon_fixture("bad-reserved", &bad[..], "bad-reserved", &mut icon_failures, &mut passed);
+    bad.copy_from_slice(base);
+    let total = (base.len() as u32 + 1).to_le_bytes();
+    bad[16..20].copy_from_slice(&total);
+    probe_icon_fixture("bad-total-bytes", &bad[..], "bad-total-bytes", &mut icon_failures, &mut passed);
+    bad.copy_from_slice(base);
+    bad[60] = 1;
+    probe_icon_fixture("bad-glyph-order", &bad[..], "bad-glyph-order", &mut icon_failures, &mut passed);
+    bad.copy_from_slice(base);
+    let shifted = (stream_offset as u32 + 1).to_le_bytes();
+    bad[64..68].copy_from_slice(&shifted);
+    probe_icon_fixture("bad-stream-offset", &bad[..], "bad-stream-offset", &mut icon_failures, &mut passed);
+    bad.copy_from_slice(base);
+    bad[stream_offset] = 0;
+    probe_icon_fixture("bad-run-count", &bad[..], "bad-run-count", &mut icon_failures, &mut passed);
+    bad.copy_from_slice(base);
+    bad[stream_offset + 1] = 16;
+    probe_icon_fixture("bad-alpha", &bad[..], "bad-alpha", &mut icon_failures, &mut passed);
+    probe_icon_fixture("short-header", &base[..12], "short-header", &mut icon_failures, &mut passed);
+    put(b"FORGEFRAME: m4d icon-probe ");
+    if icon_failures == 0 {
+        put(b"PASS");
+    } else {
+        put(b"FAIL");
+    }
+    put(b" fixtures=");
+    put_u64(passed as u64);
+    put(b"/9 valid=");
+    put(if valid_ok && glyph_draw_ok { b"yes" } else { b"no" });
+    put(b"\r\n");
+    *failures += icon_failures;
+}
+
 fn run_font_probe() -> ! {
     let mut failures = 0u64;
     let valid = Font::parse(font::CONSOLE_FONT_BLOB);
@@ -1038,6 +1197,7 @@ fn run_font_probe() -> ! {
         &mut failures,
         &mut passed,
     );
+    run_icon_probe(&mut failures);
     put(b"FORGEFRAME: m4d font-probe ");
     if failures == 0 {
         put(b"PASS");

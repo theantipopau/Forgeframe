@@ -141,6 +141,25 @@ impl<'a> Canvas<'a> {
         self.clip = Rect::new(0, 0, self.width, self.height);
     }
 
+    /// Read one pixel if it is inside the clip and the backing buffer.
+    pub fn pixel_at(&self, x: i64, y: i64) -> Option<Color> {
+        if x < self.clip.x
+            || y < self.clip.y
+            || x >= self.clip.right()
+            || y >= self.clip.bottom()
+            || x < 0
+            || y < 0
+            || x >= self.width
+            || y >= self.height
+        {
+            return None;
+        }
+        let index = (y as usize)
+            .checked_mul(self.width as usize)?
+            .checked_add(x as usize)?;
+        self.pixels.get(index).copied()
+    }
+
     /// Write one pixel if it is inside the clip and the backing buffer.
     pub fn pixel(&mut self, x: i64, y: i64, color: Color) {
         if x < self.clip.x

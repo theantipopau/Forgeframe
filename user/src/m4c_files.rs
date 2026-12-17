@@ -26,6 +26,7 @@ use core::arch::global_asm;
 use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
+use ui::icons;
 use ui::theme::{self, Theme};
 use ui::widgets::{Button, ButtonState, TextField};
 
@@ -231,6 +232,7 @@ impl State {
 }
 
 static mut STATE: State = State::empty();
+static mut ICONS: icons::IconSet<'static> = icons::IconSet::empty("uninit");
 static mut IO_BUF: [u8; 4096] = [0; 4096];
 static mut NAME_SCRATCH: [u8; 256] = [0; 256];
 static mut LOG_BUF: [u8; 512] = [0; 512];
@@ -244,6 +246,16 @@ fn st() -> &'static mut State {
 fn io_buf() -> &'static mut [u8; 4096] {
     // SAFETY: single-threaded user process.
     unsafe { &mut *core::ptr::addr_of_mut!(IO_BUF) }
+}
+
+fn file_icons() -> &'static icons::IconSet<'static> {
+    // SAFETY: written once in run_files before any drawing.
+    unsafe { &*core::ptr::addr_of!(ICONS) }
+}
+
+fn file_icons_mut() -> &'static mut icons::IconSet<'static> {
+    // SAFETY: written once in run_files.
+    unsafe { &mut *core::ptr::addr_of_mut!(ICONS) }
 }
 
 // ---------------------------------------------------------------------------
@@ -332,6 +344,23 @@ fn log_begin() {
 fn log_ready() {
     log_begin();
     put(b"ready window=1 w=512 h=384 title=Files\r\n");
+}
+
+fn log_icons() {
+    let set = file_icons();
+    put(b"FORGEFRAME: icons result=");
+    if set.is_valid() {
+        put(b"ok icons=");
+        put_u64(set.icon_count() as u64);
+        put(b" glyphs=");
+        put_u64(set.glyph_count() as u64);
+        put(b" bytes=");
+        put_u64(set.byte_len() as u64);
+    } else {
+        put(b"invalid reason=");
+        put(set.reason().as_bytes());
+    }
+    put(b"\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -2181,6 +2210,55 @@ fn draw_actions(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
     );
 }
 
+fn draw_folder_shape(canvas: &mut Canvas, x: i64, y: i64, size: i64, color: u32) {
+    let unit = (size / 16).max(1);
+    canvas.stroke_rounded_rect(
+        x + unit,
+        y + 3 * unit,
+        14 * unit,
+        10 * unit,
+        2 * unit,
+        color,
+    );
+    canvas.fill_rect(x + 2 * unit, y + 2 * unit, 6 * unit, 2 * unit, color);
+}
+
+fn draw_document_shape(canvas: &mut Canvas, x: i64, y: i64, size: i64, color: u32) {
+    let unit = (size / 16).max(1);
+    canvas.stroke_rect(x + 3 * unit, y + unit, 10 * unit, 14 * unit, color);
+    canvas.fill_rect(x + 5 * unit, y + 4 * unit, 6 * unit, unit, color);
+    canvas.fill_rect(x + 5 * unit, y + 7 * unit, 6 * unit, unit, color);
+}
+
+fn draw_file_icon(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    x: i64,
+    y: i64,
+    size: i64,
+    color: u32,
+    is_dir: bool,
+) {
+    let icon_id = if is_dir { 11 } else { 10 };
+    let drawn = file_icons().draw_box(
+        canvas,
+        x,
+        y,
+        size,
+        icons::DISPLAY_SCALE_PERCENT,
+        icon_id,
+        theme,
+        color,
+    );
+    if !drawn {
+        if is_dir {
+            draw_folder_shape(canvas, x, y, size, color);
+        } else {
+            draw_document_shape(canvas, x, y, size, color);
+        }
+    }
+}
+
 fn draw_side_item(
     canvas: &mut Canvas,
     font: &Font,
@@ -2213,9 +2291,22 @@ fn draw_side_item(
     } else {
         theme.color_text
     };
+    let icon_size = 16i64;
+    let gap = 6i64;
     let width = font::text_width(font, label, 1);
-    let x = rect.x + (rect.w - width) / 2;
-    font::draw_text(canvas, font, x, text_y(rect, 1), label, 1, color);
+    let total = icon_size + gap + width;
+    let start_x = rect.x + (rect.w - total) / 2;
+    let icon_y = rect.y + (rect.h - icon_size) / 2;
+    draw_file_icon(canvas, theme, start_x, icon_y, icon_size, color, true);
+    font::draw_text(
+        canvas,
+        font,
+        start_x + icon_size + gap,
+        text_y(rect, 1),
+        label,
+        1,
+        color,
+    );
 }
 
 fn draw_sidebar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
@@ -2332,7 +2423,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         theme.color_surface_alt,
     );
     let header_y = LIST_Y + (HEADER_H - font::CELL_HEIGHT) / 2;
-    font::draw_text(canvas, font, 128, header_y, b"Name", 1, theme.color_text_muted);
+    font::draw_text(canvas, font, 144, header_y, b"Name", 1, theme.color_text_muted);
     font::draw_text(canvas, font, 314, header_y, b"Type", 1, theme.color_text_muted);
     font::draw_text(canvas, font, 404, header_y, b"Size", 1, theme.color_text_muted);
     canvas.fill_rect(LIST_X + 1, LIST_Y + HEADER_H, LIST_W - 2, 1, theme.color_border);
@@ -2358,15 +2449,24 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             theme.color_text
         };
         let ty = y + (ROW_H - font::CELL_HEIGHT) / 2;
+        draw_file_icon(
+            canvas,
+            theme,
+            LIST_X + 4,
+            y + (ROW_H - 16) / 2,
+            16,
+            text_color,
+            entry.is_dir,
+        );
         font::draw_text_clipped(
             canvas,
             font,
-            128,
+            144,
             ty,
             entry.name_bytes(),
             1,
             text_color,
-            Rect::new(126, y, 182, ROW_H),
+            Rect::new(142, y, 168, ROW_H),
         );
         font::draw_text_clipped(
             canvas,
@@ -2721,6 +2821,8 @@ fn run_files() -> ! {
         }
     };
     let font = font::embedded_font();
+    *file_icons_mut() = icons::embedded();
+    log_icons();
     let theme = &theme::DARK;
     {
         let s = st();

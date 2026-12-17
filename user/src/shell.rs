@@ -20,6 +20,7 @@ mod ui;
 use core::arch::global_asm;
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
+use ui::icons;
 use ui::theme::{self, Theme};
 
 global_asm!(
@@ -266,6 +267,7 @@ impl State {
 
 static mut STATE: State = State::EMPTY;
 static mut FONT: Font<'static> = Font::fallback("uninit");
+static mut ICONS: icons::IconSet<'static> = icons::IconSet::empty("uninit");
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
 static mut PENDING: [sys::Message; 16] = [sys::Message::EMPTY; 16];
@@ -285,6 +287,16 @@ fn font() -> &'static Font<'static> {
 fn font_mut() -> &'static mut Font<'static> {
     // SAFETY: written once in user_main.
     unsafe { &mut *core::ptr::addr_of_mut!(FONT) }
+}
+
+fn shell_icons() -> &'static icons::IconSet<'static> {
+    // SAFETY: written once in user_main before any drawing.
+    unsafe { &*core::ptr::addr_of!(ICONS) }
+}
+
+fn shell_icons_mut() -> &'static mut icons::IconSet<'static> {
+    // SAFETY: written once in user_main.
+    unsafe { &mut *core::ptr::addr_of_mut!(ICONS) }
 }
 
 fn put(bytes: &[u8]) {
@@ -369,6 +381,23 @@ fn log_taskbar_shown(width: i64) {
 fn log_clock_none() {
     log_begin();
     put(b"clock source=none\r\n");
+}
+
+fn log_icons() {
+    let set = shell_icons();
+    put(b"FORGEFRAME: icons result=");
+    if set.is_valid() {
+        put(b"ok icons=");
+        put_u64(set.icon_count() as u64);
+        put(b" glyphs=");
+        put_u64(set.glyph_count() as u64);
+        put(b" bytes=");
+        put_u64(set.byte_len() as u64);
+    } else {
+        put(b"invalid reason=");
+        put(set.reason().as_bytes());
+    }
+    put(b"\r\n");
 }
 
 fn log_idle() {
@@ -913,7 +942,7 @@ fn draw_slash(canvas: &mut Canvas, x: i64, y: i64, size: i64, color: u32) {
     }
 }
 
-fn draw_icon(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, color: u32, disabled: bool) {
+fn draw_placeholder(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, color: u32) {
     let unit = (size / 16).max(1);
     let off = (size - 16 * unit) / 2;
     match kind {
@@ -980,7 +1009,7 @@ fn draw_icon(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, color: u3
             icon_rect(canvas, x, y, unit, off, 12, 12, 1, 2, color);
         }
         9 | 10 | 11 => {
-            // Network, sound, power glyphs; unavailable variants add a slash.
+            // Network, sound, power placeholder glyphs.
             if kind == 9 {
                 canvas.fill_rounded_rect(x + off + 2 * unit, y + off + 10 * unit, 3 * unit, 4 * unit, unit, color);
                 canvas.fill_rounded_rect(x + off + 6 * unit, y + off + 6 * unit, 3 * unit, 8 * unit, unit, color);
@@ -994,9 +1023,6 @@ fn draw_icon(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, color: u3
             } else {
                 canvas.stroke_rounded_rect(x + off + unit, y + off + 4 * unit, 12 * unit, 8 * unit, 2 * unit, color);
                 icon_rect(canvas, x, y, unit, off, 13, 6, 2, 4, color);
-            }
-            if disabled {
-                draw_slash(canvas, x, y, size, color);
             }
         }
         12 => {
@@ -1013,6 +1039,45 @@ fn draw_icon(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, color: u3
         _ => {
             icon_rect(canvas, x, y, unit, off, 3, 3, 10, 10, color);
         }
+    }
+}
+
+fn shell_icon_id(kind: u8) -> usize {
+    match kind {
+        0 => 1,  // Files
+        1 => 2,  // Terminal
+        2 => 3,  // Editor
+        3 => 4,  // Browser
+        4 => 5,  // Photos
+        5 => 6,  // Settings
+        6 => 9,  // Running app
+        7 => 0,  // Start
+        8 => 12, // Search
+        9 => 13, // Network
+        10 => 14, // Volume
+        11 => 15, // Battery
+        12 => 16, // Notifications
+        13 => 17, // Do Not Disturb
+        _ => 9,  // Unknown fallback
+    }
+}
+
+fn draw_icon(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, color: u32, disabled: bool) {
+    let drawn = shell_icons().draw_box(
+        canvas,
+        x,
+        y,
+        size,
+        icons::DISPLAY_SCALE_PERCENT,
+        shell_icon_id(kind),
+        &THEME,
+        color,
+    );
+    if !drawn {
+        draw_placeholder(canvas, kind, x, y, size, color);
+    }
+    if disabled && (kind == 9 || kind == 10 || kind == 11) {
+        draw_slash(canvas, x, y, size, color);
     }
 }
 
@@ -3679,6 +3744,8 @@ fn create_surface(surface_id: u8, x: i64, y: i64, w: i64, h: i64, flags: u32) ->
 #[no_mangle]
 pub extern "C" fn user_main(_case: u64) -> ! {
     *font_mut() = font::embedded_font();
+    *shell_icons_mut() = icons::embedded();
+    log_icons();
     {
         let s = st();
         *s = State::EMPTY;
