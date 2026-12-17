@@ -25,7 +25,11 @@ Outputs:
   * fonts/console/specimen.png: specimen sheet with every glyph and a sample
     shell session drawn with the hand-drawn 16x32 ASCII face.
 
-Optional comparison sheet (not written during normal builds):
+Optional outputs:
+  * --word-out PATH renders the word-check text "forgeframe args readfile
+    readme.txt" with the hand-drawn 16x32 ASCII face at 2x (native 16x32
+    cells) on the dark console background, used by scripts/test.sh.
+  * Comparison sheet (not written during normal builds):
   python scripts/font_asset.py \\
       --baseline-source build/logs/baseline-console.txt \\
       --compare-out fonts/console/compare.png
@@ -493,6 +497,40 @@ def render_specimen(
 
 
 # ---------------------------------------------------------------------------
+# Word check (build/generated/word_check.png).
+# ---------------------------------------------------------------------------
+
+WORD_CHECK_TEXT = "forgeframe args readfile readme.txt"
+
+
+def render_word_check(
+    glyphs: dict[int, list[str]], high_glyphs: dict[int, list[str]], path: str
+) -> None:
+    """Render WORD_CHECK_TEXT with the hand-drawn 16x32 face at 2x (native cells)."""
+    margin = 16
+    width = margin * 2 + len(WORD_CHECK_TEXT) * CELL_W * HI_SCALE
+    height = margin * 2 + CELL_H * HI_SCALE
+    img = Image(width, height, BG)
+    draw_text_high(img, high_glyphs, glyphs, WORD_CHECK_TEXT, margin, margin, 1, TEXT)
+    expected_ink = 0
+    for ch in WORD_CHECK_TEXT:
+        rows = high_glyphs.get(ord(ch))
+        if rows is None:
+            raise OSError(f"word check glyph missing: U+{ord(ch):04X}")
+        expected_ink += sum(row.count("#") for row in rows)
+    actual_ink = sum(
+        1
+        for offset in range(0, len(img.pixels), 3)
+        if tuple(img.pixels[offset : offset + 3]) != BG
+    )
+    if actual_ink != expected_ink:
+        raise OSError(
+            f"word check render mismatch: {actual_ink} ink pixels, expected {expected_ink}"
+        )
+    img.save_png(path)
+
+
+# ---------------------------------------------------------------------------
 # Old vs new comparison sheet (fonts/console/compare.png).
 # ---------------------------------------------------------------------------
 
@@ -637,6 +675,11 @@ def main() -> int:
     parser.add_argument("--manifest", default="build/generated/console_font.txt")
     parser.add_argument("--specimen", default="fonts/console/specimen.png")
     parser.add_argument(
+        "--word-out",
+        default=None,
+        help="optional word-check PNG output path",
+    )
+    parser.add_argument(
         "--baseline-source",
         default=None,
         help="old 8x16 source for the optional comparison sheet",
@@ -706,6 +749,10 @@ def main() -> int:
         specimen_dir = os.path.dirname(os.path.abspath(args.specimen))
         os.makedirs(specimen_dir, exist_ok=True)
         render_specimen(glyphs, high_glyphs, args.specimen)
+        if args.word_out is not None:
+            word_dir = os.path.dirname(os.path.abspath(args.word_out))
+            os.makedirs(word_dir, exist_ok=True)
+            render_word_check(glyphs, high_glyphs, args.word_out)
         if baseline is not None:
             old_high = {code: high_rows_for(code, rows, {}) for code, rows in baseline.items()}
             compare_dir = os.path.dirname(os.path.abspath(args.compare_out))

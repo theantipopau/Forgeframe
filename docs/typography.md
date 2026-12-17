@@ -180,49 +180,54 @@ verified; 134 double/single/diagonal style transitions skipped) and fails on
 the pre-V2 `origin/main` source, which had edge-contact gaps and a wrong
 `U+259F` fill.
 
-### Confusable-glyph check
+### Nearest-match check
 
-`scripts/font_confusables.py` (Python standard library only, run by
-`scripts/test.sh`) checks 20 look-alike pairs in both faces: `a/o`, `a/e`,
-`c/e`, `f/F`, `f/t`, `i/l`, `l/1`, `1/I`, `l/I`, `0/O`, `o/O`, `rn/m`, `cl/d`,
-`vv/w`, `5/S`, `8/B`, `2/Z`, `g/q`, `u/v` and `n/h`. It renders each operand
-from the font source on its native cell grid (`#` ink, `.` blank); two-letter
-operands (`rn`, `cl`, `vv`) are placed side by side in two cells. It aligns
-both renders at the top-left, pads the narrower one with blank cells, and
-counts the pixels that are ink in one render and blank in the other (symmetric
-difference). Each face and pair has a documented minimum (the `PAIRS` table
-in the script is authoritative; the table below mirrors it):
+`scripts/font_nearest_match.py` (Python standard library only, run by
+`scripts/test.sh`) replaces the earlier 20-pair confusable check. For every
+hand-drawn 16x32 glyph (`U+0020..U+007E`, 95 glyphs) it:
 
-| Pair | 8x16 minimum | 16x32 minimum |
-| --- | ---: | ---: |
-| `a/o` | 5 | 12 |
-| `a/e` | 4 | 10 |
-| `c/e` | 4 | 16 |
-| `f/F` | 12 | 112 |
-| `f/t` | 16 | 72 |
-| `i/l` | 5 | 16 |
-| `l/1` | 5 | 16 |
-| `1/I` | 5 | 10 |
-| `l/I` | 5 | 18 |
-| `0/O` | 4 | 60 |
-| `o/O` | 16 | 60 |
-| `rn/m` | 20 | 80 |
-| `cl/d` | 16 | 60 |
-| `vv/w` | 16 | 90 |
-| `5/S` | 8 | 48 |
-| `8/B` | 10 | 44 |
-| `2/Z` | 10 | 44 |
-| `g/q` | 10 | 32 |
-| `u/v` | 8 | 48 |
-| `n/h` | 4 | 16 |
+1. downsamples the 16x32 bitmap to 8x16: each 2x2 block is ink when 2 or
+   more of its 4 pixels are ink, otherwise blank;
+2. compares the 8x16 bitmap by Hamming distance (all 128 cell pixels) with
+   all 95 printable-ASCII 8x16 glyphs in `fonts/console/forgeframe-console.txt`;
+3. requires the nearest match to be the same character and its distance to
+   be at least `MIN_MARGIN = 1` below the second nearest character.
 
-The check fails on the pre-review 16x32 face in two places: `a`/`o` differs
-by 4 pixels (minimum 12) because `a` was an `o` with a notch, and `f`/`F`
-differs by 110 pixels (minimum 112) because `f` had a capital-style top bar.
-After the redraw `a`/`o` differs by 16, `a`/`e` by 13, `f`/`F` by 116 and
-`f`/`t` by 84. The check passes on the 8x16 face and on the fixed 16x32 face.
-Every other hand-drawn lower-case glyph was compared with its upper-case and
-look-alike partners at native size; none read wrongly.
+The margin minimum is **1** because some 8x16 pairs differ by only one pixel
+(for example `!` vs `|`, `,` vs `.`, `:` vs `;`).
+A tie has margin 0 and fails. For a tie, the check lists the other character
+first, then the checked character, so the failure names the nearest
+look-alike. Any failure prints the three nearest 8x16 glyphs with their
+Hamming distances and exits 1. The `MIN_MARGIN` value and tie rule in the
+script are authoritative.
+
+The check fails on both rejected `a` glyphs (verified by running it against
+the saved round-2 and round-1 16x32 sources with `--glyph a`):
+
+- round-2 `a` (boxed, read as `e`): downsampled distance 14 to `a` and 14 to
+  `e` (tie, margin 0; `o` third at 16). The check prints `nearest three
+  U+0065 'e'=14, U+0061 'a'=14, U+006F 'o'=16; margin 0 < required 1`.
+- round-1 `a` (`o` with a notch, read as `o`): downsampled distance 12 to
+  `a` and 12 to `o` (tie, margin 0; `q` third at 13). The check prints
+  `nearest three U+006F 'o'=12, U+0061 'a'=12, U+0071 'q'=13; margin 0 <
+  required 1`.
+- fixed 16x32 `a` (2x scale of the 8x16 `a` with rounded outer bowl/top-arch
+  corners, 2-pixel stem, open gap between top arch and bowl, no crossbar):
+  downsample equals the 8x16 `a` (distance 0), next nearest `e` at 4,
+  margin 4.
+
+The previous 16x32 face also failed the stricter check on 35 other glyphs
+(punctuation, symbols and several capitals/lower-case letters) because their
+2-pixel stems or curves were not aligned to the 8x16 2x2 grid. Those glyphs
+were redrawn from the exact 2x scale of the 8x16 glyph with only outer-corner
+rounding and inner-corner smoothing: every 2x2 ink block keeps at least 2 ink
+pixels and every blank block gets at most 1 ink pixel, so each downsampled
+glyph equals its 8x16 source exactly. The approved round-2 16x32 `f` is
+unchanged. To make the 8x16 `f` describe that approved lowercase shape (and
+let its downsample match), the 8x16 `f` was redrawn with the same indented
+stem, short top hook and lower crossbar; it still reads as a lowercase `f`
+at 1x. The `a` exception uses the requested corner rounding (downsample
+matches the 8x16 `a` exactly as well).
 
 ### Specimen and comparison sheet
 
@@ -244,6 +249,12 @@ git show origin/main:fonts/console/forgeframe-console.txt > build/logs/baseline-
 python scripts/font_asset.py --baseline-source build/logs/baseline-console.txt \
     --compare-out fonts/console/compare.png
 ```
+
+[`build/generated/word_check.png`](../build/generated/word_check.png) is the
+word-check text `forgeframe args readfile readme.txt` rendered with the
+hand-drawn 16x32 ASCII face at 2x (native 16x32 cells, 35 cells = 560x32
+pixels plus 16-pixel margin). `scripts/test.sh` regenerates it with
+`python scripts/font_asset.py --word-out build/generated/word_check.png`.
 
 ### Base font evaluation (option check)
 

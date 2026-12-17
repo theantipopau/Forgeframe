@@ -1230,18 +1230,44 @@ fi
 echo "FONT GAP CHECK: PASS (box drawing grid rendered edge to edge with no gaps)"
 
 # ---------------------------------------------------------------------------
-# Font confusable-glyph check: renders 20 look-alike pairs in both faces and
-# requires the documented minimum pixel difference (see PAIRS in the script).
+# Font nearest-match check: downsamples every hand-drawn 16x32 ASCII glyph
+# to 8x16 (2x2 block is ink when 2 or more of its 4 pixels are ink), compares
+# it with every printable-ASCII 8x16 glyph by Hamming distance, and requires
+# the nearest match to be the same character with the documented minimum
+# margin over the second nearest (see scripts/font_nearest_match.py).
 # ---------------------------------------------------------------------------
 echo ""
-echo "== font confusable-glyph check: 8x16 and 16x32 look-alike pairs =="
-if ! python scripts/font_confusables.py \
+echo "== font nearest-match check: 16x32 downsample vs all 8x16 ASCII glyphs =="
+if ! python scripts/font_nearest_match.py \
     --source fonts/console/forgeframe-console.txt \
     --high-source fonts/console/forgeframe-console-16x32.txt; then
-    echo "FONT CONFUSABLE CHECK: FAIL"
+    echo "FONT NEAREST-MATCH CHECK: FAIL"
     exit 1
 fi
-echo "FONT CONFUSABLE CHECK: PASS (20 look-alike pairs meet minimum pixel difference in 8x16 and 16x32)"
+echo "FONT NEAREST-MATCH CHECK: PASS (all hand-drawn 16x32 glyphs match themselves with margin >= 1)"
+
+# ---------------------------------------------------------------------------
+# Font word check: renders the words "forgeframe args readfile readme.txt"
+# with the hand-drawn 16x32 ASCII face at 2x (native 16x32 cells) into
+# build/generated/word_check.png for visual review of the mixed text.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== font word check: 16x32 text 'forgeframe args readfile readme.txt' =="
+if ! python scripts/font_asset.py \
+    --out build/logs/word-check-font.bin \
+    --manifest build/logs/word-check-font.txt \
+    --specimen build/logs/word-check-specimen.png \
+    --word-out build/generated/word_check.png \
+    > build/logs/font-word-check.out 2> build/logs/font-word-check.err; then
+    echo "FONT WORD CHECK: FAIL"
+    cat build/logs/font-word-check.err
+    exit 1
+fi
+if [[ ! -s build/generated/word_check.png ]]; then
+    echo "FONT WORD CHECK: FAIL (build/generated/word_check.png missing or empty)"
+    exit 1
+fi
+echo "FONT WORD CHECK: PASS (rendered at 2x into build/generated/word_check.png)"
 
 # ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no
