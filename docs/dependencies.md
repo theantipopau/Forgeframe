@@ -104,26 +104,32 @@ These cost real debugging time, so they are recorded rather than hidden.
 
 ## Brand assets
 
-- The Forgeframe brand mark and lockups are original artwork in
-  [`assets/brand/src/`](../assets/brand/src/): six SVG sources (colour,
-  white and dark-background marks, app icon, horizontal lockup and hero
-  banner) drawn from scratch for this repository under the code licence
-  (MIT OR Apache-2.0). The mark is the approved Start option C shape: a
-  top-left frame corner in brand ink `#1b2430` (or white) with an ember
-  diamond in brand orange `#ff8a3d`. The existing wordmark artwork
-  `imgs/wordmark_large_transparent.png` is referenced unchanged by the
-  lockup and banner sources.
+- The Forgeframe brand mark, wordmark and lockups are original artwork in
+  [`assets/brand/src/`](../assets/brand/src/): eight SVG sources (colour,
+  white and dark-background marks, app icon, white and brand ink wordmarks,
+  horizontal lockup and hero banner) drawn from scratch for this repository
+  under the code licence (MIT OR Apache-2.0). The mark is the approved Start
+  option C shape: a top-left frame corner in brand ink `#1b2430` (or white)
+  with an ember diamond in brand orange `#ff8a3d`. The wordmark
+  (`wordmark.svg` for dark backgrounds, `wordmark_ink.svg` for light) is
+  hand-drawn geometric letterforms spelling "Forgeframe" (lower-case second
+  f) followed by "OS": "Forgeframe" in white or brand ink, "OS" in the
+  interface blue `#4c9aff` (`color_accent` in
+  [`specs/tokens.md`](specs/tokens.md)). No font outlines are converted or
+  used: no Inter or other third-party font is involved, and no font
+  dependency is added. The lockup and hero banner sources reference
+  `wordmark.svg` as a nested SVG `<image>`.
 - `scripts/brand_asset.py` (Python standard library only) validates the
   strict SVG subset, rasterises with 4x supersample coverage and
-  area-filtered image scaling, and writes the mark, lockup, banner, app
-  icon, `imgs/forgeframe.ico` (16-256 px), `imgs/img_suite.png`, site
-  favicon and WebPs, the boot logo input and
+  area-filtered image scaling, and writes the mark, wordmark, lockup,
+  banner, app icon, `imgs/forgeframe.ico` (16-256 px), `imgs/img_suite.png`,
+  site favicon and WebPs, the boot logo input and
   `assets/brand/brand_sheet.png`. `scripts/webp_lossless.py` (standard
   library only) is its lossless WebP (VP8L) encoder, checked to
   round-trip pixels exactly. The kernel boot logo blob is built by
-  `scripts/logo_asset.py` from the rendered white mark and the wordmark
-  (34,462 bytes, within the 150 KiB budget). No image editor, AI image
-  generator or third-party graphics library is used, and no bitmap is
+  `scripts/logo_asset.py` from the rendered white mark and the rendered
+  wordmark (11,268 bytes, within the 150 KiB budget). No image editor, AI
+  image generator or third-party graphics library is used, and no bitmap is
   edited by hand.
 
 ## Not used

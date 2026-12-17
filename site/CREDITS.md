@@ -78,7 +78,9 @@ SOFTWARE.
 
 All brand images are rendered from the SVG sources in `assets/brand/src/` by
 `scripts/brand_asset.py`; the mark is the frame-corner-and-ember design with
-brand ink `#1b2430` / white and brand orange `#ff8a3d`.
+brand ink `#1b2430` / white and brand orange `#ff8a3d`, and the wordmark is
+the hand-drawn "Forgeframe OS" lettering (white or brand ink "Forgeframe",
+interface blue `#4c9aff` "OS").
 
 The Forgeframe brand assets belong to the Forgeframe project. Code in the
 repository is dual-licensed under **MIT OR Apache-2.0**. Fonts and font

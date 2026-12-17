@@ -11,8 +11,10 @@ The boot logo is built from two PNGs that are never edited by hand:
   SVG source `assets/brand/src/mark_white.svg` by `scripts/brand_asset.py`;
   the white frame and brand orange ember read well on the dark `#0c0f14`
   boot background
-- `imgs/wordmark_large_transparent.png` (1064x163, RGBA8), the existing
-  wordmark artwork
+- `imgs/wordmark_large_transparent.png` (1064x163, RGBA8), rendered from the
+  brand SVG source `assets/brand/src/wordmark.svg` by
+  `scripts/brand_asset.py`; "Forgeframe" in white and "OS" in interface blue
+  `#4c9aff`
 
 `scripts/brand_asset.py` renders the brand PNGs, ICO, site WebPs and review
 sheet from `assets/brand/src/` (see
@@ -26,15 +28,15 @@ colours, and a transparent palette entry 0. Runs are encoded as `(count, index)`
 for counts 1-254, or `(255, u16 count, index)` for longer runs. No external
 crates are added to the kernel.
 
-The generated blob is embedded with `include_bytes!` and is 34,462 bytes
-(mark 2,468 bytes, wordmark 31,982 bytes; mark 256x256). At the Gate 2 commit (`df4cd19`)
+The generated blob is embedded with `include_bytes!` and is 11,268 bytes
+(mark 2,468 bytes, wordmark 8,788 bytes; mark 256x256). At the Gate 2 commit (`df4cd19`)
 the stripped release kernel grew from 286,768 bytes at M3B to 330,840 bytes, a
 44,072-byte delta within the 150 KiB logo budget (153,600 bytes). Later
 milestones add kernel code: `scripts/test.sh` still records the cumulative
 stripped-size change from M3B as `logo-stripped-release-size-delta-bytes` in
 `build/logs/resources.txt`; with M3E, the font slice and brand v2 it is
-277,352 bytes, so that cumulative row reports `within-budget=no` even though
-the embedded boot logo blob is 34,462 bytes, within its own 150 KiB budget,
+252,776 bytes, so that cumulative row reports `within-budget=no` even though
+the embedded boot logo blob is 11,268 bytes, within its own 150 KiB budget,
 and the Gate 2 measurement itself was within budget.
 
 ## Kernel rendering

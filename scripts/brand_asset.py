@@ -3,23 +3,27 @@
 
 Python standard library only. No bitmap is drawn or edited by hand: every
 brand image, icon entry and site image is rendered from the SVG sources, and
-the kernel boot logo is built from the rendered white mark and the unchanged
+the kernel boot logo is built from the rendered white mark and the rendered
 wordmark PNG. The two QEMU captures (imgs/boot-screen.png and
 imgs/boot-screen-800x600.png) are real screenshots; the site WebP is encoded
 from imgs/boot-screen.png and the review sheet compares it with the pre-v2
-capture in assets/brand/reference/old-boot-screen.png.
+capture in assets/brand/reference/old-boot-screen.png and the old wordmark
+raster in assets/brand/reference/old-wordmark.png.
 
 Sources (assets/brand/src/):
   mark_colour.svg   mark for light backgrounds: brand ink frame, orange ember
   mark_white.svg    mark for dark backgrounds: white frame, orange ember
   mark_dark.svg     mark on a dark rounded tile (#0c0f14)
   app_icon_512.svg  rounded app icon tile (#1b2430) with the white mark
-  lockup_horizontal.svg  white mark + unchanged wordmark (references the PNG)
-  hero_banner.svg   dark 1672x501 banner with stripes, mark and wordmark
+  wordmark.svg      "Forgeframe OS" wordmark: white Forgeframe, blue OS
+  wordmark_ink.svg  "Forgeframe OS" wordmark: brand ink Forgeframe, blue OS
+  lockup_horizontal.svg  white mark + wordmark.svg (nested SVG image)
+  hero_banner.svg   dark 1672x501 banner with stripes, mark and wordmark.svg
 
 Outputs:
   imgs/mark_colour_transparent.png, imgs/mark_white_transparent.png,
   imgs/mark_large_ondark.png, imgs/app_icon_512.png,
+  imgs/wordmark_large_transparent.png,
   imgs/lockup_horizontal_transparent.png, imgs/hero_banner_ondark.png,
   imgs/img_suite.png, imgs/forgeframe.ico (16..256)
   site/assets/mark.webp, site/assets/favicon.png, site/assets/hero-banner.webp,
@@ -33,10 +37,10 @@ boot background #0c0f14, tile border #3a4a5e.
 
 The script supports only the SVG subset used by the brand sources: <svg>,
 <title>, <desc>, <g transform="translate(...) scale(...)">, <path>, <rect>,
-<circle>, <polygon> and <image href="*.png">. Shapes use solid fills
+<circle>, <polygon> and <image href="*.png|*.svg">. Shapes use solid fills
 (#rrggbb or #rrggbbaa); there is no stroke, gradient, text, filter, CSS or
 script. Rasterising is 4x supersampled scanline coverage with area-filtered
-image scaling.
+image scaling; an SVG <image> is rendered at its destination size.
 
 Usage:
   python scripts/brand_asset.py                 render every asset in place
@@ -83,6 +87,7 @@ COMMITTED_OUTPUTS = (
     "imgs/mark_white_transparent.png",
     "imgs/mark_large_ondark.png",
     "imgs/app_icon_512.png",
+    "imgs/wordmark_large_transparent.png",
     "imgs/lockup_horizontal_transparent.png",
     "imgs/hero_banner_ondark.png",
     "imgs/img_suite.png",
@@ -387,10 +392,11 @@ def _emit_shape(
         if not href:
             raise BrandError(f"{where}: <image> needs href")
         if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", href) or href.startswith("//"):
-            raise BrandError(f"{where}: <image> href must be a local relative PNG, got {href!r}")
+            raise BrandError(f"{where}: <image> href must be a local relative PNG or SVG, got {href!r}")
         image_path = os.path.normpath(os.path.join(base_dir, href))
-        if not image_path.lower().endswith(".png"):
-            raise BrandError(f"{where}: <image> href must be a PNG, got {href!r}")
+        lower = image_path.lower()
+        if not (lower.endswith(".png") or lower.endswith(".svg")):
+            raise BrandError(f"{where}: <image> href must be a PNG or SVG, got {href!r}")
         if not os.path.isfile(image_path):
             raise BrandError(f"{where}: <image> file not found: {href}")
         x = _numbers(element.attrib.get("x", "0"), where)
@@ -408,7 +414,7 @@ def _emit_shape(
         y1 = d * (y[0] + h[0]) + f
         scene.ops.append(
             (
-                "image",
+                "image_svg" if lower.endswith(".svg") else "image",
                 image_path,
                 int(round(x0)),
                 int(round(y0)),
@@ -721,7 +727,10 @@ def render_svg(
     out_width: int | None = None,
     out_height: int | None = None,
     image_cache: dict[str, tuple[int, int, list[tuple[int, int, int, int]]]] | None = None,
+    depth: int = 0,
 ) -> Raster:
+    if depth > 4:
+        raise BrandError(f"{os.path.basename(path)}: SVG <image> nesting is too deep")
     scene = _parse_svg(path, out_width, out_height)
     raster = Raster(scene.width, scene.height)
     cache = image_cache if image_cache is not None else {}
@@ -729,7 +738,7 @@ def render_svg(
         if op[0] == "polygons":
             _, polygons, colour, evenodd = op
             raster.fill_polygons(polygons, colour, evenodd)
-        else:
+        elif op[0] == "image":
             _, image_path, dx, dy, dw, dh = op
             if image_path not in cache:
                 try:
@@ -739,6 +748,10 @@ def render_svg(
             src_w, src_h, pixels = cache[image_path]
             premul = resample_premul(src_w, src_h, pixels, dw, dh)
             raster.blend_premul(dx, dy, dw, dh, premul)
+        else:
+            _, image_path, dx, dy, dw, dh = op
+            nested = render_svg(image_path, dw, dh, cache, depth + 1)
+            raster.blend_premul(dx, dy, dw, dh, [float(value) for value in nested.data])
     return raster
 
 
@@ -982,7 +995,12 @@ def _render_brand_sheet(
 
     old_path = os.path.join(repo_root, "assets/brand/reference/old-boot-screen.png")
     new_path = os.path.join(repo_root, "imgs/boot-screen.png")
-    for label, path in (("old boot screen reference", old_path), ("new boot screen", new_path)):
+    old_wordmark_path = os.path.join(repo_root, "assets/brand/reference/old-wordmark.png")
+    for label, path in (
+        ("old boot screen reference", old_path),
+        ("new boot screen", new_path),
+        ("old wordmark reference", old_wordmark_path),
+    ):
         if not os.path.isfile(path):
             raise BrandError(f"brand sheet needs {label}: {path}")
 
@@ -991,6 +1009,8 @@ def _render_brand_sheet(
     heading_h = 48
     panel_h = 32 + max(MARK_SIZES) + 24 + 16 + 24
     lockup_panel_h = 32 + 128 + 24 + 16 + 24
+    wordmark_panel_h = 24 + 140 + 20 + 16 + 24
+    wordmark_ink_panel_h = 24 + 140 + 20 + 16 + 24
     icon_panel_h = 24 + 256 + 20 + 16 + 24
     hero_h = 501
     boot_h = 570
@@ -1001,6 +1021,8 @@ def _render_brand_sheet(
         + heading_h + panel_h + gap
         + heading_h + panel_h + gap
         + heading_h + lockup_panel_h + gap
+        + heading_h + wordmark_panel_h + gap
+        + wordmark_ink_panel_h + gap
         + icon_panel_h + gap
         + heading_h + hero_h + gap
         + heading_h + boot_h + 16 + 24 + gap
@@ -1016,7 +1038,7 @@ def _render_brand_sheet(
     font_asset.draw_text(
         sheet,
         low,
-        "BRAND ORANGE #FF8A3D - BRAND INK #1B2430 - WORDMARK UNCHANGED - SOURCES: ASSETS/BRAND/SRC",
+        "BRAND ORANGE #FF8A3D - BRAND INK #1B2430 - WORDMARK SVG SOURCE - SOURCES: ASSETS/BRAND/SRC",
         margin,
         124,
         1,
@@ -1036,7 +1058,7 @@ def _render_brand_sheet(
     y += _mark_panel(sheet, glyphs, "mark_colour.svg", y, SHEET_LIGHT_BG, SHEET_LIGHT_BORDER, SHEET_LIGHT_TEXT) + gap
 
     # Lockup.
-    font_asset.draw_text_high(sheet, high, low, "HORIZONTAL LOCKUP - WHITE MARK + EXISTING WORDMARK", margin, y, 1, SHEET_BLUE)
+    font_asset.draw_text_high(sheet, high, low, "HORIZONTAL LOCKUP - WHITE MARK + SVG WORDMARK", margin, y, 1, SHEET_BLUE)
     y += heading_h
     sheet.rect(margin, y, inner, lockup_panel_h, SHEET_PANEL_BORDER)
     sheet.rect(margin + 1, y + 1, inner - 2, lockup_panel_h - 2, SHEET_BG)
@@ -1046,8 +1068,36 @@ def _render_brand_sheet(
     _draw_centre(sheet, glyphs, "712 X 128 - TRANSPARENT PNG FOR DARK BACKGROUNDS", width // 2, y + 32 + 128 + 24, SHEET_MUTED)
     y += lockup_panel_h + gap
 
-    # App icon and dark-background mark on light panels.
+    # Wordmark: old raster vs new SVG source, then the brand ink variant on light.
+    font_asset.draw_text_high(sheet, high, low, "WORDMARK - OLD RASTER VS NEW SVG SOURCE", margin, y, 1, SHEET_BLUE)
+    y += heading_h
     half = (inner - 16) // 2
+    wordmark_w, wordmark_h = 912, 140
+    for panel_x, is_old in ((margin, True), (margin + half + 16, False)):
+        sheet.rect(panel_x, y, half, wordmark_panel_h, SHEET_PANEL_BORDER)
+        sheet.rect(panel_x + 1, y + 1, half - 2, wordmark_panel_h - 2, SHEET_BG)
+        wx = panel_x + (half - wordmark_w) // 2
+        if is_old:
+            try:
+                src_w, src_h, pixels = logo_asset.read_png_rgba(old_wordmark_path)
+            except (OSError, ValueError) as error:
+                raise BrandError(f"brand sheet: cannot read {old_wordmark_path}: {error}") from error
+            sheet.blend_rgba(wx, y + 24, wordmark_w, wordmark_h, src_w, src_h, pixels)
+            _draw_centre(sheet, glyphs, "OLD: RASTER PNG - HISTORICAL WORDMARK", panel_x + half // 2, y + 24 + wordmark_h + 20, SHEET_MUTED)
+        else:
+            new_wordmark = render_svg(_source_path("wordmark.svg"), wordmark_w, wordmark_h)
+            sheet.blend_raster(wx, y + 24, new_wordmark)
+            _draw_centre(sheet, glyphs, "NEW: SVG SOURCE - Forgeframe OS", panel_x + half // 2, y + 24 + wordmark_h + 20, SHEET_TEXT)
+    y += wordmark_panel_h + gap
+
+    sheet.rect(margin, y, inner, wordmark_ink_panel_h, SHEET_LIGHT_BORDER)
+    sheet.rect(margin + 1, y + 1, inner - 2, wordmark_ink_panel_h - 2, SHEET_LIGHT_BG)
+    ink_wordmark = render_svg(_source_path("wordmark_ink.svg"), wordmark_w, wordmark_h)
+    sheet.blend_raster(margin + (inner - wordmark_w) // 2, y + 24, ink_wordmark)
+    _draw_centre(sheet, glyphs, "NEW: BRAND INK WORDMARK ON LIGHT - wordmark_ink.svg", width // 2, y + 24 + wordmark_h + 20, SHEET_LIGHT_TEXT)
+    y += wordmark_ink_panel_h + gap
+
+    # App icon and dark-background mark on light panels.
     sheet.rect(margin, y, half, icon_panel_h, SHEET_LIGHT_BORDER)
     sheet.rect(margin + 1, y + 1, half - 2, icon_panel_h - 2, SHEET_LIGHT_BG)
     app_icon = render_svg(_source_path("app_icon_512.svg"), 256, 256)
@@ -1072,7 +1122,7 @@ def _render_brand_sheet(
     y += hero_h + gap
 
     # Old and new boot screens side by side.
-    font_asset.draw_text_high(sheet, high, low, "BOOT SCREEN - OLD FOUR-PANE MARK VS NEW BRAND V2 MARK", margin, y, 1, SHEET_BLUE)
+    font_asset.draw_text_high(sheet, high, low, "BOOT SCREEN - OLD MARK AND WORDMARK VS NEW BRAND V2", margin, y, 1, SHEET_BLUE)
     y += heading_h
     boot_w, boot_h_px = 912, boot_h
     left_x = margin + (inner - (boot_w * 2 + 24)) // 2
@@ -1084,8 +1134,8 @@ def _render_brand_sheet(
             raise BrandError(f"brand sheet: cannot read {path}: {error}") from error
         sheet.frame(dx - 1, y - 1, boot_w + 2, boot_h_px + 2, SHEET_PANEL_BORDER)
         sheet.blend_rgba(dx, y, boot_w, boot_h_px, src_w, src_h, pixels)
-    _draw_centre(sheet, glyphs, "OLD: FOUR-PANE MARK (REPLACED)", left_x + boot_w // 2, y + boot_h_px + 16, SHEET_MUTED)
-    _draw_centre(sheet, glyphs, "NEW: BRAND V2 MARK - RECAPTURED 1280X800", right_boot_x + boot_w // 2, y + boot_h_px + 16, SHEET_TEXT)
+    _draw_centre(sheet, glyphs, "OLD: FOUR-PANE MARK AND RASTER WORDMARK", left_x + boot_w // 2, y + boot_h_px + 16, SHEET_MUTED)
+    _draw_centre(sheet, glyphs, "NEW: BRAND V2 MARK AND SVG WORDMARK - 1280X800", right_boot_x + boot_w // 2, y + boot_h_px + 16, SHEET_TEXT)
     y += boot_h_px + 16 + 24 + gap
 
     font_asset.draw_text(
@@ -1135,6 +1185,11 @@ def build(out_root: str, repo_root: str, include_sheet: bool = True, quiet: bool
         ico_entries.append((size, png_bytes(size, size, raster.rgba_bytes())))
     emit("imgs/forgeframe.ico", ico_bytes(ico_entries))
 
+    # Wordmark (white and blue) rendered from SVG; the lockup, hero banner and
+    # boot logo all use this source.
+    wordmark = render_svg(_source_path("wordmark.svg"), 1064, 163, image_cache)
+    emit_raster("imgs/wordmark_large_transparent.png", wordmark)
+
     # Lockup and hero banner.
     lockup = render_svg(_source_path("lockup_horizontal.svg"), 712, 128, image_cache)
     emit_raster("imgs/lockup_horizontal_transparent.png", lockup)
@@ -1158,9 +1213,9 @@ def build(out_root: str, repo_root: str, include_sheet: bool = True, quiet: bool
         webp_lossless.encode_webp_lossless(boot_w, boot_h, boot_pixels),
     )
 
-    # Kernel boot logo: white mark + unchanged wordmark PNG.
+    # Kernel boot logo: rendered white mark + rendered wordmark PNG.
     mark_white_path = os.path.join(out_root, "imgs/mark_white_transparent.png")
-    wordmark_path = os.path.join(repo_root, "imgs/wordmark_large_transparent.png")
+    wordmark_path = os.path.join(out_root, "imgs/wordmark_large_transparent.png")
     try:
         blob, manifest = logo_asset.build_asset(mark_white_path, wordmark_path)
     except (OSError, ValueError) as error:

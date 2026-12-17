@@ -100,9 +100,12 @@ option C shape: a bold top-left frame corner with a solid ember diamond at
 lower right. The ember uses brand orange `#ff8a3d` (the Forgeframe orange
 noted in [`tokens.md`](tokens.md)); the frame uses brand ink `#1b2430`
 (light `color_text` / dark `color_bg`). The white variant uses a white frame
-with the same orange ember for dark surfaces. The wordmark text style does
-not change: `imgs/wordmark_large_transparent.png` is the existing artwork,
-unchanged.
+with the same orange ember for dark surfaces. The wordmark is now an SVG
+source too: `assets/brand/src/wordmark.svg` (white "Forgeframe" and blue
+"OS") and `wordmark_ink.svg` (brand ink "Forgeframe" and blue "OS") are
+hand-drawn geometric letterforms spelling "Forgeframe" (lower-case second f)
+followed by "OS", with "OS" in the interface blue `#4c9aff` (`color_accent`
+in [`tokens.md`](tokens.md)). No font outlines are converted or used.
 
 SVG sources are in [`assets/brand/src/`](../../assets/brand/src/):
 
@@ -112,13 +115,16 @@ SVG sources are in [`assets/brand/src/`](../../assets/brand/src/):
 | `mark_white.svg` | White mark on a 24x24 grid: white frame, brand orange ember (dark backgrounds) |
 | `mark_dark.svg` | White mark on a dark rounded tile (`#0c0f14`) |
 | `app_icon_512.svg` | App icon: rounded brand ink tile (`#1b2430`, border `#3a4a5e`) with the white mark |
-| `lockup_horizontal.svg` | White mark plus the unchanged wordmark PNG (712x128, transparent) |
-| `hero_banner.svg` | Dark 1672x501 banner: diagonal stripes, white mark, unchanged wordmark |
+| `wordmark.svg` | "Forgeframe OS" wordmark: white "Forgeframe", interface blue "OS" (dark backgrounds) |
+| `wordmark_ink.svg` | "Forgeframe OS" wordmark: brand ink "Forgeframe", interface blue "OS" (light backgrounds) |
+| `lockup_horizontal.svg` | White mark plus `wordmark.svg` (712x128, transparent) |
+| `hero_banner.svg` | Dark 1672x501 banner: diagonal stripes, white mark, `wordmark.svg` |
 
 `scripts/brand_asset.py` (Python standard library only) parses this strict SVG
 subset (solid fills, paths, rects, circles, polygons, translated/scaled
-groups and local PNG `<image>` references), rasterises at 4x supersample
-coverage with area-filtered image scaling, and writes every brand bitmap
+groups and local PNG or SVG `<image>` references; a nested SVG is rendered at
+its destination size), rasterises at 4x supersample coverage with
+area-filtered image scaling, and writes every brand bitmap
 deterministically. No bitmap is hand-edited or AI-generated.
 `scripts/webp_lossless.py` (standard library only) encodes the lossless VP8L
 WebPs. Run `python scripts/brand_asset.py` to regenerate everything from the
@@ -133,13 +139,14 @@ Rendered files (all listed here were replaced in brand v2):
 | `imgs/mark_white_transparent.png` | 256x256 | White mark (white frame, orange ember), 32 px transparent margin |
 | `imgs/mark_large_ondark.png` | 512x512 | White mark on a dark rounded tile (`#0c0f14`) |
 | `imgs/app_icon_512.png` | 512x512 | Rounded brand ink app icon with the white mark, transparent corners |
+| `imgs/wordmark_large_transparent.png` | 1064x163 | "Forgeframe OS" wordmark rendered from `wordmark.svg`: white "Forgeframe", blue "OS", transparent |
 | `imgs/forgeframe.ico` | 16-256 | Windows icon bundle rendered from `app_icon_512.svg` at 16, 24, 32, 48, 64, 128 and 256 px |
-| `imgs/lockup_horizontal_transparent.png` | 712x128 | White mark plus unchanged wordmark, transparent |
-| `imgs/hero_banner_ondark.png` | 1672x501 | Dark banner with diagonal stripes, white mark and wordmark |
+| `imgs/lockup_horizontal_transparent.png` | 712x128 | White mark plus SVG wordmark, transparent |
+| `imgs/hero_banner_ondark.png` | 1672x501 | Dark banner with diagonal stripes, white mark and SVG wordmark |
 | `imgs/img_suite.png` | 1672x941 | Reference sheet: hero banner, app icon, colour mark on light, white mark on dark, lockup |
-| `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot with the new mark (recaptured) |
+| `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot with the new mark and SVG wordmark (recaptured) |
 | `imgs/boot-screen-800x600.png` | 800x600 | Real QEMU boot screenshot at 800x600 (downscale 2, recaptured) |
-| `assets/brand/brand_sheet.png` | 1920x3443 | Review sheet: mark 16-512 px on dark and light, lockup, app icon, dark mark, banner, old vs new boot screen |
+| `assets/brand/brand_sheet.png` | 1920x3971 | Review sheet: mark 16-512 px on dark and light, lockup, old vs new wordmark, app icon, dark mark, banner, old vs new boot screen |
 
 Site assets rendered from the same sources:
 
@@ -152,16 +159,17 @@ Site assets rendered from the same sources:
 
 The kernel boot logo (`build/generated/boot_logo.bin`) is built at build time
 by `scripts/logo_asset.py` from the rendered white mark
-(`imgs/mark_white_transparent.png`) and the unchanged wordmark: 34,462 bytes
-(mark 2,468, wordmark 31,982, mark 256x256), within the 150 KiB
-(153,600-byte) budget. `docs/boot-screen.md` records the layout at 1280x800
-and 800x600.
+(`imgs/mark_white_transparent.png`) and the rendered wordmark
+(`imgs/wordmark_large_transparent.png`): 11,268 bytes (mark 2,468, wordmark
+8,788, mark 256x256), within the 150 KiB (153,600-byte) budget.
+`docs/boot-screen.md` records the layout at 1280x800 and 800x600.
 
-These files do not change: `imgs/wordmark_large_transparent.png` (existing
-wordmark), `imgs/shell-session.png` and `imgs/shell-session-800x600.png`
-(terminal captures), `site/assets/shell-session.webp` and
-`site/assets/font-specimen.webp`. `assets/brand/reference/old-boot-screen.png`
-keeps the pre-v2 1280x800 QEMU capture only for the old-versus-new comparison
+These files do not change: `imgs/shell-session.png` and
+`imgs/shell-session-800x600.png` (terminal captures),
+`site/assets/shell-session.webp` and `site/assets/font-specimen.webp`.
+`assets/brand/reference/old-boot-screen.png` and
+`assets/brand/reference/old-wordmark.png` keep the pre-v2 1280x800 QEMU
+capture and the old raster wordmark only for the old-versus-new comparisons
 on the brand sheet. The shell's M4C placeholder glyphs (including the Start
 placeholder in `user/src/shell.rs`) are unchanged until the FFICON1 blob is
 wired into the shell in M4D.
