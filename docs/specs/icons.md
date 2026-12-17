@@ -6,7 +6,10 @@ Status: **Specification and design assets** for M4D. It follows
 simple rectangle placeholder glyphs; this set is the original icon asset that
 replaces those placeholders. The icon boxes and sizes match the M4C shell
 metrics (`16x16` Start, search and tray glyphs, `24x24` taskbar and tile
-glyphs, `32x32` Start-grid glyphs).
+glyphs, `32x32` Start-grid glyphs). The Start button uses the new Forgeframe
+Start mark (a bold frame with a solid ember diamond), not the four-pane brand
+mark in `imgs/`; see [Start mark options](#start-mark-options) and
+[Brand mark review](#brand-mark-review-not-changed).
 
 ## Style rules
 
@@ -15,22 +18,27 @@ glyphs, `32x32` Start-grid glyphs).
 - **One ink:** icons are monochrome masks. The theme or the caller supplies
   the ink colour from the tokens. Shape carries the meaning; colour never
   carries meaning alone.
-- **Solid geometry:** every mark is a filled shape. There are no strokes,
-  gradients, filters, shadows, text, transforms, scripts or external
-  references. Negative-space details are at least 2 units wide, except the
-  compact taskbar squares in `shell.svg` (0.9-unit gaps), the tab-to-sheet gap
-  in `files.svg` (about 1.4 units) and the folded-corner flaps in `editor.svg`
-  and `document.svg` (about 1.8 units); rails and arcs are 2.0 to 2.8 units
-  thick; container corners use 1.2 to 3.2 unit radii.
-- **Family look:** rounded-square tiles for app glyphs (Terminal, Task
-  Manager, Photos, Shell, App), folded-corner pages (Editor, Document),
-  rounded folder pockets (Files, Folder), bold rounded bars and arcs for tray
-  glyphs, and the Forgeframe mark's slanted four-pane window for Start and the
-  Shell taskbar.
+- **Solid geometry and weight:** every icon is a solid filled silhouette
+  with negative-space details; no icon is an outline-only shape. There are no
+  strokes, gradients, filters, shadows, text, transforms, scripts or external
+  references. Frames and rings (Start, Shell, Search) use bold walls of at
+  least 2.8 units. Negative-space details are at least 2 units wide; rails
+  and arcs are 2.0 to 2.8 units thick; container corners use 1.2 to 3.2 unit
+  radii.
+- **Family look:** solid rounded-square tiles with negative-space glyphs for
+  the app family (Files, Terminal, Task Manager, Photos); solid pages with a
+  cut top-right corner for Editor (two text lines) and Document (no lines); a
+  solid folder for Folder; a bold rounded frame with a solid ember diamond
+  for Start; a bold window frame with a solid taskbar strip and Start diamond
+  for Shell; a solid window with a negative title bar slot for App; a solid
+  globe disc for Browser; two bold sliders for Settings; a bold magnifier for
+  Search; and solid bars, arcs and silhouettes for the tray glyphs.
 - **Original work:** every icon is drawn from scratch for Forgeframe. No
-  Microsoft icon is used, copied, traced or adapted. The metaphors (folder,
-  page, globe, picture, sliders, bell, speaker, battery, signal arcs,
-  crescent) are generic roles drawn in the Forgeframe style.
+  Microsoft icon is used, copied, traced or adapted. The Start mark has no
+  four-pane grid and no perspective tilt; it is a frame with an ember diamond.
+  The metaphors (folder, page, globe, picture, sliders, bell, speaker,
+  battery, signal arcs, crescent) are generic roles drawn in the Forgeframe
+  style.
 
 ## Icon list and IDs
 
@@ -40,24 +48,72 @@ new icons after the last ID. The source file is
 
 | ID | Name | Source | Meaning | Shell use |
 | --- | --- | --- | --- | --- |
-| 0 | `start` | `start.svg` | Forgeframe mark: skewed four-pane window with diagonal slash | Start button 16x16 |
-| 1 | `files` | `files.svg` | Folder with a sheet peeking out | Files app 24/32; pinned taskbar and Start grid |
+| 0 | `start` | `start.svg` | Bold rounded frame with a solid ember diamond | Start button 16x16 |
+| 1 | `files` | `files.svg` | Rounded app tile with a negative-space folder and tab | Files app 24/32; pinned taskbar and Start grid |
 | 2 | `terminal` | `terminal.svg` | Rounded window tile with prompt chevron and underscore | Terminal app 24/32 |
-| 3 | `editor` | `editor.svg` | Page with folded corner and text lines | Editor app 24/32 |
-| 4 | `browser` | `browser.svg` | Globe ring with meridian ellipse and equator bar | Browser app 24/32 |
+| 3 | `editor` | `editor.svg` | Solid page with a cut corner and two text lines | Editor app 24/32 |
+| 4 | `browser` | `browser.svg` | Solid globe disc with negative meridian and equator | Browser app 24/32 |
 | 5 | `photos` | `photos.svg` | Rounded picture tile with sun and mountains | Photos app 24/32 |
-| 6 | `settings` | `settings.svg` | Three slider rails with square knobs | Settings app 24/32 |
+| 6 | `settings` | `settings.svg` | Two slider rails with square knobs | Settings app 24/32 |
 | 7 | `task-manager` | `task-manager.svg` | Rounded tile with activity bars | Task Manager app 24/32 |
-| 8 | `shell` | `shell.svg` | Window with taskbar and four-pane Start mark | Shell and desktop 24/32 |
-| 9 | `app` | `app.svg` | Generic app window with title bar | Running app buttons 24; recommended and result rows 24; unknown app fallback |
-| 10 | `document` | `document.svg` | Page outline with folded corner | Generic document 24/32 |
+| 8 | `shell` | `shell.svg` | Window frame with a solid taskbar strip and Start diamond | Shell and desktop 24/32 |
+| 9 | `app` | `app.svg` | Solid window with a negative title bar slot | Running app buttons 24; recommended and result rows 24; unknown app fallback |
+| 10 | `document` | `document.svg` | Solid page with a cut corner and no text lines | Generic document 24/32 |
 | 11 | `folder` | `folder.svg` | Folder with tab | Generic folder 24/32 |
-| 12 | `search` | `search.svg` | Magnifier ring and handle | Search button 16x16 |
+| 12 | `search` | `search.svg` | Bold magnifier ring and handle | Search button 16x16 |
 | 13 | `network` | `network.svg` | Signal arcs and dot | Tray and Quick Settings 16/24 |
 | 14 | `volume` | `volume.svg` | Speaker with sound waves | Tray and Quick Settings 16/24 |
-| 15 | `battery` | `battery.svg` | Battery outline with charge bar and terminal | Tray and Quick Settings 16/24 |
+| 15 | `battery` | `battery.svg` | Solid battery with a negative charge bar and terminal | Tray and Quick Settings 16/24 |
 | 16 | `notifications` | `notifications.svg` | Bell with clapper | Tray notifications button 16x16 |
 | 17 | `do-not-disturb` | `do-not-disturb.svg` | Crescent moon | Quick Settings Do Not Disturb tile 24x24 |
+
+## Start mark options
+
+The Start mark is original Forgeframe artwork. It has no four-pane grid and
+no perspective tilt, and it stays readable at 16 px. Three options are kept
+in `assets/icons/start-options/` and shown side by side in
+[`assets/icons/start_options.png`](../../assets/icons/start_options.png) at
+16, 24, 32 and 48 px in the dark, light and high-contrast themes, with a
+40x40 taskbar button preview and a 4x zoom of the 16 px mask.
+
+| Option | Source | Shape | Status |
+| --- | --- | --- | --- |
+| A | `option-a.svg` | Bold rounded frame with a solid ember diamond | Current default (`src/start.svg`, blob ID 0) |
+| B | `option-b.svg` | Bold letter F built from a rounded frame corner | Alternative |
+| C | `option-c.svg` | Bold top-left frame corner with a solid ember diamond at lower right | Alternative |
+
+`scripts/icon_check.py` requires `option-a.svg` to be byte-identical to
+`src/start.svg`, so the default and the options sheet cannot drift. To switch
+to option B or C, copy that option to `src/start.svg` and to `option-a.svg`,
+recompile and rerun the checks. The Start button uses this Start mark, not the
+four-pane brand mark in `imgs/`.
+
+## Brand mark review (not changed)
+
+The brand marks in `imgs/` were reviewed for the four-pane perspective shape
+that the Start icon must not resemble. These files share that shape and are
+**not changed** in this branch; they need a separate brand decision:
+
+| File | What it shows |
+| --- | --- |
+| `imgs/mark_colour_transparent.png` | Colour four-pane perspective mark |
+| `imgs/mark_white_transparent.png` | White four-pane perspective mark |
+| `imgs/mark_large_ondark.png` | Four-pane perspective mark on a dark tile |
+| `imgs/app_icon_512.png` | Four-pane perspective mark in a rounded app tile |
+| `imgs/forgeframe.ico` | Windows icon bundle of the app icon (16-256 px) |
+| `imgs/lockup_horizontal_transparent.png` | Four-pane mark plus wordmark |
+| `imgs/hero_banner_ondark.png` | Four-pane mark plus wordmark on a dark banner |
+| `imgs/img_suite.png` | Reference sheet showing the mark, app icon and lockup |
+| `imgs/boot-screen.png` | QEMU boot screenshot with the mark |
+| `imgs/boot-screen-800x600.png` | 800x600 QEMU boot screenshot with the mark |
+
+The generated boot logo blob (`build/generated/boot_logo.bin`, built from
+`imgs/mark_colour_transparent.png` by `scripts/logo_asset.py`) and the site
+copies (`site/assets/mark.webp`, `site/assets/favicon.png`,
+`site/assets/hero-banner.webp`) also share the shape. These files do not:
+`imgs/wordmark_large_transparent.png` (wordmark only),
+`imgs/shell-session.png` and `imgs/shell-session-800x600.png` (terminal
+captures).
 
 ## Themes, variants and tinting
 
@@ -106,6 +162,39 @@ percent of the box; do not upscale bitmaps. If M4D later needs a native 64 px
 asset for that box, re-render the same SVG sources and add a new format
 version.
 
+## 16 px nearest-match check
+
+Every icon must stay distinct from every other icon at 16 px. The check
+compares each icon's 16 px mask with all 17 other icons' 16 px masks:
+
+- **High-contrast mask (binary, alpha 0 or 15):** Hamming distance over all
+  256 pixels (the count of pixels where one icon has ink and the other does
+  not). The margin must be at least **16 px**.
+- **Normal mask (4-bit alpha 0..15):** L1 distance over all 256 pixels (the
+  sum of `|a - b|`, range 0..3840). The margin must be at least **200 alpha
+  units**.
+
+The margin is the distance to the nearest other icon minus the distance to
+itself (0), so each icon must be closer to itself than to any other icon by
+at least those margins. A tie for nearest fails. The current set has a
+minimum high-contrast margin of 20 px and a minimum normal margin of 250
+alpha units, both between Editor (03) and Document (10). The closest pairs
+by high-contrast distance are:
+
+| Pair | High-contrast distance | Normal distance |
+| --- | --- | --- |
+| Editor (03) vs Document (10) | 20 px | 250 |
+| Files (01) vs Shell (08) | 28 px | 479 |
+| Start (00) vs Shell (08) | 28 px | 728 |
+| Terminal (02) vs Task Manager (07) | 29 px | 354 |
+| Files (01) vs Task Manager (07) | 29 px | 388 |
+| Document (10) vs Folder (11) | 32 px | 646 |
+| Start (00) vs Files (01) | 32 px | 709 |
+
+`scripts/icon_nearest_match.py` runs the check against the committed blob
+(exit status 0 pass, 1 fail, 2 usage error). `scripts/icon_check.py` also
+runs it, and `scripts/test.sh` runs both.
+
 ## SVG source subset
 
 `scripts/icon_asset.py` accepts a strict SVG subset so the sources stay
@@ -136,29 +225,37 @@ theme inks and sheet colours from [`tokens.md`](tokens.md), parses and
 validates every SVG, rasterises each icon at 16, 24, 32 and 48 px with 16x16
 supersampling, quantises normal coverage to 4-bit alpha, derives the opaque
 high-contrast mask, run-length encodes each glyph, writes the blob and
-manifest, writes the malformed fixtures and renders the review sheet from the
-compiled blob (not from raw vectors). `scripts/icon_check.py` is the
-independent host check.
+manifest, writes the malformed fixtures, renders the review sheet from the
+compiled blob (not from raw vectors) and renders the Start options sheet from
+`assets/icons/start-options/`. `scripts/icon_check.py` is the independent host
+check; `scripts/icon_nearest_match.py` is the 16 px nearest-match check.
 
 ```bash
-python scripts/icon_asset.py     # compile sources, fixtures, manifest, sheet
-python scripts/icon_check.py     # strict decode, fixtures, sources, sheet, contrast
+python scripts/icon_asset.py         # compile sources, fixtures, manifest, sheets
+python scripts/icon_check.py         # strict decode, fixtures, sources, sheets, contrast, margin
+python scripts/icon_nearest_match.py # 16 px nearest-match check against the blob
 ```
 
 Outputs:
 
 - `assets/icons/src/*.svg`: 18 original sources.
-- `assets/icons/forgeframe-icons.bin`: 33,410-byte embedded blob (144 glyphs).
+- `assets/icons/start-options/option-{a,b,c}.svg`: three Start mark options
+  (`option-a.svg` is the current default and equals `src/start.svg`).
+- `assets/icons/forgeframe-icons.bin`: 30,840-byte embedded blob (144 glyphs).
 - `assets/icons/icons.txt`: build manifest (key=value).
 - `assets/icons/fixtures/*.bin` and `fixtures/manifest.txt`: 33 malformed
   fixtures and their expected reasons.
 - `assets/icons/sheet.png`: 1920x1364 review sheet, every icon at every size
   and theme, drawn from the compiled blob with Forgeframe Console labels.
+- `assets/icons/start_options.png`: 1920x722 Start options sheet, three
+  options side by side at every size and theme with a taskbar preview and a
+  4x zoom of the 16 px mask.
 
 `scripts/test.sh` compiles the sources to `build/logs/icons-check/`, compares
 the blob and manifest byte-for-byte with the committed files, and runs
-`scripts/icon_check.py`, which also compares the committed sheet with a fresh
-render pixel for pixel. The compile is deterministic.
+`scripts/icon_check.py`, which also compares the committed sheet and Start
+options sheet with fresh renders pixel for pixel, and
+`scripts/icon_nearest_match.py`. The compile is deterministic.
 
 ## FFICON1 embedded format
 
@@ -178,7 +275,7 @@ variants.
 | 12 | 1 | variant_count | must be `2` |
 | 13 | 1 | reserved | must be `0` |
 | 14 | 2 | glyph_count | must equal `icon_count * size_count * variant_count` (`144`) |
-| 16 | 4 | total_bytes | must equal the blob length (`33,410`) |
+| 16 | 4 | total_bytes | must equal the blob length (`30,840`) |
 
 ### Theme records (3 x 8 bytes, offset 20)
 
@@ -316,11 +413,11 @@ Additional loader rules:
 mutation. `scripts/icon_check.py` decodes every fixture with its independent
 strict decoder and requires the exact reason code; it also requires the valid
 blob to decode, compares decoded glyphs with a fresh SVG render, checks the
-high-contrast opacity rule, checks the 24 px clear border, checks theme inks
-and contrast against `tokens.md`, compares the committed sheet with a fresh
-render pixel for pixel, checks the icon table in this document against the
-compiler metadata, and runs seven negative controls against the SVG source
-validator.
+high-contrast opacity rule, checks the 24 px clear border, checks the 16 px
+nearest-match margin, checks theme inks and contrast against `tokens.md`,
+compares the committed sheet and Start options sheet with fresh renders pixel
+for pixel, checks the icon table in this document against the compiler
+metadata, and runs seven negative controls against the SVG source validator.
 
 | Fixture | Expected reason |
 | --- | --- |
@@ -363,7 +460,7 @@ validator.
 - Embed the committed blob with
   `include_bytes!("../../../assets/icons/forgeframe-icons.bin")` from
   `user/src/ui/icons.rs` (or copy it to `build/generated/` in `build.sh` and
-  include from there). The blob is 33,410 bytes.
+  include from there). The blob is 30,840 bytes.
 - Suggested API in `ui::icons`: `IconSet::parse(&'static [u8])` (validates all
   rules above and stores the slice plus `valid`), `is_valid()`,
   `glyph(icon_id, size_index, variant) -> Option<Glyph>`, and
@@ -373,7 +470,7 @@ validator.
   48 px -> 3. Map themes: dark -> 0, light -> 1, high contrast -> 2. Use the
   theme's variant for the mask and the caller's token colour as the tint.
 - Suggested startup log line: `FORGEFRAME: icons result=ok icons=18
-  glyphs=144 bytes=33410` or `FORGEFRAME: icons result=invalid
+  glyphs=144 bytes=30840` or `FORGEFRAME: icons result=invalid
   reason=<code>`; on failure draw no icon and keep the shell running.
 - The M4C shell specs' placeholder rectangle glyphs are replaced by these
   assets. Use the mapping table below; do not pass the shell's existing
@@ -411,11 +508,20 @@ Replace `draw_icon` with a call to `ui::icons` using this table:
 - The shell's kind 13 circle-with-minus is replaced by the crescent moon
   (`do-not-disturb`, blob ID 17); the Quick Settings tile label still carries
   the state.
+- The Start button uses blob ID 0 (`start`), the new frame-and-ember Start
+  mark. It does not use the four-pane brand mark in `imgs/`. The Shell icon
+  (blob ID 8) is a window frame with a solid taskbar strip and a small Start
+  diamond; it replaces the old four-square taskbar mark.
 
-## Review sheet
+## Review sheets
 
 [`assets/icons/sheet.png`](../../assets/icons/sheet.png) shows every icon at
 16, 24, 32 and 48 px in the dark, light and high-contrast themes, drawn from
 the compiled blob on the theme `color_surface` with the theme `color_text`
 ink. Panel, border and muted label colours also come from `tokens.md`.
-Regenerate it with `python scripts/icon_asset.py`.
+
+[`assets/icons/start_options.png`](../../assets/icons/start_options.png) shows
+the three Start options side by side in the same three themes, with a 40x40
+taskbar button preview, the four stored sizes and a 4x zoom of the 16 px mask.
+
+Regenerate both with `python scripts/icon_asset.py`.

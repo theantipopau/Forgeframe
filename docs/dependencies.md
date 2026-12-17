@@ -95,9 +95,11 @@ These cost real debugging time, so they are recorded rather than hidden.
 - `scripts/icon_asset.py` (Python standard library only) validates the strict
   SVG subset, rasterises the icons at 16, 24, 32 and 48 px with light, dark
   and high-contrast variants, and writes the compact `FFICON1` blob, manifest,
-  malformed fixtures and review sheet. `scripts/icon_check.py` is the strict
-  decoder and fixture/contrast/sheet check. The format and parser rules are in
-  [`specs/icons.md`](specs/icons.md).
+  malformed fixtures, review sheet and Start options sheet.
+  `scripts/icon_check.py` is the strict decoder and fixture/contrast/sheet
+  check. `scripts/icon_nearest_match.py` checks that every 16 px icon is
+  nearest to itself by the documented margin. The format, parser rules, Start
+  options and brand mark review are in [`specs/icons.md`](specs/icons.md).
 
 ## Not used
 

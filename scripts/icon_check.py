@@ -5,8 +5,9 @@ This is the host-side reference check for the FFICON1 format. It contains an
 independent strict decoder that follows the parser rules in
 docs/specs/icons.md, rejects every malformed fixture with its expected reason,
 accepts the valid blob, compares the decoded glyphs with a fresh render of the
-SVG sources, checks the high-contrast opacity rule, checks theme ink contrast
-against docs/specs/tokens.md, checks the sheet pixels match the blob, checks
+SVG sources, checks the high-contrast opacity rule, checks the 16 px
+nearest-match margin, checks theme ink contrast against docs/specs/tokens.md,
+checks the sheet and Start options sheet pixels match fresh renders, checks
 the icon table in docs/specs/icons.md, and proves the SVG source validator
 rejects bad sources.
 
@@ -28,6 +29,7 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import icon_asset  # noqa: E402
+import icon_nearest_match  # noqa: E402
 import logo_asset  # noqa: E402
 
 MAGIC = b"FFICON1\x00"
@@ -210,6 +212,8 @@ def main() -> int:
     parser.add_argument("--blob", default=os.path.join(ROOT, "assets/icons/forgeframe-icons.bin"))
     parser.add_argument("--fixtures", default=os.path.join(ROOT, "assets/icons/fixtures"))
     parser.add_argument("--sheet", default=os.path.join(ROOT, "assets/icons/sheet.png"))
+    parser.add_argument("--start-options", default=os.path.join(ROOT, "assets/icons/start_options.png"))
+    parser.add_argument("--start-options-src", default=os.path.join(ROOT, "assets/icons/start-options"))
     parser.add_argument("--tokens", default=os.path.join(ROOT, "docs/specs/tokens.md"))
     parser.add_argument("--docs", default=os.path.join(ROOT, "docs/specs/icons.md"))
     args = parser.parse_args()
@@ -274,7 +278,7 @@ def main() -> int:
         tokens = parse_token_colours(args.tokens)
     except OSError as error:
         return fail(f"cannot read tokens: {error}")
-    for required in ("color_text", "color_surface", "color_border", "color_text_muted"):
+    for required in ("color_text", "color_surface", "color_surface_alt", "color_border", "color_text_muted"):
         if required not in tokens:
             return fail(f"tokens.md is missing {required}")
     expected_inks = tokens["color_text"]
@@ -327,7 +331,15 @@ def main() -> int:
             ):
                 return fail(f"icon {icon_id} touches the 24 px icon box edge")
 
-    # 7. The committed sheet must match a fresh render of the blob, pixel for pixel.
+    # 7. Every 16 px icon must be nearest to itself by the documented margin.
+    icon_names = [name for name, _desc in icon_asset.ICONS]
+    nearest_results, nearest_failures = icon_nearest_match.check_glyphs(decoded["glyphs"], icon_names)
+    if nearest_failures:
+        return fail(f"16 px nearest-match: {nearest_failures[0]}")
+    min_margin_hc = min(result["margin_hc"] for result in nearest_results)
+    min_margin_normal = min(result["margin_normal"] for result in nearest_results)
+
+    # 8. The committed sheet must match a fresh render of the blob, pixel for pixel.
     try:
         sheet_w, sheet_h, sheet_pixels = logo_asset.read_png_rgba(args.sheet)
     except (OSError, ValueError) as error:
@@ -344,7 +356,47 @@ def main() -> int:
     if sheet_pixels != fresh_pixels:
         return fail("committed sheet pixels differ from a fresh render of the blob")
 
-    # 8. The icon table in docs/specs/icons.md must match the compiler metadata.
+    # 9. Start options: option A is the current default, and the options sheet matches.
+    expected_options = ["option-a.svg", "option-b.svg", "option-c.svg"]
+    try:
+        option_files = sorted(f for f in os.listdir(args.start_options_src) if f.endswith(".svg"))
+    except OSError as error:
+        return fail(f"cannot read start options: {error}")
+    if option_files != expected_options:
+        return fail(f"start options are {option_files}, expected {expected_options}")
+    try:
+        with open(os.path.join(args.start_options_src, "option-a.svg"), "rb") as handle:
+            option_a = handle.read()
+        with open(os.path.join(args.src, "start.svg"), "rb") as handle:
+            start_svg = handle.read()
+        other_options = {}
+        for other in ("option-b.svg", "option-c.svg"):
+            with open(os.path.join(args.start_options_src, other), "rb") as handle:
+                other_options[other] = handle.read()
+    except OSError as error:
+        return fail(f"cannot read start option source: {error}")
+    if option_a != start_svg:
+        return fail("start-options/option-a.svg differs from src/start.svg (option A must be the current default)")
+    for other, data in other_options.items():
+        if data == option_a:
+            return fail(f"start-options/{other} is identical to option-a.svg")
+    try:
+        options_w, options_h, options_pixels = logo_asset.read_png_rgba(args.start_options)
+    except (OSError, ValueError) as error:
+        return fail(f"cannot read start options sheet: {error}")
+    with tempfile.TemporaryDirectory() as tmp:
+        fresh_options = os.path.join(tmp, "start_options.png")
+        try:
+            fresh_options_size = icon_asset.render_start_options(fresh_options, tokens, args.start_options_src)
+            fresh_ow, fresh_oh, fresh_options_pixels = logo_asset.read_png_rgba(fresh_options)
+        except (OSError, ValueError, icon_asset.IconError) as error:
+            return fail(f"start options render failed: {error}")
+    if (options_w, options_h) != fresh_options_size or (fresh_ow, fresh_oh) != fresh_options_size:
+        return fail("start options sheet dimensions do not match the render")
+    if options_pixels != fresh_options_pixels:
+        return fail("committed start options sheet pixels differ from a fresh render")
+
+    # 10. The icon table in docs/specs/icons.md must match the compiler metadata.
     try:
         with open(args.docs, "r", encoding="utf-8") as handle:
             docs_text = handle.read()
@@ -364,14 +416,14 @@ def main() -> int:
     if doc_rows != expected_rows:
         return fail("docs/specs/icons.md icon table differs from the compiler metadata")
 
-    # 9. Negative controls: the SVG source validator must reject bad sources.
+    # 11. Negative controls: the SVG source validator must reject bad sources.
     negative_cases = {
         "bad-viewbox": ("start.svg", lambda text: text.replace('viewBox="0 0 24 24"', 'viewBox="0 0 32 32"')),
         "script-element": ("start.svg", lambda text: text.replace("</svg>", "<script>alert(1)</script></svg>")),
         "desc-script": ("start.svg", lambda text: text.replace("</desc>", "<script>x</script></desc>")),
         "stroke-attribute": ("start.svg", lambda text: text.replace('fill="currentColor"', 'stroke="currentColor"', 1)),
-        "out-of-viewbox": ("start.svg", lambda text: text.replace('d="M3,8 L11,5.51 L11,11.06 L3,13.9 Z"', 'd="M3,8 L30,5.51 L11,11.06 L3,13.9 Z"')),
-        "bad-path": ("start.svg", lambda text: text.replace('d="M3,8 L11,5.51 L11,11.06 L3,13.9 Z"', 'd="M3,8 L11,5.51 Q11 Z"')),
+        "out-of-viewbox": ("start.svg", lambda text: text.replace('d="M12,7.8 L16.2,12 L12,16.2 L7.8,12 Z"', 'd="M12,7.8 L30,12 L12,16.2 L7.8,12 Z"')),
+        "bad-path": ("start.svg", lambda text: text.replace('d="M12,7.8 L16.2,12 L12,16.2 L7.8,12 Z"', 'd="M12,7.8 L16.2,12 Q12 Z"')),
     }
     for case, (filename, mutate) in negative_cases.items():
         with tempfile.TemporaryDirectory() as tmp:
@@ -405,7 +457,10 @@ def main() -> int:
     print(
         f"ICONS CHECK: PASS (icons={decoded['icon_count']} glyphs={len(decoded['glyphs'])} "
         f"fixtures={fixture_count} rejected blob={len(blob)} bytes streams={decoded['stream_bytes']} "
-        f"sheet={sheet_w}x{sheet_h} contrast={contrasts[0]:.2f}/{contrasts[1]:.2f}/{contrasts[2]:.2f} "
+        f"sheet={sheet_w}x{sheet_h} start-options={options_w}x{options_h} "
+        f"margin-hc={min_margin_hc}/{icon_nearest_match.MIN_MARGIN_HC} "
+        f"margin-normal={min_margin_normal}/{icon_nearest_match.MIN_MARGIN_NORMAL} "
+        f"contrast={contrasts[0]:.2f}/{contrasts[1]:.2f}/{contrasts[2]:.2f} "
         f"negative-controls={len(negative_cases) + 1})"
     )
     return 0

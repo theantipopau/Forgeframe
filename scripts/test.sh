@@ -1273,7 +1273,8 @@ echo "FONT WORD CHECK: PASS (rendered at 2x into build/generated/word_check.png)
 # Forgeframe icon set: SVG sources, FFICON1 blob, malformed fixtures and sheet.
 # The compile is deterministic; the committed blob and manifest must match a
 # fresh compile, and icon_check.py runs the strict decoder, fixtures, source
-# negative controls, contrast checks and a pixel comparison of the sheet.
+# negative controls, contrast checks, the 16 px nearest-match margin and pixel
+# comparisons of the icon sheet and the Start options sheet.
 # ---------------------------------------------------------------------------
 echo ""
 echo "== icon asset: compile SVG sources, check blob, fixtures and sheet =="
@@ -1284,6 +1285,7 @@ if ! python scripts/icon_asset.py \
     --out "$ICON_TMP/forgeframe-icons.bin" \
     --manifest "$ICON_TMP/icons.txt" \
     --sheet "$ICON_TMP/sheet.png" \
+    --start-options "$ICON_TMP/start_options.png" \
     --fixtures "$ICON_TMP/fixtures" \
     > build/logs/icons-compile.out 2> build/logs/icons-compile.err; then
     echo "ICONS: FAIL (icon compile)"
@@ -1299,10 +1301,15 @@ if ! cmp -s "$ICON_TMP/icons.txt" assets/icons/icons.txt; then
     exit 1
 fi
 if ! python scripts/icon_check.py; then
-    echo "ICONS: FAIL (blob, fixtures, sources, sheet or contrast check)"
+    echo "ICONS: FAIL (blob, fixtures, sources, sheets, contrast or margin check)"
     exit 1
 fi
-echo "ICONS: PASS (18 icons, 144 glyphs, 33 malformed fixtures rejected, sheet pixels match)"
+if ! python scripts/icon_nearest_match.py > build/logs/icons-nearest-match.out 2> build/logs/icons-nearest-match.err; then
+    echo "ICONS: FAIL (16 px nearest-match check)"
+    cat build/logs/icons-nearest-match.err
+    exit 1
+fi
+echo "ICONS: PASS (18 icons, 144 glyphs, 33 malformed fixtures rejected, sheets match, 16 px nearest-match margin ok)"
 
 # ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no

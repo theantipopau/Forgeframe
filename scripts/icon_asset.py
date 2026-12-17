@@ -23,6 +23,7 @@ Outputs:
     alpha 0..15).
   * assets/icons/icons.txt: manifest (key=value).
   * assets/icons/sheet.png: review sheet, every icon at every size and theme.
+  * assets/icons/start_options.png: three Start mark options side by side.
   * assets/icons/fixtures/*.bin and fixtures/manifest.txt: malformed blobs.
 
 The high-contrast variant is opaque (alpha only 0 or 15): coverage at or
@@ -85,32 +86,40 @@ def parse_tokens(path: str) -> dict[str, tuple[int, int, int]]:
         match = TOKEN_ROW_RE.match(line)
         if match:
             tokens[match.group(1)] = tuple(int(match.group(i), 16) for i in (2, 3, 4))
-    for required in ("color_text", "color_surface", "color_border", "color_text_muted"):
+    for required in ("color_text", "color_surface", "color_surface_alt", "color_border", "color_text_muted"):
         if required not in tokens:
             raise IconError(f"tokens.md is missing {required}")
     return tokens
 
 # Icon IDs are fixed and documented in docs/specs/icons.md. Never renumber.
 ICONS = (
-    ("start", "Forgeframe mark: skewed four-pane window with diagonal slash"),
-    ("files", "Folder with a sheet peeking out"),
+    ("start", "Bold rounded frame with a solid ember diamond"),
+    ("files", "Rounded app tile with a negative-space folder and tab"),
     ("terminal", "Rounded window tile with prompt chevron and underscore"),
-    ("editor", "Page with folded corner and text lines"),
-    ("browser", "Globe ring with meridian ellipse and equator bar"),
+    ("editor", "Solid page with a cut corner and two text lines"),
+    ("browser", "Solid globe disc with negative meridian and equator"),
     ("photos", "Rounded picture tile with sun and mountains"),
-    ("settings", "Three slider rails with square knobs"),
+    ("settings", "Two slider rails with square knobs"),
     ("task-manager", "Rounded tile with activity bars"),
-    ("shell", "Window with taskbar and four-pane Start mark"),
-    ("app", "Generic app window with title bar"),
-    ("document", "Page outline with folded corner"),
+    ("shell", "Window frame with a solid taskbar strip and Start diamond"),
+    ("app", "Solid window with a negative title bar slot"),
+    ("document", "Solid page with a cut corner and no text lines"),
     ("folder", "Folder with tab"),
-    ("search", "Magnifier ring and handle"),
+    ("search", "Bold magnifier ring and handle"),
     ("network", "Signal arcs and dot"),
     ("volume", "Speaker with sound waves"),
-    ("battery", "Battery outline with charge bar and terminal"),
+    ("battery", "Solid battery with a negative charge bar and terminal"),
     ("notifications", "Bell with clapper"),
     ("do-not-disturb", "Crescent moon"),
 )
+
+# Start options for review: option A is the current default in src/start.svg.
+START_OPTIONS = (
+    ("option-a", "OPTION A - FRAME AND EMBER", "CURRENT DEFAULT. BOLD ROUNDED FRAME WITH A SOLID EMBER DIAMOND."),
+    ("option-b", "OPTION B - F FROM A FRAME CORNER", "BOLD LETTER F BUILT FROM A ROUNDED FRAME CORNER."),
+    ("option-c", "OPTION C - FRAME CORNER AND EMBER", "BOLD TOP-LEFT FRAME CORNER WITH A SOLID EMBER DIAMOND AT LOWER RIGHT."),
+)
+START_OPTIONS_DIR = os.path.join(ROOT, "assets/icons/start-options")
 
 SHEET_BG = (0x0C, 0x0F, 0x14)
 SHEET_TEXT = (0xE8, 0xEB, 0xF1)
@@ -920,6 +929,49 @@ def draw_mask(
             img.pixels[start : start + 3] = bytes(_blend(background, ink, alpha))
 
 
+def draw_mask_scaled(
+    img: font_asset.Image,
+    pixels: list[int],
+    size: int,
+    scale: int,
+    x: int,
+    y: int,
+    ink: tuple[int, int, int],
+) -> None:
+    for py in range(size):
+        for px in range(size):
+            alpha = pixels[py * size + px]
+            if alpha == 0:
+                continue
+            for sy in range(scale):
+                for sx in range(scale):
+                    dx = x + px * scale + sx
+                    dy = y + py * scale + sy
+                    if 0 <= dx < img.width and 0 <= dy < img.height:
+                        start = (dy * img.width + dx) * 3
+                        background = (img.pixels[start], img.pixels[start + 1], img.pixels[start + 2])
+                        img.pixels[start : start + 3] = bytes(_blend(background, ink, alpha))
+
+
+def fill_round_rect(
+    img: font_asset.Image,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    radius: int,
+    colour: tuple[int, int, int],
+) -> None:
+    for row in range(h):
+        dy = row if row < radius else (h - 1 - row if row >= h - radius else radius)
+        if dy < radius:
+            d = radius - dy - 0.5
+            inset = int(round(radius - math.sqrt(max(0.0, radius * radius - d * d))))
+        else:
+            inset = 0
+        img.rect(x + inset, y + row, w - 2 * inset, 1, colour)
+
+
 def decode_blob_glyphs(blob: bytes) -> dict[tuple[int, int, int], list[int]]:
     """Minimal decoder for the sheet: (icon_id, size_index, variant) -> pixels."""
     icon_count = blob[9]
@@ -969,7 +1021,7 @@ def render_sheet(blob: bytes, path: str, tokens: dict[str, tuple[int, int, int]]
         return ((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF)
 
     header_muted = rgb(tokens["color_text_muted"][0])
-    text(margin, 128, "ONE INK PER THEME (COLOR_TEXT) - HIGH CONTRAST IS OPAQUE AND BOLDER FROM 24 PX - DRAWN FROM THE COMPILED FFICON1 BLOB", header_muted)
+    text(margin, 128, "SOLID FILLED SHAPES - ONE INK PER THEME (COLOR_TEXT) - HIGH CONTRAST IS OPAQUE AND BOLDER FROM 24 PX - DRAWN FROM THE COMPILED FFICON1 BLOB", header_muted)
     size_line = "SIZES 16 24 32 48 PX"
     text(width - margin - len(size_line) * 8, 128, size_line, header_muted)
 
@@ -1013,6 +1065,100 @@ def render_sheet(blob: bytes, path: str, tokens: dict[str, tuple[int, int, int]]
         img.rect(px0 + 16, rows_y + len(ICONS) * row_h, panel_w - 32, 1, grid)
 
     footer = "FORGEFRAME - ICON SHEET - GENERATED BY SCRIPTS/ICON_ASSET.PY FROM ASSETS/ICONS/SRC - REVIEW COPY"
+    text(margin, height - 30, footer, header_muted)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    img.save_png(path)
+    return width, height
+
+
+def render_start_options(
+    path: str, tokens: dict[str, tuple[int, int, int]], options_dir: str | None = None
+) -> tuple[int, int]:
+    """Render the three Start options side by side for review."""
+    if options_dir is None:
+        options_dir = START_OPTIONS_DIR
+    low = font_asset.parse_source(os.path.join(ROOT, "fonts/console/forgeframe-console.txt"))
+    high = font_asset.parse_high_source(os.path.join(ROOT, "fonts/console/forgeframe-console-16x32.txt"))
+    option_glyphs = []
+    for name, _title, _desc in START_OPTIONS:
+        svg_path = os.path.join(options_dir, name + ".svg")
+        shapes = parse_svg(svg_path, name + ".svg")
+        option_glyphs.append({size: rasterise(shapes, size) for size in SIZES})
+
+    def rgb(value: int) -> tuple[int, int, int]:
+        return ((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF)
+
+    width = 1920
+    margin = 32
+    header_h = 176
+    panel_top = header_h + 8
+    panel_w = 608
+    panel_gap = 16
+    panel_h = 494
+    height = panel_top + panel_h + 44
+    img = font_asset.Image(width, height, SHEET_BG)
+
+    def text(x: int, y: int, value: str, colour: tuple[int, int, int]) -> int:
+        return font_asset.draw_text(img, low, value, x, y, 1, colour)
+
+    def text_high(x: int, y: int, value: str, colour: tuple[int, int, int], scale: int = 1) -> int:
+        return font_asset.draw_text_high(img, high, low, value, x, y, scale, colour)
+
+    text_high(margin, 28, "FORGEFRAME START OPTIONS", SHEET_ACCENT, 2)
+    text(margin, 108, "THREE ORIGINAL START MARKS - NO FOUR-PANE GRID - NO PERSPECTIVE TILT - CHOOSE ONE", SHEET_TEXT)
+    header_muted = rgb(tokens["color_text_muted"][0])
+    text(
+        margin,
+        128,
+        "OPTION A IS THE CURRENT DEFAULT IN THE BLOB - ALL OPTIONS ARE SOLID FILLED SHAPES - SHOWN AT 16, 24, 32 AND 48 PX",
+        header_muted,
+    )
+
+    panel_surface = rgb(tokens["color_surface"][0])
+    panel_border = rgb(tokens["color_border"][0])
+    panel_ink = rgb(tokens["color_text"][0])
+    panel_muted = rgb(tokens["color_text_muted"][0])
+
+    for option_index, (_name, title, desc) in enumerate(START_OPTIONS):
+        px0 = margin + option_index * (panel_w + panel_gap)
+        py0 = panel_top
+        img.rect(px0, py0, panel_w, panel_h, panel_surface)
+        img.frame(px0, py0, panel_w, panel_h, panel_border)
+        text_high(px0 + 16, py0 + 16, title, panel_ink, 1)
+        text(px0 + 16, py0 + 56, desc, panel_muted)
+        strip_y = py0 + 88
+        for theme_index, theme_name in enumerate(THEME_NAMES):
+            surface = rgb(tokens["color_surface"][theme_index])
+            border = rgb(tokens["color_border"][theme_index])
+            muted = rgb(tokens["color_text_muted"][theme_index])
+            ink = rgb(tokens["color_text"][theme_index])
+            variant = THEME_VARIANTS[theme_index]
+            sy = strip_y + theme_index * 130
+            text(px0 + 16, sy, theme_name.upper(), muted)
+            sx = px0 + 16
+            sy_surface = sy + 22
+            img.rect(sx, sy_surface, panel_w - 32, 96, surface)
+            img.frame(sx, sy_surface, panel_w - 32, 96, border)
+            # Taskbar preview: a 40x40 button with the 16 px icon centred.
+            button_x = sx + 16
+            button_y = sy_surface + 20
+            button_fill = rgb(tokens["color_surface_alt"][theme_index])
+            fill_round_rect(img, button_x, button_y, 40, 40, 8, border)
+            fill_round_rect(img, button_x + 1, button_y + 1, 38, 38, 7, button_fill)
+            draw_mask(img, option_glyphs[option_index][16][variant], 16, button_x + 12, button_y + 12, ink)
+            text(button_x, sy_surface + 74, "TASKBAR", muted)
+            # Stored sizes 16, 24, 32 and 48 px.
+            for size, ix in zip(SIZES, (sx + 84, sx + 124, sx + 172, sx + 228)):
+                iy = sy_surface + (96 - 16 - size) // 2
+                draw_mask(img, option_glyphs[option_index][size][variant], size, ix, iy, ink)
+                label = str(size)
+                text(ix + (size - len(label) * 8) // 2, sy_surface + 74, label, muted)
+            # 4x nearest-neighbour zoom of the 16 px mask.
+            zoom_x = sx + 308
+            draw_mask_scaled(img, option_glyphs[option_index][16][variant], 16, 4, zoom_x, sy_surface + 8, ink)
+            text(zoom_x + 8, sy_surface + 74, "16 X4", muted)
+
+    footer = "FORGEFRAME - START OPTIONS - GENERATED BY SCRIPTS/ICON_ASSET.PY FROM ASSETS/ICONS/START-OPTIONS - REVIEW COPY"
     text(margin, height - 30, footer, header_muted)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     img.save_png(path)
@@ -1072,10 +1218,12 @@ def main() -> int:
     parser.add_argument("--out", default=os.path.join(ROOT, "assets/icons/forgeframe-icons.bin"))
     parser.add_argument("--manifest", default=os.path.join(ROOT, "assets/icons/icons.txt"))
     parser.add_argument("--sheet", default=os.path.join(ROOT, "assets/icons/sheet.png"))
+    parser.add_argument("--start-options", default=os.path.join(ROOT, "assets/icons/start_options.png"))
     parser.add_argument("--fixtures", default=os.path.join(ROOT, "assets/icons/fixtures"))
     parser.add_argument("--tokens", default=os.path.join(ROOT, "docs/specs/tokens.md"))
     parser.add_argument("--no-fixtures", action="store_true", help="skip malformed fixture output")
     parser.add_argument("--no-sheet", action="store_true", help="skip the review sheet")
+    parser.add_argument("--no-start-options", action="store_true", help="skip the Start options sheet")
     args = parser.parse_args()
     try:
         fixtures_dir = None if args.no_fixtures else args.fixtures
@@ -1096,12 +1244,19 @@ def main() -> int:
         sheet_size = None
         if not args.no_sheet:
             sheet_size = render_sheet(blob, args.sheet, tokens)
-    except (OSError, IconError) as error:
+        options_size = None
+        if not args.no_start_options:
+            options_size = render_start_options(args.start_options, tokens)
+    except IconError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
         print(f"error: output: {error}", file=sys.stderr)
         return 2
     print(
         f"icons: icons={len(ICONS)} sizes={','.join(str(s) for s in SIZES)} glyphs={len(ICONS) * SIZE_COUNT * VARIANT_COUNT} "
-        f"blob={len(blob)} bytes fixtures={len(fixtures)} sheet={sheet_size[0] if sheet_size else '-'}x{sheet_size[1] if sheet_size else '-'}"
+        f"blob={len(blob)} bytes fixtures={len(fixtures)} sheet={sheet_size[0] if sheet_size else '-'}x{sheet_size[1] if sheet_size else '-'} "
+        f"start-options={options_size[0] if options_size else '-'}x{options_size[1] if options_size else '-'}"
     )
     return 0
 
