@@ -142,6 +142,30 @@ fn crash_now() -> ! {
     sys::exit(98)
 }
 
+fn log_input(role: u8, message: &sys::Message) {
+    let kind = (message.arg0 & 0xffff_ffff) as u32;
+    let mods = (message.arg0 >> 32) as u32;
+    let code = (message.arg1 & 0xffff_ffff) as u32;
+    let value = ((message.arg1 >> 32) as u32 as i32) as i64;
+    let dx = ((message.arg2 & 0xffff_ffff) as u32 as i32) as i64;
+    let dy = ((message.arg2 >> 32) as u32 as i32) as i64;
+    put(b"FORGEFRAME: m4b client input role=");
+    put(&[role]);
+    put(b" kind=");
+    put_u64(kind as u64);
+    put(b" code=");
+    put_u64(code as u64);
+    put(b" mods=");
+    put_u64(mods as u64);
+    put(b" value=");
+    put_i64(value);
+    put(b" dx=");
+    put_i64(dx);
+    put(b" dy=");
+    put_i64(dy);
+    put(b"\r\n");
+}
+
 fn send_update(role_b: bool, frame: u64) -> bool {
     let message = sys::Message {
         kind: sys::MSG_BUFFER_UPDATE,
@@ -165,23 +189,44 @@ fn send_update(role_b: bool, frame: u64) -> bool {
         put(b"\r\n");
         return false;
     }
-    let mut ack = sys::Message::EMPTY;
-    let received = sys::channel_recv(&mut ack);
-    if received != 0 || ack.kind != sys::MSG_ACK || ack.arg1 != 0 {
-        put(b"FORGEFRAME: m4a demo update-ack-failed role=");
-        put(if role_b { b"B" } else { b"A" });
-        put(b" frame=");
-        put_u64(frame);
-        put(b" ret=");
-        put_i64(received);
-        put(b" kind=");
-        put_u64(ack.kind as u64);
-        put(b" code=");
-        put_i64(ack.arg1 as i64);
-        put(b"\r\n");
-        return false;
+    let role = if role_b { b'B' } else { b'A' };
+    loop {
+        let mut ack = sys::Message::EMPTY;
+        let received = sys::channel_recv(&mut ack);
+        if received != 0 {
+            put(b"FORGEFRAME: m4a demo update-ack-failed role=");
+            put(&[role]);
+            put(b" frame=");
+            put_u64(frame);
+            put(b" ret=");
+            put_i64(received);
+            put(b" kind=");
+            put_u64(ack.kind as u64);
+            put(b" code=");
+            put_i64(ack.arg1 as i64);
+            put(b"\r\n");
+            return false;
+        }
+        if ack.kind == sys::MSG_INPUT {
+            log_input(role, &ack);
+            continue;
+        }
+        if ack.kind != sys::MSG_ACK || ack.arg1 != 0 {
+            put(b"FORGEFRAME: m4a demo update-ack-failed role=");
+            put(&[role]);
+            put(b" frame=");
+            put_u64(frame);
+            put(b" ret=");
+            put_i64(received);
+            put(b" kind=");
+            put_u64(ack.kind as u64);
+            put(b" code=");
+            put_i64(ack.arg1 as i64);
+            put(b"\r\n");
+            return false;
+        }
+        return true;
     }
-    true
 }
 
 #[no_mangle]
@@ -315,6 +360,9 @@ pub extern "C" fn user_main(case: u64) -> ! {
             put_i64(result);
             put(b"\r\n");
             sys::exit(8);
+        }
+        if message.kind == sys::MSG_INPUT {
+            log_input(role[0], &message);
         }
     }
 }

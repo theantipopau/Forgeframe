@@ -39,8 +39,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 mod acpi;
 mod arch;
 mod console;
+mod input;
 mod ioapic;
 mod keyboard;
+mod ps2mouse;
 #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test"))]
 #[cfg_attr(not(feature = "m3c-gate-test"), allow(dead_code))]
 mod pci;
@@ -54,6 +56,8 @@ mod m3e_tests;
 mod m4a_tests;
 #[cfg(feature = "m4a-crash-test")]
 mod m4a_crash_tests;
+#[cfg(feature = "m4b-gate-test")]
+mod m4b_tests;
 mod supervisor;
 #[cfg(feature = "m3b-gate-test")]
 mod m3b_tests;
@@ -168,12 +172,13 @@ const _: () = {
     let m3e = cfg!(feature = "m3e-gate-test") as u8;
     let m4a_gate = cfg!(feature = "m4a-gate-test") as u8;
     let m4a_crash = cfg!(feature = "m4a-crash-test") as u8;
+    let m4b_gate = cfg!(feature = "m4b-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8
-        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash);
+        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate);
     assert!(
         m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c + m3d + m3e
-            + m4a_gate + m4a_crash
+            + m4a_gate + m4a_crash + m4b_gate
             <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
@@ -189,6 +194,7 @@ const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
     || cfg!(feature = "m3e-gate-test")
     || cfg!(feature = "m4a-gate-test")
     || cfg!(feature = "m4a-crash-test")
+    || cfg!(feature = "m4b-gate-test")
     || !cfg!(any(
         feature = "m1a-pf-test",
         feature = "m1a-gp-test",
@@ -296,7 +302,8 @@ pub extern "C" fn kernel_main() -> ! {
     #[cfg(any(
         not(feature = "qemu-test-exit"),
         feature = "m4a-gate-test",
-        feature = "m4a-crash-test"
+        feature = "m4a-crash-test",
+        feature = "m4b-gate-test"
     ))]
     kprintln!(
         "FORGEFRAME: boot profile={} cmdline-bytes={}",
@@ -635,11 +642,15 @@ fn m3d_boot() {
 fn m3b_init() -> Result<(), &'static str> {
     let hhdm = limine::hhdm_offset().ok_or("hhdm-missing")?;
     let madt = acpi::discover(hhdm)?;
+    // Desktop boots (including the M4B gate) need the mouse IRQ12 route and
+    // vector 67. The M3B gate and non-desktop boots keep the exact two routes.
+    let include_mouse = limine::desktop_profile_requested() || cfg!(feature = "m4b-gate-test");
     // SAFETY: IDT is installed and interrupts are disabled; this is boot.
-    if !unsafe { idt::install_ioapic_gates() } {
+    if !unsafe { idt::install_ioapic_gates(include_mouse) } {
         return Err("idt-gates");
     }
     let _ = console::init_devices();
+    crate::input::init(include_mouse);
     let boot_apic_id = arch::x86_64::cpu::initial_apic_id();
     kprintln!(
         "FORGEFRAME: m3b routing boot-apic-id={} keyboard-irq=1 keyboard-vector={} com1-irq=4 com1-vector={}",
@@ -647,7 +658,12 @@ fn m3b_init() -> Result<(), &'static str> {
         idt::IOAPIC_KEYBOARD_VECTOR,
         idt::IOAPIC_COM1_VECTOR
     );
-    if !ioapic::init_and_program(&madt, hhdm, boot_apic_id) {
+    if include_mouse {
+        if !crate::ps2mouse::init() {
+            kprintln!("FORGEFRAME: m4b mouse init failed: continuing with keyboard input only");
+        }
+    }
+    if !ioapic::init_and_program(&madt, hhdm, boot_apic_id, include_mouse) {
         return Err("ioapic-programming");
     }
     Ok(())
@@ -810,6 +826,11 @@ fn run_exception_test() {
     m4a_crash_tests::run_gate()
 }
 
+#[cfg(feature = "m4b-gate-test")]
+fn run_exception_test() {
+    m4b_tests::run_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -847,6 +868,7 @@ fn run_exception_test() {
     feature = "m3d-gate-test",
     feature = "m3e-gate-test",
     feature = "m4a-gate-test",
-    feature = "m4a-crash-test"
+    feature = "m4a-crash-test",
+    feature = "m4b-gate-test"
 )))]
 fn run_exception_test() {}

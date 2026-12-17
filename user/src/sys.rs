@@ -40,6 +40,23 @@ pub const SYS_FB_MAP: u64 = 25;
 pub const SYS_SHM_SIZE: u64 = 26;
 /// M4A blocking sleep: sleep(ticks).
 pub const SYS_SLEEP: u64 = 27;
+/// M4B compositor-only input read: input_read(event_ptr, 32).
+pub const SYS_INPUT_READ: u64 = 28;
+
+/// M4B input event kinds and modifier bits (must match kernel/src/input.rs).
+pub const INPUT_KEY_DOWN: u32 = 1;
+pub const INPUT_KEY_UP: u32 = 2;
+pub const INPUT_MOUSE_MOVE: u32 = 3;
+pub const INPUT_MOUSE_DOWN: u32 = 4;
+pub const INPUT_MOUSE_UP: u32 = 5;
+pub const INPUT_MOUSE_WHEEL: u32 = 6;
+pub const MOD_SHIFT: u32 = 1;
+pub const MOD_CTRL: u32 = 2;
+pub const MOD_ALT: u32 = 4;
+pub const MOD_WIN: u32 = 8;
+pub const INPUT_EVENT_BYTES: u64 = 32;
+/// Maximum shared-memory object size (1920x1080 32-bit window buffer).
+pub const SHM_MAX_OBJECT_BYTES: u64 = 8_294_400;
 
 /// M4A message kinds and flags (must match kernel/src/ipc.rs).
 pub const MSG_FLAG_PASS_HANDLE: u32 = 1;
@@ -53,6 +70,8 @@ pub const MSG_BUFFER_UPDATE: u32 = 7;
 pub const MSG_NOOP: u32 = 8;
 pub const MSG_ACK: u32 = 0x8001;
 pub const MSG_PEER_GONE: u32 = 0x8002;
+/// Compositor -> focused client: one keyboard input event encoded in arg0..2.
+pub const MSG_INPUT: u32 = 0x8003;
 /// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
 /// exists only in the M3C gate kernel image.
 pub const SYS_BLOCK: u64 = 0x7F00;
@@ -101,6 +120,31 @@ pub struct SysInfo {
     pub shell_restarts: u64,
     pub max_shell_restarts: u64,
     pub console_pushed: u64,
+}
+
+/// Fixed 32-byte M4B input event; layout matches kernel/src/input.rs.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InputEvent {
+    pub kind: u32,
+    pub mods: u32,
+    pub code: u32,
+    pub value: i32,
+    pub dx: i32,
+    pub dy: i32,
+    pub reserved: u64,
+}
+
+impl InputEvent {
+    pub const EMPTY: Self = Self {
+        kind: 0,
+        mods: 0,
+        code: 0,
+        value: 0,
+        dx: 0,
+        dy: 0,
+        reserved: 0,
+    };
 }
 
 /// Fixed 64-byte M4A channel message; layout matches kernel/src/ipc.rs.
@@ -457,6 +501,21 @@ pub fn sleep_ticks(ticks: u64) {
     // SAFETY: the kernel validates the tick count and blocks until the deadline.
     unsafe {
         syscall3(SYS_SLEEP, ticks, 0, 0);
+    }
+}
+
+/// Compositor-only input read. Returns 0 when one 32-byte event was copied,
+/// 1 when channel work is pending (no event copied), or a negative error
+/// (`-1` bad length, `-2` bad pointer, `-3` not the compositor).
+pub fn input_read(event: &mut InputEvent) -> i64 {
+    // SAFETY: the kernel validates the destination and length before copying.
+    unsafe {
+        syscall3(
+            SYS_INPUT_READ,
+            event as *mut InputEvent as u64,
+            INPUT_EVENT_BYTES,
+            0,
+        ) as i64
     }
 }
 

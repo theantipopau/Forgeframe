@@ -30,7 +30,10 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 
 const DESKTOP_COLOR: u32 = 0x001b_2430;
 const BORDER_COLOR: u32 = 0x00ff_8a3d;
+const FOCUS_BORDER_COLOR: u32 = 0x00ff_ffff;
 const TITLE_COLOR: u32 = 0x002b_3a4d;
+const CURSOR_W: i64 = 12;
+const CURSOR_H: i64 = 18;
 
 const BORDER: i64 = 2;
 const TITLE_H: i64 = 24;
@@ -212,7 +215,47 @@ static mut WINDOW_COUNT: usize = 0;
 static mut DAMAGE: [Rect; MAX_DAMAGE] = [Rect::EMPTY; MAX_DAMAGE];
 static mut DAMAGE_COUNT: usize = 0;
 static mut FRAME_COUNT: u64 = 0;
+static mut TOTAL_PIXELS: u64 = 0;
 static mut IDLE_LOGGED: bool = false;
+
+struct UiState {
+    focused_valid: bool,
+    focused_owner: u64,
+    focused_id: u64,
+    cursor_x: i64,
+    cursor_y: i64,
+    drag_active: bool,
+    drag_owner: u64,
+    drag_id: u64,
+    drag_dx: i64,
+    drag_dy: i64,
+    desktop_shown: bool,
+    shortcut_key: u32,
+}
+
+impl UiState {
+    const EMPTY: Self = Self {
+        focused_valid: false,
+        focused_owner: 0,
+        focused_id: 0,
+        cursor_x: 0,
+        cursor_y: 0,
+        drag_active: false,
+        drag_owner: 0,
+        drag_id: 0,
+        drag_dx: 0,
+        drag_dy: 0,
+        desktop_shown: false,
+        shortcut_key: 0,
+    };
+}
+
+static mut UI: UiState = UiState::EMPTY;
+
+fn ui() -> &'static mut UiState {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(UI) }
+}
 
 fn display() -> &'static Display {
     // SAFETY: single-threaded user process; set once before the event loop.
@@ -247,6 +290,11 @@ fn frame_count() -> &'static mut u64 {
 fn idle_logged() -> &'static mut bool {
     // SAFETY: single-threaded user process.
     unsafe { &mut *core::ptr::addr_of_mut!(IDLE_LOGGED) }
+}
+
+fn total_pixels() -> &'static mut u64 {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(TOTAL_PIXELS) }
 }
 
 fn overlaps(a: Rect, b: Rect) -> bool {
@@ -388,6 +436,11 @@ fn pack_color(screen: &Display, color: u32) -> u32 {
     )
 }
 
+fn is_focused(window: &Window) -> bool {
+    let state = ui();
+    state.focused_valid && state.focused_owner == window.owner && state.focused_id == window.id
+}
+
 fn window_pixel(window: &Window, px: i64, py: i64) -> u32 {
     let screen = display();
     let lx = px - window.x;
@@ -400,8 +453,13 @@ fn window_pixel(window: &Window, px: i64, py: i64) -> u32 {
     if !in_rounded(lx, ly, outer_w, outer_h) {
         return pack_color(screen, DESKTOP_COLOR);
     }
+    let border_color = if is_focused(window) {
+        FOCUS_BORDER_COLOR
+    } else {
+        BORDER_COLOR
+    };
     if lx < BORDER || lx >= outer_w - BORDER || ly < BORDER || ly >= outer_h - BORDER {
-        return pack_color(screen, BORDER_COLOR);
+        return pack_color(screen, border_color);
     }
     if ly < BORDER + TITLE_H {
         return pack_color(screen, TITLE_COLOR);
@@ -422,28 +480,59 @@ fn window_pixel(window: &Window, px: i64, py: i64) -> u32 {
             return screen.pack(r, g, b);
         }
     }
-    pack_color(screen, BORDER_COLOR)
+    pack_color(screen, border_color)
 }
 
-fn compose_pixel(px: i64, py: i64) -> u32 {
+fn cursor_shape(lx: i64, ly: i64) -> bool {
+    if lx < 0 || ly < 0 || lx >= CURSOR_W || ly >= CURSOR_H {
+        return false;
+    }
+    let head = ly < 12 && lx <= ly;
+    let tail = ly >= 8 && ly < CURSOR_H && lx >= 4 && lx <= 7;
+    head || tail
+}
+
+fn cursor_pixel_at(lx: i64, ly: i64) -> Option<u32> {
+    if !cursor_shape(lx, ly) {
+        return None;
+    }
+    let edge = !cursor_shape(lx - 1, ly)
+        || !cursor_shape(lx + 1, ly)
+        || !cursor_shape(lx, ly - 1)
+        || !cursor_shape(lx, ly + 1);
+    Some(if edge { 0x0000_0000 } else { 0x00ff_ffff })
+}
+
+fn compose_base_pixel(px: i64, py: i64) -> u32 {
     let screen = display();
-    let count = *window_count();
-    let mut index = count;
-    while index != 0 {
-        index -= 1;
-        let window = windows()[index];
-        if !window.used || !window.visible {
-            continue;
-        }
-        if px >= window.x
-            && py >= window.y
-            && px < window.x + window.outer_w()
-            && py < window.y + window.outer_h()
-        {
-            return window_pixel(&window, px, py);
+    if !ui().desktop_shown {
+        let count = *window_count();
+        let mut index = count;
+        while index != 0 {
+            index -= 1;
+            let window = windows()[index];
+            if !window.used || !window.visible {
+                continue;
+            }
+            if px >= window.x
+                && py >= window.y
+                && px < window.x + window.outer_w()
+                && py < window.y + window.outer_h()
+            {
+                return window_pixel(&window, px, py);
+            }
         }
     }
     pack_color(screen, DESKTOP_COLOR)
+}
+
+fn compose_pixel(px: i64, py: i64) -> u32 {
+    let base = compose_base_pixel(px, py);
+    let state = ui();
+    if let Some(color) = cursor_pixel_at(px - state.cursor_x, py - state.cursor_y) {
+        return pack_color(display(), color);
+    }
+    base
 }
 
 fn present() {
@@ -471,6 +560,7 @@ fn present() {
     }
     *damage_count() = 0;
     *frame_count() += 1;
+    *total_pixels() += pixels;
     *idle_logged() = false;
     put(b"FORGEFRAME: m4a compositor frame=");
     put_u64(*frame_count());
@@ -641,6 +731,7 @@ fn handle_destroy(message: &sys::Message) {
     add_damage(window.x, window.y, window.outer_w(), window.outer_h());
     let _ = sys::shm_unmap(window.buffer_ptr);
     let _ = sys::handle_close(window.buffer_handle);
+    forget_window_state(window.owner, window.id);
     remove_window(index);
     present();
     put(b"FORGEFRAME: m4a compositor window-destroy owner=");
@@ -822,6 +913,7 @@ fn handle_peer_gone(message: &sys::Message) {
             add_damage(window.x, window.y, window.outer_w(), window.outer_h());
             let _ = sys::shm_unmap(window.buffer_ptr);
             let _ = sys::handle_close(window.buffer_handle);
+            forget_window_state(window.owner, window.id);
             remove_window(index);
             removed += 1;
         } else {
@@ -836,6 +928,407 @@ fn handle_peer_gone(message: &sys::Message) {
     put(b" windows-removed=");
     put_u64(removed);
     put(b"\r\n");
+}
+
+fn forget_window_state(owner: u64, id: u64) {
+    let state = ui();
+    if state.focused_valid && state.focused_owner == owner && state.focused_id == id {
+        state.focused_valid = false;
+        state.focused_owner = 0;
+        state.focused_id = 0;
+    }
+    if state.drag_active && state.drag_owner == owner && state.drag_id == id {
+        state.drag_active = false;
+    }
+}
+
+fn hit_test(x: i64, y: i64) -> Option<(usize, bool)> {
+    if ui().desktop_shown {
+        return None;
+    }
+    let count = *window_count();
+    let mut index = count;
+    while index != 0 {
+        index -= 1;
+        let window = windows()[index];
+        if !window.used || !window.visible {
+            continue;
+        }
+        let lx = x - window.x;
+        let ly = y - window.y;
+        let outer_w = window.outer_w();
+        let outer_h = window.outer_h();
+        if lx >= 0
+            && ly >= 0
+            && lx < outer_w
+            && ly < outer_h
+            && in_rounded(lx, ly, outer_w, outer_h)
+        {
+            let in_title = lx >= BORDER
+                && lx < outer_w - BORDER
+                && ly >= BORDER
+                && ly < BORDER + TITLE_H;
+            return Some((index, in_title));
+        }
+    }
+    None
+}
+
+fn handle_click(x: i64, y: i64, down: bool) {
+    if !down {
+        let state = ui();
+        if state.drag_active {
+            let owner = state.drag_owner;
+            let id = state.drag_id;
+            state.drag_active = false;
+            put(b"FORGEFRAME: m4b compositor drag-end owner=");
+            put_u64(owner);
+            put(b" id=");
+            put_u64(id);
+            put(b"\r\n");
+        }
+        return;
+    }
+    if ui().desktop_shown {
+        put(b"FORGEFRAME: m4b compositor click-ignored reason=desktop-shown\r\n");
+        return;
+    }
+    let Some((index, in_title)) = hit_test(x, y) else {
+        let state = ui();
+        state.drag_active = false;
+        if state.focused_valid {
+            let old_owner = state.focused_owner;
+            let old_id = state.focused_id;
+            if let Some(old_index) = find_window(old_owner, old_id) {
+                let old = windows()[old_index];
+                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+            }
+            state.focused_valid = false;
+            state.focused_owner = 0;
+            state.focused_id = 0;
+            present();
+            put(b"FORGEFRAME: m4b compositor focus-none action=desktop-click\r\n");
+        }
+        return;
+    };
+    let count = *window_count();
+    let clicked = windows()[index];
+    let was_top = index + 1 == count;
+    if !was_top {
+        add_damage(clicked.x, clicked.y, clicked.outer_w(), clicked.outer_h());
+        raise_window(index);
+    }
+    let top_index = count - 1;
+    let window = windows()[top_index];
+    let state = ui();
+    let focus_changed = !state.focused_valid
+        || state.focused_owner != window.owner
+        || state.focused_id != window.id;
+    if focus_changed {
+        if state.focused_valid {
+            let old_owner = state.focused_owner;
+            let old_id = state.focused_id;
+            if let Some(old_index) = find_window(old_owner, old_id) {
+                let old = windows()[old_index];
+                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+            }
+        }
+        state.focused_valid = true;
+        state.focused_owner = window.owner;
+        state.focused_id = window.id;
+        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    }
+    if in_title {
+        state.drag_active = true;
+        state.drag_owner = window.owner;
+        state.drag_id = window.id;
+        state.drag_dx = x - window.x;
+        state.drag_dy = y - window.y;
+    } else {
+        state.drag_active = false;
+    }
+    if focus_changed || !was_top {
+        present();
+    }
+    put(b"FORGEFRAME: m4b compositor click-focus owner=");
+    put_u64(window.owner);
+    put(b" id=");
+    put_u64(window.id);
+    put(b" z=");
+    put_u64(top_index as u64);
+    put(b" title=");
+    put_u64(if in_title { 1 } else { 0 });
+    put(b"\r\n");
+}
+
+fn handle_mouse_move(dx: i64, dy: i64) {
+    let screen = display();
+    let state = ui();
+    let old_x = state.cursor_x;
+    let old_y = state.cursor_y;
+    let max_x = (screen.width - CURSOR_W).max(0);
+    let max_y = (screen.height - CURSOR_H).max(0);
+    let nx = (old_x + dx).clamp(0, max_x);
+    let ny = (old_y + dy).clamp(0, max_y);
+    if nx == old_x && ny == old_y {
+        return;
+    }
+    add_damage(old_x, old_y, CURSOR_W, CURSOR_H);
+    add_damage(nx, ny, CURSOR_W, CURSOR_H);
+    state.cursor_x = nx;
+    state.cursor_y = ny;
+    let drag_active = state.drag_active;
+    let drag_owner = state.drag_owner;
+    let drag_id = state.drag_id;
+    let drag_dx = state.drag_dx;
+    let drag_dy = state.drag_dy;
+    if drag_active {
+        if let Some(index) = find_window(drag_owner, drag_id) {
+            let mut window = windows()[index];
+            let (wx, wy) = clamp_position(
+                nx - drag_dx,
+                ny - drag_dy,
+                window.outer_w(),
+                window.outer_h(),
+            );
+            if wx != window.x || wy != window.y {
+                add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+                window.x = wx;
+                window.y = wy;
+                windows()[index] = window;
+                add_damage(wx, wy, window.outer_w(), window.outer_h());
+                put(b"FORGEFRAME: m4b compositor window-drag owner=");
+                put_u64(drag_owner);
+                put(b" id=");
+                put_u64(drag_id);
+                put(b" x=");
+                put_i64(wx);
+                put(b" y=");
+                put_i64(wy);
+                put(b"\r\n");
+            }
+        }
+    }
+    present();
+    put(b"FORGEFRAME: m4b compositor cursor x=");
+    put_i64(nx);
+    put(b" y=");
+    put_i64(ny);
+    put(b"\r\n");
+}
+
+fn cycle_focus(direction: i64) {
+    let state = ui();
+    if state.desktop_shown {
+        return;
+    }
+    let count = *window_count();
+    let mut visible = [0usize; MAX_WINDOWS];
+    let mut visible_count = 0usize;
+    let mut index = 0usize;
+    while index < count {
+        let window = windows()[index];
+        if window.used && window.visible {
+            visible[visible_count] = index;
+            visible_count += 1;
+        }
+        index += 1;
+    }
+    if visible_count == 0 {
+        return;
+    }
+    let focused_pos = if state.focused_valid {
+        let mut found = None;
+        let mut pos = 0usize;
+        while pos < visible_count {
+            let candidate = windows()[visible[pos]];
+            if candidate.owner == state.focused_owner && candidate.id == state.focused_id {
+                found = Some(pos);
+                break;
+            }
+            pos += 1;
+        }
+        found
+    } else {
+        None
+    };
+    let target_pos = match focused_pos {
+        Some(pos) => {
+            if direction < 0 {
+                (pos + visible_count - 1) % visible_count
+            } else {
+                (pos + 1) % visible_count
+            }
+        }
+        None => visible_count - 1,
+    };
+    let target_index = visible[target_pos];
+    let target = windows()[target_index];
+    let old_owner = state.focused_owner;
+    let old_id = state.focused_id;
+    let old_focused = state.focused_valid;
+    add_damage(target.x, target.y, target.outer_w(), target.outer_h());
+    if target_index + 1 < count {
+        raise_window(target_index);
+    }
+    let raised = windows()[count - 1];
+    if old_focused {
+        if let Some(old_index) = find_window(old_owner, old_id) {
+            let old = windows()[old_index];
+            if old.owner != raised.owner || old.id != raised.id {
+                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+            }
+        }
+    }
+    add_damage(raised.x, raised.y, raised.outer_w(), raised.outer_h());
+    let state = ui();
+    state.focused_valid = true;
+    state.focused_owner = raised.owner;
+    state.focused_id = raised.id;
+    present();
+    put(b"FORGEFRAME: m4b compositor focus-cycle owner=");
+    put_u64(raised.owner);
+    put(b" id=");
+    put_u64(raised.id);
+    put(b" z=");
+    put_u64((count - 1) as u64);
+    put(b" mode=alt-tab direction=");
+    put_i64(direction);
+    put(b"\r\n");
+}
+
+fn toggle_desktop() {
+    let state = ui();
+    state.desktop_shown = !state.desktop_shown;
+    let shown = state.desktop_shown;
+    state.drag_active = false;
+    let screen = display();
+    add_damage(0, 0, screen.width, screen.height);
+    present();
+    put(b"FORGEFRAME: m4b compositor desktop-toggle shown=");
+    put_u64(if shown { 1 } else { 0 });
+    put(b" windows=");
+    put_u64(*window_count() as u64);
+    put(b"\r\n");
+}
+
+fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) {
+    let message = sys::Message {
+        kind: sys::MSG_INPUT,
+        flags: 0,
+        sender_pid: 0,
+        arg0: (event.kind as u64) | ((event.mods as u64) << 32),
+        arg1: (event.code as u64) | (((event.value as u32) as u64) << 32),
+        arg2: ((event.dx as u32) as u64) | (((event.dy as u32) as u64) << 32),
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let result = sys::channel_send(owner, &message);
+    put(b"FORGEFRAME: m4b compositor key-route owner=");
+    put_u64(owner);
+    put(b" id=");
+    put_u64(id);
+    put(b" kind=");
+    put_u64(event.kind as u64);
+    put(b" code=");
+    put_u64(event.code as u64);
+    put(b" mods=");
+    put_u64(event.mods as u64);
+    put(b" result=");
+    put_i64(result);
+    put(b"\r\n");
+}
+
+fn handle_key(event: &sys::InputEvent) {
+    // Alt and Win are compositor shortcut modifiers (Alt+Tab, Win+D). Consume
+    // both key-down and key-up so no client receives an unbalanced modifier.
+    if event.code == 0x38
+        || event.code == 0x138
+        || event.code == 0x15B
+        || event.code == 0x15C
+    {
+        put(b"FORGEFRAME: m4b compositor shortcut-mod kind=");
+        put_u64(event.kind as u64);
+        put(b" code=");
+        put_u64(event.code as u64);
+        put(b" mods=");
+        put_u64(event.mods as u64);
+        put(b" action=consume\r\n");
+        return;
+    }
+    let state = ui();
+    if event.kind == sys::INPUT_KEY_DOWN {
+        if event.code == 0x0F && event.mods & sys::MOD_ALT != 0 {
+            state.shortcut_key = event.code;
+            let direction = if event.mods & sys::MOD_SHIFT != 0 { 1 } else { -1 };
+            cycle_focus(direction);
+            return;
+        }
+        if event.code == 0x20 && event.mods & sys::MOD_WIN != 0 {
+            state.shortcut_key = event.code;
+            toggle_desktop();
+            return;
+        }
+    } else if state.shortcut_key == event.code {
+        state.shortcut_key = 0;
+        put(b"FORGEFRAME: m4b compositor shortcut-keyup code=");
+        put_u64(event.code as u64);
+        put(b"\r\n");
+        return;
+    }
+    if ui().desktop_shown {
+        put(b"FORGEFRAME: m4b compositor key-unrouted reason=desktop-shown\r\n");
+        return;
+    }
+    let state = ui();
+    if state.focused_valid {
+        let owner = state.focused_owner;
+        let id = state.focused_id;
+        if find_window(owner, id).is_some() {
+            send_input_to_client(owner, id, event);
+            return;
+        }
+        state.focused_valid = false;
+    }
+    put(b"FORGEFRAME: m4b compositor key-unrouted kind=");
+    put_u64(event.kind as u64);
+    put(b" code=");
+    put_u64(event.code as u64);
+    put(b" reason=no-focus\r\n");
+}
+
+fn handle_input_event(event: &sys::InputEvent) {
+    match event.kind {
+        sys::INPUT_MOUSE_MOVE => handle_mouse_move(event.dx as i64, event.dy as i64),
+        sys::INPUT_MOUSE_DOWN => {
+            if event.code == 0 {
+                let state = ui();
+                let x = state.cursor_x;
+                let y = state.cursor_y;
+                handle_click(x, y, true);
+            }
+        }
+        sys::INPUT_MOUSE_UP => {
+            if event.code == 0 {
+                let state = ui();
+                let x = state.cursor_x;
+                let y = state.cursor_y;
+                handle_click(x, y, false);
+            }
+        }
+        sys::INPUT_MOUSE_WHEEL => {
+            put(b"FORGEFRAME: m4b compositor wheel value=");
+            put_i64(event.value as i64);
+            put(b"\r\n");
+        }
+        sys::INPUT_KEY_DOWN | sys::INPUT_KEY_UP => handle_key(event),
+        _ => {
+            put(b"FORGEFRAME: m4b compositor unknown-input kind=");
+            put_u64(event.kind as u64);
+            put(b"\r\n");
+        }
+    }
 }
 
 fn handle_message(message: &sys::Message) {
@@ -895,8 +1388,10 @@ pub extern "C" fn user_main(case: u64) -> ! {
         put(b"\r\n");
         sys::exit(2);
     }
-    // SAFETY: single-threaded process; DISPLAY is written once before use.
+    // SAFETY: single-threaded process; DISPLAY/TOTAL_PIXELS are written once
+    // before use.
     unsafe {
+        *core::ptr::addr_of_mut!(TOTAL_PIXELS) = 0;
         *core::ptr::addr_of_mut!(DISPLAY) = Display {
             base: info.base,
             width: info.width as i64,
@@ -921,6 +1416,26 @@ pub extern "C" fn user_main(case: u64) -> ! {
     put_u64(info.bpp);
     put(b" cache=uncached nx=yes\r\n");
 
+    let max_cursor_x = ((info.width as i64) - CURSOR_W).max(0);
+    let max_cursor_y = ((info.height as i64) - CURSOR_H).max(0);
+    let cursor_x = ((info.width as i64) / 2).clamp(0, max_cursor_x);
+    let cursor_y = ((info.height as i64) / 2).clamp(0, max_cursor_y);
+    {
+        let state = ui();
+        *state = UiState::EMPTY;
+        state.cursor_x = cursor_x;
+        state.cursor_y = cursor_y;
+    }
+    put(b"FORGEFRAME: m4b compositor cursor-init x=");
+    put_i64(cursor_x);
+    put(b" y=");
+    put_i64(cursor_y);
+    put(b" w=");
+    put_i64(CURSOR_W);
+    put(b" h=");
+    put_i64(CURSOR_H);
+    put(b"\r\n");
+
     add_damage(0, 0, info.width as i64, info.height as i64);
     present();
 
@@ -930,18 +1445,31 @@ pub extern "C" fn user_main(case: u64) -> ! {
         if !*idle_logged() {
             put(b"FORGEFRAME: m4a compositor idle frames=");
             put_u64(*frame_count());
-            put(b" pixels-copied=0 action=channel-recv-block\r\n");
+            put(b" total-pixels=");
+            put_u64(*total_pixels());
+            put(b" action=input-read-block\r\n");
             *idle_logged() = true;
         }
-        let mut message = sys::Message::EMPTY;
-        let received = sys::channel_recv(&mut message);
-        if received != 0 {
-            put(b"FORGEFRAME: m4a compositor recv-error ret=");
-            put_i64(received);
+        let mut event = sys::InputEvent::EMPTY;
+        let input = sys::input_read(&mut event);
+        if input == 0 {
+            handle_input_event(&event);
+        } else if input == 1 {
+            let mut message = sys::Message::EMPTY;
+            let received = sys::channel_recv(&mut message);
+            if received != 0 {
+                put(b"FORGEFRAME: m4a compositor recv-error ret=");
+                put_i64(received);
+                put(b"\r\n");
+                sys::exit(3);
+            }
+            handle_message(&message);
+        } else {
+            put(b"FORGEFRAME: m4b compositor input-read-error ret=");
+            put_i64(input);
             put(b"\r\n");
             sys::exit(3);
         }
-        handle_message(&message);
         if crash_case {
             let now = current_ticks();
             if now.saturating_sub(start_ticks) >= 300 {

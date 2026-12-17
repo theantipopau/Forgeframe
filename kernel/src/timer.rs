@@ -246,6 +246,11 @@ fn apic_dispatch(vector: u64) {
         // ring; no allocation, lock or printing occurs in this path.
         crate::console::on_com1_irq();
         lapic::eoi();
+    } else if vector == crate::arch::x86_64::idt::IOAPIC_MOUSE_VECTOR as u64 {
+        // IOAPIC IRQ12: read auxiliary bytes, decode packets into the bounded
+        // input ring and wake the compositor; then send the LAPIC EOI.
+        crate::ps2mouse::handle_irq();
+        lapic::eoi();
     } else if (32..=47).contains(&vector) {
         // A masked 8259 line got through. Count it and acknowledge so the
         // controller cannot stay stuck; the M1E gate fails on this counter.

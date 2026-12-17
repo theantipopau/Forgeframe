@@ -49,7 +49,8 @@ use crate::vfs;
 #[cfg(any(
     feature = "m2c-gate-test",
     feature = "m4a-gate-test",
-    feature = "m4a-crash-test"
+    feature = "m4a-crash-test",
+    feature = "m4b-gate-test"
 ))]
 use crate::timer;
 
@@ -80,6 +81,7 @@ pub enum ProcessState {
     BlockedFsLock,
     BlockedChannel,
     BlockedSleep,
+    BlockedInput,
     Zombie,
 }
 
@@ -124,6 +126,8 @@ struct Pcb {
     sleep_deadline: u64,
     sleep_slices: u64,
     sleep_run_ticks: u64,
+    input_pending: bool,
+    input_ptr: u64,
 }
 
 const EMPTY_CWD: [u8; vfs::MAX_PATH_BYTES] = {
@@ -175,6 +179,8 @@ impl Pcb {
         sleep_deadline: 0,
         sleep_slices: 0,
         sleep_run_ticks: 0,
+        input_pending: false,
+        input_ptr: 0,
     };
 }
 
@@ -429,7 +435,8 @@ pub fn live_count() -> u64 {
             | ProcessState::BlockedConsole
             | ProcessState::BlockedFsLock
             | ProcessState::BlockedChannel
-            | ProcessState::BlockedSleep => count += 1,
+            | ProcessState::BlockedSleep
+            | ProcessState::BlockedInput => count += 1,
             _ => {}
         }
     }
@@ -440,6 +447,18 @@ pub fn zombie_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
         if pcb_ref(slot).state == ProcessState::Zombie {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Number of runnable processes (excludes the halt-only idle task).
+#[cfg(feature = "m4b-gate-test")]
+pub fn ready_count() -> u64 {
+    let mut count = 0;
+    for slot in 0..MAX_PROCESSES {
+        if pcb_ref(slot).state == ProcessState::Ready {
             count += 1;
         }
     }
@@ -484,7 +503,8 @@ pub fn init() -> bool {
     #[cfg(any(
         not(feature = "qemu-test-exit"),
         feature = "m4a-gate-test",
-        feature = "m4a-crash-test"
+        feature = "m4a-crash-test",
+        feature = "m4b-gate-test"
     ))]
     crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
@@ -1061,6 +1081,143 @@ pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
         deadline
     );
     enter_scheduler()
+}
+
+/// M4B compositor-only input read. Copies one fixed 32-byte event and returns
+/// 0, returns 1 without copying when channel work is pending, returns -1 bad
+/// length, -2 bad pointer or -3 for any non-compositor caller. Blocks in
+/// `BlockedInput` when neither input nor channel work is ready.
+pub fn syscall_input_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("input syscall without a running process");
+    }
+    let (pid, root, is_compositor) = {
+        let pcb = pcb_ref(slot);
+        (pcb.pid, pcb.root, pcb.is_compositor)
+    };
+    if !is_compositor {
+        kprintln!(
+            "FORGEFRAME: m4b input read refused pid={} reason=not-compositor ret=-3",
+            pid
+        );
+        return E_NOT_PERMITTED;
+    }
+    let pointer = frame.rdi;
+    let length = frame.rsi;
+    if length != crate::input::INPUT_EVENT_BYTES as u64 {
+        kprintln!(
+            "FORGEFRAME: m4b input read refused pid={} reason=bad-length len={} want={} ret=-1",
+            pid,
+            length,
+            crate::input::INPUT_EVENT_BYTES
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    if let Err(reason) =
+        process::validate_user_write(root, pointer, crate::input::INPUT_EVENT_BYTES as u64)
+    {
+        kprintln!(
+            "FORGEFRAME: m4b input read refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid,
+            reason,
+            pointer
+        );
+        return E_BAD_POINTER;
+    }
+    if crate::ipc::compositor_has_work() {
+        return 1;
+    }
+    if let Some(event) = crate::input::pop_event() {
+        let bytes = event.to_bytes();
+        if let Err(reason) = process::copy_to_user_in_root(root, pointer, &bytes) {
+            kprintln!(
+                "FORGEFRAME: m4b input read refused pid={} reason={} ptr=0x{:016x} ret=-2",
+                pid,
+                reason,
+                pointer
+            );
+            return E_BAD_POINTER;
+        }
+        return 0;
+    }
+    save_current_syscall_context(frame, 0);
+    let pcb = pcb_mut(slot);
+    pcb.state = ProcessState::BlockedInput;
+    pcb.input_pending = false;
+    pcb.input_ptr = pointer;
+    enter_scheduler()
+}
+
+/// Wake the compositor blocked in input_read. Called with IF=0: only
+/// scheduler state changes, no allocation, lock or printing.
+fn wake_compositor_in_input() {
+    let mut slot = 0usize;
+    while slot < MAX_PROCESSES {
+        let pcb = pcb_mut(slot);
+        if pcb.state == ProcessState::BlockedInput && pcb.is_compositor {
+            pcb.state = ProcessState::Ready;
+            pcb.input_pending = true;
+            return;
+        }
+        slot += 1;
+    }
+}
+
+/// Wake the compositor blocked in input_read from the input IRQ path.
+pub fn wake_input_reader_from_irq() {
+    wake_compositor_in_input();
+}
+
+/// Wake the compositor blocked in input_read when channel work arrives or a
+/// client dies.
+pub fn wake_compositor_for_channel() {
+    wake_compositor_in_input();
+}
+
+/// Complete a woken input read in scheduler context, outside interrupt
+/// context. Copies one event, returns 1 for pending channel work, or blocks
+/// again when neither is ready.
+fn complete_input_reads() {
+    for slot in 0..MAX_PROCESSES {
+        let (ready, pending, is_compositor) = {
+            let pcb = pcb_ref(slot);
+            (
+                pcb.state == ProcessState::Ready,
+                pcb.input_pending,
+                pcb.is_compositor,
+            )
+        };
+        if !ready || !pending || !is_compositor {
+            continue;
+        }
+        let (root, pointer) = {
+            let pcb = pcb_ref(slot);
+            (pcb.root, pcb.input_ptr)
+        };
+        if crate::ipc::compositor_has_work() {
+            let pcb = pcb_mut(slot);
+            pcb.input_pending = false;
+            pcb.input_ptr = 0;
+            pcb.saved.rax = 1;
+            continue;
+        }
+        if let Some(event) = crate::input::pop_event() {
+            let bytes = event.to_bytes();
+            let result = match process::copy_to_user_in_root(root, pointer, &bytes) {
+                Ok(()) => 0u64,
+                Err(_) => E_BAD_POINTER,
+            };
+            let pcb = pcb_mut(slot);
+            pcb.input_pending = false;
+            pcb.input_ptr = 0;
+            pcb.saved.rax = result;
+            continue;
+        }
+        let pcb = pcb_mut(slot);
+        pcb.input_pending = false;
+        pcb.state = ProcessState::BlockedInput;
+    }
 }
 
 fn fs_lock_held() -> bool {
@@ -1711,6 +1868,8 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.sleep_deadline = 0;
         pcb.sleep_slices = 0;
         pcb.sleep_run_ticks = 0;
+        pcb.input_pending = false;
+        pcb.input_ptr = 0;
         if pcb.fs_pending {
             FS_LOCK_WAITERS.fetch_sub(1, Ordering::Relaxed);
         }
@@ -1892,6 +2051,7 @@ fn parent_alive(parent_pid: u64) -> bool {
                 | ProcessState::BlockedFsLock
                 | ProcessState::BlockedChannel
                 | ProcessState::BlockedSleep
+                | ProcessState::BlockedInput
         ),
         None => false,
     }
@@ -2026,6 +2186,7 @@ fn scheduler_loop(
         complete_fs_waits();
         complete_channel_waits();
         complete_sleeps();
+        complete_input_reads();
         if let Some(pid) = stop_pid {
             if slot_for_pid(pid).is_none() {
                 return;
@@ -2104,14 +2265,14 @@ pub fn run_for_ticks(ticks: u64) {
 }
 
 /// M4A gate helper: run until every live process is blocked.
-#[cfg(any(feature = "m4a-gate-test", feature = "m4a-crash-test"))]
+#[cfg(any(feature = "m4a-gate-test", feature = "m4a-crash-test", feature = "m4b-gate-test"))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
 }
 
 /// M4A gate helper: mark every live process for termination. The caller runs
 /// the scheduler afterwards so reaping happens outside interrupt context.
-#[cfg(any(feature = "m4a-gate-test", feature = "m4a-crash-test"))]
+#[cfg(any(feature = "m4a-gate-test", feature = "m4a-crash-test", feature = "m4b-gate-test"))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
         let state = pcb_ref(slot).state;
@@ -2194,7 +2355,8 @@ pub fn idle_forever() -> ! {
 #[cfg(any(
     feature = "m2c-gate-test",
     feature = "m4a-gate-test",
-    feature = "m4a-crash-test"
+    feature = "m4a-crash-test",
+    feature = "m4b-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();

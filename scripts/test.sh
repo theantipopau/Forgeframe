@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M4A plus Gate 2 boot screen:
+# Acceptance test for Forgeframe milestones M0 through M4B plus Gate 2 boot screen:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -77,12 +77,18 @@
 #      table full, readfile, two concurrent programs, crash containment, no
 #      focused frame/heap leaks), then run the normal-build shell over /disk/bin
 #      and update the kernel-entry-to-shell time in resources.txt.
-#  20. run the M4A compositor gate at 256 and 512 MiB (two demo windows, real
+# 20. run the M4A compositor gate at 256 and 512 MiB (two demo windows, real
 #      QEMU screenshot pixel checks, damage tracking, idle halts, isolation and
 #      limit probe, window model operations, no leaks), the compositor-crash
 #      gate at 256 and 512 MiB (kernel console restored and redrawn), and the
 #      normal desktop profile at 256 MiB (supervisor starts compositor before
-#      shell; shell and serial console still work).
+#      shell; shell and serial console still work),
+#  21. run the M4B input/focus gate at 256 and 512 MiB: PS/2 mouse and keyboard
+#      events through QMP input-send-event, cursor movement, click focus/raise,
+#      title-bar drag with screenshot pixel checks, Alt+Tab and Win+D, focused
+#      client key routing and unfocused isolation, non-compositor -3 denial,
+#      mouse sync-loss recovery, idle halting with zero pixels copied, and a
+#      1920x1080 shared buffer with dynamic system-wide SHM limits and no leaks.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1490,3 +1496,37 @@ echo ""
 echo "M4A GATE: PASS (256 MiB and 512 MiB gate and crash, plus desktop profile)"
 echo ""
 echo "M4A: PASS (compositor, window model, damage tracking, isolation, crash restore, no leaks)"
+
+# ---------------------------------------------------------------------------
+# M4B: input, focus, cursor, drag and window buffer limits.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4B input/focus gate: build the dedicated image =="
+if ! ./scripts/build.sh --m4b-gate; then
+    echo "M4B GATE: FAIL (gate image build)"
+    exit 1
+fi
+
+M4B_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M4B gate: $size (QMP mouse/keys, focus, drag screenshot, sync loss, SHM limits, no leaks) =="
+    python scripts/m4b_test.py \
+        --image build/forgeframe-test-m4b-gate.img \
+        --memory "$size" \
+        --log-prefix "build/logs/m4b-gate-$size" \
+        --png "build/screenshots/m4b-gate-$size.png" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M4B_FAIL=1
+    fi
+done
+if [[ $M4B_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M4B GATE: FAIL (see build/logs/m4b-gate-*.log and build/screenshots/m4b-gate-*.png)"
+    exit 1
+fi
+echo ""
+echo "M4B GATE: PASS (256 MiB and 512 MiB)"
+echo ""
+echo "M4B: PASS (IRQ12 mouse, compositor input/focus/cursor/drag, client isolation, 1920x1080 SHM, no leaks)"

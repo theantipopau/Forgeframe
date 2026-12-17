@@ -27,6 +27,7 @@ const HIGH_DEST_MASK: u32 = 0xFF00_0000;
 
 pub const KEYBOARD_IRQ: u8 = 1;
 pub const COM1_IRQ: u8 = 4;
+pub const MOUSE_IRQ: u8 = 12;
 
 static IOAPIC_COUNT: AtomicU64 = AtomicU64::new(0);
 static IOAPIC_FIRST_ADDRESS: AtomicU64 = AtomicU64::new(0);
@@ -97,8 +98,9 @@ fn find_ioapic(madt: &Madt, gsi: u32, entries: &[u32; acpi::MAX_IOAPICS]) -> Opt
 }
 
 /// Map every IOAPIC from the MADT, mask every entry, then program IRQ1 and
-/// IRQ4 with their overrides to vectors 65 and 66 on the boot CPU.
-pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8) -> bool {
+/// IRQ4 to vectors 65 and 66 on the boot CPU. When `include_mouse` is true,
+/// also program ISA IRQ12 to vector 67; the M3B gate leaves it masked.
+pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8, include_mouse: bool) -> bool {
     let mut virt_bases = [0u64; acpi::MAX_IOAPICS];
     let mut entries = [0u32; acpi::MAX_IOAPICS];
     let mut verified = true;
@@ -178,12 +180,14 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8) -> bool {
         vector: 0,
         ioapic_index: 0,
         entry: 0,
-    }; 2];
+    }; 3];
     let irq_vector_pairs = [
         (KEYBOARD_IRQ, crate::arch::x86_64::idt::IOAPIC_KEYBOARD_VECTOR as u8),
         (COM1_IRQ, crate::arch::x86_64::idt::IOAPIC_COM1_VECTOR as u8),
+        (MOUSE_IRQ, crate::arch::x86_64::idt::IOAPIC_MOUSE_VECTOR as u8),
     ];
-    for (target_index, (irq, vector)) in irq_vector_pairs.iter().enumerate() {
+    let target_count = if include_mouse { 3 } else { 2 };
+    for (target_index, (irq, vector)) in irq_vector_pairs.iter().take(target_count).enumerate() {
         let route = match acpi::effective_route(madt, *irq) {
             Ok(route) => route,
             Err(reason) => {
@@ -225,8 +229,8 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8) -> bool {
         }
     }
 
-    // Program the two targets on their selected IOAPICs.
-    for target in &targets {
+    // Program the selected targets on their IOAPICs.
+    for target in targets.iter().take(target_count) {
         let virt = virt_bases[target.ioapic_index];
         let low_reg = REG_REDIR_BASE + (target.entry as u32) * 2;
         let high_reg = low_reg + 1;
@@ -267,7 +271,7 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8) -> bool {
         }
     }
 
-    // Verify every entry: the two targets are unmasked, all others masked.
+    // Verify every entry: the selected targets are unmasked, all others masked.
     let mut masked_total = 0u64;
     let mut unmasked_total = 0u64;
     let mut entries_ok = true;
@@ -277,7 +281,7 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8) -> bool {
             let low_reg = REG_REDIR_BASE + entry * 2;
             // SAFETY: mapped IOAPIC page and bounded register.
             let low = unsafe { read_reg(virt, low_reg) };
-            let is_target = targets.iter().any(|target| {
+            let is_target = targets.iter().take(target_count).any(|target| {
                 target.ioapic_index == index && target.entry == entry as usize
             });
             let is_masked = low & MASKED_BIT != 0;
@@ -294,7 +298,7 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8) -> bool {
             }
         }
     }
-    let all_ok = verified && entries_ok && unmasked_total == 2;
+    let all_ok = verified && entries_ok && unmasked_total == target_count as u64;
     IOAPIC_COUNT.store(madt.ioapic_count as u64, Ordering::Relaxed);
     IOAPIC_FIRST_ADDRESS.store(madt.ioapics[0].address as u64, Ordering::Relaxed);
     let first_id = if madt.ioapic_count != 0 {
@@ -307,16 +311,29 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8) -> bool {
     IOAPIC_MASKED_TOTAL.store(masked_total, Ordering::Relaxed);
     IOAPIC_UNMASKED_TOTAL.store(unmasked_total, Ordering::Relaxed);
     IOAPIC_VERIFIED.store(all_ok, Ordering::SeqCst);
-    kprintln!(
-        "FORGEFRAME: m3b ioapic mask ioapics={} total-entries={} masked={} unmasked={} entries-verified={} walker-verified={} dest-apic={}",
-        madt.ioapic_count,
-        masked_total + unmasked_total,
-        masked_total,
-        unmasked_total,
-        yes_no(entries_ok),
-        yes_no(verified),
-        boot_apic_id
-    );
+    if include_mouse {
+        kprintln!(
+            "FORGEFRAME: m4b ioapic mask ioapics={} total-entries={} masked={} unmasked={} entries-verified={} walker-verified={} dest-apic={} mouse-irq=12 mouse-vector=67",
+            madt.ioapic_count,
+            masked_total + unmasked_total,
+            masked_total,
+            unmasked_total,
+            yes_no(entries_ok),
+            yes_no(verified),
+            boot_apic_id
+        );
+    } else {
+        kprintln!(
+            "FORGEFRAME: m3b ioapic mask ioapics={} total-entries={} masked={} unmasked={} entries-verified={} walker-verified={} dest-apic={}",
+            madt.ioapic_count,
+            masked_total + unmasked_total,
+            masked_total,
+            unmasked_total,
+            yes_no(entries_ok),
+            yes_no(verified),
+            boot_apic_id
+        );
+    }
     all_ok
 }
 

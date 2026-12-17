@@ -36,6 +36,7 @@
 #   scripts/build.sh --desktop          -> build/forgeframe-desktop.img
 #   scripts/build.sh --m4a-gate         -> build/forgeframe-test-m4a-gate.img
 #   scripts/build.sh --m4a-crash        -> build/forgeframe-test-m4a-crash.img
+#   scripts/build.sh --m4b-gate         -> build/forgeframe-test-m4b-gate.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
 # exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
@@ -81,8 +82,9 @@ M3E_GATE=0
 DESKTOP=0
 M4A_GATE=0
 M4A_CRASH=0
+M4B_GATE=0
 CONFIG="boot/limine.conf"
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -112,6 +114,7 @@ while [[ $# -gt 0 ]]; do
         --desktop) DESKTOP=1 ;;
         --m4a-gate) M4A_GATE=1 ;;
         --m4a-crash) M4A_CRASH=1 ;;
+        --m4b-gate) M4B_GATE=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
@@ -128,9 +131,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH + M4B_GATE))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --m4a-gate, --m4a-crash, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --m4a-gate, --m4a-crash, --m4b-gate, --exception" >&2
     exit 2
 fi
 
@@ -249,6 +252,10 @@ elif [[ $M4A_CRASH -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-m4a-crash.img"
     FEATURES=(--features qemu-test-exit,m4a-crash-test)
+elif [[ $M4B_GATE -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m4b-gate.img"
+    FEATURES=(--features qemu-test-exit,m4b-gate-test)
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)

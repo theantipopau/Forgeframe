@@ -318,7 +318,7 @@ and gets no kernel privileges; the kernel does not implement the NT kernel ABI
 or Windows drivers. This is planned work: Forgeframe does not run Windows
 programs today.
 
-## Syscall ABI (M4A version)
+## Syscall ABI (M4B version)
 
 - x86_64 `syscall`/`sysret`; SYSCALL loads CS/SS from `IA32_STAR`, clears
   IF/DF/TF/AC via `IA32_FMASK`, and enters `IA32_LSTAR`. The entry stub
@@ -363,8 +363,8 @@ the test range. All other numbers are reserved and return `-1`
 | 15 | assigned (M3D) | `chdir(path, len, 0)` | `rdi` path, `rsi` length; set the per-process current directory to an existing validated directory |
 | 16 | assigned (M3D) | `readdir_fd(fd, index, buf, len)` | `rdi` directory fd, `rsi` index, `rdx` buffer, `r10` length; list a VFS directory (length-prefixed name; EOF `0`, small buffer `-1`) |
 | 17 | assigned (M3E) | `spawn(path, len, argv_ptr, argc)` | `rdi` path pointer, `rsi` length, `rdx` argv pointer (`u64` array), `r10` argc; reads an ELF64 from `/disk` through the M2B loader, copies the argument page through validated helpers, returns child pid or a negative error |
-| 18 | assigned (M4A) | `shm_create(size)` | `rdi` size in bytes; must be non-zero and a multiple of 4096; returns a per-process handle or `-1` bad size, `-12` larger than 128 pages (512 KiB), `-11` handle table or system cap full |
-| 19 | assigned (M4A) | `shm_map(handle)` | `rdi` handle; maps the object read/write, NX, user at `0x40000000 + slot*0x80000`; returns the base address or `-1` bad handle, `-11` mapping cap (4) or table/frame limit |
+| 18 | assigned (M4A, limits M4B) | `shm_create(size)` | `rdi` size in bytes; must be non-zero and a multiple of 4096; returns a per-process handle or `-1` bad size, `-12` larger than 2025 pages (8,294,400 bytes; 1920x1080x4 fits one object), `-11` handle table full or system-wide page limit reached (`min(free_frames/8, 16384)` pages at boot, documented cap 64 MiB) |
+| 19 | assigned (M4A, limits M4B) | `shm_map(handle)` | `rdi` handle; maps the object read/write, NX, user at `0x40000000 + slot*8294400`; returns the base address or `-1` bad handle, `-11` mapping cap (4) or table/frame limit |
 | 20 | assigned (M4A) | `shm_unmap(addr)` | `rdi` mapping base; unmaps every page of that mapping and drops its object reference; returns `0` or `-1` not mapped |
 | 21 | assigned (M4A) | `handle_close(handle)` | `rdi` handle; closes the handle and drops its object reference; returns `0` or `-1` bad handle |
 | 22 | assigned (M4A) | `channel_open()` | no arguments; opens the calling client's bounded channel to the compositor; returns `0`, `-3` compositor role, `-5` no compositor, `-7` already open, `-11` channel table full (8) |
@@ -373,7 +373,8 @@ the test range. All other numbers are reserved and return `-1`
 | 25 | assigned (M4A) | `fb_map(info_ptr, len)` | `rdi` 96-byte `FbInfo` destination, `rsi` length; only the first process started as compositor may map the framebuffer; maps uncached (PCD+PWT), NX, read/write user pages and suspends the kernel text console; returns `0`, `-1` short buffer, `-2` bad pointer, `-3` not compositor, `-5` no framebuffer, `-11` table/frame limit, `-12` more than 4096 pages |
 | 26 | assigned (M4A) | `shm_size(handle)` | `rdi` handle; returns the object size in bytes or `-1` bad handle |
 | 27 | assigned (M4A) | `sleep(ticks)` | `rdi` tick count; blocks in `BlockedSleep` until the tick deadline and returns `0`; zero ticks returns immediately |
-| 28..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 28 | assigned (M4B) | `input_read(event_ptr, len)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32); compositor only. Returns `0` when one event is copied, `1` when channel work is pending and no event was copied, `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard or channel work wakes the compositor |
+| 29..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -398,13 +399,13 @@ the copy helpers before use.
 | --- | --- |
 | Handles per process | 8 |
 | Shared-memory objects system-wide | 12 |
-| Pages per shared-memory object | 128 (512 KiB) |
-| Shared-memory pages system-wide | 512 (2 MiB) |
+| Pages per shared-memory object | 2025 (8,294,400 bytes = 1920x1080 32-bit buffer) |
+| Shared-memory pages system-wide | `min(free_frames_at_boot / 8, 16384)`; documented cap 64 MiB (16,384 pages). At 256 MiB with 50,734 free frames the limit is 6,341 pages; at 512 MiB it scales with free RAM |
 | Shared-memory mappings per process | 4 |
 | Channels | 8 |
 | Messages per channel direction | 8 |
 | Message size | 64 bytes |
-| Shared-memory mapping window | `0x40000000`, four 512 KiB slots |
+| Shared-memory mapping window | `0x40000000`, four 8,294,400-byte slots (`stride=8294400`) |
 | Framebuffer mapping window | `0x50000000`, up to 4096 pages |
 
 - A handle is an index into the calling process's own table. The same number
@@ -427,6 +428,56 @@ the copy helpers before use.
   returns `-5`.
 - Message layout (little-endian, 64 bytes): `kind u32@0`, `flags u32@4`,
   `sender_pid u64@8`, `arg0..arg4 u64@16..48`, `handle u64@56`.
+
+### M4B input, focus and window buffer limits
+
+All M4B input state is static and bounded. Interrupt handlers allocate nothing
+and print nothing; the input ring is 64 events of 32 bytes.
+
+- **Devices**: the PS/2 mouse is initialised on the i8042 aux port. ISA IRQ12
+  is routed through the IOAPIC to vector 67 (applying MADT overrides) only for
+  the desktop profile or the M4B gate. The non-desktop M3B path keeps its exact
+  two routes (keyboard vector 65, COM1 vector 66); `fb_map` switches the
+  keyboard to desktop event mode for the compositor. COM1 remains the serial
+  shell and console.
+- **Mouse decoding**: standard 3-byte packets with bit-3 sync checks; bytes
+  that arrive out of sync are discarded and counted. The IRQ handler reads only
+  aux bytes, pushes decoded events into the bounded ring, wakes a blocked
+  compositor reader, and sends EOI. If the IntelliMouse ID probe reports device
+  ID 3 (wheel), 4-byte packets decode the wheel as `INPUT_MOUSE_WHEEL`.
+- **Input event layout** (little-endian, 32 bytes, shared by kernel and user):
+  `kind u32@0`, `mods u32@4`, `code u32@8`, `value i32@12`, `dx i32@16`,
+  `dy i32@20`, `reserved u64@24`. Kinds: `1` key down, `2` key up,
+  `3` mouse move, `4` button down, `5` button up, `6` wheel. Modifier bits:
+  Shift `1`, Ctrl `2`, Alt `4`, Win `8`. Key codes are set-1 base codes, with
+  `0x100` set for E0-extended keys (for example Win = `0x15B`). Mouse `dx`/`dy`
+  are screen coordinates (positive right/down; raw PS/2 Y is negated in the
+  kernel); button value is `1` for left.
+- **Compositor-only delivery**: `input_read` returns `-3` to every process that
+  is not the compositor. The compositor blocks in `ProcessState::BlockedInput`
+  when no event or channel message is pending; an IRQ push or a channel send
+  marks the compositor ready again. The M4A channel receive path is unchanged
+  for clients. When the compositor exits or dies, desktop input mode is
+  disabled and the ring is cleared.
+- **Compositor behaviour**: a 12x18 software cursor is drawn and clamped to the
+  screen with damage tracking of only the old and new cursor rectangles.
+  Left click focuses and raises the window under the cursor; dragging the
+  title bar moves the window; the focused window is drawn with a white border
+  (`0x00FFFFFF`) instead of the unfocused orange. Alt+Tab cycles focus and
+  raises the next window; Win+D toggles showing the desktop. Alt and Win are
+  compositor shortcut modifiers: both their key-down and key-up events are
+  consumed, never forwarded to a client. Keyboard events are sent as `MSG_INPUT`
+  (`0x8003`) only to the focused window's client; a client never receives input
+  for another window. Idle with a still cursor copies 0 pixels and the
+  compositor blocks in `input_read`; its idle log carries a real cumulative
+  `total-pixels` counter, and the M4B gate measures zero compositor frame
+  copies in the idle window while no process is runnable and the CPU halts.
+
+The M4B verification gate (256 MiB and 512 MiB) drives QMP `input-send-event`
+for mouse moves, clicks, title-bar drag, Alt+Tab, Win+D and keys, checks focus,
+z-order and client receipt, pixel-checks the dragged screenshot, checks
+sync-loss recovery, idle halting, a 1920x1080 buffer create/map, over-limit
+refusals and no leaks.
 
 ## Fault containment proof
 

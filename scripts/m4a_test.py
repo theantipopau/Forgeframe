@@ -274,11 +274,15 @@ def check_desktop_pixels(checks: Checks, width: int, height: int, pixels: bytes)
 
 
 def check_gate_log(checks: Checks, log: str) -> None:
-    checks.ok(
-        "FORGEFRAME: m4a ipc init max-handles=8 max-shm-objects=12 max-shm-pages=512 max-shm-object-bytes=524288 max-mappings-per-process=4 channel-capacity=8 message-bytes=64"
-        in log,
-        "documented IPC limits logged",
+    ipc_init = re.search(
+        r"FORGEFRAME: m4a ipc init max-handles=8 max-shm-objects=12 "
+        r"max-shm-object-pages=2025 max-shm-object-bytes=8294400 "
+        r"max-shm-total-pages=\d+ max-shm-total-cap-pages=16384 free-frames-at-init=\d+ "
+        r"max-mappings-per-process=4 shm-map-base=0x40000000 shm-map-stride=8294400 "
+        r"channel-capacity=8 message-bytes=64",
+        log,
     )
+    checks.ok(ipc_init is not None, "documented IPC limits logged")
     checks.ok(
         "FORGEFRAME: m4a fb mapped" in log
         and "cache=uncached nx=yes owner=compositor console=serial-only" in log,
@@ -303,9 +307,13 @@ def check_gate_log(checks: Checks, log: str) -> None:
         log.count("pixels-copied=40960") >= 14,
         "each buffer update copied only its 256x160=40960 pixel rectangle",
     )
+    idle_compositor = re.search(
+        r"FORGEFRAME: m4a compositor idle frames=17 total-pixels=(\d+) action=input-read-block",
+        log,
+    )
     checks.ok(
-        "FORGEFRAME: m4a compositor idle frames=17 pixels-copied=0 action=channel-recv-block" in log,
-        "idle compositor copied 0 pixels and blocked in channel receive",
+        idle_compositor is not None and int(idle_compositor.group(1)) > 0,
+        "idle compositor reported its real cumulative pixel counter and blocked in input_read",
     )
     idle_match = re.search(
         r"FORGEFRAME: m4a gate idle ticks-before=(\d+) ticks-after=(\d+) halts=(\d+) idle-halts-before=(\d+) idle-halts-after=(\d+) pixels-copied=0 action=idle-halt",
@@ -323,6 +331,7 @@ def check_gate_log(checks: Checks, log: str) -> None:
     checks.ok("FORGEFRAME: m4a probe PASS failures=0" in log, "isolation/limit probe passed")
     for check in [
         "fb-map-denied result=PASS value=-3",
+        "input-read-denied result=PASS value=-3",
         "shm-map-forged-999 result=PASS value=-1",
         "shm-map-empty-table result=PASS value=-1",
         "shm-create-too-large result=PASS value=-12",
@@ -464,7 +473,10 @@ def check_desktop_log(checks: Checks, log: str) -> None:
     checks.ok("FORGEFRAME: m3b shell ready" in log, "shell started with desktop")
     checks.ok("FORGEFRAME: m4a demo done role=A" in log, "demo A finished its frames")
     checks.ok("FORGEFRAME: m4a demo done role=B" in log, "demo B finished its frames")
-    checks.ok("FORGEFRAME: m4a compositor idle" in log and "pixels-copied=0" in log, "desktop idle copied 0 pixels")
+    checks.ok(
+        "FORGEFRAME: m4a compositor idle" in log and "action=input-read-block" in log,
+        "desktop idle compositor blocked in input_read",
+    )
     checks.ok("Built-in commands" in log, "shell answered help over COM1 while desktop was running")
     checks.ok("FORGEFRAME: FATAL" not in log, "no kernel FATAL")
     checks.ok("KERNEL PANIC" not in log, "no kernel panic")

@@ -19,6 +19,7 @@ const PORT_COMMAND: u16 = 0x64;
 
 const STATUS_OUTPUT_FULL: u8 = 1 << 0;
 const STATUS_INPUT_FULL: u8 = 1 << 1;
+const STATUS_AUX_DATA: u8 = 1 << 5;
 
 const KEY_LEFT_SHIFT: u8 = 0x2A;
 const KEY_RIGHT_SHIFT: u8 = 0x36;
@@ -31,8 +32,11 @@ const KEY_SPACE: u8 = 0x39;
 struct KeyboardState {
     shift: bool,
     ctrl: bool,
+    alt: bool,
+    win: bool,
     caps: bool,
     extended: bool,
+    pause_remaining: u8,
 }
 
 impl KeyboardState {
@@ -40,8 +44,11 @@ impl KeyboardState {
         Self {
             shift: false,
             ctrl: false,
+            alt: false,
+            win: false,
             caps: false,
             extended: false,
+            pause_remaining: 0,
         }
     }
 }
@@ -170,7 +177,82 @@ pub fn init() -> bool {
     ready
 }
 
-/// IRQ1 handler: read pending scancodes, translate and push to the console.
+/// Decode one scan-code set 1 byte into a desktop input event keyed by base
+/// code plus 0x100 for E0-prefixed keys. Returns None for prefix bytes or
+/// ignored codes. Updates modifier, Caps Lock and prefix state.
+fn desktop_event(state: &mut KeyboardState, scancode: u8) -> Option<crate::input::InputEvent> {
+    if state.pause_remaining > 0 {
+        // Ignore the rest of the 6-byte set-1 Pause sequence after E1.
+        state.pause_remaining -= 1;
+        return None;
+    }
+    if scancode == 0xE0 {
+        state.extended = true;
+        return None;
+    }
+    if scancode == 0xE1 {
+        state.pause_remaining = 5;
+        return None;
+    }
+    let extended = state.extended;
+    state.extended = false;
+    let release = scancode & 0x80 != 0;
+    let base = scancode & 0x7F;
+    if base == 0 {
+        return None;
+    }
+    let down = !release;
+    if !extended {
+        match base {
+            KEY_LEFT_SHIFT | KEY_RIGHT_SHIFT => state.shift = down,
+            KEY_LEFT_CTRL => state.ctrl = down,
+            0x38 => state.alt = down,
+            KEY_CAPS_LOCK => {
+                if down {
+                    state.caps = !state.caps;
+                }
+            }
+            _ => {}
+        }
+    } else {
+        match base {
+            0x1D => state.ctrl = down,
+            0x38 => state.alt = down,
+            0x5B | 0x5C => state.win = down,
+            _ => {}
+        }
+    }
+    let mut mods = 0u32;
+    if state.shift {
+        mods |= crate::input::MOD_SHIFT;
+    }
+    if state.ctrl {
+        mods |= crate::input::MOD_CTRL;
+    }
+    if state.alt {
+        mods |= crate::input::MOD_ALT;
+    }
+    if state.win {
+        mods |= crate::input::MOD_WIN;
+    }
+    let code = base as u32 | if extended { 0x100 } else { 0 };
+    Some(crate::input::InputEvent {
+        kind: if down {
+            crate::input::INPUT_KEY_DOWN
+        } else {
+            crate::input::INPUT_KEY_UP
+        },
+        mods,
+        code,
+        value: 0,
+        dx: 0,
+        dy: 0,
+        reserved: 0,
+    })
+}
+
+/// IRQ1 handler: read pending keyboard scancodes. In desktop mode events go
+/// to the compositor-only input ring; otherwise translate to the M3B console.
 pub fn handle_irq() {
     if !READY.load(Ordering::Relaxed) {
         return;
@@ -181,11 +263,19 @@ pub fn handle_irq() {
         if status & STATUS_OUTPUT_FULL == 0 {
             break;
         }
+        if status & STATUS_AUX_DATA != 0 {
+            // Leave auxiliary-port mouse bytes for the IRQ12 handler.
+            break;
+        }
         // SAFETY: status reported a scancode in the output buffer.
         let scancode = unsafe { inb(PORT_DATA) };
         // SAFETY: single core, IF clear, state is only touched here and at init.
         let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
-        if let Some(byte) = translate(state, scancode) {
+        if crate::input::desktop_mode() {
+            if let Some(event) = desktop_event(state, scancode) {
+                let _ = crate::input::push_from_irq(event);
+            }
+        } else if let Some(byte) = translate(state, scancode) {
             crate::console::push_byte(byte);
         }
     }

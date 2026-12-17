@@ -101,6 +101,8 @@ m4a-desktop = []
 # Milestone 4A compositor/window-model gate and compositor-crash gate.
 m4a-gate-test = ["qemu-test-exit", "framebuffer-console"]
 m4a-crash-test = ["qemu-test-exit", "framebuffer-console"]
+# Milestone 4B input/focus gate: desktop profile with PS/2 mouse IRQ12.
+m4b-gate-test = ["qemu-test-exit", "framebuffer-console"]
 
 [profile.dev]
 panic = "abort"

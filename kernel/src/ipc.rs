@@ -22,12 +22,13 @@ use crate::sched::MAX_PROCESSES;
 pub const MAX_HANDLES: usize = 8;
 /// Documented maximum shared-memory objects in the system.
 pub const MAX_SHM_OBJECTS: usize = 12;
-/// Documented maximum pages in one shared-memory object (512 KiB).
-pub const MAX_SHM_OBJECT_PAGES: usize = 128;
+/// Documented maximum pages in one shared-memory object (1920x1080x4 bytes).
+pub const MAX_SHM_OBJECT_PAGES: usize = 2025;
 /// Documented maximum bytes in one shared-memory object.
 pub const MAX_SHM_OBJECT_BYTES: u64 = (MAX_SHM_OBJECT_PAGES as u64) * 4096;
-/// Documented system-wide shared-memory page cap (2 MiB).
-pub const MAX_SHM_TOTAL_PAGES: usize = 512;
+/// Documented system-wide shared-memory cap: min(available free frames / 8,
+/// MAX_SHM_TOTAL_CAP_PAGES). The dynamic limit is computed once at boot.
+pub const MAX_SHM_TOTAL_CAP_PAGES: usize = 16_384;
 /// Documented per-process shared-memory mapping cap.
 pub const MAX_SHM_MAPPINGS: usize = 4;
 /// Documented maximum client/compositor channels.
@@ -36,7 +37,8 @@ pub const MAX_CHANNELS: usize = 8;
 pub const CHANNEL_CAPACITY: usize = 8;
 /// Documented fixed message size in bytes.
 pub const MESSAGE_BYTES: usize = 64;
-/// Shared-memory mapping window: four 512 KiB slots.
+/// Shared-memory mapping window: four 8,294,400-byte slots (stride matches the
+/// maximum object so 1920x1080 32-bit buffers fit without overlap).
 pub const SHM_MAP_BASE: u64 = 0x4000_0000;
 pub const SHM_MAP_STRIDE: u64 = MAX_SHM_OBJECT_BYTES;
 /// Framebuffer mapping window for the compositor.
@@ -311,6 +313,7 @@ static mut MAPPINGS: [[Mapping; MAX_SHM_MAPPINGS]; MAX_PROCESSES] =
     [[Mapping::EMPTY; MAX_SHM_MAPPINGS]; MAX_PROCESSES];
 static mut SHM_OBJECTS: [ShmObject; MAX_SHM_OBJECTS] = [ShmObject::EMPTY; MAX_SHM_OBJECTS];
 static mut SHM_TOTAL_PAGES: usize = 0;
+static mut SHM_TOTAL_LIMIT: usize = 0;
 static mut CHANNELS: [Channel; MAX_CHANNELS] = [Channel::EMPTY; MAX_CHANNELS];
 static mut PROC_CHANNEL: [i8; MAX_PROCESSES] = [-1; MAX_PROCESSES];
 static mut COMPOSITOR: CompositorState = CompositorState::EMPTY;
@@ -334,6 +337,11 @@ fn shm_objects() -> &'static mut [ShmObject; MAX_SHM_OBJECTS] {
 fn total_pages() -> &'static mut usize {
     // SAFETY: as `handles`.
     unsafe { &mut *core::ptr::addr_of_mut!(SHM_TOTAL_PAGES) }
+}
+
+fn total_limit() -> usize {
+    // SAFETY: single core, IF=0; initialized once in `init`.
+    unsafe { *core::ptr::addr_of!(SHM_TOTAL_LIMIT) }
 }
 
 fn channels() -> &'static mut [Channel; MAX_CHANNELS] {
@@ -365,13 +373,24 @@ pub fn init() {
         *core::ptr::addr_of_mut!(PROC_CHANNEL) = [-1; MAX_PROCESSES];
         *core::ptr::addr_of_mut!(COMPOSITOR) = CompositorState::EMPTY;
     }
+    let free_frames = frames::stats().map(|stats| stats.free).unwrap_or(0);
+    let limit = ((free_frames / 8) as usize).min(MAX_SHM_TOTAL_CAP_PAGES);
+    // SAFETY: single-threaded boot, IF=0, before any process exists.
+    unsafe {
+        *core::ptr::addr_of_mut!(SHM_TOTAL_LIMIT) = limit;
+    }
     kprintln!(
-        "FORGEFRAME: m4a ipc init max-handles={} max-shm-objects={} max-shm-pages={} max-shm-object-bytes={} max-mappings-per-process={} channel-capacity={} message-bytes={}",
+        "FORGEFRAME: m4a ipc init max-handles={} max-shm-objects={} max-shm-object-pages={} max-shm-object-bytes={} max-shm-total-pages={} max-shm-total-cap-pages={} free-frames-at-init={} max-mappings-per-process={} shm-map-base=0x{:x} shm-map-stride={} channel-capacity={} message-bytes={}",
         MAX_HANDLES,
         MAX_SHM_OBJECTS,
-        MAX_SHM_TOTAL_PAGES,
+        MAX_SHM_OBJECT_PAGES,
         MAX_SHM_OBJECT_BYTES,
+        limit,
+        MAX_SHM_TOTAL_CAP_PAGES,
+        free_frames,
         MAX_SHM_MAPPINGS,
+        SHM_MAP_BASE,
+        SHM_MAP_STRIDE,
         CHANNEL_CAPACITY,
         MESSAGE_BYTES
     );
@@ -403,6 +422,21 @@ pub fn compositor_alive() -> bool {
 
 pub fn compositor_fb_mapped() -> bool {
     compositor().fb_mapped
+}
+
+/// True when the compositor has client messages or peer-gone events queued.
+/// `SYS_INPUT_READ` returns 1 so the compositor drains them with channel_recv.
+pub fn compositor_has_work() -> bool {
+    let state = compositor();
+    if !state.assigned || !state.alive {
+        return false;
+    }
+    for channel in channels().iter() {
+        if channel.used && (channel.c2s.len > 0 || channel.peer_gone_pending) {
+            return true;
+        }
+    }
+    false
 }
 
 fn alloc_handle(slot: usize, object: usize) -> Option<u64> {
@@ -466,7 +500,8 @@ fn close_handle_internal(slot: usize, handle: u64) -> bool {
 
 fn alloc_shm_object(pages: usize) -> Option<usize> {
     let total = total_pages();
-    if *total + pages > MAX_SHM_TOTAL_PAGES {
+    let limit = total_limit();
+    if limit == 0 || *total + pages > limit {
         return None;
     }
     let objects = shm_objects();
@@ -481,11 +516,17 @@ fn alloc_shm_object(pages: usize) -> Option<usize> {
         return None;
     }
     let hhdm = limine::hhdm_offset()?;
-    let mut allocated = [0u64; MAX_SHM_OBJECT_PAGES];
-    for page in 0..pages {
+    // Write the frame list directly into the static object slot. A local
+    // [u64; 2025] array would exceed the 16 KiB process kernel stack when this
+    // path is inlined into the syscall dispatch frame.
+    let mut page = 0usize;
+    while page < pages {
         let Some(frame) = frames::alloc_frame() else {
-            for undo in 0..page {
-                let _ = frames::free_frame(allocated[undo]);
+            let mut undo = 0usize;
+            while undo < page {
+                let _ = frames::free_frame(objects[index].frames[undo]);
+                objects[index].frames[undo] = 0;
+                undo += 1;
             }
             return None;
         };
@@ -494,12 +535,17 @@ fn alloc_shm_object(pages: usize) -> Option<usize> {
         unsafe {
             core::ptr::write_bytes((hhdm + frame) as *mut u8, 0, 4096);
         }
-        allocated[page] = frame;
+        objects[index].frames[page] = frame;
+        page += 1;
+    }
+    // Clear the unused tail of a recycled slot without a large stack copy.
+    while page < MAX_SHM_OBJECT_PAGES {
+        objects[index].frames[page] = 0;
+        page += 1;
     }
     objects[index].used = true;
     objects[index].pages = pages as u16;
     objects[index].refs = 1;
-    objects[index].frames = allocated;
     *total += pages;
     Some(index)
 }
@@ -551,11 +597,21 @@ fn shm_create(slot: usize, pid: u64, size: u64) -> u64 {
         return E_NO_SPACE;
     }
     let Some(object) = alloc_shm_object(pages) else {
+        let limit = total_limit();
+        let used = *total_pages();
+        let reason = if limit == 0 || used.saturating_add(pages) > limit {
+            "system-shm-limit"
+        } else {
+            "no-space"
+        };
         kprintln!(
-            "FORGEFRAME: m4a shm create refused pid={} reason=no-space pages={} total-max={} ret=-11",
+            "FORGEFRAME: m4a shm create refused pid={} reason={} pages={} used-pages={} max-total-pages={} cap-pages={} ret=-11",
             pid,
+            reason,
             pages,
-            MAX_SHM_TOTAL_PAGES
+            used,
+            limit,
+            MAX_SHM_TOTAL_CAP_PAGES
         );
         return E_NO_SPACE;
     };
@@ -846,13 +902,15 @@ fn fb_map(
         state.fb_mapped = true;
         state.fb_pages = pages;
         state.fb_offset = offset;
+        // Desktop keyboard input now goes to the compositor input ring.
+        crate::input::set_desktop_mode(true);
         #[cfg(any(
             not(feature = "qemu-test-exit"),
             feature = "framebuffer-console"
         ))]
         crate::framebuffer::console_suspend_for_compositor();
         kprintln!(
-            "FORGEFRAME: m4a fb mapped pid={} base=0x{:x} pages={} cache=uncached nx=yes owner=compositor console=serial-only",
+            "FORGEFRAME: m4a fb mapped pid={} base=0x{:x} pages={} cache=uncached nx=yes owner=compositor console=serial-only desktop-input=compositor",
             pid,
             FB_MAP_BASE + offset,
             pages
@@ -1015,6 +1073,7 @@ fn channel_send(
         if !channels()[found].s2c.push(message) {
             return E_QUEUE_FULL;
         }
+        crate::sched::wake_compositor_for_channel();
         return 0;
     }
     if peer_pid != 0 {
@@ -1075,6 +1134,7 @@ fn channel_send(
     if !channels()[channel_index].c2s.push(message) {
         return E_QUEUE_FULL;
     }
+    crate::sched::wake_compositor_for_channel();
     0
 }
 
@@ -1201,6 +1261,8 @@ pub fn on_process_zombie(slot: usize, pid: u64) {
     let state = compositor();
     if state.assigned && state.pid == pid {
         state.alive = false;
+        crate::input::set_desktop_mode(false);
+        crate::input::clear();
         let comp_slot = state.slot;
         for index in 0..MAX_CHANNELS {
             if channels()[index].used {
@@ -1228,6 +1290,7 @@ pub fn on_process_zombie(slot: usize, pid: u64) {
             channels()[channel_index].c2s.clear();
             channels()[channel_index].s2c.clear();
             channels()[channel_index].peer_gone_pending = true;
+            crate::sched::wake_compositor_for_channel();
         }
         proc_channel()[slot] = -1;
     }

@@ -160,6 +160,8 @@ pub const SYS_FB_MAP: u64 = 25;
 pub const SYS_SHM_SIZE: u64 = 26;
 /// M4A blocking sleep syscall: sleep(ticks).
 pub const SYS_SLEEP: u64 = 27;
+/// M4B compositor-only input event read: input_read(event_ptr, len).
+pub const SYS_INPUT_READ: u64 = 28;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -293,18 +295,23 @@ pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
 #[cfg(any(
     feature = "m4a-desktop",
     feature = "m4a-gate-test",
-    feature = "m4a-crash-test"
+    feature = "m4a-crash-test",
+    feature = "m4b-gate-test"
 ))]
 pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.elf");
 #[cfg(any(
     feature = "m4a-desktop",
     feature = "m4a-gate-test",
-    feature = "m4a-crash-test"
+    feature = "m4a-crash-test",
+    feature = "m4b-gate-test"
 ))]
 pub static DEMO_ELF: &[u8] = include_bytes!("../../build/user/demo.elf");
 /// M4A isolation/limit probe, embedded only in the M4A gate image.
 #[cfg(feature = "m4a-gate-test")]
 pub static M4A_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4a-probe.elf");
+/// M4B buffer-limit and input-isolation probe, embedded only in the M4B gate.
+#[cfg(feature = "m4b-gate-test")]
+pub static M4B_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4b-probe.elf");
 
 const _: () = {
     assert!(USER_STACK_BASE == 0x7ff000);
@@ -1014,6 +1021,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_SLEEP => {
             if scheduled {
                 crate::sched::syscall_sleep_current(frame, frame.rdi)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_INPUT_READ => {
+            if scheduled {
+                crate::sched::syscall_input_current(frame)
             } else {
                 E_NOT_PERMITTED
             }

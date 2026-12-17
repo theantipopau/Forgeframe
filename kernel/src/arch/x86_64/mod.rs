@@ -90,6 +90,9 @@ pub const QEMU_M4A_EXIT_CODE: u32 = 0x24;
 /// Exit value for a passed M4A compositor-crash gate. QEMU turns it into status 75.
 #[cfg(feature = "m4a-crash-test")]
 pub const QEMU_M4A_CRASH_EXIT_CODE: u32 = 0x25;
+/// Exit value for a passed M4B input/focus gate. QEMU turns it into status 77.
+#[cfg(feature = "m4b-gate-test")]
+pub const QEMU_M4B_EXIT_CODE: u32 = 0x26;
 
 /// Write one byte to an I/O port.
 ///

@@ -121,6 +121,10 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     let mut info = sys::FbInfo::ZERO;
     expect(b"fb-map-denied", sys::fb_map(&mut info), -3);
 
+    // M4B isolation: only the compositor may read input events.
+    let mut input_event = sys::InputEvent::EMPTY;
+    expect(b"input-read-denied", sys::input_read(&mut input_event), -3);
+
     // Forged handles and handles before any object exists.
     expect(b"shm-map-forged-999", sys::shm_map(999), -1);
     expect(b"shm-map-forged-max", sys::shm_map(0xffff_ffff), -1);
@@ -130,7 +134,11 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     // Size validation.
     expect(b"shm-create-zero", sys::shm_create(0), -1);
     expect(b"shm-create-unaligned", sys::shm_create(4097), -1);
-    expect(b"shm-create-too-large", sys::shm_create(528384), -12);
+    expect(
+        b"shm-create-too-large",
+        sys::shm_create(sys::SHM_MAX_OBJECT_BYTES + 4096),
+        -12,
+    );
 
     // Mapping limit: four mappings per process.
     let handle = sys::shm_create(4096);

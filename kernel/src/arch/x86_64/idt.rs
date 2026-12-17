@@ -285,6 +285,8 @@ global_asm!(
     /* M3B: two IOAPIC device vectors (keyboard IRQ1 and COM1 IRQ4). */
     irq_stub 65
     irq_stub 66
+    /* M4B: PS/2 mouse on IOAPIC IRQ12. */
+    irq_stub 67
 
     irq_common:
         cld
@@ -360,7 +362,7 @@ global_asm!(
     .p2align 3
     .global ioapic_vector_table
     ioapic_vector_table:
-        .quad irq_65, irq_66
+        .quad irq_65, irq_66, irq_67
     "#
 );
 
@@ -373,8 +375,8 @@ extern "C" {
     /// Two APIC handler addresses: vector 64 (tick) and 255 (spurious).
     #[cfg(not(feature = "legacy-pic-timer"))]
     static apic_vector_table: [u64; 2];
-    /// Two IOAPIC handler addresses: vector 65 (keyboard) and 66 (COM1).
-    static ioapic_vector_table: [u64; 2];
+    /// Three IOAPIC handler addresses: 65 (keyboard), 66 (COM1), 67 (mouse).
+    static ioapic_vector_table: [u64; 3];
 }
 
 /// Vector of the M1E periodic tick.
@@ -387,6 +389,8 @@ pub const LAPIC_SPURIOUS_VECTOR: usize = 255;
 pub const IOAPIC_KEYBOARD_VECTOR: usize = 65;
 /// Documented M3B vector for IOAPIC IRQ4 (COM1 receive).
 pub const IOAPIC_COM1_VECTOR: usize = 66;
+/// Documented M4B vector for IOAPIC IRQ12 (PS/2 mouse auxiliary port).
+pub const IOAPIC_MOUSE_VECTOR: usize = 67;
 
 /// First byte of the kernel IDT.
 pub fn idt_base() -> u64 {
@@ -569,18 +573,23 @@ pub unsafe fn install_apic_gates() -> bool {
     ok
 }
 
-/// Install interrupt gates for vectors 65 (keyboard) and 66 (COM1).
+/// Install interrupt gates for vectors 65 (keyboard) and 66 (COM1), plus
+/// vector 67 (mouse IRQ12) when `include_mouse` is true. The M3B gate and
+/// non-desktop boots keep the exact two-vector form.
 ///
 /// # Safety
 /// Must run once at CPL0 with interrupts disabled, after [`init`], before the
 /// IOAPIC entries are unmasked or `sti` executes.
-pub unsafe fn install_ioapic_gates() -> bool {
-    let vectors = [IOAPIC_KEYBOARD_VECTOR, IOAPIC_COM1_VECTOR];
+pub unsafe fn install_ioapic_gates(include_mouse: bool) -> bool {
+    let mut vectors = [IOAPIC_KEYBOARD_VECTOR, IOAPIC_COM1_VECTOR, IOAPIC_MOUSE_VECTOR];
+    let count = if include_mouse { 3 } else { 2 };
+    vectors[0] = IOAPIC_KEYBOARD_VECTOR;
+    vectors[1] = IOAPIC_COM1_VECTOR;
     // SAFETY: single-threaded boot code owns the static and interrupts are
     // disabled while the gates are written.
     unsafe {
         let idt = core::ptr::addr_of_mut!(IDT);
-        for (index, vector) in vectors.iter().enumerate() {
+        for (index, vector) in vectors.iter().take(count).enumerate() {
             (*(*idt).0.as_mut_ptr().add(*vector)) =
                 IdtEntry::interrupt_gate(ioapic_vector_table[index], 0);
         }
@@ -588,8 +597,8 @@ pub unsafe fn install_ioapic_gates() -> bool {
     let mut present = 0u32;
     let mut matched = 0u32;
     let mut ist_zero = 0u32;
-    for (index, vector) in vectors.iter().enumerate() {
-        // SAFETY: both vectors are below 256 and the IDT is installed.
+    for (index, vector) in vectors.iter().take(count).enumerate() {
+        // SAFETY: every vector is below 256 and the IDT is installed.
         let entry = unsafe { &(*core::ptr::addr_of!(IDT)).0[*vector] };
         if entry.type_attr & 0x80 != 0 {
             present += 1;
@@ -606,15 +615,29 @@ pub unsafe fn install_ioapic_gates() -> bool {
             matched += 1;
         }
     }
-    let ok = present == 2 && matched == 2 && ist_zero == 2;
-    kprintln!(
-        "FORGEFRAME: m3b idt gates vectors=65,66 present={} handler-match={} selector=0x{:04x} ist=0 ist-zero={}/2 base=0x{:016x} verified={}",
-        present,
-        matched,
-        KERNEL_CODE_SELECTOR,
-        ist_zero,
-        idt_base(),
-        if ok { "yes" } else { "no" }
-    );
+    let ok = present == count as u32
+        && matched == count as u32
+        && ist_zero == count as u32;
+    if include_mouse {
+        kprintln!(
+            "FORGEFRAME: m4b idt gates vectors=65,66,67 present={} handler-match={} selector=0x{:04x} ist=0 ist-zero={}/3 base=0x{:016x} verified={}",
+            present,
+            matched,
+            KERNEL_CODE_SELECTOR,
+            ist_zero,
+            idt_base(),
+            if ok { "yes" } else { "no" }
+        );
+    } else {
+        kprintln!(
+            "FORGEFRAME: m3b idt gates vectors=65,66 present={} handler-match={} selector=0x{:04x} ist=0 ist-zero={}/2 base=0x{:016x} verified={}",
+            present,
+            matched,
+            KERNEL_CODE_SELECTOR,
+            ist_zero,
+            idt_base(),
+            if ok { "yes" } else { "no" }
+        );
+    }
     ok
 }

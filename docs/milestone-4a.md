@@ -70,7 +70,8 @@ the existing copy helpers.
   while asleep; the idle task halts the CPU between ticks.
 
 Syscall numbers 18..27 are assigned in the single table in
-[`process-model.md`](process-model.md).
+[`process-model.md`](process-model.md). M4B later raises the shared-memory
+object/total limits and the mapping stride (`docs/milestone-4b.md`, syscall 28).
 
 ## Compositor and demo clients
 
