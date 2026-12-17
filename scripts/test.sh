@@ -1270,6 +1270,45 @@ fi
 echo "FONT WORD CHECK: PASS (rendered at 2x into build/generated/word_check.png)"
 
 # ---------------------------------------------------------------------------
+# Forgeframe icon set: SVG sources, FFICON1 blob, malformed fixtures and sheet.
+# The compile is deterministic; the committed blob, manifest and sheet must
+# match a fresh compile, and icon_check.py runs the strict decoder, fixtures,
+# source negative controls, contrast checks and sheet comparison.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== icon asset: compile SVG sources, check blob, fixtures and sheet =="
+ICON_TMP="build/logs/icons-check"
+rm -rf "$ICON_TMP"
+mkdir -p "$ICON_TMP"
+if ! python scripts/icon_asset.py \
+    --out "$ICON_TMP/forgeframe-icons.bin" \
+    --manifest "$ICON_TMP/icons.txt" \
+    --sheet "$ICON_TMP/sheet.png" \
+    --fixtures "$ICON_TMP/fixtures" \
+    > build/logs/icons-compile.out 2> build/logs/icons-compile.err; then
+    echo "ICONS: FAIL (icon compile)"
+    cat build/logs/icons-compile.err
+    exit 1
+fi
+if ! cmp -s "$ICON_TMP/forgeframe-icons.bin" assets/icons/forgeframe-icons.bin; then
+    echo "ICONS: FAIL (compiled blob differs from committed assets/icons/forgeframe-icons.bin)"
+    exit 1
+fi
+if ! cmp -s "$ICON_TMP/icons.txt" assets/icons/icons.txt; then
+    echo "ICONS: FAIL (manifest differs from committed assets/icons/icons.txt)"
+    exit 1
+fi
+if ! cmp -s "$ICON_TMP/sheet.png" assets/icons/sheet.png; then
+    echo "ICONS: FAIL (rendered sheet differs from committed assets/icons/sheet.png)"
+    exit 1
+fi
+if ! python scripts/icon_check.py; then
+    echo "ICONS: FAIL (blob, fixtures, sources, sheet or contrast check)"
+    exit 1
+fi
+echo "ICONS: PASS (18 icons, 144 glyphs, 32 malformed fixtures rejected, sheet matches)"
+
+# ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no
 # m3c-gate-test feature: its kernel must not contain the gate-only block
 # syscall handler, and calling the old number 9 or the reserved test-range

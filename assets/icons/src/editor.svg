@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Editor: page with folded corner and text lines</title>
+  <desc>Forgeframe Editor glyph: solid page with a folded top-right corner and three negative-space text lines.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M5.4,4 Q5.4,2 7.4,2 L11.8,2 L18.6,8.8 L18.6,20 Q18.6,22 16.6,22 L7.4,22 Q5.4,22 5.4,20 Z M8,10.2 L16,10.2 L16,12.4 L8,12.4 Z M8,13.7 L16,13.7 L16,15.9 L8,15.9 Z M8,17.2 L12.6,17.2 L12.6,19.4 L8,19.4 Z"/>
+  <path fill="currentColor" d="M14.3,2 L18.5,2 L18.5,6.2 Z"/>
+</svg>

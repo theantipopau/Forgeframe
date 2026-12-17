@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Terminal: rounded window tile with prompt chevron and underscore</title>
+  <desc>Forgeframe Terminal glyph: solid rounded tile with a negative-space prompt chevron and baseline underscore.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M5.8,3.6 Q2.6,3.6 2.6,6.8 L2.6,17.2 Q2.6,20.4 5.8,20.4 L18.2,20.4 Q21.4,20.4 21.4,17.2 L21.4,6.8 Q21.4,3.6 18.2,3.6 Z M7.413,7.587 L11.826,12 L7.413,16.413 L5.787,14.787 L8.574,12 L5.787,9.213 Z M14,14.8 L18.6,14.8 Q19.6,14.8 19.6,15.8 L19.6,16.4 Q19.6,17.4 18.6,17.4 L14,17.4 Q13,17.4 13,16.4 L13,15.8 Q13,14.8 14,14.8 Z"/>
+</svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>App: generic app window with title bar</title>
+  <desc>Generic Forgeframe app and running-window glyph: rounded frame with a wide title bar and negative content area.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M5.6,4 Q2.6,4 2.6,7 L2.6,17 Q2.6,20 5.6,20 L18.4,20 Q21.4,20 21.4,17 L21.4,7 Q21.4,4 18.4,4 Z M6.4,8.2 L17.6,8.2 Q19,8.2 19,9.6 L19,16.2 Q19,17.6 17.6,17.6 L6.4,17.6 Q5,17.6 5,16.2 L5,9.6 Q5,8.2 6.4,8.2 Z"/>
+</svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Task Manager: rounded tile with activity bars</title>
+  <desc>Forgeframe Task Manager glyph: rounded tile with three negative-space performance bars.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M5.8,3.6 Q2.6,3.6 2.6,6.8 L2.6,17.2 Q2.6,20.4 5.8,20.4 L18.2,20.4 Q21.4,20.4 21.4,17.2 L21.4,6.8 Q21.4,3.6 18.2,3.6 Z M6.8,13.6 L9.2,13.6 L9.2,17 L6.8,17 Z M10.8,9.2 L13.2,9.2 L13.2,17 L10.8,17 Z M14.8,11.4 L17.2,11.4 L17.2,17 L14.8,17 Z"/>
+</svg>

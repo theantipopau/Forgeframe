@@ -13,7 +13,7 @@ installed system-wide.
 | Limine | 12.11.3 (`limine-binary.zip`, sha256 `e441f2c36038c3f59077f3ca0c4f1c67b90044353fad091d1ea2781f40d85cdd`) | BSD-2-Clause | Booting the kernel | `BOOTX64.EFI` (UEFI x86_64 loader) and the boot protocol implementation |
 | OVMF (edk2 via `rust-osdev/ovmf-prebuilt`) | `edk2-stable202611-r1` (`-bin.tar.xz`, sha256 `b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554`) | BSD-2-Clause-Patent | UEFI firmware in the VM | `x64/code.fd` (3,653,632 bytes) and `x64/vars.fd` (540,672 bytes) |
 | QEMU for Windows x86_64 | 10.2.0, build `20251224` (`qemu-w64-setup-20251224.exe`, sha512 `f37d9ee8f498879b7ca92a9959d30ce7971f9894f584de574f2ac6f5ba925a7265e9d8556d0f56bc75e4e384fc7cac6baed78a89c2e42cdbef109724f01ec16c`) | GPL-2.0 | Running the VM | `qemu-system-x86_64.exe`, BIOS/VGA ROMs, `isa-debug-exit` |
-| Python | 3.12 (host) | PSF-2.0 | Image builder, logo converter, font compiler, smoke test, screenshot tool | `scripts/*.py` need no third-party packages; `scripts/logo_asset.py`, `scripts/font_asset.py`, `scripts/font_gap_check.py` and `scripts/font_nearest_match.py` use only the Python standard library (PNG decode, palette/RLE encode, glyph-source validation, bitmap compile, PNG specimen/compare/word-check writer, box/block gap check and 16x32-to-8x16 nearest-match check) |
+| Python | 3.12 (host) | PSF-2.0 | Image builder, logo converter, font compiler, icon compiler, smoke test, screenshot tool | `scripts/*.py` need no third-party packages; `scripts/logo_asset.py`, `scripts/font_asset.py`, `scripts/font_gap_check.py`, `scripts/font_nearest_match.py`, `scripts/icon_asset.py` and `scripts/icon_check.py` use only the Python standard library (PNG decode, palette/RLE encode, glyph-source validation, bitmap compile, PNG specimen/compare/word-check writer, box/block gap check, 16x32-to-8x16 nearest-match check, strict SVG-subset parse and rasterise, FFICON1 compile/fixture writer/sheet renderer and strict decoder/check) |
 | 7-Zip | host install | LGPL-2.1-or-later | Unpacking the QEMU installer and the OVMF archive | Never invoked by the kernel or the image itself |
 | Git Bash (MSYS2) | host install | GPL-2.0-or-later | Shell for the scripts | Bash, `curl`, `sha256sum`, `unzip` |
 
@@ -84,6 +84,20 @@ These cost real debugging time, so they are recorded rather than hidden.
 - No Microsoft font (Segoe UI, Cascadia or any other) is shipped, embedded or
   copied, and no outline is traced from another font. Cascadia is excluded
   unless its own licence is checked and recorded before use.
+
+## Icons
+
+- The Forgeframe icon set is original artwork in
+  [`assets/icons/src/`](../assets/icons/src/): 18 SVG sources on a 24x24 grid,
+  drawn from scratch for this repository under the code licence (MIT OR
+  Apache-2.0). No third-party icon set is used, and no Microsoft icon is
+  copied, traced or adapted.
+- `scripts/icon_asset.py` (Python standard library only) validates the strict
+  SVG subset, rasterises the icons at 16, 24, 32 and 48 px with light, dark
+  and high-contrast variants, and writes the compact `FFICON1` blob, manifest,
+  malformed fixtures and review sheet. `scripts/icon_check.py` is the strict
+  decoder and fixture/contrast/sheet check. The format and parser rules are in
+  [`specs/icons.md`](specs/icons.md).
 
 ## Not used
 

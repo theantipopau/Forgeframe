@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Browser: globe ring with meridian and equator</title>
+  <desc>Forgeframe Browser glyph: bold outer ring, vertical meridian ellipse ring and equator bar.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M12,3 A9,9 0 0 0 12,21 A9,9 0 0 0 12,3 Z M12,5.4 A6.6,6.6 0 0 0 12,18.6 A6.6,6.6 0 0 0 12,5.4 Z"/>
+  <path fill="currentColor" fill-rule="evenodd" d="M12,5 A4.2,7 0 0 0 12,19 A4.2,7 0 0 0 12,5 Z M12,7 A2.2,5 0 0 0 12,17 A2.2,5 0 0 0 12,7 Z"/>
+  <rect x="5.2" y="10.8" width="13.6" height="2.4" rx="1.2" fill="currentColor"/>
+</svg>

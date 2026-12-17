@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Battery: battery outline with charge bar and terminal</title>
+  <desc>Forgeframe power tray glyph: rounded battery outline, terminal nub and a partial charge bar.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M5.4,6.8 Q2.8,6.8 2.8,9.4 L2.8,14.6 Q2.8,17.2 5.4,17.2 L17,17.2 Q19.6,17.2 19.6,14.6 L19.6,9.4 Q19.6,6.8 17,6.8 Z M6.2,9 L16.4,9 Q17.4,9 17.4,10 L17.4,14 Q17.4,15 16.4,15 L6.2,15 Q5,15 5,14 L5,10 Q5,9 6.2,9 Z"/>
+  <rect x="19.2" y="10" width="2.4" height="4" rx="1" fill="currentColor"/>
+  <rect x="7" y="10.9" width="7.8" height="2.2" rx="1.1" fill="currentColor"/>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Files: folder with a sheet peeking out</title>
+  <desc>Forgeframe Files app glyph: rounded folder pocket, tab at left and a sheet standing above the pocket.</desc>
+  <path fill="currentColor" d="M3,6.8 Q3,4.8 5,4.8 L8.9,4.8 Q10.2,4.8 10.8,6 L11.8,9 L3,9 Z"/>
+  <rect x="3" y="9" width="18" height="11.6" rx="2.2" fill="currentColor"/>
+  <rect x="12.2" y="2" width="7.6" height="4.6" rx="1.2" fill="currentColor"/>
+</svg>
