@@ -1,0 +1,181 @@
+# Forgeframe design tokens
+
+Status: **Specification** for the M4C shell and the M4D shared toolkit. It
+follows [`design-language.md`](../design-language.md). The shell and toolkit
+use these names and values; no component defines its own colours, spacing,
+radii, type scales, focus width or motion timings.
+
+## Contract and toolkit alignment
+
+- The M4D toolkit module `ui::theme` holds `DARK`, `LIGHT` and one shared
+  `ACCENT` colour. Its provisional colour, spacing, radius and typography
+  names are adopted unchanged as the canonical names below. **No colour,
+  spacing, radius or typography token is renamed.**
+- Two toolkit changes are required to match this specification:
+  - `color_accent_text` is dark ink `#0c1420` in both themes. White on
+    `#4c9aff` is only 2.85:1 and fails the text contrast target; `#0c1420` is
+    6.49:1.
+  - Add `color_selection_text`. A selected list row uses `color_selection`
+    behind `color_selection_text`, not `color_accent_text`. White on light
+    `color_selection` `#bfd6ff` is only 1.47:1; the dark ink alternative is
+    12.56:1.
+- New tokens required for M4C and M4D: `color_selection_text`,
+  `motion_fast_ms`, `motion_normal_ms`, `motion_slow_ms` and `focus_width`.
+  The motion tokens and `focus_width` are defined below.
+- A colour is a `u32` in `0x00RRGGBB` form (matching `ui::draw::Color`). Values
+  are written `#rrggbb` in this document. Layout values are logical pixels at
+  100% display scale.
+- One accent colour drives highlight, selection and key controls. The default
+  accent is `#4c9aff` in every theme. When the accent becomes user-selectable,
+  `color_accent_text` must be recomputed to meet at least 4.5:1 against the
+  chosen accent (black or white always gives at least 4.58:1 on any sRGB
+  colour). In the default themes it is `#0c1420`.
+
+## Colour tokens
+
+| Token | Dark | Light | High contrast | Role |
+| --- | --- | --- | --- | --- |
+| `color_bg` | `#1b2430` | `#f3f5f8` | `#000000` | Desktop, root and app content background |
+| `color_surface` | `#24303f` | `#ffffff` | `#000000` | Window, taskbar and flyout surface |
+| `color_surface_alt` | `#2b3a4d` | `#e6ebf2` | `#161616` | Alternate surface, title bar, search button |
+| `color_text` | `#e8ebf1` | `#1b2430` | `#ffffff` | Primary text and icons |
+| `color_text_muted` | `#9aa7b8` | `#5a6678` | `#d8d8d8` | Secondary text, placeholders, disabled labels |
+| `color_border` | `#3a4a5e` | `#c5cdeb` | `#ffffff` | Decorative separators and unfocused outlines |
+| `color_accent` | `#4c9aff` | `#4c9aff` | User accent, default `#4c9aff` | Accent fills, active indicators, running bars |
+| `color_accent_text` | `#0c1420` | `#0c1420` | `#000000` | Text and icons on `color_accent` |
+| `color_focus` | `#ffffff` | `#1b2430` | `#ffff00` | Focus ring |
+| `color_hover` | `#34465c` | `#eaf1ff` | `#262626` | Hover fill |
+| `color_pressed` | `#1f5fa8` | `#bfd6ff` | `#4a4a4a` | Pressed fill |
+| `color_disabled` | `#4a5565` | `#d5dae2` | `#333333` | Disabled fill |
+| `color_selection` | `#2f6fbf` | `#bfd6ff` | `#ffff00` | Selected item fill |
+| `color_selection_text` | `#ffffff` | `#0c1420` | `#000000` | Text and icons on `color_selection` |
+| `color_field_bg` | `#18212c` | `#ffffff` | `#000000` | Text field background |
+| `color_list_bg` | `#1e2937` | `#f7f9fc` | `#000000` | List background |
+| `color_button` | `#2e4055` | `#e6ebf2` | `#1c1c1c` | Button and tile fill |
+| `color_button_text` | `#e8ebf1` | `#1b2430` | `#ffffff` | Button and tile text |
+| `color_title_bg` | `#2b3a4d` | `#e6ebf2` | `#161616` | Window title bar background |
+| `color_title_text` | `#e8ebf1` | `#1b2430` | `#ffffff` | Window title bar text |
+| `color_cursor` | `#e8ebf1` | `#1b2430` | `#ffffff` | Text caret |
+
+High-contrast rules:
+
+- Every surface is opaque. Do not use wallpaper tint, transparency, blur or
+  shadows.
+- Borders are 1 px `color_border`; the focus ring is 3 px `color_focus`
+  instead of 2 px.
+- State is never carried by colour alone. Toggled tiles show `On` or `Off`
+  text, the focused control has a full focus ring, and the running indicator
+  is a shape at a fixed position.
+- The high-contrast theme works with every accent colour through the
+  `color_accent_text` contrast rule above.
+
+The legacy compositor constants are not tokens: `#1b2430` matches dark
+`color_bg`, `#2b3a4d` matches dark `color_title_bg`, and the orange `#ff8a3d`
+window border is legacy M4A/M4B chrome kept for its pixel gates. M4C shell
+surfaces use the tokens above.
+
+## Contrast targets
+
+Normal text meets at least 4.5:1 against its background. Large text
+(`font_scale_heading`), focus rings and state outlines meet at least 3:1.
+Disabled labels meet at least 3:1. Checked pairs:
+
+| Pair | Dark | Light | High contrast |
+| --- | --- | --- | --- |
+| `color_text` on `color_bg` | 13.11:1 | 14.33:1 | 21.00:1 |
+| `color_text` on `color_surface` | 11.20:1 | 15.65:1 | 21.00:1 |
+| `color_text_muted` on `color_surface` | 5.48:1 | 5.82:1 | 14.73:1 |
+| `color_text_muted` on `color_field_bg` | 6.65:1 | 5.82:1 | 14.73:1 |
+| `color_text_muted` on `color_disabled` (disabled) | 3.09:1 | 4.15:1 | 8.86:1 |
+| `color_accent_text` on `color_accent` | 6.49:1 | 6.49:1 | 7.37:1 (default accent) |
+| `color_selection_text` on `color_selection` | 5.06:1 | 12.56:1 | 19.56:1 |
+| `color_button_text` on `color_button` | 8.88:1 | 13.07:1 | 17.04:1 |
+| `color_button_text` on `color_hover` | 8.08:1 | 13.81:1 | 15.13:1 |
+| `color_button_text` on `color_pressed` | 5.39:1 | 10.64:1 | 8.86:1 |
+| `color_focus` on `color_surface` | 13.38:1 | 15.65:1 | 19.56:1 |
+| `color_border` on `color_surface` (decorative) | 1.48:1 | 1.58:1 | 21.00:1 |
+
+`color_border` is a decorative separator and unfocused outline. It is never
+the only cue for focus, selection, hover or running state; those use
+`color_focus`, `color_selection`, `color_hover` or an accent bar plus text.
+
+## Spacing tokens
+
+| Token | Value | Typical use |
+| --- | --- | --- |
+| `space_xs` | 4 | Icon-to-button edge, gap between taskbar buttons |
+| `space_sm` | 8 | Inner padding, gap between taskbar groups |
+| `space_md` | 12 | Flyout tile padding, gap between tiles |
+| `space_lg` | 16 | Flyout outer padding, gap between sections |
+| `space_xl` | 24 | Large section gap |
+
+Use tokens for every padding, margin and gap. Do not use ad-hoc pixel values
+when a token fits.
+
+## Radius tokens
+
+| Token | Value | Typical use |
+| --- | --- | --- |
+| `radius_sm` | 4 | Text fields, lists, small rows |
+| `radius_md` | 8 | Buttons, taskbar buttons, app grid cells, tiles |
+| `radius_lg` | 12 | Start menu and flyout panels |
+
+The taskbar spans the full screen width and has square corners (radius 0).
+
+## Typography tokens
+
+| Token | Value | Cell | Face |
+| --- | --- | --- | --- |
+| `font_scale_body` | 1 | 8x16 px | Forgeframe Console 8x16 |
+| `font_scale_heading` | 2 | 16x32 px | Forgeframe Console hand-drawn 16x32 ASCII (non-ASCII 2x2 generated) |
+
+- Advance is 8 px per character at scale 1 and 16 px at scale 2. Line height
+  is 16 px at scale 1 and 32 px at scale 2.
+- Use `font_scale_body` for every shell label, button, tile, list row, search
+  field, taskbar clock and calendar. Use `font_scale_heading` only for the
+  clock time in the notification flyout.
+- The face has no bold or italic. Use scale, colour tokens and spacing for
+  hierarchy.
+- Labels are printable ASCII. The face has no `U+2026` ellipsis glyph; use
+  three dots `...` or clip the text at the control edge. Never draw wrapped
+  lines; truncate or clip instead.
+- Glyph scales are integers only. Never draw a fractional glyph scale. Glyph
+  scale 2 selects the hand-drawn 16x32 ASCII bitmap.
+
+## Focus and motion
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `focus_width` | 2 px (3 px high contrast) | Focus ring drawn inside the focused control |
+| `motion_fast_ms` | 90 | Hover, press and toggle feedback |
+| `motion_normal_ms` | 160 | Flyout and menu open or close |
+| `motion_slow_ms` | 220 | Upper bound for any transition |
+
+- Motion easing is cubic ease-out, `p(t) = 1 - (1 - t)^3`. No transition
+  exceeds `motion_slow_ms`; new input cancels or reverses a running transition
+  at once.
+- Hover and pressed states in M4C are immediate. M4C flyouts open and close
+  without a transition so one frame settles deterministically; any transition
+  added later uses these tokens.
+- No idle animation: no blinking caret, no decorative motion, no per-tick
+  redraw. A text caret is a solid 2 px bar in `color_cursor`.
+
+## Display scale
+
+- At 100%, one logical pixel is one physical pixel. M4C gates run at 100% on
+  1280x800 and 800x600.
+- At 125%, 150% and 200%, layout tokens (`space_*`, `radius_*`, `focus_width`,
+  hit targets, borders and component metrics) multiply by the scale factor and
+  round to the nearest integer logical pixel, with a minimum of 1 px for any
+  non-zero line or gap.
+- Glyph scale stays an integer. The display-scale setting and its exact
+  glyph-scale mapping belong to M4D; it must keep text crisp with integer
+  glyph scales and must not stretch glyphs by a fractional factor.
+
+## Theme selection
+
+Tokens exist for light, dark and high contrast from the start. M4C starts in
+the dark theme on the desktop profile, matching the compositor desktop and
+boot screen. A user-facing theme switch and accent picker belong to M4D; when
+they land, all components switch by selecting the token table, not by
+component-local colours.
