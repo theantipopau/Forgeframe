@@ -7,14 +7,17 @@ M4D and later. This document adds no GUI code.
 
 Forgeframe uses one type family across the system:
 
-- **Forgeframe Mono** for the CLI, terminal emulator, code views and the kernel
-  text console. The 8x16 bitmap **Forgeframe Console** is implemented now.
-  The vector Forgeframe Mono is a custom Iosevka build planned for M4D.
+- **Forgeframe Console** for the kernel text console, terminal emulator and
+  CLI text: the 8x16 bitmap face plus its hand-drawn 16x32 ASCII companion,
+  implemented now. "Forgeframe Console" is the name of the bitmap face.
+- **Forgeframe Mono** only for the planned vector CLI and terminal font, a
+  custom Iosevka build planned for M4D. Do not use this name for the bitmap
+  face.
 - **Forgeframe Sans** for the GUI shell, apps and UI controls. It is a
   derivative of an OFL-licensed base, planned for M4D or later.
 
-Both fonts are licensed **SIL Open Font License 1.1 (OFL-1.1)** with Reserved
-Font Name **"Forgeframe"** (`fonts/OFL.txt`). The font licence is separate from
+All Forgeframe fonts are licensed **SIL Open Font License 1.1 (OFL-1.1)** with
+Reserved Font Name **"Forgeframe"** (`fonts/OFL.txt`). The font licence is separate from
 the **MIT OR Apache-2.0** licence of the code. No Microsoft font (Segoe UI,
 Cascadia, and so on) is shipped or embedded. No glyph outline is traced from
 another font. Cascadia is excluded unless its own licence is checked and
@@ -22,48 +25,77 @@ recorded before use; it is not used in this slice.
 
 ## Forgeframe Console (bitmap, implemented)
 
-### Source and coverage
+### Sources and coverage
 
-The human-editable source is
+The 8x16 base source is
 [`fonts/console/forgeframe-console.txt`](../fonts/console/forgeframe-console.txt).
 Each glyph block starts with `glyph U+XXXX` and has 16 rows of 8 characters:
 `#` is ink and `.` is empty. Comments start with `;`.
 
-Coverage (352 glyphs):
+The hand-drawn 16x32 face lives in
+[`fonts/console/forgeframe-console-16x32.txt`](../fonts/console/forgeframe-console-16x32.txt).
+It has 32 rows of 16 characters per glyph and covers printable ASCII only.
 
-- printable ASCII `U+0020..U+007E` (95 glyphs)
-- Latin-1 Supplement `U+00A0..U+00FF` (96 glyphs; NBSP and soft hyphen are
-  blank)
-- box drawing `U+2500..U+257F` (128 glyphs: light, heavy, double, mixed,
-  dashed, arcs, diagonals and half-lines)
-- block elements `U+2580..U+259F` (32 glyphs: eighth blocks, shades and
-  quadrants)
-- replacement glyph `U+FFFD`, used for any missing code point
+Coverage:
 
-The design is original to this repository. Letter glyphs use a 6-column box in
-columns 1..6: caps occupy rows 3..12, the baseline is row 12, x-height starts
-at row 6 and descenders reach row 15. Strokes are monoline. The design goals
-are a clean modern terminal face readable at 1x:
+- 8x16 source (352 glyphs):
+  - printable ASCII `U+0020..U+007E` (95 glyphs)
+  - Latin-1 Supplement `U+00A0..U+00FF` (96 glyphs; NBSP and soft hyphen are
+    blank)
+  - box drawing `U+2500..U+257F` (128 glyphs: light, heavy, double, mixed,
+    dashed, arcs, diagonals and half-lines)
+  - block elements `U+2580..U+259F` (32 glyphs: eighth blocks, shades and
+    quadrants)
+  - replacement glyph `U+FFFD`, used for any missing code point
+- 16x32 source: 95 hand-drawn glyphs, printable ASCII `U+0020..U+007E`.
+  Non-ASCII ranges (Latin-1 Supplement, box drawing, block elements and the
+  replacement glyph: 257 glyphs) stay generated for now by 2x2
+  nearest-neighbour doubling of the 8x16 bitmaps.
+
+The design is original to this repository. The 8x16 letter glyphs use a
+6-column box in columns 1..6: caps occupy rows 3..12, the baseline is row 12,
+x-height starts at row 6 and descenders reach row 15. Strokes are monoline.
+The V2 refinements fix the weak spots: balanced `m` and `w`, a clear gap
+between `r`+`n` and the two shoulders of `m`, distinct `0`/`O` and `1`/`l`/`I`,
+a plain single-storey `g` with an open hook, and even side bearings.
 
 - `0` is slashed and `O` is an open oval.
 - `1` has a top flag and a full base; `l` has a tall stem and a right foot;
   `I` has top and bottom bars.
-- `m` is dense with two arches; `r` plus `n` keeps a clear gap and distinct
-  shoulders.
+- `m` has two balanced arches with a clear counter; `r` plus `n` keeps a clear
+  gap and distinct shoulders.
 - lower-case `g` is a plain single-storey bowl with an open left hook below the
   baseline, distinct from `a`, `q` and `y`.
-- box-drawing lines share fixed centres (light at column 4 / row 8, heavy at
-  columns 3-4 / rows 7-8, double at columns 2 and 6 / rows 6 and 10) so cells
-  join without gaps.
+
+The V2 hand-drawn 16x32 ASCII face uses 2-pixel stems, smooth curves on
+`a e s g c o 0 3 5 6 8 9` (superellipse rings and rounded bowls), and clean
+straight diagonals on `k v w x y z 7 / \`. Its 16x32 cell has cap top at row 6,
+x-height top at row 12, ascender top at row 4, baseline at rows 24..25 and
+underscores below the baseline; descenders reach row 31. Caps are 12 pixels
+wide (columns 2..13), round lower-case letters 10 wide (columns 3..12), `w`
+12 wide and `m` 10 wide. No ASCII glyph uses pixel doubling. Lower-case `a` is a
+double-storey `a` with a right-hand stem from x-height to baseline and a closed
+lower bowl, matching the 8x16 `a`; lower-case `f` has a curved hook turning
+right at the top (rows 8..11), a crossbar at x-height and no full-width top bar,
+so its top is shorter than `F`.
+
+Box-drawing lines share fixed centres (light at column 4 / row 8, heavy at
+columns 3..4 / rows 7..8, double at columns 2 and 6 / rows 6 and 10) so cells
+join without gaps. V2 fixes edge contact for the dashed vertical and
+horizontal glyphs (`U+2506..U+250B`), the 25% light shade `U+2591` (diagonal
+dot lattice touching all four edges) and quadrant `U+259F` (upper right plus
+lower half) so no glyph stops short of a cell edge.
 
 ### Compiler and embedded format
 
 `scripts/font_asset.py` (Python standard library only, run by
-`scripts/build.sh` before Cargo) validates the source and compiles it:
+`scripts/build.sh` before Cargo) validates both sources and compiles them:
 
-- grid sizes (exactly 16 rows of 8 characters in `#`/`.`),
-- duplicate and invalid code points,
-- missing required coverage and the replacement glyph.
+- grid sizes (exactly 16 rows of 8 characters in the 8x16 source and 32 rows
+  of 16 characters in the 16x32 source, in `#`/`.`),
+- bad headers, duplicate glyphs and invalid code points,
+- missing required coverage and the replacement glyph in the 8x16 source, and
+  all 95 printable ASCII glyphs in the 16x32 source.
 
 It writes `build/generated/console_font.bin`, a compact blob embedded with
 `include_bytes!`:
@@ -77,11 +109,19 @@ low bitmaps:       glyph_count x 16 bytes (one byte per row, bit 7 = left)
 high bitmaps:      glyph_count x 64 bytes (32 rows x 2 bytes, bit 7 = left)
 ```
 
-The **16x32 high-resolution version** is generated by documented **2x2
-nearest-neighbour pixel doubling**: every source pixel becomes a 2x2 block.
-Each source row byte is expanded to two bytes (16 pixels) and duplicated to two
-high-resolution rows. The kernel uses the 16x32 bitmaps when the terminal
-renders at 2x scale and the 8x16 bitmaps at 1x.
+The **16x32 high-resolution bitmaps** come from two sources. Printable ASCII
+(95 glyphs) uses the hand-drawn rows from `forgeframe-console-16x32.txt`
+directly. The remaining 257 glyphs (Latin-1 Supplement, box drawing, block
+elements and U+FFFD) stay generated for now by documented **2x2
+nearest-neighbour pixel doubling** of the 8x16 bitmap: each low row byte is
+expanded to two bytes (16 pixels) and duplicated to two high-resolution rows.
+The `FFFONT1` v1 blob layout is unchanged, so the blob stays **29,594 bytes**
+(26-byte header, 1,408-byte table, 5,632 low bitmap bytes, 22,528 high bitmap
+bytes) - the same size as before V2 (0-byte change).
+`build/generated/console_font.txt` records both sources, coverage and
+`high-res-method=hand-drawn-ascii+2x2-nearest-neighbour-other-ranges`. The
+kernel uses the 16x32 bitmaps when the terminal renders at 2x scale and the
+8x16 bitmaps at 1x.
 
 The kernel treats the blob as untrusted input (fonts are data like any other
 embedded asset). `kernel/src/font.rs` checks the magic, version, cell sizes,
@@ -95,27 +135,139 @@ every code point, with no fault. The M3B gate runs 13 malformed-font fixtures
 fallback index, bad reserved field, bad bitmap length, bad table order, bad
 table code, bad fallback code, trailing data) and checks that each falls back
 to bounded replacement runs. A valid-font fixture checks 352 glyphs, the
-U+FFFD fallback, sample coverage, bounded runs at 1x and 2x, and that every
-16x32 row is the 2x2 doubling of its 8x16 row.
+U+FFFD fallback, sample coverage, bounded runs at 1x and 2x, that every
+non-ASCII 16x32 row is the 2x2 doubling of its 8x16 row, and that at least 90
+ASCII glyphs differ from doubling so the hand-drawn 16x32 ASCII face is proven
+to be embedded (93 differ in V2).
 
 The old hard-coded 5x7 glyph table was removed. The boot status block uses
 8x16 cells at scale 2 (or 1 when narrow) and the framebuffer text console uses
-8x16 cells at 1x and the generated 16x32 bitmaps at 2x. The terminal decodes
-UTF-8 into code points, so Latin-1, box drawing and block elements display in
-the framebuffer console as well as ASCII.
+8x16 cells at 1x and the 16x32 bitmaps at 2x. The terminal decodes UTF-8 into
+code points, so Latin-1, box drawing and block elements display in the
+framebuffer console as well as ASCII.
 
-Measured kernel size for this slice (`scripts/resources.py`,
-`build/logs/resources.txt`): the stripped release kernel grew from **476,568
-bytes** before the kernel font commit (M3E commit `dcbf40f`) to **539,104
-bytes** after, a **+62,536 byte** delta. The embedded console font blob is
-29,594 bytes.
+Measured kernel size (`scripts/resources.py`, `build/logs/resources.txt`): the
+stripped release kernel grew from **476,568 bytes** before the kernel font
+commit (M3E commit `dcbf40f`) to **539,104 bytes** after. The embedded console
+font blob is 29,594 bytes before and after V2 (0-byte change: V2 changes glyph
+content, not the blob layout).
 
-### Specimen
+### Box drawing and block gap check
+
+`scripts/font_gap_check.py` (Python standard library only, run by
+`scripts/test.sh`) is the host check for edge-to-edge joins. It reads the 8x16
+source (the non-ASCII 16x32 bitmaps are its 2x2 doubling) and checks:
+
+- every box-drawing glyph `U+2500..U+257F`: boundary ink must equal the
+  canonical arm mask for its Unicode name and style, with no stray edge ink;
+  line arms must be continuous from the cell edge to the centre region;
+  dashed glyphs must carry interior dashes (at least two runs and four ink
+  pixels per line); arcs must be one connected stroke touching both required
+  edges; the three diagonals must touch the cell corners with a continuous
+  8-connected ink path;
+- same-style joins: 2,513 horizontal and 2,513 vertical arm pairs must have
+  identical seam masks (light, heavy or double);
+- every block element `U+2580..U+259F`: solid fills must match the shape named
+  by Unicode, and shades `U+2591..U+2593` must hit their ink density (32, 64
+  and 96 of 128 pixels) and ink all four edges;
+- it renders all 128 box-drawing glyphs in a 16x8 gallery with cells touching
+  edge to edge at 2x (`build/generated/box_grid.png`, 256x256 pixels) and
+  verifies joined seams in the rendered pixel buffer before saving it. Any
+  gap exits 1.
+
+The check passes on the V2 source (44 horizontal and 35 vertical gallery joins
+verified; 134 double/single/diagonal style transitions skipped) and fails on
+the pre-V2 `origin/main` source, which had edge-contact gaps and a wrong
+`U+259F` fill.
+
+### Nearest-match check
+
+`scripts/font_nearest_match.py` (Python standard library only, run by
+`scripts/test.sh`) replaces the earlier 20-pair confusable check. For every
+hand-drawn 16x32 glyph (`U+0020..U+007E`, 95 glyphs) it:
+
+1. downsamples the 16x32 bitmap to 8x16: each 2x2 block is ink when 2 or
+   more of its 4 pixels are ink, otherwise blank;
+2. compares the 8x16 bitmap by Hamming distance (all 128 cell pixels) with
+   all 95 printable-ASCII 8x16 glyphs in `fonts/console/forgeframe-console.txt`;
+3. requires the nearest match to be the same character and its distance to
+   be at least `MIN_MARGIN = 1` below the second nearest character.
+
+The margin minimum is **1** because some 8x16 pairs differ by only one pixel
+(for example `!` vs `|`, `,` vs `.`, `:` vs `;`).
+A tie has margin 0 and fails. For a tie, the check lists the other character
+first, then the checked character, so the failure names the nearest
+look-alike. Any failure prints the three nearest 8x16 glyphs with their
+Hamming distances and exits 1. The `MIN_MARGIN` value and tie rule in the
+script are authoritative.
+
+The check fails on both rejected `a` glyphs (verified by running it against
+the saved round-2 and round-1 16x32 sources with `--glyph a`):
+
+- round-2 `a` (boxed, read as `e`): downsampled distance 14 to `a` and 14 to
+  `e` (tie, margin 0; `o` third at 16). The check prints `nearest three
+  U+0065 'e'=14, U+0061 'a'=14, U+006F 'o'=16; margin 0 < required 1`.
+- round-1 `a` (`o` with a notch, read as `o`): downsampled distance 12 to
+  `a` and 12 to `o` (tie, margin 0; `q` third at 13). The check prints
+  `nearest three U+006F 'o'=12, U+0061 'a'=12, U+0071 'q'=13; margin 0 <
+  required 1`.
+- fixed 16x32 `a` (2x scale of the 8x16 `a` with rounded outer bowl/top-arch
+  corners, 2-pixel stem, open gap between top arch and bowl, no crossbar):
+  downsample equals the 8x16 `a` (distance 0), next nearest `e` at 4,
+  margin 4.
+
+The previous 16x32 face also failed the stricter check on 35 other glyphs
+(punctuation, symbols and several capitals/lower-case letters) because their
+2-pixel stems or curves were not aligned to the 8x16 2x2 grid. Those glyphs
+were redrawn from the exact 2x scale of the 8x16 glyph with only outer-corner
+rounding and inner-corner smoothing: every 2x2 ink block keeps at least 2 ink
+pixels and every blank block gets at most 1 ink pixel, so each downsampled
+glyph equals its 8x16 source exactly. The approved round-2 16x32 `f` is
+unchanged. To make the 8x16 `f` describe that approved lowercase shape (and
+let its downsample match), the 8x16 `f` was redrawn with the same indented
+stem, short top hook and lower crossbar; it still reads as a lowercase `f`
+at 1x. The `a` exception uses the requested corner rounding (downsample
+matches the 8x16 `a` exactly as well).
+
+### Specimen and comparison sheet
 
 [`fonts/console/specimen.png`](../fonts/console/specimen.png) is rendered by
-`scripts/font_asset.py`. It shows every glyph (ASCII, Latin-1, box drawing,
-block elements and the replacement glyph) and a sample shell session at 2x
-(the 16x32 form).
+`scripts/font_asset.py` with the heading **"Forgeframe Console"**. It shows a
+sample shell session drawn with the hand-drawn 16x32 face, an ASCII
+`0x20-0x7E` sheet using the native 16x32 bitmaps, and every glyph at 1x
+(ASCII, Latin-1, box drawing, block elements and the replacement glyph).
+"Forgeframe Mono" appears only in the planned vector font section below.
+
+[`fonts/console/compare.png`](../fonts/console/compare.png) is the V2 review
+sheet: old (`origin/main`: 8x16 + 2x2 doubled 16x32) against new (refined 8x16
++ hand-drawn 16x32 ASCII) at 1x and 2x on dark and light backgrounds, with the
+sample shell session, the test string `0O 1lI rn m g Il1|` and a box-drawn
+frame. Regenerate it from the baseline source:
+
+```bash
+git show origin/main:fonts/console/forgeframe-console.txt > build/logs/baseline-console.txt
+python scripts/font_asset.py --baseline-source build/logs/baseline-console.txt \
+    --compare-out fonts/console/compare.png
+```
+
+[`build/generated/word_check.png`](../build/generated/word_check.png) is the
+word-check text `forgeframe args readfile readme.txt` rendered with the
+hand-drawn 16x32 ASCII face at 2x (native 16x32 cells, 35 cells = 560x32
+pixels plus 16-pixel margin). `scripts/test.sh` regenerates it with
+`python scripts/font_asset.py --word-out build/generated/word_check.png`.
+
+### Base font evaluation (option check)
+
+Spleen (Frederic Cambus, BSD-2-Clause) and Terminus (Dimitar Zhekov, OFL-1.1
+from v4.32, Reserved Font Name "Terminus Font") were evaluated only as
+references for proportions and coverage; no glyph files were downloaded into
+the repository and no glyphs were copied or derived. Both have sound
+licences, but no base font is proposed: the V2 hand-drawn faces are original
+and meet the requested specifics (2-pixel 16x32 stems, smooth curves, clean
+diagonals, distinct `rn`/`m`, slashed zero, plain `g`). Any future derivation
+from either font would need explicit maintainer approval, the upstream
+notice/licence and a new name (Forgeframe's OFL-1.1 RFN "Forgeframe" also
+forbids reusing that name on modified versions).
 
 ## Forgeframe Mono vector plan (M4D)
 

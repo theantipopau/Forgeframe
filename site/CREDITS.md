@@ -72,7 +72,7 @@ SOFTWARE.
 | `assets/hero-banner.webp` | `imgs/hero_banner_ondark.png` | Forgeframe banner, 1672x501, WebP quality 82. |
 | `assets/boot-screen.webp` | `imgs/boot-screen.png` | Real QEMU boot capture, 1280x800, lossless WebP. |
 | `assets/shell-session.webp` | `imgs/shell-session.png` | Real QEMU shell capture, 1280x800, lossless WebP. |
-| `assets/font-specimen.webp` | `fonts/console/specimen.png` | Forgeframe Console specimen, 720x708, lossless WebP. |
+| `assets/font-specimen.webp` | `fonts/console/specimen.png` | Forgeframe Console specimen, 720x870, lossless WebP. |
 | `assets/mark.webp` | `imgs/mark_colour_transparent.png` | Forgeframe mark, 64x68, lossless WebP. |
 | `assets/favicon.png` | `imgs/app_icon_512.png` | Forgeframe application icon, 64x64 PNG. |
 
