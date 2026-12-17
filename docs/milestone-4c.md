@@ -4,6 +4,15 @@ Status: **implemented** (M4C). Out of scope: real network, audio or power
 devices, app-to-shell notifications, toast banners, theme switcher, display
 scale UI, desktop widgets, blur/shadows and touch.
 
+> **M4E update:** the placeholder Files window described below was replaced in
+> M4E by the real Files app (`user/src/m4c_files.rs`: 512x384 at (80,48), VFS
+> navigation, copy/rename/delete and read-only `/ram`). The backend limits
+> recorded below (20 handles, 20 mappings, 24 objects) were raised in M4E to a
+> 64-window cap, 72 compositor-role handles and mappings, and 72 shared-memory
+> objects. The verification figures and pixel checks below are the M4C
+> placeholder results at commit `0ea2dde`; `scripts/m4c_test.py` now launches
+> the real Files app. See `docs/milestone-4e.md`.
+
 ## Scope
 
 M4C adds the ring-3 desktop shell and its supporting apps, compositor
@@ -38,12 +47,13 @@ behaviour and kernel calls. The shell follows
   reasons are `button`, `escape`, `outside`, `launch`, `shortcut`, `switch` and
   `taskbar`; Win opens and closes Start, and the taskbar Start button toggles
   it.
-- **Files app (`user/src/m4c_files.rs`):** a **placeholder window**, not a
-  working file manager and not M4E. It opens a 400x260 toolkit window at
-  (320, 180), title `Files`, and draws five static sample rows (`Documents`,
-  `Pictures`, `Music`, `Downloads`, `Notes.txt`). It does not read or change
-  the filesystem, navigate directories or open files. It exits with status 0
-  on `q`; the shell reaps it with `wait_nohang` and removes its taskbar entry.
+- **Files app (`user/src/m4c_files.rs`):** at M4C this was a **placeholder
+  window** (replaced by the real Files app in M4E; see
+  `docs/milestone-4e.md`). It opened a 400x260 toolkit window at (320, 180),
+  title `Files`, and drew five static sample rows (`Documents`, `Pictures`,
+  `Music`, `Downloads`, `Notes.txt`). It did not read or change the
+  filesystem, navigate directories or open files. It exited with status 0 on
+  `q`; the shell reaped it with `wait_nohang` and removed its taskbar entry.
   Taskbar clicks focus, minimise and restore the window; Alt+Tab cycles app
   focus; clicking a running app while a flyout is open closes the flyout with
   reason `taskbar` and activates the app.
@@ -98,21 +108,23 @@ behaviour and kernel calls. The shell follows
 - **Notifications:** the queue is in-memory and bounded to eight entries.
   Toast banners and a production app-to-shell notification protocol are out of
   scope; the test client uses a test-only message to post one notification.
-- **Backend limits:** `MAX_HANDLES = 20` and `MAX_SHM_MAPPINGS = 20` per
-  process; `MAX_SHM_OBJECTS = 24` system-wide. The compositor needs 9 handles
-  and 9 mappings at gate time (four demo buffers, four shell surfaces and the
-  Files window), the shell needs 4 handles and 4 mappings for its surfaces,
-  and each demo or Files app needs 1. The old cap of 8 failed when the
-  compositor received the Files buffer (`channel send refused reason=handle-pass ret=-11`).
-  The cap of 20 leaves bounded headroom above the 9 live buffers and
-  is tested by the M4A probe. The system-wide object cap of 24 keeps the 9 M4C
-  objects and lets the M4A probe hold 2 demo objects plus create 20 handles to
-  prove the 20-handle limit. The per-process shared-memory page quota
-  (`4096` pages / 16 MiB) is unchanged and still bounds total shared memory per
-  process, counting each referenced object once; the system-wide page limit
-  `min(free_frames_at_boot / 8, 16384)` is also unchanged. M4A/M4B gate
-  expectations and docs are updated to match 20 handles, 20 mappings and 24
-  objects.
+- **Backend limits (superseded in M4E):** at M4C, `MAX_HANDLES = 20` and
+  `MAX_SHM_MAPPINGS = 20` per process and `MAX_SHM_OBJECTS = 24` system-wide.
+  The compositor needed 9 handles and 9 mappings at gate time (four demo
+  buffers, four shell surfaces and the Files window), the shell needed 4
+  handles and 4 mappings for its surfaces, and each demo or Files app needed 1.
+  The old cap of 8 failed when the compositor received the Files buffer
+  (`channel send refused reason=handle-pass ret=-11`). The cap of 20 left
+  bounded headroom above the 9 live buffers and was tested by the M4A probe.
+  The system-wide object cap of 24 kept the 9 M4C objects and let the M4A probe
+  hold 2 demo objects plus create 20 handles to prove the 20-handle limit. The
+  per-process shared-memory page quota (`4096` pages / 16 MiB) was unchanged,
+  counting each referenced object once; the system-wide page limit
+  `min(free_frames_at_boot / 8, 16384)` was also unchanged. M4E raises these
+  limits to `MAX_WINDOWS = 64`, compositor-role `MAX_COMPOSITOR_HANDLES = 72`
+  and `MAX_COMPOSITOR_MAPPINGS = 72`, and `MAX_SHM_OBJECTS = 72` (ordinary
+  processes keep 20 handles and 20 mappings); see `docs/process-model.md` and
+  `docs/milestone-4e.md`.
 
 ## Syscall and message additions
 
@@ -140,7 +152,7 @@ behaviour and kernel calls. The shell follows
 New:
 
 - `user/src/shell.rs` — desktop shell process.
-- `user/src/m4c_files.rs` — placeholder Files window for the gate; not a working file manager and not M4E.
+- `user/src/m4c_files.rs` — placeholder Files window for the gate; replaced by the real Files app in M4E.
 - `user/src/m4c_test_client.rs` — test client that posts a notification.
 - `kernel/src/m4c_tests.rs` — kernel gate phases and checks.
 - `scripts/m4c_test.py` — host QMP/pixel/log gate harness.
@@ -221,11 +233,13 @@ table-occupied=0 pass=yes`.
 
 ### Expected-pixel updates and why
 
-- The M4C gate adds new pixel checks for the shell layout at both resolutions:
-  taskbar geometry (48 px bar, 416 px centred group with four running apps),
-  Start panel (560x348), Quick Settings (384x196), Notifications (384x480),
-  Files window (400x260 at 320,180) and the shared theme tokens. These are new
-  checks, not changes to existing gate pixels.
+- The M4C gate added new pixel checks for the shell layout at both
+  resolutions: taskbar geometry (48 px bar, 416 px centred group with four
+  running apps), Start panel (560x348), Quick Settings (384x196), Notifications
+  (384x480), the placeholder Files window (400x260 at 320,180) and the shared
+  theme tokens. After M4E, `scripts/m4c_test.py` checks the real Files window
+  (512x384 at 80,48). These were new checks, not changes to existing gate
+  pixels.
 - The Files-minimised check expects `(321, 280)` to show the underlying demo
   window's disabled-button fill `(74, 85, 101)` instead of the Files focused
   border, because that point lies inside the demo window's Disabled button.
@@ -234,10 +248,13 @@ table-occupied=0 pass=yes`.
   desktop background check at `(8, 8)` is not covered by the cursor glyph.
 - The Start `win-start` check expects the recent `Files` row after Files has
   been launched, instead of the initial `No recent items yet` empty state.
-- M4A/M4B expected limits change to 20 handles, 20 mappings and 24
-  shared-memory objects to match the backend limit increase. The M4A probe
-  now checks the twentieth mapping/handle and the 25th object refusal. M4D
-  expected pixels are unchanged (Gate 3 token delta was already committed).
+- At M4C, M4A/M4B expected limits changed to 20 handles, 20 mappings and 24
+  shared-memory objects to match the backend limit increase; the M4A probe
+  then checked the twentieth mapping/handle and the 25th object refusal. M4E
+  raises the system object cap to 72: the M4A probe now checks the 20-handle
+  refusal after holding 20 mapped objects and 20 handles, and no gate
+  exercises a 73rd-object refusal. M4D expected pixels are unchanged (Gate 3
+  token delta was already committed).
 
 ### Screenshots
 

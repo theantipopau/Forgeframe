@@ -374,26 +374,39 @@ def check_files_window(checks: m4a.Checks, w: int, h: int, px: bytes, state: str
 
     g = taskbar_geom(w, h, 4)
     pin0 = g["pin0"]
-    if state == "visible":
-        expect("Files window left border orange when unfocused", 321, 280, BORDER)
-        expect("Files window title bar background", 520, 190, TITLE)
-        expect("Files app content row fill color_list_bg", 540, 288, LIST_BG)
+    # Real Files window: outer (80,48), 512x384 client at (82,74), 26 px title.
+    if state in ("visible", "focused"):
+        border = FOCUS if state == "focused" else BORDER
+        expect(f"Files window left border {state} (80,250)", 80, 250, border)
+        expect("Files window title bar background", 282, 60, TITLE)
+        expect("Files app toolbar background", 84, 76, DESKTOP)
         checks.ok(
-            count_region(px, w, (322, 206, 400, 260), TEXT) > 80,
-            "Files app draws heading and row labels in color_text",
+            w >= 80 + 512 + 4 and h - 48 >= 48 + 384 + 24 + 4,
+            f"Files 512x384 window at (80,48) fits {w}x{h} above the taskbar",
         )
-        expect("Files pinned button running indicator 6 px", pin0[0] + 19, h - 10, ACCENT)
-        expect("Files pinned button unfocused indicator left is surface", pin0[0] + 12, h - 10, SURFACE)
-        expect("Files pinned button unfocused indicator right is surface", pin0[0] + 23, h - 10, SURFACE)
-    elif state == "focused":
-        expect("Files window focused border is white", 321, 280, FOCUS)
-        expect("Files app content row fill color_list_bg when focused", 540, 288, LIST_BG)
-        expect("Files pinned button focused indicator 16 px starts at x+12", pin0[0] + 12, h - 10, ACCENT)
-        expect("Files pinned button focused indicator includes x+19", pin0[0] + 19, h - 10, ACCENT)
-        expect("Files pinned button focused indicator ends at x+27", pin0[0] + 27, h - 10, ACCENT)
-        expect("Files pinned button focused indicator outside x+28 is surface", pin0[0] + 28, h - 10, SURFACE)
+        checks.ok(
+            count_region(px, w, (202, 148, 384, 264), LIST_BG) > 50000,
+            "Files app draws its details list background in color_list_bg",
+        )
+        checks.ok(
+            count_region(px, w, (90, 148, 104, 264), SURFACE) > 5000,
+            "Files app draws its Places sidebar panel in color_surface",
+        )
+        checks.ok(
+            count_region(px, w, (82, 74, 512, 384), TEXT) > 100,
+            "Files app draws toolbar, list and status text in color_text",
+        )
+        if state == "visible":
+            expect("Files pinned button running indicator 6 px", pin0[0] + 19, h - 10, ACCENT)
+            expect("Files pinned button unfocused indicator left is surface", pin0[0] + 12, h - 10, SURFACE)
+            expect("Files pinned button unfocused indicator right is surface", pin0[0] + 23, h - 10, SURFACE)
+        else:
+            expect("Files pinned button focused indicator 16 px starts at x+12", pin0[0] + 12, h - 10, ACCENT)
+            expect("Files pinned button focused indicator includes x+19", pin0[0] + 19, h - 10, ACCENT)
+            expect("Files pinned button focused indicator ends at x+27", pin0[0] + 27, h - 10, ACCENT)
+            expect("Files pinned button focused indicator outside x+28 is surface", pin0[0] + 28, h - 10, SURFACE)
     elif state == "minimized":
-        expect("Files window hidden; files row pixel returns to underlying demo surface", 540, 288, SURFACE)
+        expect("Files window hidden; files window pixel returns to underlying demo surface", 540, 288, SURFACE)
         expect("Files window hidden; focused border replaced by underlying demo pixel", 321, 280, DISABLED)
         expect("Files pinned button minimized indicator 6 px", pin0[0] + 19, h - 10, ACCENT)
         expect("Files pinned button minimized indicator left is surface", pin0[0] + 12, h - 10, SURFACE)
@@ -565,10 +578,20 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         "missing pinned app fails to launch with -5",
     )
     checks.ok(
-        "FORGEFRAME: m4c files ready window=1 w=400 h=260 title=Files" in log,
-        "Files app ready with window 400x260 titled Files",
+        "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files" in log,
+        "real Files app ready with window 512x384 titled Files",
     )
-    checks.ok("FORGEFRAME: m4c files exit key=q" in log, "Files app exited on q key")
+    checks.ok(
+        'FORGEFRAME: m4e files listing path="/disk" source=startup' in log
+        and 'FORGEFRAME: m4e files listing done path="/disk" count=11' in log,
+        "real Files app listed /disk with 11 entries (known files plus bin)",
+    )
+    checks.ok("FORGEFRAME: m4e files exit reason=q" in log, "real Files app exited on q key")
+    checks.ok(
+        "max-windows=64 max-compositor-handles=72 max-compositor-mappings=72" in log
+        and "max-shm-objects=72" in log,
+        "kernel IPC limits raised to 72 objects/handles/mappings and 64 windows",
+    )
     checks.ok(
         re.search(r"FORGEFRAME: m4c wait-nohang complete parent=\d+ child=\d+ status=0x0 result=0x0", log)
         is not None,
@@ -769,7 +792,7 @@ def main() -> int:
             "Files launched from /disk/bin through spawn",
         )
         checks.ok(
-            driver.wait_count("FORGEFRAME: m4c files ready window=1 w=400 h=260 title=Files", 1),
+            driver.wait_count("FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 1),
             "Files window created and ready",
         )
         checks.ok(
@@ -1134,7 +1157,7 @@ def main() -> int:
         checks.ok(driver.phase("files-quit"), "phase files-quit")
         driver.key("q")
         checks.ok(
-            driver.wait_count("FORGEFRAME: m4c files exit key=q", 1),
+            driver.wait_count("FORGEFRAME: m4e files exit reason=q", 1),
             "Files app exited with status 0 on q",
         )
         checks.ok(

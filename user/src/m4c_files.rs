@@ -1,9 +1,18 @@
-//! Forgeframe M4C `/disk/bin/files` test app for the desktop shell gate.
+//! Forgeframe M4E Files app (`/disk/bin/files`).
 //!
-//! The app creates one toolkit window titled `Files`, draws a simple file list
-//! and exits with status 0 when the focused `q` key is pressed (or when the
-//! compositor disappears), so the gate can prove launch, taskbar activation
-//! and child reaping.
+//! A toolkit file manager over the VFS: sidebar for `/disk` and `/ram`, a
+//! breadcrumb path, a details list (name, type, size), a status bar with the
+//! item count, and copy/rename/delete/new-folder actions on `/disk`.
+//!
+//! No threads or helper processes are used. Directory scanning, file-size
+//! reads and copy chunks are bounded: each event-loop iteration reads at most
+//! one directory entry, at most 64 KiB of size-probe data, or one 4 KiB copy
+//! chunk (at most one copy chunk per timer tick). To keep the compositor's
+//! 8-message channel far from full during continuous progress, the app sends
+//! one combined bounding-rectangle buffer update per redraw, keeps at most one
+//! update in flight, and consumes its ACK before sending the next; while work
+//! remains it waits on channel messages or a wakeable tick so input stays
+//! responsive. Partial files are unlinked on cancel or error.
 
 #![no_std]
 #![no_main]
@@ -15,9 +24,10 @@ mod ui;
 
 use core::arch::global_asm;
 use ui::app::{DamageList, WindowClient};
-use ui::draw::Rect;
-use ui::font;
-use ui::theme;
+use ui::draw::{Canvas, Rect};
+use ui::font::{self, Font};
+use ui::theme::{self, Theme};
+use ui::widgets::{Button, ButtonState, TextField};
 
 global_asm!(
     r#"
@@ -33,14 +43,212 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     sys::exit(99)
 }
 
-const WIDTH: i64 = 400;
-const HEIGHT: i64 = 260;
+const WIDTH: i64 = 512;
+const HEIGHT: i64 = 384;
 const WINDOW_ID: u64 = 1;
-const WIN_X: i64 = 320;
-const WIN_Y: i64 = 180;
+const WIN_X: i64 = 80;
+const WIN_Y: i64 = 48;
+const TITLE: &[u8] = b"Files";
 
-static mut LOG_BUF: [u8; 256] = [0; 256];
+const MAX_ENTRIES: usize = 64;
+const MAX_NAME: usize = 96;
+const PATH_MAX: usize = 128;
+const HISTORY_MAX: usize = 12;
+const NAME_UNIT_LIMIT: usize = 63;
+const COPY_CHUNK: usize = 4096;
+const FILE_READ_CHUNKS_PER_ITER: usize = 16;
+
+const LIST_X: i64 = 120;
+const LIST_Y: i64 = 74;
+const LIST_W: i64 = 384;
+const LIST_H: i64 = 264;
+const ROW_H: i64 = 24;
+const HEADER_H: i64 = 24;
+const VISIBLE_ROWS: usize = 10;
+
+const BACK_RECT: Rect = Rect::new(8, 8, 28, 26);
+const FORWARD_RECT: Rect = Rect::new(40, 8, 28, 26);
+const UP_RECT: Rect = Rect::new(72, 8, 36, 26);
+const CRUMB_RECT: Rect = Rect::new(116, 8, 388, 26);
+const NEW_FOLDER_RECT: Rect = Rect::new(8, 40, 92, 26);
+const COPY_RECT: Rect = Rect::new(104, 40, 56, 26);
+const RENAME_RECT: Rect = Rect::new(164, 40, 68, 26);
+const DELETE_RECT: Rect = Rect::new(236, 40, 60, 26);
+const DISK_ITEM_RECT: Rect = Rect::new(12, 104, 96, 30);
+const RAM_ITEM_RECT: Rect = Rect::new(12, 138, 96, 30);
+const STATUS_RECT: Rect = Rect::new(8, 344, 496, 32);
+const MODAL_RECT: Rect = Rect::new(76, 106, 360, 172);
+const MODAL_FIELD_RECT: Rect = Rect::new(96, 178, 320, 28);
+const MODAL_CONFIRM_RECT: Rect = Rect::new(196, 226, 96, 28);
+const MODAL_CANCEL_RECT: Rect = Rect::new(304, 226, 96, 28);
+
+const BTN_NONE: u8 = 0;
+const BTN_BACK: u8 = 1;
+const BTN_FORWARD: u8 = 2;
+const BTN_UP: u8 = 3;
+const BTN_NEW_FOLDER: u8 = 4;
+const BTN_COPY: u8 = 5;
+const BTN_RENAME: u8 = 6;
+const BTN_DELETE: u8 = 7;
+const BTN_CONFIRM: u8 = 8;
+const BTN_CANCEL: u8 = 9;
+
+const P_NONE: u8 = 0;
+const P_NEW_FOLDER: u8 = 1;
+const P_RENAME: u8 = 2;
+const P_COPY: u8 = 3;
+const P_DELETE: u8 = 4;
+
+const D_TOOLBAR: u8 = 1;
+const D_ACTIONS: u8 = 2;
+const D_SIDEBAR: u8 = 4;
+const D_LIST: u8 = 8;
+const D_STATUS: u8 = 16;
+const D_MODAL: u8 = 32;
+const D_FULL: u8 = 64;
+const D_ACK: u8 = 128;
+
+const MAX_FIELD_CHARS: usize = 64;
+
+#[derive(Clone, Copy)]
+struct Path {
+    bytes: [u8; PATH_MAX],
+    len: usize,
+}
+
+impl Path {
+    const EMPTY: Self = Self {
+        bytes: [0; PATH_MAX],
+        len: 0,
+    };
+
+    fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    name: [u8; MAX_NAME],
+    name_len: usize,
+    size: u64,
+    state: u8,
+    is_dir: bool,
+}
+
+impl Entry {
+    const EMPTY: Self = Self {
+        name: [0; MAX_NAME],
+        name_len: 0,
+        size: 0,
+        state: 0,
+        is_dir: false,
+    };
+
+    fn name_bytes(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+}
+
+struct State {
+    field: TextField,
+    path: Path,
+    entries: [Entry; MAX_ENTRIES],
+    entry_count: usize,
+    selected: Option<usize>,
+    scroll: usize,
+    hover_row: Option<usize>,
+    hover_btn: u8,
+    prompt: u8,
+    prompt_index: usize,
+    copy_active: bool,
+    copy_src_fd: u64,
+    copy_dst_fd: u64,
+    copy_total: u64,
+    copy_bytes: u64,
+    copy_chunks: u32,
+    copy_dest_name: [u8; MAX_NAME],
+    copy_dest_name_len: usize,
+    copy_dest_path: [u8; PATH_MAX],
+    copy_dest_path_len: usize,
+    list_fd: u64,
+    scan_index: u64,
+    scan_done: bool,
+    stat_index: usize,
+    stat_fd: u64,
+    listing_active: bool,
+    back: [Path; HISTORY_MAX],
+    back_count: usize,
+    forward: [Path; HISTORY_MAX],
+    forward_count: usize,
+    last_click_index: Option<usize>,
+    last_click_ticks: u64,
+    children: [u64; 2],
+    status: [u8; 160],
+    status_len: usize,
+}
+
+impl State {
+    const fn empty() -> Self {
+        Self {
+            field: TextField::new(MODAL_FIELD_RECT, b"Name"),
+            path: Path::EMPTY,
+            entries: [Entry::EMPTY; MAX_ENTRIES],
+            entry_count: 0,
+            selected: None,
+            scroll: 0,
+            hover_row: None,
+            hover_btn: BTN_NONE,
+            prompt: P_NONE,
+            prompt_index: 0,
+            copy_active: false,
+            copy_src_fd: 0,
+            copy_dst_fd: 0,
+            copy_total: 0,
+            copy_bytes: 0,
+            copy_chunks: 0,
+            copy_dest_name: [0; MAX_NAME],
+            copy_dest_name_len: 0,
+            copy_dest_path: [0; PATH_MAX],
+            copy_dest_path_len: 0,
+            list_fd: 0,
+            scan_index: 0,
+            scan_done: false,
+            stat_index: 0,
+            stat_fd: 0,
+            listing_active: false,
+            back: [Path::EMPTY; HISTORY_MAX],
+            back_count: 0,
+            forward: [Path::EMPTY; HISTORY_MAX],
+            forward_count: 0,
+            last_click_index: None,
+            last_click_ticks: 0,
+            children: [0; 2],
+            status: [0; 160],
+            status_len: 0,
+        }
+    }
+}
+
+static mut STATE: State = State::empty();
+static mut IO_BUF: [u8; 4096] = [0; 4096];
+static mut NAME_SCRATCH: [u8; 256] = [0; 256];
+static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
+
+fn st() -> &'static mut State {
+    // SAFETY: single-threaded user process; callers take short borrows.
+    unsafe { &mut *core::ptr::addr_of_mut!(STATE) }
+}
+
+fn io_buf() -> &'static mut [u8; 4096] {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(IO_BUF) }
+}
+
+// ---------------------------------------------------------------------------
+// Logging
+// ---------------------------------------------------------------------------
 
 fn put(bytes: &[u8]) {
     let mut index = 0usize;
@@ -49,12 +257,15 @@ fn put(bytes: &[u8]) {
         // SAFETY: single-threaded user process.
         unsafe {
             let len = *core::ptr::addr_of!(LOG_LEN);
-            if len < 256 {
+            if len < 512 {
                 let buf = &mut *core::ptr::addr_of_mut!(LOG_BUF);
                 buf[len] = byte;
                 *core::ptr::addr_of_mut!(LOG_LEN) = len + 1;
             }
-            if byte == b'\n' {
+        }
+        if byte == b'\n' {
+            // SAFETY: single-threaded user process.
+            unsafe {
                 let len = *core::ptr::addr_of!(LOG_LEN);
                 let buf = &*core::ptr::addr_of!(LOG_BUF);
                 let mut written = 0usize;
@@ -72,59 +283,2527 @@ fn put(bytes: &[u8]) {
     }
 }
 
-fn draw_files(client: &mut WindowClient) {
-    let font = font::embedded_font();
-    let theme = &theme::DARK;
-    let mut canvas = client.canvas();
-    canvas.clear(theme.color_bg);
-    font::draw_text(&mut canvas, &font, 16, 16, b"Files", 2, theme.color_text);
-    canvas.fill_rect(16, 56, WIDTH - 32, 1, theme.color_border);
-    let rows: [&[u8]; 5] = [b"Documents", b"Pictures", b"Music", b"Downloads", b"Notes.txt"];
-    let mut i = 0usize;
-    while i < rows.len() {
-        let y = 72 + (i as i64) * 32;
-        canvas.fill_rounded_rect(16, y, WIDTH - 32, 24, theme.radius_sm, theme.color_list_bg);
-        font::draw_text(&mut canvas, &font, 28, y + 4, rows[i], 1, theme.color_text);
-        i += 1;
+fn put_u64(mut value: u64) {
+    if value == 0 {
+        put(b"0");
+        return;
     }
-    let mut damage = DamageList::new();
-    damage.add(Rect::new(0, 0, WIDTH, HEIGHT));
-    let _ = client.flush(&damage);
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    while value != 0 && count < 20 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    while count != 0 {
+        count -= 1;
+        put(&[digits[count]]);
+    }
 }
 
-#[no_mangle]
-pub extern "C" fn user_main(_args_ptr: u64, _args_argc: u64) -> ! {
+fn put_i64(value: i64) {
+    if value < 0 {
+        put(b"-");
+        put_u64(value.unsigned_abs());
+    } else {
+        put_u64(value as u64);
+    }
+}
+
+fn put_quoted(bytes: &[u8]) {
+    put(b"\"");
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte >= 0x20 && byte < 0x7f {
+            put(&[byte]);
+        } else {
+            put(b"?");
+        }
+        index += 1;
+    }
+    put(b"\"");
+}
+
+fn log_begin() {
+    put(b"FORGEFRAME: m4e files ");
+}
+
+fn log_ready() {
+    log_begin();
+    put(b"ready window=1 w=512 h=384 title=Files\r\n");
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn starts_with(bytes: &[u8], prefix: &[u8]) -> bool {
+    bytes.len() >= prefix.len() && &bytes[..prefix.len()] == prefix
+}
+
+fn eq_ignore_ascii(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut index = 0usize;
+    while index < a.len() {
+        if a[index].to_ascii_lowercase() != b[index].to_ascii_lowercase() {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+fn path_is_disk(path: &[u8]) -> bool {
+    path == b"/disk" || starts_with(path, b"/disk/")
+}
+
+fn path_is_ram(path: &[u8]) -> bool {
+    path == b"/ram" || starts_with(path, b"/ram/")
+}
+
+fn current_is_disk() -> bool {
+    path_is_disk(st().path.as_slice())
+}
+
+fn make_child_path(parent: &[u8], name: &[u8], out: &mut [u8; PATH_MAX]) -> Option<usize> {
+    if name.is_empty() || parent.is_empty() {
+        return None;
+    }
+    let needed = parent.len() + 1 + name.len();
+    if needed >= PATH_MAX {
+        return None;
+    }
+    out[..parent.len()].copy_from_slice(parent);
+    out[parent.len()] = b'/';
+    out[parent.len() + 1..needed].copy_from_slice(name);
+    Some(needed)
+}
+
+fn current_path_into(out: &mut [u8; PATH_MAX]) -> usize {
+    let path = st().path;
+    out[..path.len].copy_from_slice(path.as_slice());
+    path.len
+}
+
+fn set_status(bytes: &[u8]) {
+    let s = st();
+    let count = bytes.len().min(s.status.len());
+    s.status[..count].copy_from_slice(&bytes[..count]);
+    s.status_len = count;
+}
+
+fn clear_status() {
+    st().status_len = 0;
+}
+
+fn reason_text(reason: &str) -> &'static [u8] {
+    match reason {
+        "empty-name" => b"Name cannot be empty",
+        "reserved-name" => b"Reserved device name",
+        "name-too-long" => b"Name is too long",
+        "path-too-long" => b"Path is too long",
+        _ => b"Invalid name",
+    }
+}
+
+fn set_invalid_status(reason: &str) {
+    let prefix = b"Invalid name: ";
+    let text = reason_text(reason);
+    let s = st();
+    let mut len = prefix.len();
+    s.status[..len].copy_from_slice(prefix);
+    let mut index = 0usize;
+    while index < text.len() && len < s.status.len() {
+        s.status[len] = text[index];
+        len += 1;
+        index += 1;
+    }
+    s.status_len = len;
+}
+
+fn log_invalid_name(name: &[u8], reason: &str) {
+    log_begin();
+    put(b"invalid-name name=");
+    put_quoted(name);
+    put(b" reason=");
+    put(reason.as_bytes());
+    put(b"\r\n");
+}
+
+fn validate_name(name: &[u8]) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("empty-name");
+    }
+    if core::str::from_utf8(name).is_err() {
+        return Err("invalid-name");
+    }
+    let mut index = 0usize;
+    while index < name.len() {
+        let byte = name[index];
+        if byte < 0x20
+            || byte == b'"'
+            || byte == b'*'
+            || byte == b'/'
+            || byte == b':'
+            || byte == b'<'
+            || byte == b'>'
+            || byte == b'?'
+            || byte == b'\\'
+            || byte == b'|'
+        {
+            return Err("invalid-name");
+        }
+        index += 1;
+    }
+    if name == b"." || name == b".." {
+        return Err("invalid-name");
+    }
+    if name[0] == b' ' || name[0] == b'.' || name[name.len() - 1] == b' ' || name[name.len() - 1] == b'.'
+    {
+        return Err("invalid-name");
+    }
+    let mut base_len = 0usize;
+    while base_len < name.len() && name[base_len] != b'.' {
+        base_len += 1;
+    }
+    while base_len > 0 && name[base_len - 1] == b' ' {
+        base_len -= 1;
+    }
+    if is_reserved_base(&name[..base_len]) {
+        return Err("reserved-name");
+    }
+    let mut units = 0usize;
+    index = 0;
+    while index < name.len() {
+        let byte = name[index];
+        if byte < 0x80 {
+            units += 1;
+            index += 1;
+        } else if byte & 0xE0 == 0xC0 {
+            units += 1;
+            index += 2;
+        } else if byte & 0xF0 == 0xE0 {
+            units += 1;
+            index += 3;
+        } else if byte & 0xF8 == 0xF0 {
+            units += 2;
+            index += 4;
+        } else {
+            units += 1;
+            index += 1;
+        }
+    }
+    if units > NAME_UNIT_LIMIT {
+        return Err("name-too-long");
+    }
+    Ok(())
+}
+
+const RESERVED_NAMES: [&[u8]; 22] = [
+    b"CON", b"PRN", b"AUX", b"NUL", b"COM1", b"COM2", b"COM3", b"COM4", b"COM5", b"COM6", b"COM7",
+    b"COM8", b"COM9", b"LPT1", b"LPT2", b"LPT3", b"LPT4", b"LPT5", b"LPT6", b"LPT7", b"LPT8",
+    b"LPT9",
+];
+
+fn is_reserved_base(base: &[u8]) -> bool {
+    if base.is_empty() || base.len() > 16 {
+        return false;
+    }
+    let mut index = 0usize;
+    while index < RESERVED_NAMES.len() {
+        if eq_ignore_ascii(base, RESERVED_NAMES[index]) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn validate_and_build(
+    parent: &[u8],
+    name: &[u8],
+    out: &mut [u8; PATH_MAX],
+) -> Result<usize, &'static str> {
+    validate_name(name)?;
+    make_child_path(parent, name, out).ok_or("path-too-long")
+}
+
+fn current_ticks() -> u64 {
+    let mut info = sys::SysInfo::ZERO;
+    let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
+    if result == 0 {
+        info.ticks
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// History and navigation
+// ---------------------------------------------------------------------------
+
+fn push_back_path(path: Path) {
+    let s = st();
+    if s.back_count >= HISTORY_MAX {
+        let mut index = 1usize;
+        while index < HISTORY_MAX {
+            s.back[index - 1] = s.back[index];
+            index += 1;
+        }
+        s.back_count = HISTORY_MAX - 1;
+    }
+    s.back[s.back_count] = path;
+    s.back_count += 1;
+}
+
+fn push_forward_path(path: Path) {
+    let s = st();
+    if s.forward_count >= HISTORY_MAX {
+        let mut index = 1usize;
+        while index < HISTORY_MAX {
+            s.forward[index - 1] = s.forward[index];
+            index += 1;
+        }
+        s.forward_count = HISTORY_MAX - 1;
+    }
+    s.forward[s.forward_count] = path;
+    s.forward_count += 1;
+}
+
+fn load_path(path: &[u8], source: &[u8]) {
+    log_begin();
+    put(b"nav path=");
+    put_quoted(path);
+    put(b" source=");
+    put(source);
+    put(b"\r\n");
+    start_listing(path, source);
+}
+
+fn navigate_to(path: &[u8], record: bool, source: &[u8]) {
+    let current = st().path;
+    if record && current.len != 0 && current.as_slice() != path {
+        push_back_path(current);
+        st().forward_count = 0;
+    }
+    load_path(path, source);
+}
+
+fn go_back() -> bool {
+    let s = st();
+    if s.back_count == 0 {
+        log_begin();
+        put(b"nav-refused action=back reason=no-history\r\n");
+        return false;
+    }
+    s.back_count -= 1;
+    let target = s.back[s.back_count];
+    let current = s.path;
+    push_forward_path(current);
+    load_path(target.as_slice(), b"back");
+    true
+}
+
+fn go_forward() -> bool {
+    let s = st();
+    if s.forward_count == 0 {
+        log_begin();
+        put(b"nav-refused action=forward reason=no-history\r\n");
+        return false;
+    }
+    s.forward_count -= 1;
+    let target = s.forward[s.forward_count];
+    let current = s.path;
+    push_back_path(current);
+    load_path(target.as_slice(), b"forward");
+    true
+}
+
+fn go_parent() -> bool {
+    let current = st().path;
+    let path = current.as_slice();
+    if path == b"/disk" || path == b"/ram" {
+        log_begin();
+        put(b"nav-refused action=parent reason=root path=");
+        put_quoted(path);
+        put(b"\r\n");
+        return false;
+    }
+    let mut index = path.len();
+    while index > 0 && path[index - 1] != b'/' {
+        index -= 1;
+    }
+    if index <= 1 {
+        return false;
+    }
+    let parent_len = index - 1;
+    let mut parent = [0u8; PATH_MAX];
+    parent[..parent_len].copy_from_slice(&path[..parent_len]);
+    navigate_to(&parent[..parent_len], true, b"parent");
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Directory listing and size probes (bounded per iteration)
+// ---------------------------------------------------------------------------
+
+fn reset_listing_state() {
+    let s = st();
+    if s.list_fd != 0 {
+        let _ = sys::close(s.list_fd);
+        s.list_fd = 0;
+    }
+    if s.stat_fd != 0 {
+        let _ = sys::close(s.stat_fd);
+        s.stat_fd = 0;
+    }
+    s.entries = [Entry::EMPTY; MAX_ENTRIES];
+    s.entry_count = 0;
+    s.selected = None;
+    s.scroll = 0;
+    s.hover_row = None;
+    s.last_click_index = None;
+    s.scan_index = 0;
+    s.scan_done = false;
+    s.stat_index = 0;
+}
+
+fn start_listing(path: &[u8], source: &[u8]) {
+    reset_listing_state();
+    let s = st();
+    let count = path.len().min(PATH_MAX - 1);
+    s.path.bytes[..count].copy_from_slice(&path[..count]);
+    s.path.len = count;
+    if path_is_ram(path) {
+        set_status(b"Read-only: /ram actions disabled");
+    } else if source != b"refresh" {
+        clear_status();
+    }
+    let fd = sys::open_flags(path, sys::O_READ | sys::O_DIRECTORY);
+    if fd < 0 {
+        s.listing_active = false;
+        set_status(b"Could not open folder");
+        log_begin();
+        put(b"listing-error path=");
+        put_quoted(path);
+        put(b" code=");
+        put_i64(fd);
+        put(b"\r\n");
+        return;
+    }
+    s.list_fd = fd as u64;
+    s.listing_active = true;
+    log_begin();
+    put(b"listing path=");
+    put_quoted(path);
+    put(b" source=");
+    put(source);
+    put(b"\r\n");
+}
+
+fn log_entry(idx: usize) {
+    let s = st();
+    if idx >= s.entry_count {
+        return;
+    }
+    let entry = s.entries[idx];
+    let mut child = [0u8; PATH_MAX];
+    let child_len = make_child_path(s.path.as_slice(), entry.name_bytes(), &mut child).unwrap_or(0);
+    log_begin();
+    put(b"entry path=");
+    put_quoted(&child[..child_len]);
+    put(b" kind=");
+    put(if entry.is_dir { b"dir" } else { b"file" });
+    put(b" size=");
+    put_u64(entry.size);
+    if entry.state == 4 {
+        put(b" stat=error");
+    }
+    put(b"\r\n");
+}
+
+fn listing_step() -> bool {
+    let s = st();
+    if !s.listing_active {
+        return false;
+    }
+    if !s.scan_done {
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(NAME_SCRATCH) };
+        let result = sys::readdir_fd(s.list_fd, s.scan_index, &mut scratch[..]);
+        s.scan_index += 1;
+        if result < 0 {
+            let _ = sys::close(s.list_fd);
+            s.list_fd = 0;
+            s.listing_active = false;
+            set_status(b"Could not read folder");
+            log_begin();
+            put(b"listing-error path=");
+            put_quoted(s.path.as_slice());
+            put(b" code=");
+            put_i64(result);
+            put(b"\r\n");
+            return true;
+        }
+        if result == 0 {
+            s.scan_done = true;
+            let _ = sys::close(s.list_fd);
+            s.list_fd = 0;
+            s.stat_index = 0;
+            if s.entry_count == 0 {
+                s.listing_active = false;
+                log_begin();
+                put(b"listing done path=");
+                put_quoted(s.path.as_slice());
+                put(b" count=0\r\n");
+            }
+            return true;
+        }
+        let name_len = result as usize;
+        if s.entry_count < MAX_ENTRIES {
+            let copy_len = name_len.min(MAX_NAME - 1);
+            let index = s.entry_count;
+            let mut entry = Entry::EMPTY;
+            entry.name[..copy_len].copy_from_slice(&scratch[..copy_len]);
+            entry.name_len = copy_len;
+            entry.state = 0;
+            s.entries[index] = entry;
+            s.entry_count += 1;
+        } else {
+            log_begin();
+            put(b"listing-truncated path=");
+            put_quoted(s.path.as_slice());
+            put(b" max=");
+            put_u64(MAX_ENTRIES as u64);
+            put(b"\r\n");
+        }
+        return true;
+    }
+
+    if s.stat_index >= s.entry_count {
+        s.listing_active = false;
+        log_begin();
+        put(b"listing done path=");
+        put_quoted(s.path.as_slice());
+        put(b" count=");
+        put_u64(s.entry_count as u64);
+        put(b"\r\n");
+        return true;
+    }
+
+    let idx = s.stat_index;
+    let entry = s.entries[idx];
+    if entry.state == 0 {
+        let mut child = [0u8; PATH_MAX];
+        let Some(child_len) =
+            make_child_path(s.path.as_slice(), entry.name_bytes(), &mut child)
+        else {
+            s.entries[idx].state = 4;
+            s.stat_index += 1;
+            log_entry(idx);
+            return true;
+        };
+        let probe = sys::open_flags(&child[..child_len], sys::O_READ | sys::O_DIRECTORY);
+        if probe >= 0 {
+            let _ = sys::close(probe as u64);
+            s.entries[idx].is_dir = true;
+            s.entries[idx].state = 3;
+            s.entries[idx].size = 0;
+            s.stat_index += 1;
+            log_entry(idx);
+            return true;
+        }
+        if probe == sys::E_NOT_DIR {
+            let fd = sys::open_flags(&child[..child_len], sys::O_READ);
+            if fd >= 0 {
+                s.entries[idx].is_dir = false;
+                s.entries[idx].state = 2;
+                s.entries[idx].size = 0;
+                s.stat_fd = fd as u64;
+            } else {
+                s.entries[idx].state = 4;
+                s.stat_index += 1;
+                log_entry(idx);
+            }
+            return true;
+        }
+        s.entries[idx].state = 4;
+        s.stat_index += 1;
+        log_entry(idx);
+        return true;
+    }
+
+    if entry.state == 2 {
+        let fd = st().stat_fd;
+        let buf = io_buf();
+        let mut budget = FILE_READ_CHUNKS_PER_ITER;
+        while budget > 0 {
+            let n = sys::read(fd, &mut buf[..COPY_CHUNK]);
+            if n > 0 {
+                let s = st();
+                s.entries[idx].size = s.entries[idx].size.saturating_add(n as u64);
+                budget -= 1;
+            } else {
+                let _ = sys::close(fd);
+                let s = st();
+                s.stat_fd = 0;
+                s.entries[idx].state = if n < 0 { 4 } else { 3 };
+                s.stat_index += 1;
+                log_entry(idx);
+                return true;
+            }
+        }
+        return true;
+    }
+
+    s.stat_index += 1;
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs and actions
+// ---------------------------------------------------------------------------
+
+fn modal_active() -> bool {
+    let s = st();
+    s.prompt != P_NONE || s.copy_active
+}
+
+fn open_prompt(prompt: u8, initial: &[u8]) {
+    let s = st();
+    s.prompt = prompt;
+    s.prompt_index = s.selected.unwrap_or(0);
+    s.field.text.clear();
+    let count = initial.len().min(MAX_FIELD_CHARS);
+    if count != 0 {
+        s.field.text.set(&initial[..count]);
+    }
+    s.field.placeholder = match prompt {
+        P_NEW_FOLDER => b"Folder name",
+        P_RENAME => b"New name",
+        P_COPY => b"Destination name",
+        _ => b"Name",
+    };
+    s.hover_btn = BTN_NONE;
+    s.hover_row = None;
+    s.last_click_index = None;
+}
+
+fn close_prompt() {
+    st().prompt = P_NONE;
+}
+
+fn cancel_prompt() -> u8 {
+    let s = st();
+    let prompt = s.prompt;
+    if prompt == P_DELETE {
+        let idx = s.prompt_index;
+        if idx < s.entry_count {
+            let entry = s.entries[idx];
+            log_begin();
+            put(b"delete-cancel name=");
+            put_quoted(entry.name_bytes());
+            put(b"\r\n");
+        }
+    }
+    close_prompt();
+    D_FULL
+}
+
+fn action_refused(action: &[u8], reason: &[u8], status: &[u8]) {
+    log_begin();
+    put(b"action-refused action=");
+    put(action);
+    put(b" reason=");
+    put(reason);
+    put(b" path=");
+    put_quoted(st().path.as_slice());
+    put(b" status=");
+    put_quoted(status);
+    put(b"\r\n");
+    set_status(status);
+}
+
+fn suggest_copy_name(source: &[u8], out: &mut [u8; MAX_NAME]) -> usize {
+    let mut dot = None;
+    let mut index = 1usize;
+    while index < source.len() {
+        if source[index] == b'.' {
+            dot = Some(index);
+            break;
+        }
+        index += 1;
+    }
+    let mut len = 0usize;
+    let stem_end = dot.unwrap_or(source.len());
+    let mut i = 0usize;
+    while i < stem_end && len < out.len() {
+        out[len] = source[i];
+        len += 1;
+        i += 1;
+    }
+    for &byte in b" copy" {
+        if len < out.len() {
+            out[len] = byte;
+            len += 1;
+        }
+    }
+    if let Some(pos) = dot {
+        let mut j = pos;
+        while j < source.len() && len < out.len() {
+            out[len] = source[j];
+            len += 1;
+            j += 1;
+        }
+    }
+    len
+}
+
+fn action_enabled(btn: u8) -> bool {
+    if !current_is_disk() {
+        return false;
+    }
+    let s = st();
+    match btn {
+        BTN_NEW_FOLDER => true,
+        BTN_COPY => match s.selected {
+            Some(idx) if idx < s.entry_count => !s.entries[idx].is_dir,
+            _ => false,
+        },
+        BTN_RENAME | BTN_DELETE => match s.selected {
+            Some(idx) => idx < s.entry_count,
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+fn trigger_action(btn: u8) -> u8 {
+    match btn {
+        BTN_NEW_FOLDER => {
+            if !current_is_disk() {
+                action_refused(
+                    b"new-folder",
+                    b"read-only",
+                    b"Read-only: /ram actions disabled",
+                );
+                return D_STATUS;
+            }
+            open_prompt(P_NEW_FOLDER, b"");
+            D_MODAL
+        }
+        BTN_COPY => {
+            if !current_is_disk() {
+                action_refused(b"copy", b"read-only", b"Read-only: /ram actions disabled");
+                return D_STATUS;
+            }
+            let selected = st().selected;
+            let Some(idx) = selected else {
+                action_refused(b"copy", b"no-selection", b"Select a file to copy");
+                return D_STATUS;
+            };
+            let s = st();
+            if idx >= s.entry_count || s.entries[idx].is_dir {
+                action_refused(b"copy", b"not-a-file", b"Select a file to copy");
+                return D_STATUS;
+            }
+            let entry = s.entries[idx];
+            let mut suggested = [0u8; MAX_NAME];
+            let len = suggest_copy_name(entry.name_bytes(), &mut suggested);
+            open_prompt(P_COPY, &suggested[..len]);
+            D_MODAL
+        }
+        BTN_RENAME => {
+            if !current_is_disk() {
+                action_refused(b"rename", b"read-only", b"Read-only: /ram actions disabled");
+                return D_STATUS;
+            }
+            let selected = st().selected;
+            let Some(idx) = selected else {
+                action_refused(b"rename", b"no-selection", b"Select an item first");
+                return D_STATUS;
+            };
+            let s = st();
+            if idx >= s.entry_count {
+                return D_STATUS;
+            }
+            let entry = s.entries[idx];
+            let mut initial = [0u8; MAX_NAME];
+            let count = entry.name_len.min(initial.len());
+            initial[..count].copy_from_slice(entry.name_bytes());
+            open_prompt(P_RENAME, &initial[..count]);
+            D_MODAL
+        }
+        BTN_DELETE => {
+            if !current_is_disk() {
+                action_refused(b"delete", b"read-only", b"Read-only: /ram actions disabled");
+                return D_STATUS;
+            }
+            let selected = st().selected;
+            let Some(idx) = selected else {
+                action_refused(b"delete", b"no-selection", b"Select an item first");
+                return D_STATUS;
+            };
+            let s = st();
+            if idx >= s.entry_count {
+                return D_STATUS;
+            }
+            open_prompt(P_DELETE, b"");
+            D_MODAL
+        }
+        _ => 0,
+    }
+}
+
+fn confirm_prompt() -> u8 {
+    let s = st();
+    let prompt = s.prompt;
+    if prompt == P_NONE {
+        return 0;
+    }
+    let idx = s.prompt_index;
+    let text_buf = s.field.text;
+    let raw_name = text_buf.as_bytes();
+    let mut name_buf = [0u8; 64];
+    let name_len = raw_name.len().min(name_buf.len());
+    name_buf[..name_len].copy_from_slice(&raw_name[..name_len]);
+    let name = &name_buf[..name_len];
+    let current = s.path;
+    let current_path = current.as_slice();
+
+    match prompt {
+        P_NEW_FOLDER => {
+            if !path_is_disk(current_path) {
+                action_refused(
+                    b"new-folder",
+                    b"read-only",
+                    b"Read-only: /ram actions disabled",
+                );
+                close_prompt();
+                return D_FULL;
+            }
+            let mut child = [0u8; PATH_MAX];
+            let child_len = match validate_and_build(current_path, name, &mut child) {
+                Ok(len) => len,
+                Err(reason) => {
+                    log_invalid_name(name, reason);
+                    set_invalid_status(reason);
+                    return D_STATUS | D_MODAL;
+                }
+            };
+            let result = sys::mkdir(&child[..child_len]);
+            if result == 0 {
+                let mut parent = [0u8; PATH_MAX];
+                let parent_len = current_path_into(&mut parent);
+                close_prompt();
+                log_begin();
+                put(b"new-folder name=");
+                put_quoted(name);
+                put(b" path=");
+                put_quoted(&child[..child_len]);
+                put(b" result=ok\r\n");
+                start_listing(&parent[..parent_len], b"refresh");
+                set_status(b"Folder created");
+                return D_FULL;
+            }
+            close_prompt();
+            log_begin();
+            put(b"new-folder name=");
+            put_quoted(name);
+            put(b" result=error code=");
+            put_i64(result);
+            put(b"\r\n");
+            if result == sys::E_EXISTS {
+                set_status(b"Name already exists");
+            } else if result == sys::E_NOT_PERMITTED {
+                set_status(b"Read-only location");
+            } else {
+                set_status(b"Could not create folder");
+            }
+            D_FULL
+        }
+        P_RENAME => {
+            if !path_is_disk(current_path) {
+                action_refused(b"rename", b"read-only", b"Read-only: /ram actions disabled");
+                close_prompt();
+                return D_FULL;
+            }
+            if idx >= st().entry_count {
+                close_prompt();
+                return D_FULL;
+            }
+            let old_entry = st().entries[idx];
+            let mut new_path = [0u8; PATH_MAX];
+            let new_len = match validate_and_build(current_path, name, &mut new_path) {
+                Ok(len) => len,
+                Err(reason) => {
+                    log_invalid_name(name, reason);
+                    set_invalid_status(reason);
+                    return D_STATUS | D_MODAL;
+                }
+            };
+            let mut old_path = [0u8; PATH_MAX];
+            let Some(old_len) =
+                make_child_path(current_path, old_entry.name_bytes(), &mut old_path)
+            else {
+                close_prompt();
+                return D_FULL;
+            };
+            if old_entry.name_bytes() == name {
+                close_prompt();
+                log_begin();
+                put(b"rename result=unchanged\r\n");
+                return D_FULL;
+            }
+            let result = sys::rename(&old_path[..old_len], &new_path[..new_len]);
+            if result == 0 {
+                let mut parent = [0u8; PATH_MAX];
+                let parent_len = current_path_into(&mut parent);
+                close_prompt();
+                log_begin();
+                put(b"rename old=");
+                put_quoted(old_entry.name_bytes());
+                put(b" new=");
+                put_quoted(name);
+                put(b" result=ok\r\n");
+                start_listing(&parent[..parent_len], b"refresh");
+                set_status(b"Renamed");
+                return D_FULL;
+            }
+            close_prompt();
+            log_begin();
+            put(b"rename-error old=");
+            put_quoted(old_entry.name_bytes());
+            put(b" new=");
+            put_quoted(name);
+            put(b" reason=");
+            if result == sys::E_EXISTS {
+                put(b"exists");
+            } else {
+                put(b"io");
+            }
+            put(b" code=");
+            put_i64(result);
+            put(b"\r\n");
+            if result == sys::E_EXISTS {
+                set_status(b"Name already exists");
+            } else {
+                set_status(b"Rename failed");
+            }
+            D_FULL
+        }
+        P_COPY => {
+            if !path_is_disk(current_path) {
+                action_refused(b"copy", b"read-only", b"Read-only: /ram actions disabled");
+                close_prompt();
+                return D_FULL;
+            }
+            if idx >= st().entry_count {
+                close_prompt();
+                return D_FULL;
+            }
+            let source_entry = st().entries[idx];
+            let mut dest_path = [0u8; PATH_MAX];
+            let dest_len = match validate_and_build(current_path, name, &mut dest_path) {
+                Ok(len) => len,
+                Err(reason) => {
+                    log_invalid_name(name, reason);
+                    set_invalid_status(reason);
+                    return D_STATUS | D_MODAL;
+                }
+            };
+            close_prompt();
+            start_copy(
+                source_entry.name_bytes(),
+                name,
+                &dest_path[..dest_len],
+                source_entry.size,
+            );
+            D_FULL
+        }
+        P_DELETE => {
+            if !path_is_disk(current_path) {
+                action_refused(b"delete", b"read-only", b"Read-only: /ram actions disabled");
+                close_prompt();
+                return D_FULL;
+            }
+            if idx >= st().entry_count {
+                close_prompt();
+                return D_FULL;
+            }
+            let entry = st().entries[idx];
+            let mut child = [0u8; PATH_MAX];
+            let Some(child_len) = make_child_path(current_path, entry.name_bytes(), &mut child)
+            else {
+                close_prompt();
+                return D_FULL;
+            };
+            let result = if entry.is_dir {
+                sys::rmdir(&child[..child_len])
+            } else {
+                sys::unlink(&child[..child_len])
+            };
+            if result == 0 {
+                let mut parent = [0u8; PATH_MAX];
+                let parent_len = current_path_into(&mut parent);
+                close_prompt();
+                log_begin();
+                put(b"delete name=");
+                put_quoted(entry.name_bytes());
+                put(b" kind=");
+                put(if entry.is_dir { b"dir" } else { b"file" });
+                put(b" result=ok\r\n");
+                start_listing(&parent[..parent_len], b"refresh");
+                set_status(b"Deleted");
+                return D_FULL;
+            }
+            close_prompt();
+            log_begin();
+            put(b"delete-error name=");
+            put_quoted(entry.name_bytes());
+            put(b" reason=");
+            if result == sys::E_NOT_EMPTY {
+                put(b"not-empty");
+            } else {
+                put(b"io");
+            }
+            put(b" code=");
+            put_i64(result);
+            put(b"\r\n");
+            if result == sys::E_NOT_EMPTY {
+                set_status(b"Folder is not empty");
+            } else {
+                set_status(b"Delete failed");
+            }
+            D_FULL
+        }
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Copy engine (bounded chunks, cancel removes the partial file)
+// ---------------------------------------------------------------------------
+
+fn path_exists(path: &[u8]) -> bool {
+    let fd = sys::open(path);
+    if fd >= 0 {
+        let _ = sys::close(fd as u64);
+        return true;
+    }
+    if fd == sys::E_IS_DIR {
+        return true;
+    }
+    let dir_fd = sys::open_flags(path, sys::O_READ | sys::O_DIRECTORY);
+    if dir_fd >= 0 {
+        let _ = sys::close(dir_fd as u64);
+        return true;
+    }
+    false
+}
+
+fn log_copy_error(dest: &[u8], reason: &[u8], code: i64, status: &[u8]) {
+    log_begin();
+    put(b"copy-error dest=");
+    put_quoted(dest);
+    put(b" reason=");
+    put(reason);
+    put(b" code=");
+    put_i64(code);
+    put(b" status=");
+    put_quoted(status);
+    put(b"\r\n");
+    set_status(status);
+}
+
+fn start_copy(source_name: &[u8], dest_name: &[u8], dest_path: &[u8], total: u64) {
+    let mut current = [0u8; PATH_MAX];
+    let current_len = current_path_into(&mut current);
+    let mut source_path = [0u8; PATH_MAX];
+    let Some(source_len) =
+        make_child_path(&current[..current_len], source_name, &mut source_path)
+    else {
+        set_status(b"Invalid name");
+        return;
+    };
+    if path_exists(dest_path) {
+        log_copy_error(dest_path, b"exists", sys::E_EXISTS, b"Name already exists");
+        return;
+    }
+    let src_fd = sys::open_flags(&source_path[..source_len], sys::O_READ);
+    if src_fd < 0 {
+        log_copy_error(dest_path, b"open-source", src_fd, b"Could not open file");
+        return;
+    }
+    let dst_fd = sys::open_flags(dest_path, sys::O_WRITE | sys::O_CREATE);
+    if dst_fd < 0 {
+        let _ = sys::close(src_fd as u64);
+        let (reason, status): (&[u8], &[u8]) = if dst_fd == sys::E_EXISTS {
+            (b"exists", b"Name already exists")
+        } else if dst_fd == sys::E_NOT_PERMITTED {
+            (b"read-only", b"Read-only location")
+        } else if dst_fd == sys::E_NO_SPACE {
+            (b"disk-full", b"Disk full")
+        } else {
+            (b"create", b"Could not create file")
+        };
+        log_copy_error(dest_path, reason, dst_fd, status);
+        return;
+    }
+    let s = st();
+    let name_count = dest_name.len().min(MAX_NAME - 1);
+    s.copy_dest_name[..name_count].copy_from_slice(&dest_name[..name_count]);
+    s.copy_dest_name_len = name_count;
+    let path_count = dest_path.len().min(PATH_MAX - 1);
+    s.copy_dest_path[..path_count].copy_from_slice(&dest_path[..path_count]);
+    s.copy_dest_path_len = path_count;
+    s.copy_src_fd = src_fd as u64;
+    s.copy_dst_fd = dst_fd as u64;
+    s.copy_total = total;
+    s.copy_bytes = 0;
+    s.copy_chunks = 0;
+    s.copy_active = true;
+    s.hover_btn = BTN_NONE;
+    s.last_click_index = None;
+    clear_status();
+    log_begin();
+    put(b"copy-start src=");
+    put_quoted(source_name);
+    put(b" dest=");
+    put_quoted(dest_path);
+    put(b" size=");
+    put_u64(total);
+    put(b"\r\n");
+}
+
+fn close_copy_handles(s: &mut State) {
+    if s.copy_src_fd != 0 {
+        let _ = sys::close(s.copy_src_fd);
+        s.copy_src_fd = 0;
+    }
+    if s.copy_dst_fd != 0 {
+        let _ = sys::close(s.copy_dst_fd);
+        s.copy_dst_fd = 0;
+    }
+}
+
+fn log_copy_progress(dest: &[u8], bytes: u64) {
+    log_begin();
+    put(b"copy-progress dest=");
+    put_quoted(dest);
+    put(b" bytes=");
+    put_u64(bytes);
+    put(b"\r\n");
+}
+
+fn refresh_after_copy(status: &[u8]) {
+    let mut path = [0u8; PATH_MAX];
+    let len = current_path_into(&mut path);
+    start_listing(&path[..len], b"refresh");
+    set_status(status);
+}
+
+fn cancel_copy_ui() -> u8 {
+    let s = st();
+    if !s.copy_active {
+        return 0;
+    }
+    let bytes = s.copy_bytes;
+    let dest_len = s.copy_dest_path_len;
+    let mut dest = [0u8; PATH_MAX];
+    dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+    close_copy_handles(s);
+    s.copy_active = false;
+    s.copy_chunks = 0;
+    log_begin();
+    put(b"copy-cancel dest=");
+    put_quoted(&dest[..dest_len]);
+    put(b" bytes=");
+    put_u64(bytes);
+    put(b" result=cancelled\r\n");
+    let removed = sys::unlink(&dest[..dest_len]);
+    log_begin();
+    put(b"copy-cleanup dest=");
+    put_quoted(&dest[..dest_len]);
+    put(b" removed=");
+    put(if removed == 0 { b"yes" } else { b"no" });
+    put(b" code=");
+    put_i64(removed);
+    put(b"\r\n");
+    refresh_after_copy(if removed == 0 {
+        b"Copy cancelled"
+    } else {
+        b"Copy cancelled; cleanup failed"
+    });
+    D_FULL
+}
+
+fn fail_copy(reason: &[u8], code: i64, status: &[u8]) -> u8 {
+    let s = st();
+    let bytes = s.copy_bytes;
+    let dest_len = s.copy_dest_path_len;
+    let mut dest = [0u8; PATH_MAX];
+    dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+    close_copy_handles(s);
+    s.copy_active = false;
+    s.copy_chunks = 0;
+    log_begin();
+    put(b"copy-cancel dest=");
+    put_quoted(&dest[..dest_len]);
+    put(b" bytes=");
+    put_u64(bytes);
+    put(b" result=error\r\n");
+    log_copy_error(&dest[..dest_len], reason, code, status);
+    let removed = sys::unlink(&dest[..dest_len]);
+    log_begin();
+    put(b"copy-cleanup dest=");
+    put_quoted(&dest[..dest_len]);
+    put(b" removed=");
+    put(if removed == 0 { b"yes" } else { b"no" });
+    put(b" code=");
+    put_i64(removed);
+    put(b"\r\n");
+    refresh_after_copy(if removed == 0 {
+        status
+    } else {
+        b"Copy failed; cleanup failed"
+    });
+    D_FULL
+}
+
+fn copy_step() -> u8 {
+    let s = st();
+    if !s.copy_active {
+        return 0;
+    }
+    let src_fd = s.copy_src_fd;
+    let dst_fd = s.copy_dst_fd;
+    let buf = io_buf();
+    let n = sys::read(src_fd, &mut buf[..COPY_CHUNK]);
+    if n == 0 {
+        let bytes = s.copy_bytes;
+        let sync = sys::fsync(dst_fd);
+        if sync != 0 {
+            return fail_copy(b"fsync", sync, b"Write error");
+        }
+        let _ = sys::close(dst_fd);
+        s.copy_dst_fd = 0;
+        let _ = sys::close(src_fd);
+        s.copy_src_fd = 0;
+        s.copy_active = false;
+        s.copy_chunks = 0;
+        let dest_len = s.copy_dest_path_len;
+        let mut dest = [0u8; PATH_MAX];
+        dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+        log_begin();
+        put(b"copy-result dest=");
+        put_quoted(&dest[..dest_len]);
+        put(b" bytes=");
+        put_u64(bytes);
+        put(b" fsync=");
+        put_i64(sync);
+        put(b" result=ok\r\n");
+        refresh_after_copy(b"Copy complete");
+        return D_FULL;
+    }
+    if n < 0 {
+        return fail_copy(b"read-error", n, b"Read error");
+    }
+    let count = n as usize;
+    let mut offset = 0usize;
+    while offset < count {
+        let written = sys::write(dst_fd, &buf[offset..count]);
+        if written <= 0 {
+            let code = if written == 0 { sys::E_IO } else { written };
+            let (reason, status): (&[u8], &[u8]) = if code == sys::E_NO_SPACE {
+                (b"disk-full", b"Disk full")
+            } else {
+                (b"write-error", b"Write error")
+            };
+            return fail_copy(reason, code, status);
+        }
+        offset += written as usize;
+    }
+    let s = st();
+    s.copy_bytes = s.copy_bytes.saturating_add(count as u64);
+    s.copy_chunks = s.copy_chunks.saturating_add(1);
+    let done = s.copy_total != 0 && s.copy_bytes >= s.copy_total;
+    if s.copy_chunks % 4 == 0 || done {
+        let dest_len = s.copy_dest_path_len;
+        let bytes = s.copy_bytes;
+        let mut dest = [0u8; PATH_MAX];
+        dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+        log_copy_progress(&dest[..dest_len], bytes);
+    }
+    D_MODAL
+}
+
+// ---------------------------------------------------------------------------
+// Opening entries and child reaping
+// ---------------------------------------------------------------------------
+
+fn is_bin_program(path: &[u8]) -> bool {
+    if path.len() <= 10 || !eq_ignore_ascii(&path[..10], b"/disk/bin/") {
+        return false;
+    }
+    let mut index = 10usize;
+    while index < path.len() {
+        if path[index] == b'/' {
+            return false;
+        }
+        index += 1;
+    }
+    // Only ELF executables under /disk/bin count as programs; other files
+    // there fall through to the no-app message.
+    let fd = sys::open(path);
+    if fd < 0 {
+        return false;
+    }
+    let fd = fd as u64;
+    let mut magic = [0u8; 4];
+    let n = sys::read(fd, &mut magic);
+    let _ = sys::close(fd);
+    n == 4 && magic == *b"\x7fELF"
+}
+
+fn poll_children() -> bool {
+    let mut reaped = false;
+    let mut slot = 0usize;
+    while slot < 2 {
+        let pid = st().children[slot];
+        if pid != 0 {
+            let mut status = 0u64;
+            let result = sys::wait_nohang(pid, &mut status as *mut u64 as u64);
+            if result == 0 || result == sys::E_NOT_PERMITTED {
+                st().children[slot] = 0;
+                log_begin();
+                put(b"reap child=");
+                put_u64(pid);
+                put(b" status=");
+                put_u64(status);
+                put(b" result=ok\r\n");
+                reaped = true;
+            }
+        }
+        slot += 1;
+    }
+    reaped
+}
+
+fn open_selected() -> u8 {
+    let selected = st().selected;
+    let Some(idx) = selected else {
+        set_status(b"Select a folder or file first");
+        return D_STATUS;
+    };
+    let s = st();
+    if idx >= s.entry_count {
+        return 0;
+    }
+    let entry = s.entries[idx];
+    let current = s.path;
+    let mut child = [0u8; PATH_MAX];
+    let Some(child_len) = make_child_path(current.as_slice(), entry.name_bytes(), &mut child)
+    else {
+        return 0;
+    };
+    if entry.is_dir {
+        navigate_to(&child[..child_len], true, b"open");
+        return D_FULL;
+    }
+    if is_bin_program(&child[..child_len]) {
+        let _ = poll_children();
+        let mut free_slot = 2usize;
+        let mut slot = 0usize;
+        while slot < 2 {
+            if st().children[slot] == 0 {
+                free_slot = slot;
+                break;
+            }
+            slot += 1;
+        }
+        if free_slot == 2 {
+            log_begin();
+            put(b"open path=");
+            put_quoted(&child[..child_len]);
+            put(b" result=too-many-children\r\n");
+            set_status(b"A program is already running");
+            return D_STATUS;
+        }
+        let argv: [u64; 0] = [];
+        let result = sys::spawn(&child[..child_len], &argv);
+        if result >= 0 {
+            let pid = result as u64;
+            st().children[free_slot] = pid;
+            log_begin();
+            put(b"open path=");
+            put_quoted(&child[..child_len]);
+            put(b" result=spawned child=");
+            put_u64(pid);
+            put(b"\r\n");
+            set_status(b"Program started");
+            return D_STATUS;
+        }
+        log_begin();
+        put(b"open path=");
+        put_quoted(&child[..child_len]);
+        put(b" result=error code=");
+        put_i64(result);
+        put(b"\r\n");
+        set_status(b"Could not start program");
+        return D_STATUS;
+    }
+    log_begin();
+    put(b"open path=");
+    put_quoted(&child[..child_len]);
+    put(b" result=no-app status=");
+    put_quoted(b"no app for this file type yet");
+    put(b"\r\n");
+    set_status(b"no app for this file type yet");
+    D_STATUS
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+fn decode_input(message: &sys::Message) -> sys::InputEvent {
+    let kind = (message.arg0 & 0xffff_ffff) as u32;
+    let mods = (message.arg0 >> 32) as u32;
+    let code = (message.arg1 & 0xffff_ffff) as u32;
+    let value = ((message.arg1 >> 32) as u32) as i32;
+    let dx = ((message.arg2 & 0xffff_ffff) as u32) as i32;
+    let dy = ((message.arg2 >> 32) as u32) as i32;
+    sys::InputEvent {
+        kind,
+        mods,
+        code,
+        value,
+        dx,
+        dy,
+        reserved: 0,
+    }
+}
+
+fn scancode_char(code: u32, mods: u32) -> Option<u8> {
+    let shift = mods & sys::MOD_SHIFT != 0;
+    let lower = match code {
+        0x1E => b'a',
+        0x30 => b'b',
+        0x2E => b'c',
+        0x20 => b'd',
+        0x12 => b'e',
+        0x21 => b'f',
+        0x22 => b'g',
+        0x23 => b'h',
+        0x17 => b'i',
+        0x24 => b'j',
+        0x25 => b'k',
+        0x26 => b'l',
+        0x32 => b'm',
+        0x31 => b'n',
+        0x18 => b'o',
+        0x19 => b'p',
+        0x10 => b'q',
+        0x13 => b'r',
+        0x1F => b's',
+        0x14 => b't',
+        0x16 => b'u',
+        0x2F => b'v',
+        0x11 => b'w',
+        0x2D => b'x',
+        0x15 => b'y',
+        0x2C => b'z',
+        0x39 => b' ',
+        0x02 => b'1',
+        0x03 => b'2',
+        0x04 => b'3',
+        0x05 => b'4',
+        0x06 => b'5',
+        0x07 => b'6',
+        0x08 => b'7',
+        0x09 => b'8',
+        0x0A => b'9',
+        0x0B => b'0',
+        0x0C => b'-',
+        0x0D => b'=',
+        0x33 => b',',
+        0x34 => b'.',
+        0x35 => b'/',
+        0x27 => b';',
+        0x28 => b'\'',
+        _ => return None,
+    };
+    if shift {
+        match lower {
+            b'a'..=b'z' => Some(lower - 32),
+            b'1' => Some(b'!'),
+            b'2' => Some(b'@'),
+            b'3' => Some(b'#'),
+            b'4' => Some(b'$'),
+            b'5' => Some(b'%'),
+            b'6' => Some(b'^'),
+            b'7' => Some(b'&'),
+            b'8' => Some(b'*'),
+            b'9' => Some(b'('),
+            b'0' => Some(b')'),
+            b'-' => Some(b'_'),
+            b'=' => Some(b'+'),
+            b',' => Some(b'<'),
+            b'.' => Some(b'>'),
+            b'/' => Some(b'?'),
+            b';' => Some(b':'),
+            b'\'' => Some(b'"'),
+            _ => Some(lower),
+        }
+    } else {
+        Some(lower)
+    }
+}
+
+fn row_at(y: i64, scroll: usize, count: usize) -> Option<usize> {
+    if y < LIST_Y + HEADER_H || y >= LIST_Y + LIST_H {
+        return None;
+    }
+    let row = (y - (LIST_Y + HEADER_H)) / ROW_H;
+    if row < 0 || row as usize >= VISIBLE_ROWS {
+        return None;
+    }
+    let index = scroll + row as usize;
+    if index < count {
+        Some(index)
+    } else {
+        None
+    }
+}
+
+fn button_region(btn: u8) -> u8 {
+    match btn {
+        BTN_BACK | BTN_FORWARD | BTN_UP => D_TOOLBAR,
+        BTN_NEW_FOLDER | BTN_COPY | BTN_RENAME | BTN_DELETE => D_ACTIONS,
+        BTN_CONFIRM | BTN_CANCEL => D_MODAL,
+        _ => 0,
+    }
+}
+
+fn button_from_point(x: i64, y: i64) -> u8 {
+    if BACK_RECT.contains(x, y) {
+        BTN_BACK
+    } else if FORWARD_RECT.contains(x, y) {
+        BTN_FORWARD
+    } else if UP_RECT.contains(x, y) {
+        BTN_UP
+    } else if NEW_FOLDER_RECT.contains(x, y) {
+        BTN_NEW_FOLDER
+    } else if COPY_RECT.contains(x, y) {
+        BTN_COPY
+    } else if RENAME_RECT.contains(x, y) {
+        BTN_RENAME
+    } else if DELETE_RECT.contains(x, y) {
+        BTN_DELETE
+    } else {
+        BTN_NONE
+    }
+}
+
+fn modal_button_from_point(x: i64, y: i64) -> u8 {
+    if MODAL_CANCEL_RECT.contains(x, y) {
+        BTN_CANCEL
+    } else if !st().copy_active && MODAL_CONFIRM_RECT.contains(x, y) {
+        BTN_CONFIRM
+    } else {
+        BTN_NONE
+    }
+}
+
+fn handle_mouse_down(x: i64, y: i64) -> u8 {
+    let s = st();
+    if s.copy_active {
+        if MODAL_CANCEL_RECT.contains(x, y) {
+            return cancel_copy_ui();
+        }
+        return 0;
+    }
+    if s.prompt != P_NONE {
+        if MODAL_CONFIRM_RECT.contains(x, y) {
+            return confirm_prompt();
+        }
+        if MODAL_CANCEL_RECT.contains(x, y) {
+            return cancel_prompt();
+        }
+        return 0;
+    }
+
+    if BACK_RECT.contains(x, y) {
+        if go_back() {
+            return D_FULL;
+        }
+        return D_STATUS;
+    }
+    if FORWARD_RECT.contains(x, y) {
+        if go_forward() {
+            return D_FULL;
+        }
+        return D_STATUS;
+    }
+    if UP_RECT.contains(x, y) {
+        if go_parent() {
+            return D_FULL;
+        }
+        return D_STATUS;
+    }
+    if NEW_FOLDER_RECT.contains(x, y) {
+        return trigger_action(BTN_NEW_FOLDER);
+    }
+    if COPY_RECT.contains(x, y) {
+        return trigger_action(BTN_COPY);
+    }
+    if RENAME_RECT.contains(x, y) {
+        return trigger_action(BTN_RENAME);
+    }
+    if DELETE_RECT.contains(x, y) {
+        return trigger_action(BTN_DELETE);
+    }
+    if DISK_ITEM_RECT.contains(x, y) {
+        if st().path.as_slice() == b"/disk" {
+            load_path(b"/disk", b"sidebar");
+            return D_FULL;
+        }
+        navigate_to(b"/disk", true, b"sidebar");
+        return D_FULL;
+    }
+    if RAM_ITEM_RECT.contains(x, y) {
+        if st().path.as_slice() == b"/ram" {
+            load_path(b"/ram", b"sidebar");
+            return D_FULL;
+        }
+        navigate_to(b"/ram", true, b"sidebar");
+        return D_FULL;
+    }
+    let scroll = s.scroll;
+    let count = s.entry_count;
+    if let Some(index) = row_at(y, scroll, count) {
+        let entry = s.entries[index];
+        s.selected = Some(index);
+        log_begin();
+        put(b"select name=");
+        put_quoted(entry.name_bytes());
+        put(b" index=");
+        put_u64(index as u64);
+        put(b"\r\n");
+        let now = current_ticks();
+        let double = s.last_click_index == Some(index)
+            && now.saturating_sub(s.last_click_ticks) <= 80;
+        if double {
+            s.last_click_index = None;
+            return open_selected();
+        }
+        s.last_click_index = Some(index);
+        s.last_click_ticks = now;
+        return D_LIST;
+    }
+    0
+}
+
+fn handle_key_down(event: &sys::InputEvent) -> u8 {
+    let s = st();
+    if s.copy_active {
+        if event.code == 0x01 {
+            return cancel_copy_ui();
+        }
+        return 0;
+    }
+    if s.prompt != P_NONE {
+        if event.code == 0x01 {
+            return cancel_prompt();
+        }
+        if event.code == 0x1C {
+            return confirm_prompt();
+        }
+        if event.code == 0x0E {
+            if s.prompt != P_DELETE && s.field.backspace() {
+                return D_MODAL;
+            }
+            return 0;
+        }
+        if s.prompt != P_DELETE {
+            if let Some(character) = scancode_char(event.code, event.mods) {
+                if s.field.push_char(character) {
+                    return D_MODAL;
+                }
+            }
+        }
+        return 0;
+    }
+
+    if event.code == 0x10 && event.mods & (sys::MOD_CTRL | sys::MOD_ALT) == 0 {
+        log_begin();
+        put(b"exit reason=q\r\n");
+        sys::exit(0);
+    }
+    if event.code == 0x1C {
+        return open_selected();
+    }
+    if event.code == 0x0E {
+        if go_parent() {
+            return D_FULL;
+        }
+        return 0;
+    }
+    if event.code == 0x148 || event.code == 0x150 {
+        let count = st().entry_count;
+        if count == 0 {
+            return 0;
+        }
+        let delta: i64 = if event.code == 0x148 { -1 } else { 1 };
+        let s = st();
+        let current = match s.selected {
+            Some(index) => index as i64,
+            None => {
+                if delta > 0 {
+                    -1
+                } else {
+                    count as i64
+                }
+            }
+        };
+        let next_index = (current + delta).clamp(0, count as i64 - 1) as usize;
+        s.selected = Some(next_index);
+        if next_index < s.scroll {
+            s.scroll = next_index;
+        } else if next_index >= s.scroll + VISIBLE_ROWS {
+            s.scroll = next_index + 1 - VISIBLE_ROWS;
+        }
+        let entry = s.entries[next_index];
+        log_begin();
+        put(b"select name=");
+        put_quoted(entry.name_bytes());
+        put(b" index=");
+        put_u64(next_index as u64);
+        put(b"\r\n");
+        return D_LIST;
+    }
+    0
+}
+
+fn handle_input(message: &sys::Message) -> u8 {
+    let event = decode_input(message);
+    match event.kind {
+        sys::INPUT_MOUSE_MOVE => {
+            let x = event.dx as i64;
+            let y = event.dy as i64;
+            let s = st();
+            let old_btn = s.hover_btn;
+            let old_row = s.hover_row;
+            let new_btn = if s.copy_active || s.prompt != P_NONE {
+                modal_button_from_point(x, y)
+            } else {
+                button_from_point(x, y)
+            };
+            let new_row = if s.copy_active || s.prompt != P_NONE {
+                None
+            } else {
+                row_at(y, s.scroll, s.entry_count)
+            };
+            let mut dirty = 0u8;
+            if new_btn != old_btn {
+                s.hover_btn = new_btn;
+                dirty |= button_region(old_btn) | button_region(new_btn);
+            }
+            if new_row != old_row {
+                s.hover_row = new_row;
+                dirty |= D_LIST;
+            }
+            dirty
+        }
+        sys::INPUT_MOUSE_DOWN => {
+            if event.code != 0 {
+                return 0;
+            }
+            let x = event.dx as i64;
+            let y = event.dy as i64;
+            handle_mouse_down(x, y)
+        }
+        sys::INPUT_MOUSE_WHEEL => {
+            if modal_active() {
+                return 0;
+            }
+            let delta = event.value as i64;
+            let s = st();
+            let count = s.entry_count;
+            if count <= VISIBLE_ROWS {
+                return 0;
+            }
+            let max_scroll = (count - VISIBLE_ROWS) as i64;
+            let next = (s.scroll as i64 - delta).clamp(0, max_scroll) as usize;
+            if next != s.scroll {
+                s.scroll = next;
+                s.hover_row = None;
+                D_LIST
+            } else {
+                0
+            }
+        }
+        sys::INPUT_KEY_DOWN => handle_key_down(&event),
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+fn text_y(rect: Rect, scale: i64) -> i64 {
+    rect.y + (rect.h - font::CELL_HEIGHT * scale) / 2
+}
+
+fn draw_button(
+    canvas: &mut Canvas,
+    font: &Font,
+    theme: &Theme,
+    state: &State,
+    id: u8,
+    rect: Rect,
+    label: &[u8],
+    enabled: bool,
+) {
+    let button = Button::new(rect, label, enabled);
+    let button_state = if !enabled {
+        ButtonState::Disabled
+    } else if state.hover_btn == id {
+        ButtonState::Hover
+    } else {
+        ButtonState::Normal
+    };
+    button.draw(canvas, font, theme, button_state, false);
+}
+
+fn back_enabled() -> bool {
+    st().back_count > 0
+}
+
+fn forward_enabled() -> bool {
+    st().forward_count > 0
+}
+
+fn up_enabled() -> bool {
+    let path = st().path;
+    let bytes = path.as_slice();
+    bytes != b"/disk" && bytes != b"/ram"
+}
+
+fn draw_toolbar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
+    canvas.fill_rect(0, 0, WIDTH, 38, theme.color_bg);
+    draw_button(canvas, font, theme, state, BTN_BACK, BACK_RECT, b"<", back_enabled());
+    draw_button(
+        canvas,
+        font,
+        theme,
+        state,
+        BTN_FORWARD,
+        FORWARD_RECT,
+        b">",
+        forward_enabled(),
+    );
+    draw_button(canvas, font, theme, state, BTN_UP, UP_RECT, b"Up", up_enabled());
+    canvas.fill_rounded_rect(
+        CRUMB_RECT.x,
+        CRUMB_RECT.y,
+        CRUMB_RECT.w,
+        CRUMB_RECT.h,
+        theme.radius_sm,
+        theme.color_field_bg,
+    );
+    canvas.stroke_rounded_rect(
+        CRUMB_RECT.x,
+        CRUMB_RECT.y,
+        CRUMB_RECT.w,
+        CRUMB_RECT.h,
+        theme.radius_sm,
+        theme.color_border,
+    );
+    let clip = Rect::new(CRUMB_RECT.x + 6, CRUMB_RECT.y, CRUMB_RECT.w - 12, CRUMB_RECT.h);
+    font::draw_text_clipped(
+        canvas,
+        font,
+        CRUMB_RECT.x + 8,
+        text_y(CRUMB_RECT, 1),
+        state.path.as_slice(),
+        1,
+        theme.color_text,
+        clip,
+    );
+}
+
+fn draw_actions(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
+    canvas.fill_rect(0, 38, WIDTH, 36, theme.color_bg);
+    draw_button(
+        canvas,
+        font,
+        theme,
+        state,
+        BTN_NEW_FOLDER,
+        NEW_FOLDER_RECT,
+        b"New Folder",
+        action_enabled(BTN_NEW_FOLDER),
+    );
+    draw_button(
+        canvas,
+        font,
+        theme,
+        state,
+        BTN_COPY,
+        COPY_RECT,
+        b"Copy",
+        action_enabled(BTN_COPY),
+    );
+    draw_button(
+        canvas,
+        font,
+        theme,
+        state,
+        BTN_RENAME,
+        RENAME_RECT,
+        b"Rename",
+        action_enabled(BTN_RENAME),
+    );
+    draw_button(
+        canvas,
+        font,
+        theme,
+        state,
+        BTN_DELETE,
+        DELETE_RECT,
+        b"Delete",
+        action_enabled(BTN_DELETE),
+    );
+}
+
+fn draw_side_item(
+    canvas: &mut Canvas,
+    font: &Font,
+    theme: &Theme,
+    rect: Rect,
+    label: &[u8],
+    selected: bool,
+) {
+    if selected {
+        canvas.fill_rounded_rect(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            theme.radius_sm,
+            theme.color_selection,
+        );
+    } else {
+        canvas.stroke_rounded_rect(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            theme.radius_sm,
+            theme.color_border,
+        );
+    }
+    let color = if selected {
+        theme.color_selection_text
+    } else {
+        theme.color_text
+    };
+    let width = font::text_width(font, label, 1);
+    let x = rect.x + (rect.w - width) / 2;
+    font::draw_text(canvas, font, x, text_y(rect, 1), label, 1, color);
+}
+
+fn draw_sidebar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
+    canvas.fill_rect(4, 70, 112, 272, theme.color_bg);
+    let panel = Rect::new(8, 74, 104, 264);
+    canvas.fill_rounded_rect(
+        panel.x,
+        panel.y,
+        panel.w,
+        panel.h,
+        theme.radius_md,
+        theme.color_surface,
+    );
+    canvas.stroke_rounded_rect(
+        panel.x,
+        panel.y,
+        panel.w,
+        panel.h,
+        theme.radius_md,
+        theme.color_border,
+    );
+    font::draw_text(
+        canvas,
+        font,
+        18,
+        84,
+        b"Places",
+        1,
+        theme.color_text_muted,
+    );
+    let disk_selected = path_is_disk(state.path.as_slice());
+    let ram_selected = path_is_ram(state.path.as_slice());
+    draw_side_item(canvas, font, theme, DISK_ITEM_RECT, b"/disk", disk_selected);
+    draw_side_item(canvas, font, theme, RAM_ITEM_RECT, b"/ram", ram_selected);
+}
+
+fn entry_type_text(entry: &Entry) -> &'static [u8] {
+    if entry.is_dir {
+        return b"Folder";
+    }
+    if entry.state != 3 {
+        return b"File";
+    }
+    let name = entry.name_bytes();
+    let mut index = name.len();
+    while index > 0 && name[index - 1] != b'.' {
+        index -= 1;
+    }
+    let ext = &name[index..];
+    if eq_ignore_ascii(ext, b"txt") {
+        b"TXT file"
+    } else if eq_ignore_ascii(ext, b"bin") {
+        b"BIN file"
+    } else {
+        b"File"
+    }
+}
+
+fn write_u64_dec(out: &mut [u8], mut value: u64) -> usize {
+    if value == 0 {
+        out[0] = b'0';
+        return 1;
+    }
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    while value != 0 && count < 20 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    let mut index = 0usize;
+    while count != 0 {
+        count -= 1;
+        out[index] = digits[count];
+        index += 1;
+    }
+    index
+}
+
+fn entry_size_text(entry: &Entry, out: &mut [u8; 32]) -> usize {
+    if entry.is_dir {
+        out[0] = b'-';
+        return 1;
+    }
+    if entry.state == 2 {
+        out[0] = b'.';
+        out[1] = b'.';
+        out[2] = b'.';
+        return 3;
+    }
+    if entry.state == 4 {
+        out[0] = b'?';
+        return 1;
+    }
+    if entry.state != 3 {
+        out[0] = b'-';
+        return 1;
+    }
+    let len = write_u64_dec(out, entry.size);
+    out[len] = b' ';
+    out[len + 1] = b'B';
+    len + 2
+}
+
+fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
+    canvas.fill_rect(116, 70, 392, 272, theme.color_bg);
+    canvas.fill_rect(LIST_X, LIST_Y, LIST_W, LIST_H, theme.color_list_bg);
+    canvas.stroke_rect(LIST_X, LIST_Y, LIST_W, LIST_H, theme.color_border);
+    canvas.fill_rect(
+        LIST_X + 1,
+        LIST_Y + 1,
+        LIST_W - 2,
+        HEADER_H - 1,
+        theme.color_surface_alt,
+    );
+    let header_y = LIST_Y + (HEADER_H - font::CELL_HEIGHT) / 2;
+    font::draw_text(canvas, font, 128, header_y, b"Name", 1, theme.color_text_muted);
+    font::draw_text(canvas, font, 314, header_y, b"Type", 1, theme.color_text_muted);
+    font::draw_text(canvas, font, 404, header_y, b"Size", 1, theme.color_text_muted);
+    canvas.fill_rect(LIST_X + 1, LIST_Y + HEADER_H, LIST_W - 2, 1, theme.color_border);
+
+    let mut row = 0usize;
+    while row < VISIBLE_ROWS {
+        let index = state.scroll + row;
+        if index >= state.entry_count {
+            break;
+        }
+        let entry = state.entries[index];
+        let y = LIST_Y + HEADER_H + (row as i64) * ROW_H;
+        let selected = state.selected == Some(index);
+        let hovered = state.hover_row == Some(index);
+        if selected {
+            canvas.fill_rect(LIST_X + 1, y + 1, LIST_W - 2, ROW_H - 1, theme.color_selection);
+        } else if hovered {
+            canvas.fill_rect(LIST_X + 1, y + 1, LIST_W - 2, ROW_H - 1, theme.color_hover);
+        }
+        let text_color = if selected {
+            theme.color_selection_text
+        } else {
+            theme.color_text
+        };
+        let ty = y + (ROW_H - font::CELL_HEIGHT) / 2;
+        font::draw_text_clipped(
+            canvas,
+            font,
+            128,
+            ty,
+            entry.name_bytes(),
+            1,
+            text_color,
+            Rect::new(126, y, 182, ROW_H),
+        );
+        font::draw_text_clipped(
+            canvas,
+            font,
+            314,
+            ty,
+            entry_type_text(&entry),
+            1,
+            text_color,
+            Rect::new(312, y, 86, ROW_H),
+        );
+        let mut size_buf = [0u8; 32];
+        let size_len = entry_size_text(&entry, &mut size_buf);
+        let width = font::text_width(font, &size_buf[..size_len], 1);
+        let sx = 496 - width;
+        font::draw_text_clipped(
+            canvas,
+            font,
+            sx,
+            ty,
+            &size_buf[..size_len],
+            1,
+            text_color,
+            Rect::new(402, y, 94, ROW_H),
+        );
+        row += 1;
+    }
+}
+
+fn draw_status(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
+    canvas.fill_rect(4, 340, 504, 40, theme.color_bg);
+    canvas.fill_rounded_rect(
+        STATUS_RECT.x,
+        STATUS_RECT.y,
+        STATUS_RECT.w,
+        STATUS_RECT.h,
+        theme.radius_sm,
+        theme.color_surface,
+    );
+    canvas.stroke_rounded_rect(
+        STATUS_RECT.x,
+        STATUS_RECT.y,
+        STATUS_RECT.w,
+        STATUS_RECT.h,
+        theme.radius_sm,
+        theme.color_border,
+    );
+    let ty = text_y(STATUS_RECT, 1);
+    let mut count_buf = [0u8; 32];
+    let count_len = write_u64_dec(&mut count_buf, state.entry_count as u64);
+    let suffix: &[u8] = if state.entry_count == 1 {
+        b" item"
+    } else {
+        b" items"
+    };
+    let mut len = count_len;
+    let mut index = 0usize;
+    while index < suffix.len() && len < count_buf.len() {
+        count_buf[len] = suffix[index];
+        len += 1;
+        index += 1;
+    }
+    font::draw_text(canvas, font, 18, ty, &count_buf[..len], 1, theme.color_text);
+    if state.status_len != 0 {
+        font::draw_text_clipped(
+            canvas,
+            font,
+            98,
+            ty,
+            &state.status[..state.status_len],
+            1,
+            theme.color_text,
+            Rect::new(96, STATUS_RECT.y, 400, STATUS_RECT.h),
+        );
+    }
+}
+
+fn modal_title(prompt: u8) -> &'static [u8] {
+    match prompt {
+        P_NEW_FOLDER => b"New Folder",
+        P_RENAME => b"Rename",
+        P_COPY => b"Copy File",
+        P_DELETE => b"Delete",
+        _ => b"",
+    }
+}
+
+fn modal_prompt(prompt: u8) -> &'static [u8] {
+    match prompt {
+        P_NEW_FOLDER => b"Folder name",
+        P_RENAME => b"New name",
+        P_COPY => b"Destination name",
+        _ => b"",
+    }
+}
+
+fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
+    canvas.fill_rounded_rect(
+        MODAL_RECT.x,
+        MODAL_RECT.y,
+        MODAL_RECT.w,
+        MODAL_RECT.h,
+        theme.radius_lg,
+        theme.color_surface_alt,
+    );
+    canvas.stroke_rounded_rect(
+        MODAL_RECT.x,
+        MODAL_RECT.y,
+        MODAL_RECT.w,
+        MODAL_RECT.h,
+        theme.radius_lg,
+        theme.color_focus,
+    );
+    if state.copy_active {
+        font::draw_text(canvas, font, 96, 122, b"Copying", 2, theme.color_text);
+        let dest = &state.copy_dest_name[..state.copy_dest_name_len];
+        font::draw_text_clipped(
+            canvas,
+            font,
+            96,
+            158,
+            dest,
+            1,
+            theme.color_text_muted,
+            Rect::new(96, 154, 320, 20),
+        );
+        canvas.fill_rect(96, 180, 320, 16, theme.color_field_bg);
+        canvas.stroke_rect(96, 180, 320, 16, theme.color_border);
+        let inner_w = 316i64;
+        let filled = if state.copy_total > 0 {
+            let ratio = state.copy_bytes.min(state.copy_total);
+            ((ratio as u128 * inner_w as u128) / state.copy_total as u128) as i64
+        } else {
+            0
+        };
+        if filled > 0 {
+            canvas.fill_rect(98, 182, filled, 12, theme.color_accent);
+        }
+        let mut info = [0u8; 64];
+        let mut len = write_u64_dec(&mut info, state.copy_bytes);
+        if state.copy_total > 0 {
+            for &byte in b" of " {
+                if len < info.len() {
+                    info[len] = byte;
+                    len += 1;
+                }
+            }
+            let extra = write_u64_dec(&mut info[len..], state.copy_total);
+            len += extra;
+        }
+        for &byte in b" B" {
+            if len < info.len() {
+                info[len] = byte;
+                len += 1;
+            }
+        }
+        font::draw_text(canvas, font, 96, 202, &info[..len], 1, theme.color_text);
+        draw_button(
+            canvas,
+            font,
+            theme,
+            state,
+            BTN_CANCEL,
+            MODAL_CANCEL_RECT,
+            b"Cancel",
+            true,
+        );
+        return;
+    }
+
+    let prompt = state.prompt;
+    font::draw_text(canvas, font, 96, 122, modal_title(prompt), 2, theme.color_text);
+    if prompt == P_DELETE {
+        let mut line = [0u8; 160];
+        let mut len = 0usize;
+        for &byte in b"Delete \"" {
+            line[len] = byte;
+            len += 1;
+        }
+        if state.prompt_index < state.entry_count {
+            let entry = state.entries[state.prompt_index];
+            let name = entry.name_bytes();
+            let mut index = 0usize;
+            while index < name.len() && len + 2 < line.len() {
+                line[len] = name[index];
+                len += 1;
+                index += 1;
+            }
+        }
+        line[len] = b'"';
+        len += 1;
+        line[len] = b'?';
+        len += 1;
+        font::draw_text_clipped(
+            canvas,
+            font,
+            96,
+            166,
+            &line[..len],
+            1,
+            theme.color_text,
+            Rect::new(96, 162, 320, 22),
+        );
+        font::draw_text(
+            canvas,
+            font,
+            96,
+            190,
+            b"This cannot be undone.",
+            1,
+            theme.color_text_muted,
+        );
+    } else {
+        font::draw_text(
+            canvas,
+            font,
+            96,
+            158,
+            modal_prompt(prompt),
+            1,
+            theme.color_text_muted,
+        );
+        state.field.draw(canvas, font, theme, true);
+    }
+    draw_button(
+        canvas,
+        font,
+        theme,
+        state,
+        BTN_CONFIRM,
+        MODAL_CONFIRM_RECT,
+        b"Confirm",
+        true,
+    );
+    draw_button(
+        canvas,
+        font,
+        theme,
+        state,
+        BTN_CANCEL,
+        MODAL_CANCEL_RECT,
+        b"Cancel",
+        true,
+    );
+}
+
+fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
+    canvas.clear(theme.color_bg);
+    draw_toolbar(canvas, font, theme, state);
+    draw_actions(canvas, font, theme, state);
+    draw_sidebar(canvas, font, theme, state);
+    draw_list(canvas, font, theme, state);
+    draw_status(canvas, font, theme, state);
+    if state.prompt != P_NONE || state.copy_active {
+        draw_modal(canvas, font, theme, state);
+    }
+}
+
+fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme, bits: u8) {
+    let mut damage = DamageList::new();
+    {
+        let state = st();
+        let active = state.prompt != P_NONE || state.copy_active;
+        let mut canvas = client.canvas();
+        if bits & D_FULL != 0 || (active && bits & !D_MODAL != 0) {
+            draw_all(&mut canvas, font, theme, state);
+            damage.add(Rect::new(0, 0, WIDTH, HEIGHT));
+        } else {
+            if bits & D_TOOLBAR != 0 {
+                draw_toolbar(&mut canvas, font, theme, state);
+                damage.add(Rect::new(0, 0, WIDTH, 38));
+            }
+            if bits & D_ACTIONS != 0 {
+                draw_actions(&mut canvas, font, theme, state);
+                damage.add(Rect::new(0, 38, WIDTH, 36));
+            }
+            if bits & D_SIDEBAR != 0 {
+                draw_sidebar(&mut canvas, font, theme, state);
+                damage.add(Rect::new(4, 70, 112, 272));
+            }
+            if bits & D_LIST != 0 {
+                draw_list(&mut canvas, font, theme, state);
+                damage.add(Rect::new(116, 70, 392, 272));
+            }
+            if bits & D_STATUS != 0 {
+                draw_status(&mut canvas, font, theme, state);
+                damage.add(Rect::new(4, 340, 504, 40));
+            }
+            if bits & D_MODAL != 0 && active {
+                draw_modal(&mut canvas, font, theme, state);
+                damage.add(Rect::new(72, 102, 368, 180));
+            }
+        }
+    }
+    // Send one combined bounding-rectangle update per redraw. The compositor
+    // acknowledges each update; the event loop keeps at most one update in
+    // flight and consumes its ACK before sending the next, so the bounded
+    // 8-message channel can never fill from continuous listing or copy work.
+    let mut union = Rect::EMPTY;
+    let mut index = 0usize;
+    while index < damage.count() {
+        if let Some(rect) = damage.get(index) {
+            union = union.union(rect);
+        }
+        index += 1;
+    }
+    let mut single = DamageList::new();
+    single.add(union);
+    let result = client.flush(&single);
+    if result != 0 {
+        log_begin();
+        put(b"flush-error ret=");
+        put_i64(result);
+        put(b"\r\n");
+        sys::exit(6);
+    }
+}
+
+fn dispatch_message(message: &sys::Message) -> u8 {
+    if message.kind == sys::MSG_ACK {
+        return D_ACK;
+    }
+    if message.kind == sys::MSG_PEER_GONE {
+        log_begin();
+        put(b"peer-gone\r\n");
+        sys::exit(5);
+    }
+    if message.kind == sys::MSG_INPUT {
+        let _ = poll_children();
+        return handle_input(message);
+    }
+    0
+}
+
+fn run_files() -> ! {
     let mut client = match WindowClient::create(
         WINDOW_ID,
         WIN_X,
         WIN_Y,
         WIDTH,
         HEIGHT,
-        b"Files",
-        false,
+        TITLE,
+        true,
     ) {
         Ok(client) => client,
-        Err(_) => sys::exit(2),
+        Err(code) => {
+            log_begin();
+            put(b"create-failed ret=");
+            put_i64(code);
+            put(b"\r\n");
+            sys::exit(2);
+        }
     };
-    put(b"FORGEFRAME: m4c files ready window=1 w=400 h=260 title=Files\r\n");
-    draw_files(&mut client);
-    put(b"FORGEFRAME: m4c files idle action=channel-recv-block\r\n");
+    let font = font::embedded_font();
+    let theme = &theme::DARK;
+    {
+        let s = st();
+        s.path.bytes[..5].copy_from_slice(b"/disk");
+        s.path.len = 5;
+        s.field.placeholder = b"Name";
+        set_status(b"Loading...");
+    }
+    {
+        let state = st();
+        let mut canvas = client.canvas();
+        draw_all(&mut canvas, &font, theme, state);
+    }
+    let mut damage = DamageList::new();
+    damage.add(Rect::new(0, 0, WIDTH, HEIGHT));
+    if client.flush(&damage) != 0 {
+        sys::exit(3);
+    }
+    log_ready();
+    start_listing(b"/disk", b"startup");
+
+    // At most one buffer update is in flight: the compositor ACKs every update
+    // and the ACK must be consumed before the next update is sent. With a
+    // single bounding-rect update per redraw this keeps the 8-message channel
+    // far from full during continuous listing and copy progress.
+    let mut dirty = 0u8;
+    let mut awaiting_ack = false;
+    let mut last_copy_tick = current_ticks();
     loop {
-        let mut message = sys::Message::EMPTY;
-        let result = client.recv(&mut message);
-        if result != 0 {
-            sys::exit(3);
+        if st().listing_active && listing_step() {
+            dirty |= D_LIST | D_STATUS;
         }
-        if message.kind == sys::MSG_PEER_GONE {
-            sys::exit(0);
-        }
-        if message.kind == sys::MSG_INPUT {
-            let kind = (message.arg0 & 0xffff_ffff) as u32;
-            let code = (message.arg1 & 0xffff_ffff) as u32;
-            if kind == sys::INPUT_KEY_DOWN && code == 0x10 {
-                put(b"FORGEFRAME: m4c files exit key=q\r\n");
-                sys::exit(0);
+        let now = current_ticks();
+        if st().copy_active && now != last_copy_tick {
+            last_copy_tick = now;
+            let step_dirty = copy_step();
+            if step_dirty == D_FULL {
+                dirty |= D_FULL;
+            } else if step_dirty != 0 {
+                dirty |= D_MODAL;
             }
         }
+        let _ = poll_children();
+        if dirty != 0 && !awaiting_ack {
+            redraw(&mut client, &font, theme, dirty);
+            dirty = 0;
+            awaiting_ack = true;
+        }
+        let active = st().listing_active || st().copy_active;
+        if active {
+            let woke = sys::sleep_wakeable(1);
+            if woke == 1 {
+                let mut message = sys::Message::EMPTY;
+                if client.recv(&mut message) != 0 {
+                    log_begin();
+                    put(b"recv-error\r\n");
+                    sys::exit(4);
+                }
+                let bits = dispatch_message(&message);
+                if bits & D_ACK != 0 {
+                    awaiting_ack = false;
+                }
+                dirty |= bits & !D_ACK;
+            } else if woke < 0 {
+                sys::exit(4);
+            }
+        } else {
+            let mut message = sys::Message::EMPTY;
+            if client.recv(&mut message) != 0 {
+                log_begin();
+                put(b"recv-error\r\n");
+                sys::exit(4);
+            }
+            let bits = dispatch_message(&message);
+            if bits & D_ACK != 0 {
+                awaiting_ack = false;
+            }
+            dirty |= bits & !D_ACK;
+        }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn user_main(_case: u64) -> ! {
+    run_files()
 }

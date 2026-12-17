@@ -332,6 +332,7 @@ for the next deadline so an idle system sleeps without periodic ticks.
 
 ## M5 - Networking and storage (planned)
 
+- Files copy: adaptive chunk size with a frame-time budget instead of one 4 KiB chunk per tick; current speed is about 400 KB/s.
 - virtio-net and a TCP/IP stack.
 - virtio-blk interrupt completion (MSI-X or IOAPIC) to replace polling, so disk waits do not keep the CPU busy.
 - A persistent on-disk filesystem.

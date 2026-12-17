@@ -211,10 +211,11 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         index += 1;
     }
 
-    // System-wide object cap (24): the two demo buffers already hold two
-    // objects. Create twenty objects, keep all twenty alive through mappings
-    // after closing every handle, then create two more before the next is
-    // refused.
+    // System-wide object cap raised to 72 for the M4E desktop. A single probe
+    // can still hold at most 40 objects (20 mapped objects whose handles were
+    // closed plus 20 open handles). Create twenty objects, keep all twenty
+    // alive through mappings after closing every handle, then fill the handle
+    // table with twenty more objects before the next create is refused.
     let mut keep_handles = [0i64; 20];
     let mut keep_created = 0usize;
     while keep_created < 20 {
@@ -242,9 +243,9 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         let _ = sys::handle_close(keep_handles[index] as u64);
         index += 1;
     }
-    let mut system_handles = [0i64; 2];
+    let mut system_handles = [0i64; 20];
     let mut system_created = 0usize;
-    while system_created < 2 {
+    while system_created < 20 {
         let h = sys::shm_create(4096);
         system_handles[system_created] = h;
         if h < 0 {
@@ -252,8 +253,16 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         }
         system_created += 1;
     }
-    check(b"system-objects-two-more", system_created == 2, system_created as i64);
-    expect(b"system-objects-25th-denied", sys::shm_create(4096), -11);
+    check(
+        b"system-objects-twenty-more",
+        system_created == 20,
+        system_created as i64,
+    );
+    expect(
+        b"handle-table-after-mappings-denied",
+        sys::shm_create(4096),
+        -11,
+    );
     let mut index = 0usize;
     while index < system_created {
         let _ = sys::handle_close(system_handles[index] as u64);

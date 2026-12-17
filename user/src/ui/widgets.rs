@@ -9,7 +9,7 @@ use super::font::{self, Font};
 use super::theme::Theme;
 
 pub const MAX_TEXT: usize = 64;
-pub const MAX_FIELD_CHARS: usize = 32;
+pub const MAX_FIELD_CHARS: usize = 64;
 pub const MAX_BUTTON_LABEL: usize = 24;
 pub const MAX_LIST_ITEMS: usize = 8;
 

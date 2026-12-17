@@ -308,7 +308,7 @@ def check_toolkit_desktop_pixels(checks: Checks, width: int, height: int, pixels
 
 def check_gate_log(checks: Checks, log: str) -> None:
     ipc_init = re.search(
-        r"FORGEFRAME: m4a ipc init max-handles=20 max-shm-objects=24 "
+        r"FORGEFRAME: m4a ipc init max-handles=20 max-shm-objects=72 "
         r"max-shm-object-pages=2025 max-shm-object-bytes=8294400 "
         r"max-shm-total-pages=\d+ max-shm-total-cap-pages=16384 free-frames-at-init=\d+ "
         r"max-mappings-per-process=20 shm-map-base=0x40000000 shm-map-stride=8294400 "
@@ -374,8 +374,8 @@ def check_gate_log(checks: Checks, log: str) -> None:
         "handle-table-twenty-first-denied result=PASS value=-11",
         "system-objects-twenty result=PASS value=20",
         "system-keep-twenty-mapped result=PASS value=20",
-        "system-objects-two-more result=PASS value=2",
-        "system-objects-25th-denied result=PASS value=-11",
+        "system-objects-twenty-more result=PASS value=20",
+        "handle-table-after-mappings-denied result=PASS value=-11",
         "channel-open-twice result=PASS value=-7",
         "channel-send-bad-peer result=PASS value=-1",
         "channel-send-bad-pointer result=PASS value=-2",

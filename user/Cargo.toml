@@ -77,6 +77,10 @@ path = "src/m4c_files.rs"
 name = "forgeframe-m4c-test-client"
 path = "src/m4c_test_client.rs"
 
+[[bin]]
+name = "forgeframe-m4e-cap-probe"
+path = "src/m4e_cap_probe.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

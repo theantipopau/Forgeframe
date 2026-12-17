@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M4B plus Gate 2 boot screen:
+# Acceptance test for Forgeframe milestones M0 through M4E plus Gate 2 boot screen:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -88,7 +88,17 @@
 #      title-bar drag with screenshot pixel checks, Alt+Tab and Win+D, focused
 #      client key routing and unfocused isolation, non-compositor -3 denial,
 #      mouse sync-loss recovery, idle halting with zero pixels copied, and a
-#      1920x1080 shared buffer with dynamic system-wide SHM limits and no leaks.
+#      1920x1080 shared buffer with dynamic system-wide SHM limits and no leaks,
+# 22. run the M4E Files app and compositor window-cap gate at 256 and 512 MiB
+#      at 1280x800 and 800x600: 64-window cap (72 compositor handles/mappings
+#      and 72 shared objects), pipelined refusals with -11, one recovery, full
+#      teardown and clean IPC usage; QMP-driven real Files acceptance (launch
+#      from Start, Win+E and taskbar; navigation/history; copy, duplicate-name
+#      error, rename, new folder, FAT32 name validation, delete cancel/confirm,
+#      copy cancel with partial cleanup, read-only /ram, non-ELF /disk/bin
+#      refusal and running /disk/bin/files with Alt+Tab window switching);
+#      disk-full copy with no partial file surviving; host FAT32 checker and
+#      7-Zip checks; clean unmount and no leaks.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1650,3 +1660,40 @@ echo ""
 echo "M4C GATE: PASS (256 MiB and 512 MiB at 1280x800 and 800x600)"
 echo ""
 echo "M4C: PASS (taskbar, Start, Files launch, Quick Settings, notifications, fixed clock, idle, no leaks)"
+
+# ---------------------------------------------------------------------------
+# M4E: Files app and compositor window cap.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4E Files app and window-cap gate: build the dedicated image =="
+if ! ./scripts/build.sh --m4e-gate; then
+    echo "M4E GATE: FAIL (gate image build)"
+    exit 1
+fi
+
+M4E_FAIL=0
+for size in 256M 512M; do
+    for res in 1280x800 800x600; do
+        echo ""
+        echo "== M4E gate: $size $res (window cap, Files QMP flow, disk full, non-ELF, host FAT32 + 7-Zip, no leaks) =="
+        python -u scripts/m4e_test.py \
+            --image build/forgeframe-test-m4e-gate.img \
+            --memory "$size" \
+            --resolution "$res" \
+            --log-prefix "build/logs/m4e-gate-$size-$res" \
+            --png-prefix "build/screenshots/m4e-gate-$size-$res" \
+            --timeout 240
+        if [[ $? -ne 0 ]]; then
+            M4E_FAIL=1
+        fi
+    done
+done
+if [[ $M4E_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M4E GATE: FAIL (see build/logs/m4e-gate-*.log, build/screenshots/m4e-gate-*/ and build/logs/m4e-gate-*-fat32.json)"
+    exit 1
+fi
+echo ""
+echo "M4E GATE: PASS (256 MiB and 512 MiB at 1280x800 and 800x600)"
+echo ""
+echo "M4E: PASS (Files app, window-cap probe, disk full, non-ELF refusal, host FAT32 and 7-Zip checks, clean unmount, no leaks)"

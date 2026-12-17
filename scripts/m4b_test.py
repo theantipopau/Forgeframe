@@ -199,7 +199,7 @@ def check_boot_log(checks: m4a.Checks, log: str) -> dict:
         ) = (int(value, 16) if index == 8 else int(value) for index, value in enumerate(ipc_match.groups()))
         checks.ok(
             max_handles == 20
-            and max_objects == 24
+            and max_objects == 72
             and object_pages == 2025
             and object_bytes == 8294400
             and max_mappings == 20

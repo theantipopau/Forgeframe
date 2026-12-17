@@ -560,6 +560,8 @@ def build_image(
     with_filler: bool = True,
     extra_files: list[tuple[str, bytes]] | None = None,
     extra_dirs: list[str] | None = None,
+    fallback_fixtures: bool = True,
+    fill_reserve: int = 0,
 ) -> tuple[FatBuilder, dict[str, int], list[tuple[str, bytes]]]:
     builder = FatBuilder(TOTAL_SECTORS, mbr=args_mbr, dirty=dirty)
     files: list[tuple[str, bytes]] = []
@@ -578,6 +580,9 @@ def build_image(
             for directory in extra_dirs:
                 if directory not in directories:
                     directories.append(directory)
+    elif extra_files or not fallback_fixtures:
+        files = list(extra_files or [])
+        directories = list(extra_dirs or [])
     else:
         files = [
             ("hello.txt", b"Fixture hello\n"),
@@ -586,6 +591,26 @@ def build_image(
             ("sub/Inner.txt", b"Inner fixture\n"),
         ]
         directories = ["sub"]
+    if fill_reserve > 0:
+        if any(name == "filler/big.bin" for name, _ in files):
+            raise ValueError("extra file collides with the fill-reserve filler: 'filler/big.bin'")
+        directories = list(directories)
+        if "filler" not in directories:
+            directories.append("filler")
+        probe = FatBuilder(TOTAL_SECTORS, mbr=args_mbr, dirty=dirty)
+        build_tree(probe, files + [("filler/big.bin", b"")], directories)
+        used = probe.next_cluster - 2
+        free_now = probe.cluster_count - used
+        filler_clusters = free_now - fill_reserve
+        if filler_clusters <= 0:
+            raise RuntimeError(f"--fill-reserve {fill_reserve} leaves no room for the filler file")
+        filler_size = filler_clusters * SPC * SECTOR
+        pattern = bytes(((index * 13 + 7) & 0xFF) for index in range(SECTOR))
+        filler_files = files + [("filler/big.bin", pattern * (filler_size // SECTOR))]
+        builder = FatBuilder(TOTAL_SECTORS, mbr=args_mbr, dirty=dirty)
+        info = build_tree(builder, filler_files, directories)
+        builder.finalize_layout()
+        return builder, info, filler_files
     info = build_tree(builder, files, directories)
     if with_known and with_filler:
         used = builder.next_cluster - 2
@@ -946,6 +971,11 @@ def main() -> int:
     parser.add_argument("--out", help="write a fresh 64 MiB FAT32 image here")
     parser.add_argument("--whole-disk", action="store_true", help="make --out a whole-disk FAT32 volume with no MBR")
     parser.add_argument("--dirty", action="store_true", help="leave the FAT clean-shutdown bit clear")
+    parser.add_argument(
+        "--minimal",
+        action="store_true",
+        help="omit the built-in and filler files; with --add-dir the image holds only that content",
+    )
     parser.add_argument("--manifest", help="write the known-file manifest here")
     parser.add_argument(
         "--add-dir",
@@ -953,12 +983,25 @@ def main() -> int:
         default=[],
         help="merge extra files/directories from this host directory into the image",
     )
+    parser.add_argument(
+        "--fill-reserve",
+        type=int,
+        default=0,
+        metavar="CLUSTERS",
+        help="with --minimal, add filler/big.bin leaving this many free clusters",
+    )
     parser.add_argument("--bad-pack", help="write the sparse malformed-fixture pack here")
     parser.add_argument("--bad-manifest", help="write the bad-fixture manifest here")
     args = parser.parse_args()
 
     if not args.out and not args.bad_pack:
         parser.error("nothing to do: give --out and/or --bad-pack")
+
+    if args.fill_reserve:
+        if not args.minimal:
+            parser.error("--fill-reserve requires --minimal")
+        if args.fill_reserve < 1:
+            parser.error("--fill-reserve must be at least 1")
 
     if args.out:
         extra_files: list[tuple[str, bytes]] = []
@@ -975,10 +1018,12 @@ def main() -> int:
         builder, _info, files = build_image(
             not args.whole_disk,
             dirty=args.dirty,
-            with_known=True,
-            with_filler=True,
+            with_known=not args.minimal,
+            with_filler=not args.minimal,
+            fallback_fixtures=not args.minimal,
             extra_files=extra_files or None,
             extra_dirs=extra_dirs or None,
+            fill_reserve=args.fill_reserve if args.minimal else 0,
         )
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         with open(args.out, "wb") as handle:

@@ -18,10 +18,24 @@ use crate::process::{
 };
 use crate::sched::MAX_PROCESSES;
 
-/// Documented per-process handle table size.
+/// Documented per-process handle table limit for ordinary processes.
 pub const MAX_HANDLES: usize = 20;
+/// Documented maximum desktop windows. The compositor holds one passed
+/// buffer handle and one shared-memory mapping per window.
+pub const MAX_WINDOWS: usize = 64;
+/// Documented compositor-role handle limit: one handle per window plus one
+/// full channel queue (8) of headroom, so pipelined create requests that arrive
+/// at the window cap are all translated and refused by the compositor with
+/// window-limit ACKs instead of failing earlier in the handle-pass path.
+pub const MAX_COMPOSITOR_HANDLES: usize = MAX_WINDOWS + CHANNEL_CAPACITY;
+/// Documented compositor-role mapping limit, matching its handle limit.
+pub const MAX_COMPOSITOR_MAPPINGS: usize = MAX_WINDOWS + CHANNEL_CAPACITY;
+/// Physical table dimensions: large enough for the compositor role. Ordinary
+/// processes are still limited to `MAX_HANDLES` / `MAX_SHM_MAPPINGS`.
+const HANDLE_TABLE_SLOTS: usize = MAX_COMPOSITOR_HANDLES;
+const MAPPING_TABLE_SLOTS: usize = MAX_COMPOSITOR_MAPPINGS;
 /// Documented maximum shared-memory objects in the system.
-pub const MAX_SHM_OBJECTS: usize = 24;
+pub const MAX_SHM_OBJECTS: usize = 72;
 /// Documented maximum pages in one shared-memory object (1920x1080x4 bytes).
 pub const MAX_SHM_OBJECT_PAGES: usize = 2025;
 /// Documented maximum bytes in one shared-memory object.
@@ -35,7 +49,7 @@ pub const MAX_SHM_BYTES_PER_PROCESS: u64 = (MAX_SHM_PAGES_PER_PROCESS as u64) * 
 /// Documented system-wide shared-memory cap: min(available free frames / 8,
 /// MAX_SHM_TOTAL_CAP_PAGES). The dynamic limit is computed once at boot.
 pub const MAX_SHM_TOTAL_CAP_PAGES: usize = 16_384;
-/// Documented per-process shared-memory mapping cap.
+/// Documented per-process shared-memory mapping cap for ordinary processes.
 pub const MAX_SHM_MAPPINGS: usize = 20;
 /// Documented maximum client/compositor channels.
 pub const MAX_CHANNELS: usize = 8;
@@ -43,12 +57,14 @@ pub const MAX_CHANNELS: usize = 8;
 pub const CHANNEL_CAPACITY: usize = 8;
 /// Documented fixed message size in bytes.
 pub const MESSAGE_BYTES: usize = 64;
-/// Shared-memory mapping window: four 8,294,400-byte slots (stride matches the
-/// maximum object so 1920x1080 32-bit buffers fit without overlap).
+/// Shared-memory mapping window: one 8,294,400-byte slot per mapping table
+/// slot (72 slots, ending below 0x7000_0000; stride matches the maximum object
+/// so 1920x1080 32-bit buffers fit without overlap).
 pub const SHM_MAP_BASE: u64 = 0x4000_0000;
 pub const SHM_MAP_STRIDE: u64 = MAX_SHM_OBJECT_BYTES;
-/// Framebuffer mapping window for the compositor.
-pub const FB_MAP_BASE: u64 = 0x5000_0000;
+/// Framebuffer mapping window for the compositor. Placed above the largest
+/// shared-memory mapping slot (72 slots end at 0x6398_8000, below 0x7000_0000).
+pub const FB_MAP_BASE: u64 = 0x7000_0000;
 /// Documented maximum framebuffer pages mapped for the compositor.
 pub const MAX_FB_PAGES: usize = 4096;
 
@@ -313,10 +329,10 @@ impl CompositorState {
     };
 }
 
-static mut HANDLES: [[HandleEntry; MAX_HANDLES]; MAX_PROCESSES] =
-    [[HandleEntry::EMPTY; MAX_HANDLES]; MAX_PROCESSES];
-static mut MAPPINGS: [[Mapping; MAX_SHM_MAPPINGS]; MAX_PROCESSES] =
-    [[Mapping::EMPTY; MAX_SHM_MAPPINGS]; MAX_PROCESSES];
+static mut HANDLES: [[HandleEntry; HANDLE_TABLE_SLOTS]; MAX_PROCESSES] =
+    [[HandleEntry::EMPTY; HANDLE_TABLE_SLOTS]; MAX_PROCESSES];
+static mut MAPPINGS: [[Mapping; MAPPING_TABLE_SLOTS]; MAX_PROCESSES] =
+    [[Mapping::EMPTY; MAPPING_TABLE_SLOTS]; MAX_PROCESSES];
 static mut SHM_OBJECTS: [ShmObject; MAX_SHM_OBJECTS] = [ShmObject::EMPTY; MAX_SHM_OBJECTS];
 static mut SHM_TOTAL_PAGES: usize = 0;
 static mut SHM_TOTAL_LIMIT: usize = 0;
@@ -324,13 +340,13 @@ static mut CHANNELS: [Channel; MAX_CHANNELS] = [Channel::EMPTY; MAX_CHANNELS];
 static mut PROC_CHANNEL: [i8; MAX_PROCESSES] = [-1; MAX_PROCESSES];
 static mut COMPOSITOR: CompositorState = CompositorState::EMPTY;
 
-fn handles() -> &'static mut [[HandleEntry; MAX_HANDLES]; MAX_PROCESSES] {
+fn handles() -> &'static mut [[HandleEntry; HANDLE_TABLE_SLOTS]; MAX_PROCESSES] {
     // SAFETY: single core, IF=0 in every syscall/scheduler path; callers do not
     // hold overlapping mutable borrows of this table.
     unsafe { &mut *core::ptr::addr_of_mut!(HANDLES) }
 }
 
-fn mappings() -> &'static mut [[Mapping; MAX_SHM_MAPPINGS]; MAX_PROCESSES] {
+fn mappings() -> &'static mut [[Mapping; MAPPING_TABLE_SLOTS]; MAX_PROCESSES] {
     // SAFETY: as `handles`.
     unsafe { &mut *core::ptr::addr_of_mut!(MAPPINGS) }
 }
@@ -338,6 +354,52 @@ fn mappings() -> &'static mut [[Mapping; MAX_SHM_MAPPINGS]; MAX_PROCESSES] {
 fn shm_objects() -> &'static mut [ShmObject; MAX_SHM_OBJECTS] {
     // SAFETY: as `handles`.
     unsafe { &mut *core::ptr::addr_of_mut!(SHM_OBJECTS) }
+}
+
+/// Debug snapshot used by the M4E gate: live shared-memory objects, occupied
+/// handles in the compositor's table, and occupied compositor mappings.
+pub fn usage_snapshot() -> (u32, u32, u32) {
+    let objects = {
+        let table = shm_objects();
+        let mut count = 0u32;
+        let mut index = 0usize;
+        while index < MAX_SHM_OBJECTS {
+            if table[index].used {
+                count += 1;
+            }
+            index += 1;
+        }
+        count
+    };
+    // SAFETY: single core, IF=0 in every syscall/scheduler path; copy the
+    // small state record before reading the tables.
+    let comp = unsafe { *core::ptr::addr_of!(COMPOSITOR) };
+    if !comp.assigned || !comp.alive || comp.slot >= MAX_PROCESSES {
+        return (objects, 0, 0);
+    }
+    let mut comp_handles = 0u32;
+    {
+        let table = &handles()[comp.slot];
+        let mut index = 0usize;
+        while index < MAX_COMPOSITOR_HANDLES {
+            if table[index].kind != 0 {
+                comp_handles += 1;
+            }
+            index += 1;
+        }
+    }
+    let mut comp_mappings = 0u32;
+    {
+        let table = &mappings()[comp.slot];
+        let mut index = 0usize;
+        while index < MAX_COMPOSITOR_MAPPINGS {
+            if table[index].used {
+                comp_mappings += 1;
+            }
+            index += 1;
+        }
+    }
+    (objects, comp_handles, comp_mappings)
 }
 
 fn total_pages() -> &'static mut usize {
@@ -365,14 +427,35 @@ fn compositor() -> &'static mut CompositorState {
     unsafe { &mut *core::ptr::addr_of_mut!(COMPOSITOR) }
 }
 
+/// Effective handle limit for `slot`: the compositor role gets the larger cap
+/// sized to `MAX_WINDOWS`; every other process keeps the documented default.
+fn effective_handle_limit(slot: usize) -> usize {
+    let state = compositor();
+    if state.assigned && state.alive && state.slot == slot && state.pid != 0 {
+        MAX_COMPOSITOR_HANDLES
+    } else {
+        MAX_HANDLES
+    }
+}
+
+/// Effective mapping limit for `slot`, matching the compositor role cap.
+fn effective_mapping_limit(slot: usize) -> usize {
+    let state = compositor();
+    if state.assigned && state.alive && state.slot == slot && state.pid != 0 {
+        MAX_COMPOSITOR_MAPPINGS
+    } else {
+        MAX_SHM_MAPPINGS
+    }
+}
+
 /// Reset all M4A state at boot and log the documented limits.
 pub fn init() {
     // SAFETY: single-threaded boot, IF=0, before any process exists.
     unsafe {
         *core::ptr::addr_of_mut!(HANDLES) =
-            [[HandleEntry::EMPTY; MAX_HANDLES]; MAX_PROCESSES];
+            [[HandleEntry::EMPTY; HANDLE_TABLE_SLOTS]; MAX_PROCESSES];
         *core::ptr::addr_of_mut!(MAPPINGS) =
-            [[Mapping::EMPTY; MAX_SHM_MAPPINGS]; MAX_PROCESSES];
+            [[Mapping::EMPTY; MAPPING_TABLE_SLOTS]; MAX_PROCESSES];
         *core::ptr::addr_of_mut!(SHM_OBJECTS) = [ShmObject::EMPTY; MAX_SHM_OBJECTS];
         *core::ptr::addr_of_mut!(SHM_TOTAL_PAGES) = 0;
         *core::ptr::addr_of_mut!(CHANNELS) = [Channel::EMPTY; MAX_CHANNELS];
@@ -386,7 +469,7 @@ pub fn init() {
         *core::ptr::addr_of_mut!(SHM_TOTAL_LIMIT) = limit;
     }
     kprintln!(
-        "FORGEFRAME: m4a ipc init max-handles={} max-shm-objects={} max-shm-object-pages={} max-shm-object-bytes={} max-shm-total-pages={} max-shm-total-cap-pages={} free-frames-at-init={} max-mappings-per-process={} shm-map-base=0x{:x} shm-map-stride={} channel-capacity={} message-bytes={} max-shm-pages-per-process={} max-shm-bytes-per-process={}",
+        "FORGEFRAME: m4a ipc init max-handles={} max-shm-objects={} max-shm-object-pages={} max-shm-object-bytes={} max-shm-total-pages={} max-shm-total-cap-pages={} free-frames-at-init={} max-mappings-per-process={} shm-map-base=0x{:x} shm-map-stride={} channel-capacity={} message-bytes={} max-shm-pages-per-process={} max-shm-bytes-per-process={} max-windows={} max-compositor-handles={} max-compositor-mappings={}",
         MAX_HANDLES,
         MAX_SHM_OBJECTS,
         MAX_SHM_OBJECT_PAGES,
@@ -400,7 +483,10 @@ pub fn init() {
         CHANNEL_CAPACITY,
         MESSAGE_BYTES,
         MAX_SHM_PAGES_PER_PROCESS,
-        MAX_SHM_BYTES_PER_PROCESS
+        MAX_SHM_BYTES_PER_PROCESS,
+        MAX_WINDOWS,
+        MAX_COMPOSITOR_HANDLES,
+        MAX_COMPOSITOR_MAPPINGS
     );
 }
 
@@ -466,8 +552,10 @@ pub fn compositor_has_work() -> bool {
 }
 
 fn alloc_handle(slot: usize, object: usize) -> Option<u64> {
+    let limit = effective_handle_limit(slot);
     let table = &mut handles()[slot];
-    for (index, entry) in table.iter_mut().enumerate() {
+    for index in 0..limit {
+        let entry = &mut table[index];
         if entry.kind == 0 {
             entry.kind = 1;
             entry.object = object as u8;
@@ -478,7 +566,7 @@ fn alloc_handle(slot: usize, object: usize) -> Option<u64> {
 }
 
 fn lookup_handle(slot: usize, handle: u64) -> Option<usize> {
-    if handle >= MAX_HANDLES as u64 {
+    if handle >= HANDLE_TABLE_SLOTS as u64 {
         return None;
     }
     let entry = handles()[slot][handle as usize];
@@ -512,7 +600,7 @@ fn drop_object_ref(object: usize) {
 }
 
 fn close_handle_internal(slot: usize, handle: u64) -> bool {
-    if handle >= MAX_HANDLES as u64 {
+    if handle >= HANDLE_TABLE_SLOTS as u64 {
         return false;
     }
     let entry = handles()[slot][handle as usize];
@@ -634,6 +722,11 @@ fn translate_handle(sender_slot: usize, receiver_slot: usize, handle: u64) -> Re
         return Err(E_NO_SPACE);
     }
     let Some(new_handle) = alloc_handle(receiver_slot, object) else {
+        kprintln!(
+            "FORGEFRAME: m4a handle pass refused receiver-slot={} reason=handle-table-full max={} ret=-11",
+            receiver_slot,
+            effective_handle_limit(receiver_slot)
+        );
         return Err(E_NO_SPACE);
     };
     shm_objects()[object].refs += 1;
@@ -667,11 +760,15 @@ fn shm_create(slot: usize, pid: u64, size: u64) -> u64 {
         );
         return E_TOO_LARGE;
     }
-    if handles()[slot].iter().all(|entry| entry.kind != 0) {
+    let handle_limit = effective_handle_limit(slot);
+    if handles()[slot][..handle_limit]
+        .iter()
+        .all(|entry| entry.kind != 0)
+    {
         kprintln!(
             "FORGEFRAME: m4a shm create refused pid={} reason=handle-table-full max={} ret=-11",
             pid,
-            MAX_HANDLES
+            handle_limit
         );
         return E_NO_SPACE;
     }
@@ -735,19 +832,20 @@ fn shm_map(
         );
         return E_INVALID_ARGUMENT;
     };
-    let mut mapping_slot = MAX_SHM_MAPPINGS;
-    for (candidate, mapping) in mappings()[slot].iter().enumerate() {
-        if !mapping.used {
+    let mapping_limit = effective_mapping_limit(slot);
+    let mut mapping_slot = mapping_limit;
+    for candidate in 0..mapping_limit {
+        if !mappings()[slot][candidate].used {
             mapping_slot = candidate;
             break;
         }
     }
-    if mapping_slot == MAX_SHM_MAPPINGS {
+    if mapping_slot == mapping_limit {
         kprintln!(
             "FORGEFRAME: m4a shm map refused pid={} handle={} reason=mapping-limit max={} ret=-11",
             pid,
             handle,
-            MAX_SHM_MAPPINGS
+            mapping_limit
         );
         return E_NO_SPACE;
     }
@@ -805,14 +903,16 @@ fn shm_map(
 }
 
 fn shm_unmap(slot: usize, pid: u64, root: u64, address: u64) -> u64 {
-    let mut found = MAX_SHM_MAPPINGS;
-    for (candidate, mapping) in mappings()[slot].iter().enumerate() {
+    let mapping_limit = effective_mapping_limit(slot);
+    let mut found = mapping_limit;
+    for candidate in 0..mapping_limit {
+        let mapping = mappings()[slot][candidate];
         if mapping.used && mapping.base == address {
             found = candidate;
             break;
         }
     }
-    if found == MAX_SHM_MAPPINGS {
+    if found == mapping_limit {
         kprintln!(
             "FORGEFRAME: m4a shm unmap refused pid={} addr=0x{:x} reason=not-mapped ret=-1",
             pid,
@@ -1395,7 +1495,7 @@ pub fn on_process_zombie(slot: usize, pid: u64) {
 /// page-table frames are freed.
 pub fn release_process(slot: usize, pid: u64, root: u64) {
     let hhdm = limine::hhdm_offset();
-    for mapping_index in 0..MAX_SHM_MAPPINGS {
+    for mapping_index in 0..MAPPING_TABLE_SLOTS {
         let mapping = mappings()[slot][mapping_index];
         if !mapping.used {
             continue;
@@ -1427,7 +1527,7 @@ pub fn release_process(slot: usize, pid: u64, root: u64) {
         state.fb_pages = 0;
         state.fb_offset = 0;
     }
-    for handle in 0..MAX_HANDLES {
+    for handle in 0..HANDLE_TABLE_SLOTS {
         if handles()[slot][handle].kind != 0 {
             let _ = close_handle_internal(slot, handle as u64);
         }

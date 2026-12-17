@@ -53,7 +53,7 @@ const MAX_SHELL_H: i64 = 1080;
 const FLYOUT_RADIUS: i64 = 12;
 const MAX_META: usize = 8;
 
-const MAX_WINDOWS: usize = 16;
+const MAX_WINDOWS: usize = 64;
 const MAX_DAMAGE: usize = 32;
 const MAX_WORK: usize = 16;
 const TITLE_MASK_ROW_WORDS: usize = 8;
@@ -1063,6 +1063,36 @@ fn send_ack(owner: u64, id: u64, code: i64) {
     }
 }
 
+fn refuse_create(
+    owner: u64,
+    id: u64,
+    handle: u64,
+    code: i64,
+    reason: &[u8],
+    max: usize,
+    close_handle: bool,
+) {
+    // Handle 0 is a valid passed handle when the table slot is zero, so close
+    // whenever the message carried MSG_FLAG_PASS_HANDLE, not only handle != 0.
+    if close_handle {
+        let _ = sys::handle_close(handle);
+    }
+    put(b"FORGEFRAME: m4a compositor window-refused owner=");
+    put_u64(owner);
+    put(b" id=");
+    put_u64(id);
+    put(b" reason=");
+    put(reason);
+    if max != 0 {
+        put(b" max=");
+        put_u64(max as u64);
+    }
+    put(b" ret=");
+    put_i64(code);
+    put(b"\r\n");
+    send_ack(owner, id, code);
+}
+
 fn handle_create(message: &sys::Message) {
     let owner = message.sender_pid;
     let id = message.arg0;
@@ -1074,23 +1104,23 @@ fn handle_create(message: &sys::Message) {
     let shell = message.flags & sys::MSG_FLAG_SHELL != 0;
     let flyout = message.flags & sys::MSG_FLAG_SHELL_FLYOUT != 0;
     let initial_hidden = message.flags & sys::MSG_FLAG_INITIAL_HIDDEN != 0;
-    if (flyout && !shell)
-        || message.flags & sys::MSG_FLAG_PASS_HANDLE == 0
-        || (shell && shell_owner() != owner)
-    {
-        send_ack(owner, id, -1);
+    let passed_handle = message.flags & sys::MSG_FLAG_PASS_HANDLE != 0;
+    if (flyout && !shell) || !passed_handle || (shell && shell_owner() != owner) {
+        refuse_create(owner, id, handle, -1, b"bad-request", 0, passed_handle);
+        return;
+    }
+    if find_window(owner, id).is_some() {
+        refuse_create(owner, id, handle, -1, b"duplicate-window", 0, true);
+        return;
+    }
+    if *window_count() >= MAX_WINDOWS {
+        refuse_create(owner, id, handle, -11, b"window-limit", MAX_WINDOWS, true);
         return;
     }
     let max_w = if shell { MAX_SHELL_W } else { MAX_W };
     let max_h = if shell { MAX_SHELL_H } else { MAX_H };
-    if w < MIN_W
-        || h < MIN_H
-        || w > max_w
-        || h > max_h
-        || find_window(owner, id).is_some()
-        || *window_count() >= MAX_WINDOWS
-    {
-        send_ack(owner, id, -1);
+    if w < MIN_W || h < MIN_H || w > max_w || h > max_h {
+        refuse_create(owner, id, handle, -1, b"bad-size", 0, true);
         return;
     }
     let screen = display();
@@ -1106,25 +1136,25 @@ fn handle_create(message: &sys::Message) {
             index += 1;
         }
         if shell_count >= 4 || (flyout && (w > 640 || h > 640)) || (!flyout && h > 64) {
-            send_ack(owner, id, -1);
+            refuse_create(owner, id, handle, -11, b"shell-limit", 4, true);
             return;
         }
     }
     let outer_w = if shell { w } else { w + 2 * BORDER };
     let outer_h = if shell { h } else { h + TITLE_H + 2 * BORDER };
     if outer_w > screen.width || outer_h > screen.height {
-        send_ack(owner, id, -1);
+        refuse_create(owner, id, handle, -1, b"screen-bounds", 0, true);
         return;
     }
     let needed = (w as u64) * (h as u64) * 4;
     let size = sys::shm_size(handle);
     if size < 0 || (size as u64) < needed {
-        send_ack(owner, id, -1);
+        refuse_create(owner, id, handle, -1, b"bad-buffer", 0, true);
         return;
     }
     let buffer_ptr = sys::shm_map(handle);
     if buffer_ptr < 0 {
-        send_ack(owner, id, -1);
+        refuse_create(owner, id, handle, -11, b"map-failed", MAX_WINDOWS + 8, true);
         return;
     }
     let (cx, cy) = clamp_position(x, y, outer_w, outer_h);
@@ -2235,6 +2265,9 @@ fn handle_key(event: &sys::InputEvent) {
                 put(b"FORGEFRAME: m4b compositor shortcut-action name=win-d\r\n");
                 send_shell_command(4);
                 toggle_desktop();
+            } else if event.code == 0x12 {
+                put(b"FORGEFRAME: m4b compositor shortcut-action name=win-e\r\n");
+                send_shell_command(5);
             } else if event.code == 0x1E {
                 put(b"FORGEFRAME: m4b compositor shortcut-action name=win-a\r\n");
                 send_shell_command(2);

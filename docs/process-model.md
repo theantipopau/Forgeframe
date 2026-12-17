@@ -399,22 +399,41 @@ the copy helpers before use.
 
 | Limit | Value |
 | --- | --- |
-| Handles per process | 20 |
-| Shared-memory objects system-wide | 24 |
+| Maximum desktop windows (`MAX_WINDOWS`) | 64 |
+| Handles per process | 20 ordinary processes; 72 for the compositor role (`MAX_COMPOSITOR_HANDLES = MAX_WINDOWS 64 + CHANNEL_CAPACITY 8`) |
+| Shared-memory objects system-wide | 72 |
 | Pages per shared-memory object | 2025 (8,294,400 bytes = 1920x1080 32-bit buffer) |
 | Shared-memory pages per process | 4096 (16 MiB), counting each shared-memory object referenced by the process's handles or mappings once |
 | Shared-memory pages system-wide | `min(free_frames_at_boot / 8, 16384)`; documented cap 64 MiB (16,384 pages). At 256 MiB with 50,734 free frames the limit is 6,341 pages; at 512 MiB it scales with free RAM |
-| Shared-memory mappings per process | 20 |
+| Shared-memory mappings per process | 20 ordinary processes; 72 for the compositor role (`MAX_COMPOSITOR_MAPPINGS`) |
 | Channels | 8 |
 | Messages per channel direction | 8 |
 | Message size | 64 bytes |
-| Shared-memory mapping window | `0x40000000`, twenty 8,294,400-byte slots (`stride=8294400`) |
-| Framebuffer mapping window | `0x50000000`, up to 4096 pages |
+| Shared-memory mapping window | `0x40000000`, seventy-two 8,294,400-byte slots (`stride=8294400`) ending at `0x63988000`, below `0x70000000` |
+| Framebuffer mapping window | `0x70000000`, up to 4096 pages |
 
 - A handle is an index into the calling process's own table. The same number
   in another process names nothing; handles are translated only when a message
   carries `MSG_FLAG_PASS_HANDLE` through the compositor channel. A forged or
   closed handle returns `-1`.
+- **Window and role limits (M4E):** the compositor holds one passed buffer
+  handle and one mapping per window. Its role cap is `MAX_WINDOWS + 8 = 72`
+  handles and mappings: one per window plus one full channel queue (8) of
+  headroom, so pipelined create requests that arrive at the window cap are
+  still translated and refused by the compositor with window-limit ACKs
+  instead of failing earlier in the handle-pass path. Ordinary processes keep
+  20. When the compositor is at 64 windows it refuses another
+  `MSG_WINDOW_CREATE` with ACK `-11`, logs `FORGEFRAME: m4a compositor
+  window-refused owner=<pid> id=<id> reason=window-limit max=64 ret=-11`, and
+  closes any passed handle (including handle 0) so the refusal leaves no
+  object, handle or mapping behind. The M4E probe reaches the cap (60 app
+  windows plus the four live shell surfaces and the probe's one buffer
+  object), proves three pipelined refusals, destroys one window and recovers
+  one, then destroys all probe windows; the kernel gate checks `(shm-objects,
+  compositor-handles, compositor-mappings) = (4, 4, 4)` after the probe exits,
+  which are the four remaining shell surface objects. The round trip is logged
+  in the IPC init line as `max-windows=64 max-compositor-handles=72
+  max-compositor-mappings=72`.
 - A shared-memory object is freed when its last handle and its last mapping
   are gone. Mappings are read/write, NX and user; the writable+executable
   combination is refused.
@@ -527,13 +546,20 @@ and system over-limit refusals and no leaks.
   polls one child without blocking, writes the exit status and reaps a zombie
   with reason `wait-nohang`. Both are scheduler-aware and return `-3` to an
   unscheduled caller.
-- **Backend limits:** `MAX_HANDLES` and `MAX_SHM_MAPPINGS` are 20 per process
-  and `MAX_SHM_OBJECTS` is 24 system-wide so the compositor can hold the
-  shell's surfaces, four demo windows and the launched Files window at the
-  same time, and so the M4A probe can test the 20-handle and 25th-object
-  limits. The per-process quota of 4096 shared-memory pages (16 MiB) is
-  unchanged and still bounds total shared memory per process. M4A/M4B gate
-  expectations and docs are updated to match.
+- **Backend limits:** M4C originally set `MAX_HANDLES` and `MAX_SHM_MAPPINGS`
+  to 20 per process and `MAX_SHM_OBJECTS` to 24 system-wide. M4E replaces these
+  with a documented 64-window cap (`MAX_WINDOWS`), role-scaled compositor
+  limits of 72 handles and 72 mappings (`MAX_WINDOWS + CHANNEL_CAPACITY`), and
+  72 shared-memory objects system-wide. Ordinary processes still have 20
+  handles and 20 mappings; the M4A probe still tests those ordinary-process
+  limits. A single probe can hold at most 40 objects (20 mapped objects after
+  closing their handles plus 20 open handles), so its final refusal is the
+  20-handle table limit, not the 73rd system object; `MAX_SHM_OBJECTS = 72`
+  is logged in the IPC init line but its 73rd-object refusal is not
+  exercised by a gate. The per-process quota of 4096 shared-memory pages
+  (16 MiB) is unchanged and still bounds total shared memory per process.
+  M4A/M4B gate expectations and docs record the 72-object limit. The real
+  Files app (M4E) replaces the M4C placeholder.
 - **Shell messages (user-space protocol, kinds 10..14 and 0x8005..0x800B):**
   `MSG_WINDOW_ACTIVATE` (10), `MSG_WINDOW_MINIMIZE` (11), `MSG_SHELL_HELLO`
   (12), `MSG_TEST_NOTIFY` (13), `MSG_SHELL_READY` (14, shell to compositor);

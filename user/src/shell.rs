@@ -417,6 +417,15 @@ fn log_panel_close(name: &[u8], reason: &[u8]) {
     put(b"\r\n");
 }
 
+fn log_win_e(action: &[u8], owner: u64) {
+    log_begin();
+    put(b"shortcut-action name=win-e action=");
+    put(action);
+    put(b" owner=");
+    put_u64(owner);
+    put(b"\r\n");
+}
+
 fn log_app_launch(name: &[u8], result: i64) {
     log_begin();
     put(b"app-launch name=");
@@ -2929,6 +2938,18 @@ fn handle_shell_command(command: u64) {
     } else if command == 4 {
         if open != OPEN_CLOSED {
             close_current(b"shortcut");
+        }
+    } else if command == 5 {
+        if open != OPEN_CLOSED {
+            close_current(b"shortcut");
+        }
+        if let Some(gi) = pinned_running_group(0) {
+            let owner = st().groups[gi].owner;
+            activate_group(owner);
+            log_win_e(b"focus", owner);
+        } else {
+            launch_pinned(0, false);
+            log_win_e(b"launch", 0);
         }
     }
 }
