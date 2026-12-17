@@ -30,6 +30,10 @@ the requested plugin list, no whole plugin was installed under that name. The
 only, and the fuzzing pass uses temporary host-side tooling outside the
 repository.
 
+## Reference reading (not a skill)
+
+- [`phil-opp/blog_os`](https://github.com/phil-opp/blog_os), "Writing an OS in Rust" (code MIT OR Apache-2.0; blog text under its own licence, do not copy). Relevant posts: Allocator Designs (heap tuning, user-space allocator), Async/Await (cooperative kernel tasks for M5 drivers), Testing (host-side unit tests for `no_std` code). Not applicable: it uses the `x86_64`, `pic8259` and `linked_list_allocator` crates, `bootimage`/BIOS boot, VGA text and the 8259 PIC, all of which Forgeframe replaced. Do not adopt its crates or boot path.
+
 ## Precedence and conflicts
 
 The Forgeframe rules win over every external skill. Conflicts are ignored as

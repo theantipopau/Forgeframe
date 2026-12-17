@@ -135,6 +135,20 @@ roadmap slice that owns the work.
   decision.
 - The kernel stays small and keeps its isolation rules under every option.
 
+## Sources
+
+- ReactOS (GPL-2.0, some LGPL and GPL-3) reimplements the NT kernel, HAL,
+  drivers and win32k in the kernel. Forgeframe rejected that architecture.
+  ReactOS code is not ported, translated or copied: a translation is a
+  derivative work.
+- Allowed uses: DLL dependency map, behaviour reference for undocumented edge
+  cases, test ideas, and a list of programs known to run. Primary spec:
+  Microsoft's published PE and Win32 docs.
+- Clean-room rule for M8: the agent that reads ReactOS or Wine source writes
+  behaviour specs only (prose, no code). A different agent implements from
+  those specs and the Microsoft docs, and does not read ReactOS or Wine
+  source.
+
 ## Alternatives considered
 
 - **Kernel-level NT compatibility.** Implement the NT kernel ABI and Windows
