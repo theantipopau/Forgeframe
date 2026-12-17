@@ -420,7 +420,7 @@ def check_boot(gallery: Guest, checks: Checks) -> None:
     )
     checks.ok(
         re.search(
-            r"FORGEFRAME: boot screen rendered logo=yes downscale=1 mark=227x242 "
+            r"FORGEFRAME: boot screen rendered logo=yes downscale=1 mark=256x256 "
             r"wordmark=1064x163 status-scale=2 background=0x0c0f14 alpha=blended frame=1280x800",
             text,
         )

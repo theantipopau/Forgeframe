@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Convert the Forgeframe mark and wordmark PNGs into the embedded boot logo.
 
-Only Python's standard library is used. The source PNGs in imgs/ stay the
-single source of truth; this script decodes them as untrusted input, quantises
+Only Python's standard library is used. Both PNGs are rendered from the
+brand SVG sources by scripts/brand_asset.py (the mark from mark_white.svg and
+the wordmark from wordmark.svg). This script decodes them as untrusted input, quantises
 visible pixels to a <=256-entry RGBA palette (a transparent entry is always
 index 0), and run-length encodes palette indices.
 
@@ -295,7 +296,7 @@ def build_asset(mark_path: str, wordmark_path: str) -> tuple[bytes, dict[str, in
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mark", default="imgs/mark_colour_transparent.png")
+    parser.add_argument("--mark", default="imgs/mark_white_transparent.png")
     parser.add_argument("--wordmark", default="imgs/wordmark_large_transparent.png")
     parser.add_argument("--out", default="build/generated/boot_logo.bin")
     parser.add_argument("--manifest", default="build/generated/boot_logo.txt")

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Battery: solid battery with negative charge bar</title>
+  <desc>Forgeframe power tray glyph: solid rounded battery body, terminal nub and a negative charge bar.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M5.4,6.8 Q2.8,6.8 2.8,9.4 L2.8,14.6 Q2.8,17.2 5.4,17.2 L17,17.2 Q19.6,17.2 19.6,14.6 L19.6,9.4 Q19.6,6.8 17,6.8 Z M6.6,10.8 L14.4,10.8 Q15.6,10.8 15.6,12 Q15.6,13.2 14.4,13.2 L6.6,13.2 Q5.4,13.2 5.4,12 Q5.4,10.8 6.6,10.8 Z"/>
+  <rect x="19.2" y="10" width="2.4" height="4" rx="1" fill="currentColor"/>
+</svg>

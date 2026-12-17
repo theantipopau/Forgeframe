@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Start option A: frame and ember</title>
+  <desc>A bold rounded frame holds a solid ember diamond.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M6.4,3 Q3,3 3,6.4 L3,17.6 Q3,21 6.4,21 L17.6,21 Q21,21 21,17.6 L21,6.4 Q21,3 17.6,3 Z M7.4,6 Q6,6 6,7.4 L6,16.6 Q6,18 7.4,18 L16.6,18 Q18,18 18,16.6 L18,7.4 Q18,6 16.6,6 Z"/>
+  <path fill="currentColor" d="M12,7.8 L16.2,12 L12,16.2 L7.8,12 Z"/>
+</svg>

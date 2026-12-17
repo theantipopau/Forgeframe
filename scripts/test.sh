@@ -1280,6 +1280,66 @@ fi
 echo "FONT WORD CHECK: PASS (rendered at 2x into build/generated/word_check.png)"
 
 # ---------------------------------------------------------------------------
+# Forgeframe icon set: SVG sources, FFICON1 blob, malformed fixtures and sheet.
+# The compile is deterministic; the committed blob and manifest must match a
+# fresh compile, and icon_check.py runs the strict decoder, fixtures, source
+# negative controls, contrast checks, the 16 px nearest-match margin and pixel
+# comparisons of the icon sheet and the Start options sheet.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== icon asset: compile SVG sources, check blob, fixtures and sheet =="
+ICON_TMP="build/logs/icons-check"
+rm -rf "$ICON_TMP"
+mkdir -p "$ICON_TMP"
+if ! python scripts/icon_asset.py \
+    --out "$ICON_TMP/forgeframe-icons.bin" \
+    --manifest "$ICON_TMP/icons.txt" \
+    --sheet "$ICON_TMP/sheet.png" \
+    --start-options "$ICON_TMP/start_options.png" \
+    --fixtures "$ICON_TMP/fixtures" \
+    > build/logs/icons-compile.out 2> build/logs/icons-compile.err; then
+    echo "ICONS: FAIL (icon compile)"
+    cat build/logs/icons-compile.err
+    exit 1
+fi
+if ! cmp -s "$ICON_TMP/forgeframe-icons.bin" assets/icons/forgeframe-icons.bin; then
+    echo "ICONS: FAIL (compiled blob differs from committed assets/icons/forgeframe-icons.bin)"
+    exit 1
+fi
+if ! cmp -s "$ICON_TMP/icons.txt" assets/icons/icons.txt; then
+    echo "ICONS: FAIL (manifest differs from committed assets/icons/icons.txt)"
+    exit 1
+fi
+if ! python scripts/icon_check.py; then
+    echo "ICONS: FAIL (blob, fixtures, sources, sheets, contrast or margin check)"
+    exit 1
+fi
+if ! python scripts/icon_nearest_match.py > build/logs/icons-nearest-match.out 2> build/logs/icons-nearest-match.err; then
+    echo "ICONS: FAIL (16 px nearest-match check)"
+    cat build/logs/icons-nearest-match.err
+    exit 1
+fi
+echo "ICONS: PASS (18 icons, 144 glyphs, 33 malformed fixtures rejected, sheets match, 16 px nearest-match margin ok)"
+
+# ---------------------------------------------------------------------------
+# Brand assets: the SVG sources in assets/brand/src/ render to the committed
+# marks, lockup, banner, app icon, ICO, site WebPs, boot logo input and brand
+# sheet. brand_asset.py --check renders every asset to a temp directory and
+# compares it byte for byte with the committed file, so no brand bitmap is
+# hand-edited or AI-generated.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== brand asset: render SVG sources and compare with committed files =="
+if ! python scripts/brand_asset.py --check \
+    > build/logs/brand-check.out 2> build/logs/brand-check.err; then
+    echo "BRAND ASSETS: FAIL (brand asset render differs from committed files)"
+    cat build/logs/brand-check.out
+    cat build/logs/brand-check.err
+    exit 1
+fi
+echo "BRAND ASSETS: PASS (marks, lockup, banner, app icon, ICO, site WebPs, boot logo, wordmark and brand sheet match a fresh SVG render)"
+
+# ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no
 # m3c-gate-test feature: its kernel must not contain the gate-only block
 # syscall handler, and calling the old number 9 or the reserved test-range

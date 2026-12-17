@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Photos: rounded picture tile with sun and mountains</title>
+  <desc>Forgeframe Photos glyph: rounded tile with a negative-space sun circle and mountain range.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M6,4 L18,4 Q21,4 21,7 L21,17 Q21,20 18,20 L6,20 Q3,20 3,17 L3,7 Q3,4 6,4 Z M8.6,6.6 A1.7,1.7 0 0 1 8.6,10 A1.7,1.7 0 0 1 8.6,6.6 Z M5.6,17.6 L9.6,10.8 L12.4,14.4 L15,11.4 L18.4,17.6 Z"/>
+</svg>

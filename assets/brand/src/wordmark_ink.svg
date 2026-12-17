@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1064 163" width="1064" height="163">
+  <title>Forgeframe OS wordmark: brand ink</title>
+  <desc>Forgeframe OS wordmark: hand-drawn geometric letterforms. Forgeframe is brand ink (#1b2430) for light backgrounds; OS is the interface accent blue (#4c9aff, color_accent in docs/specs/tokens.md).</desc>
+  <g transform="translate(20,12)">
+    <path fill="#1b2430" d="M18,0 H82 V18 H18 V53 H70 V71 H18 V107 H0 V18 A18,18 0 0 1 18,0 Z"/>
+  </g>
+  <g transform="translate(100,39)">
+    <path fill="#1b2430" fill-rule="evenodd" d="M20,0 H58 A20,20 0 0 1 78,20 V60 A20,20 0 0 1 58,80 H20 A20,20 0 0 1 0,60 V20 A20,20 0 0 1 20,0 Z M28,18 H50 A10,10 0 0 1 60,28 V52 A10,10 0 0 1 50,62 H28 A10,10 0 0 1 18,52 V28 A10,10 0 0 1 28,18 Z"/>
+  </g>
+  <g transform="translate(189,39)">
+    <path fill="#1b2430" d="M18,0 H49 V18 H18 V80 H0 V18 A18,18 0 0 1 18,0 Z"/>
+  </g>
+  <g transform="translate(244,39)">
+    <path fill="#1b2430" fill-rule="evenodd" d="M20,0 H58 A20,20 0 0 1 78,20 V93 A18,18 0 0 1 60,111 H4 V93 H60 V80 H20 A20,20 0 0 1 0,60 V20 A20,20 0 0 1 20,0 Z M28,18 H50 A10,10 0 0 1 60,28 V52 A10,10 0 0 1 50,62 H28 A10,10 0 0 1 18,52 V28 A10,10 0 0 1 28,18 Z"/>
+  </g>
+  <g transform="translate(334,39)">
+    <path fill="#1b2430" fill-rule="evenodd" d="M20,0 H55 A20,20 0 0 1 75,20 V48 H18 V62 H70 V80 H20 A20,20 0 0 1 0,60 V20 A20,20 0 0 1 20,0 Z M24,18 H50 A6,6 0 0 1 56,24 V25 A6,6 0 0 1 50,31 H24 A6,6 0 0 1 18,25 V24 A6,6 0 0 1 24,18 Z"/>
+  </g>
+  <g transform="translate(428,12)">
+    <path fill="#1b2430" d="M18,0 H48 V18 H18 V27 H44 V45 H18 V107 H0 V45 H-6 V27 H0 V18 A18,18 0 0 1 18,0 Z"/>
+  </g>
+  <g transform="translate(488,39)">
+    <path fill="#1b2430" d="M18,0 H49 V18 H18 V80 H0 V18 A18,18 0 0 1 18,0 Z"/>
+  </g>
+  <g transform="translate(541,39)">
+    <path fill="#1b2430" fill-rule="evenodd" d="M27,0 H55 A20,20 0 0 1 75,20 V80 H20 A20,20 0 0 1 0,60 V50 A20,20 0 0 1 20,30 H57 V18 H9 A18,18 0 0 1 27,0 Z M24,48 H51 A6,6 0 0 1 57,54 V56 A6,6 0 0 1 51,62 H24 A6,6 0 0 1 18,56 V54 A6,6 0 0 1 24,48 Z"/>
+  </g>
+  <g transform="translate(628,39)">
+    <path fill="#1b2430" d="M18,0 H47 Q 56,8 65,0 H94 A18,18 0 0 1 112,18 V80 H94 V18 H65 V80 H47 V18 H18 V80 H0 V18 A18,18 0 0 1 18,0 Z"/>
+  </g>
+  <g transform="translate(753,39)">
+    <path fill="#1b2430" fill-rule="evenodd" d="M20,0 H55 A20,20 0 0 1 75,20 V48 H18 V62 H70 V80 H20 A20,20 0 0 1 0,60 V20 A20,20 0 0 1 20,0 Z M24,18 H50 A6,6 0 0 1 56,24 V25 A6,6 0 0 1 50,31 H24 A6,6 0 0 1 18,25 V24 A6,6 0 0 1 24,18 Z"/>
+  </g>
+  <g transform="translate(867,12)">
+    <path fill="#4c9aff" fill-rule="evenodd" d="M24,0 H65 A24,24 0 0 1 89,24 V83 A24,24 0 0 1 65,107 H24 A24,24 0 0 1 0,83 V24 A24,24 0 0 1 24,0 Z M29,17 H60 A12,12 0 0 1 72,29 V78 A12,12 0 0 1 60,90 H29 A12,12 0 0 1 17,78 V29 A12,12 0 0 1 29,17 Z"/>
+  </g>
+  <g transform="translate(966,12)">
+    <path fill="#4c9aff" d="M79,0 H17 A17,17 0 0 0 0,17 V45 A17,17 0 0 0 17,62 H62 A17,17 0 0 1 79,79 V90 A17,17 0 0 1 62,107 H0 V90 H52 A10,10 0 0 0 62,80 V55 A10,10 0 0 0 52,45 H27 A10,10 0 0 1 17,35 V27 A10,10 0 0 1 27,17 H79 V0 Z"/>
+  </g>
+</svg>

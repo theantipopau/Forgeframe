@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Forgeframe app icon</title>
+  <desc>Forgeframe application icon: a rounded tile in brand ink (#1b2430) with a border (#3a4a5e) holds the white and brand orange mark.</desc>
+  <rect x="8" y="8" width="496" height="496" rx="108" ry="108" fill="#3a4a5e"/>
+  <rect x="12" y="12" width="488" height="488" rx="104" ry="104" fill="#1b2430"/>
+  <g transform="translate(96,96) scale(13.3333333)">
+    <path fill="#ffffff" d="M6.4,3 L21,3 L21,6.4 L6.4,6.4 L6.4,21 L3,21 L3,6.4 Q3,3 6.4,3 Z"/>
+    <path fill="#ff8a3d" d="M15.4,10.6 L19.8,15 L15.4,19.4 L11,15 Z"/>
+  </g>
+</svg>

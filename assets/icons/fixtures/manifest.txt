@@ -1,0 +1,35 @@
+# Forgeframe icon malformed blob fixtures
+# file | expected reason | mutation
+truncated-header.bin | short-header | blob shorter than the 20-byte header
+bad-magic.bin | bad-magic | magic bytes changed
+bad-version.bin | bad-version | version bumped to 2
+bad-icon-count.bin | bad-icon-count | icon_count set to 0
+bad-size-count.bin | bad-size-count | size_count set to 3
+bad-theme-count.bin | bad-theme-count | theme_count set to 2
+bad-variant-count.bin | bad-variant-count | variant_count set to 1
+bad-reserved.bin | bad-reserved | header reserved byte set to 1
+bad-glyph-count.bin | bad-glyph-count | glyph_count reduced by one
+bad-total-bytes.bin | bad-total-bytes | total_bytes larger than the blob
+bad-theme-ink.bin | bad-theme-ink | theme ink has a nonzero top byte
+bad-theme-variant.bin | bad-theme-variant | high-contrast theme points to variant 2
+bad-theme-reserved.bin | bad-theme-reserved | theme record reserved byte set
+bad-size-value.bin | bad-size-value | first size changed to 15
+bad-size-order.bin | bad-size-order | first two size records swapped
+bad-size-reserved.bin | bad-size-reserved | size record reserved field set
+bad-glyph-order.bin | bad-glyph-order | first two glyph table entries swapped
+bad-glyph-id.bin | bad-glyph-id | glyph icon_id set to icon_count
+bad-glyph-size.bin | bad-glyph-size | glyph size_index set to size_count
+bad-glyph-variant.bin | bad-glyph-variant | glyph variant set to 2
+bad-glyph-reserved.bin | bad-glyph-reserved | glyph reserved byte set
+bad-stream-offset.bin | bad-stream-offset | first glyph stream offset moved by 1
+bad-stream-length.bin | bad-stream-length | first glyph stream length set to 0
+stream-past-end.bin | bad-stream-length | last glyph stream length extended past the blob
+trailing-data.bin | trailing-data | extra byte appended after the last stream
+bad-run-count.bin | bad-run-count | first run count is 0
+bad-run-long.bin | bad-run-count | 255-form run count below 255
+bad-alpha.bin | bad-alpha | first run alpha is 16
+truncated-run.bin | truncated-run | stream ends inside a long run
+run-past-end.bin | run-past-end | first run covers more pixels than the 16x16 glyph
+short-stream.bin | short-stream | stream ends before size*size pixels
+empty-glyph.bin | empty-glyph | all-zero glyph stream
+truncated-table.bin | truncated | blob ends inside the glyph table

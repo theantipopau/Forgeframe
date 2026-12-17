@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Notifications: bell with clapper</title>
+  <desc>Forgeframe notifications tray glyph: solid bell with top knob, flared rim and a separate clapper circle.</desc>
+  <circle cx="12" cy="4" r="1.6" fill="currentColor"/>
+  <path fill="currentColor" d="M12,5 C8.8,5 6.6,7.4 6.6,11 L6.6,12.8 C6.6,14.2 5.8,15 5,15.8 L5,16.6 L19,16.6 L19,15.8 C18.2,15 17.4,14.2 17.4,12.8 L17.4,11 C17.4,7.4 15.2,5 12,5 Z"/>
+  <circle cx="12" cy="20.2" r="1.6" fill="currentColor"/>
+</svg>

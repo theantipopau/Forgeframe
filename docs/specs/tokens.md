@@ -76,7 +76,9 @@ High-contrast rules:
 The legacy compositor constants are not tokens: `#1b2430` matches dark
 `color_bg`, `#2b3a4d` matches dark `color_title_bg`, and the orange `#ff8a3d`
 window border is legacy M4A/M4B chrome kept for its pixel gates. M4C shell
-surfaces use the tokens above.
+surfaces use the tokens above. The brand identifies `#ff8a3d` as the brand
+orange (ember) and `#1b2430` as the brand ink (colour-mark frame); the dark
+boot background is `#0c0f14`.
 
 ## Contrast targets
 

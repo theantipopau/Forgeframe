@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Browser: solid globe disc with negative meridian and equator</title>
+  <desc>Forgeframe Browser glyph: solid disc with a negative-space meridian ellipse ring and equator bar.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M12,3 A9,9 0 0 0 12,21 A9,9 0 0 0 12,3 Z M12,4.6 A4.6,7.4 0 0 0 12,19.4 A4.6,7.4 0 0 0 12,4.6 Z M12,7 A2.2,5 0 0 0 12,17 A2.2,5 0 0 0 12,7 Z M5.2,10.8 L18.8,10.8 L18.8,13.2 L5.2,13.2 Z"/>
+</svg>

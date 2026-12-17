@@ -21,7 +21,7 @@ tests and how to send changes.
 
 ![Forgeframe boot screen](imgs/boot-screen.png)
 
-*Real boot screen captured from QEMU with `scripts/screenshot.py` (1280x800): the real Forgeframe mark and wordmark rendered on the documented `#0c0f14` background, with the Forgeframe Console status block below.*
+*Real boot screen captured from QEMU with `scripts/screenshot.py` (1280x800): the Forgeframe frame-corner-and-ember mark and wordmark rendered on the documented `#0c0f14` background, with the Forgeframe Console status block below.*
 
 ![Forgeframe shell session](imgs/shell-session.png)
 
@@ -268,8 +268,12 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   print `killed: divide-error` instead of a raw hex status. See
   [`docs/milestone-3e.md`](docs/milestone-3e.md).
 - **Real-logo boot screen:** `scripts/logo_asset.py` converts the brand source
-  PNGs at build time using only the Python standard library into a palette plus
-  RLE blob with alpha kept (51,804 bytes, within the 150 KiB stripped-kernel
+  PNGs (`imgs/mark_white_transparent.png`, rendered from
+  `assets/brand/src/mark_white.svg` by `scripts/brand_asset.py`, and
+  `imgs/wordmark_large_transparent.png`, rendered from
+  `assets/brand/src/wordmark.svg`) at build time using only
+  the Python standard library into a palette plus RLE blob with alpha kept
+  (11,268 bytes, within the 150 KiB stripped-kernel
   budget). The kernel treats it as untrusted input, binds every write to the
   framebuffer pitch/pixel format, alpha-blends onto `#0c0f14`, centres the mark
   above the wordmark, integer-downscales when needed (proved at 800x600), and
@@ -371,11 +375,11 @@ budget rows keep the committed Gate 2 measurement.
 
 | Measurement | Value |
 | --- | --- |
-| Kernel ELF, test build (`qemu-test-exit`) | 2,949,640 bytes |
+| Kernel ELF, test build (`qemu-test-exit`) | 3,145,528 bytes |
 | Stripped release kernel ELF (M3E, committed) | 476,568 bytes |
 | Stripped release kernel ELF before font slice (M3E commit `dcbf40f`) | 476,568 bytes |
-| Stripped release kernel ELF after font slice (current run) | 539,104 bytes |
-| Stripped release kernel delta for font slice | 62,536 bytes (539,104 - 476,568; reported in `resources.txt`) |
+| Stripped release kernel ELF after font slice (current run) | 539,544 bytes |
+| Stripped release kernel delta for font slice | 62,976 bytes (539,544 - 476,568; reported in `resources.txt`; includes the smaller 11,268-byte boot logo blob from the SVG wordmark) |
 | Stripped release kernel ELF (M3D, committed `e09a672`) | 460,064 bytes |
 | Stripped release kernel ELF (M3C, committed `975bfa6`) | 363,624 bytes |
 | Stripped release kernel ELF after logo (Gate 2 commit `df4cd19`) | 330,840 bytes |
@@ -384,19 +388,19 @@ budget rows keep the committed Gate 2 measurement.
 | M3C stripped release delta (beyond Gate 2) | 32,784 bytes (363,624 - 330,840) |
 | M3D stripped release delta (beyond M3C) | 96,440 bytes (460,064 - 363,624) |
 | M3E stripped release delta (beyond M3D) | 16,504 bytes (476,568 - 460,064) |
-| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 252,336 bytes; the logo budget was a Gate 2 measurement, while later slices add kernel code |
+| Cumulative stripped release delta from M3B (reported in `resources.txt`) | 252,776 bytes (539,544 - 286,768); the logo budget was a Gate 2 measurement, while later slices add kernel code |
 | Embedded console font data | 29,594 bytes (352 glyphs; low 5,632, high 22,528) |
-| Embedded boot logo data | 51,804 bytes (mark 19,810, wordmark 31,982) |
+| Embedded boot logo data | 11,268 bytes (mark 2,468, wordmark 8,788) |
 | Boot image | 34,603,008 bytes (33 MiB) |
-| Files on ESP | 3,355,785 bytes |
+| Files on ESP | 3,551,673 bytes |
 | `BOOTX64.EFI` (Limine) | 405,504 bytes |
 | `limine.conf` | 641 bytes |
 | Frames allocated at `BOOT COMPLETE` | 47 |
-| Frames free / total at 256 MiB | 50,948 / 56,446 |
+| Frames free / total at 256 MiB | 50,804 / 56,446 |
 | Heap mapped / in use at `BOOT COMPLETE` | 0 / 0 bytes |
-| Kernel entry to `BOOT COMPLETE` | 0.109 s approximate under QEMU TCG |
-| Host wall time to `BOOT COMPLETE` | 4.500 s approximate, includes OVMF |
-| Kernel entry to shell ready (normal image) | 0.282 s approximate under QEMU TCG |
+| Kernel entry to `BOOT COMPLETE` | 0.047 s approximate under QEMU TCG |
+| Host wall time to `BOOT COMPLETE` | 4.156 s approximate, includes OVMF |
+| Kernel entry to shell ready (normal image) | 0.234 s approximate under QEMU TCG |
 
 ## Quick start
 
@@ -438,6 +442,9 @@ python scripts/m3d_test.py --image build/forgeframe-test-m3d-gate.img \
 
 # Capture the boot screen with QEMU screendump
 python scripts/screenshot.py --image build/forgeframe.img --png imgs/boot-screen.png
+
+# Re-render every brand asset from assets/brand/src (PNGs, ICO, site WebPs, boot logo input, sheets)
+python scripts/brand_asset.py         # --check renders to a temp dir and compares with the committed files
 
 # Create a fresh /disk scratch image after a build (use a new one for each run)
 python -c "import sys; sys.path.insert(0, 'scripts'); import m3e_test; m3e_test.generate_scratch('build/logs/capture-scratch.img')"
@@ -546,17 +553,27 @@ Rust toolchain; `alloc` uses the in-tree heap.
 
 ## Brand assets
 
+Brand sources are eight SVG files in `assets/brand/src/`; the mark is the
+Start option C frame corner with an ember diamond (brand orange `#ff8a3d`,
+brand ink `#1b2430` or white), and the wordmark is hand-drawn geometric
+letterforms spelling "Forgeframe OS" (white or brand ink "Forgeframe",
+interface blue `#4c9aff` "OS"). `scripts/brand_asset.py` renders every PNG,
+the ICO, the site WebPs, the boot logo input and the review sheet from them
+(see [`docs/specs/icons.md`](docs/specs/icons.md#brand-mark-v2)).
+
 | File | Size | Use |
 | --- | --- | --- |
-| `imgs/hero_banner_ondark.png` | 1672x501 | README, slides, dark backgrounds |
-| `imgs/img_suite.png` | 1672x941 | One-page reference sheet: icon, marks, lockup |
-| `imgs/lockup_horizontal_transparent.png` | 497x112 | Mark plus wordmark, dark backgrounds |
-| `imgs/mark_colour_transparent.png` | 227x242 | Colour mark, 12 px transparent margin |
-| `imgs/mark_white_transparent.png` | 208x238 | White mark, 12 px transparent margin |
-| `imgs/mark_large_ondark.png` | 299x315 | Mark on its dark tile |
-| `imgs/wordmark_large_transparent.png` | 1064x163 | White wordmark with blue `OS`, 12 px transparent margin |
-| `imgs/app_icon_512.png` | 512x512 | Application icon, transparent corners |
-| `imgs/forgeframe.ico` | 16-256 | Windows icon bundle |
+| `assets/brand/src/*.svg` | 8 sources | SVG sources: colour, white and dark-background marks, app icon, white and brand ink wordmarks, horizontal lockup, hero banner |
+| `assets/brand/brand_sheet.png` | 1920x3971 | Review sheet: mark 16-512 px on dark and light, lockup, old vs new wordmark, app icon, dark mark, banner, old vs new boot screen |
+| `imgs/hero_banner_ondark.png` | 1672x501 | Dark banner: white frame-corner mark, orange ember, SVG wordmark, diagonal stripes (README and site) |
+| `imgs/img_suite.png` | 1672x941 | One-page reference sheet: hero banner, app icon, colour mark, white mark, lockup |
+| `imgs/lockup_horizontal_transparent.png` | 712x128 | White mark plus SVG wordmark, transparent, dark backgrounds |
+| `imgs/mark_colour_transparent.png` | 256x256 | Colour mark: brand ink frame, brand orange ember, 32 px transparent margin |
+| `imgs/mark_white_transparent.png` | 256x256 | White mark: white frame, brand orange ember, 32 px transparent margin |
+| `imgs/mark_large_ondark.png` | 512x512 | White mark on a dark rounded tile (`#0c0f14`) |
+| `imgs/wordmark_large_transparent.png` | 1064x163 | SVG wordmark rendered to PNG: white "Forgeframe" with blue `OS`, 12 px transparent margin |
+| `imgs/app_icon_512.png` | 512x512 | Rounded brand ink app icon with the white mark, transparent corners |
+| `imgs/forgeframe.ico` | 16-256 | Windows icon bundle rendered from the app icon source |
 | `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot (real-logo screen, Forgeframe Console status block) |
 | `imgs/boot-screen-800x600.png` | 800x600 | Real QEMU boot screenshot at 800x600 (downscale 2) |
 | `imgs/shell-session.png` | 1280x800 | Real QEMU shell capture after `dir /disk/bin` and `/disk/bin` program `args alpha beta exit=7` (Forgeframe Console 16x32 at 2x) |
