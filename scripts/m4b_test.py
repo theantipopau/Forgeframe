@@ -215,6 +215,10 @@ def check_boot_log(checks: m4a.Checks, log: str) -> dict:
         )
         checks.ok(channel_capacity == 8 and message_bytes == 64, "channel limits unchanged")
     checks.ok(
+        "max-shm-pages-per-process=4096 max-shm-bytes-per-process=16777216" in log,
+        "per-process SHM quota 4096 pages (16 MiB) documented",
+    )
+    checks.ok(
         "FORGEFRAME: m4a fb mapped" in log and "desktop-input=compositor" in log,
         "framebuffer mapped and desktop keyboard routed to compositor",
     )
@@ -391,9 +395,25 @@ def check_logs(checks: m4a.Checks, log: str, wheel_sent: bool) -> None:
         and any(r["kind"] == 2 for r in b_routes),
         "key 'b' was routed only to focused client B (down and up)",
     )
+    f_routes = [r for r in routes_parsed if r["code"] == 33]
     checks.ok(
-        all(r["code"] not in (15, 32, 56, 312, 347, 348) for r in routes_parsed),
-        "shortcut keys Tab/D and Alt/Win modifiers were not delivered to any client",
+        len(f_routes) >= 2
+        and all(r["owner"] == demo_b and r["id"] == 1 and r["result"] == 0 for r in f_routes)
+        and any(r["kind"] == 1 and r["mods"] == 4 for r in f_routes)
+        and any(r["kind"] == 2 and r["mods"] == 4 for r in f_routes),
+        "Alt+F reached focused client B with Alt modifier state",
+    )
+    alt_routes = [r for r in routes_parsed if r["code"] == 56]
+    checks.ok(
+        len(alt_routes) >= 2
+        and all(r["owner"] == demo_b and r["id"] == 1 and r["result"] == 0 for r in alt_routes)
+        and any(r["kind"] == 1 and r["mods"] == 4 for r in alt_routes)
+        and any(r["kind"] == 2 and r["mods"] == 0 for r in alt_routes),
+        "Alt down/up pair for Alt+F was balanced on client B",
+    )
+    checks.ok(
+        all(r["code"] not in (15, 32, 312, 347, 348) for r in routes_parsed),
+        "shortcut keys Tab/D and Win modifiers were not delivered to any client",
     )
     shortcut_mods = re.findall(
         r"FORGEFRAME: m4b compositor shortcut-mod kind=\d+ code=\d+ mods=\d+ action=consume",
@@ -433,8 +453,17 @@ def check_logs(checks: m4a.Checks, log: str, wheel_sent: bool) -> None:
         "unfocused client A received no key 'b'",
     )
     checks.ok(
-        not any(i["code"] in (56, 312, 347, 348) for i in inputs),
-        "no client received unbalanced Alt/Win shortcut modifier events",
+        not any(i["code"] in (15, 32, 312, 347, 348) for i in inputs),
+        "no client received Tab/D or Win shortcut modifier events",
+    )
+    b_alt = [i for i in inputs if i["role"] == "B" and i["code"] == 56]
+    b_f = [i for i in inputs if i["role"] == "B" and i["code"] == 33]
+    checks.ok(
+        any(i["kind"] == 1 and i["mods"] == 4 for i in b_alt)
+        and any(i["kind"] == 2 and i["mods"] == 0 for i in b_alt)
+        and any(i["kind"] == 1 and i["mods"] == 4 for i in b_f)
+        and any(i["kind"] == 2 and i["mods"] == 4 for i in b_f),
+        "client B logged balanced Alt down/up and Alt+F down/up",
     )
     checks.ok(30 in client_a_codes and 48 in client_b_codes, "client key logs match focus")
     checks.ok(
@@ -491,11 +520,25 @@ def check_logs(checks: m4a.Checks, log: str, wheel_sent: bool) -> None:
         "shm-unmap-1080p-second result=PASS value=0",
         "shm-create-over-limit result=PASS value=-12",
         "shm-create-unaligned-1080p result=PASS value=-1",
+        "process-quota-denied result=PASS value=-11",
+        "process-quota-first-unchanged result=PASS value=8294400",
+        "process-quota-fill-to-limit result=PASS",
+        "process-quota-exact-denied result=PASS value=-11",
+        "process-quota-fill-close result=PASS value=0",
         "system-limit-created-some result=PASS",
         "system-limit-denied result=PASS value=-11",
         "system-limit-reuse result=PASS",
     ]:
         checks.ok(check in log, f"buffer probe check {check}")
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m4a shm create refused pid=\d+ reason=process-quota pages=2025 "
+            r"used-pages=4050 max-pages-per-process=4096 max-bytes-per-process=16777216 ret=-11",
+            log,
+        )
+        is not None,
+        "over-quota SHM request returned -11 with no state change",
+    )
     checks.ok("FORGEFRAME: m4b probe PASS failures=0" in log, "M4B buffer/input probe passed")
     noleak = re.search(
         r"FORGEFRAME: m4b gate no-leak label=final .*free-equal=yes.*heap-equal=yes.*live=0 zombies=0 table-occupied=0 pass=yes",
@@ -556,6 +599,13 @@ def main() -> int:
             wheel_sent = True
             harness.click("wheel-up", hold=0.05)
             harness.click("wheel-down", hold=0.05)
+
+        checks.ok(harness.wait_marker(b"FORGEFRAME: m4b gate phase=alt-f"), "phase alt-f")
+        harness.send_events([key_event("alt", True)])
+        time.sleep(0.06)
+        harness.key_tap("f")
+        harness.send_events([key_event("alt", False)])
+        time.sleep(0.06)
 
         checks.ok(harness.wait_marker(b"FORGEFRAME: m4b gate phase=alt-tab"), "phase alt-tab")
         harness.send_events([key_event("alt", True)])

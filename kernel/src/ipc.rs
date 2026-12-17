@@ -26,6 +26,12 @@ pub const MAX_SHM_OBJECTS: usize = 12;
 pub const MAX_SHM_OBJECT_PAGES: usize = 2025;
 /// Documented maximum bytes in one shared-memory object.
 pub const MAX_SHM_OBJECT_BYTES: u64 = (MAX_SHM_OBJECT_PAGES as u64) * 4096;
+/// Documented per-process shared-memory page quota (16 MiB). One process
+/// cannot take the whole system pool; over-quota requests return -11 before
+/// any object, handle or frame state changes.
+pub const MAX_SHM_PAGES_PER_PROCESS: usize = 4096;
+/// Documented per-process shared-memory byte quota (16 MiB).
+pub const MAX_SHM_BYTES_PER_PROCESS: u64 = (MAX_SHM_PAGES_PER_PROCESS as u64) * 4096;
 /// Documented system-wide shared-memory cap: min(available free frames / 8,
 /// MAX_SHM_TOTAL_CAP_PAGES). The dynamic limit is computed once at boot.
 pub const MAX_SHM_TOTAL_CAP_PAGES: usize = 16_384;
@@ -380,7 +386,7 @@ pub fn init() {
         *core::ptr::addr_of_mut!(SHM_TOTAL_LIMIT) = limit;
     }
     kprintln!(
-        "FORGEFRAME: m4a ipc init max-handles={} max-shm-objects={} max-shm-object-pages={} max-shm-object-bytes={} max-shm-total-pages={} max-shm-total-cap-pages={} free-frames-at-init={} max-mappings-per-process={} shm-map-base=0x{:x} shm-map-stride={} channel-capacity={} message-bytes={}",
+        "FORGEFRAME: m4a ipc init max-handles={} max-shm-objects={} max-shm-object-pages={} max-shm-object-bytes={} max-shm-total-pages={} max-shm-total-cap-pages={} free-frames-at-init={} max-mappings-per-process={} shm-map-base=0x{:x} shm-map-stride={} channel-capacity={} message-bytes={} max-shm-pages-per-process={} max-shm-bytes-per-process={}",
         MAX_HANDLES,
         MAX_SHM_OBJECTS,
         MAX_SHM_OBJECT_PAGES,
@@ -392,7 +398,9 @@ pub fn init() {
         SHM_MAP_BASE,
         SHM_MAP_STRIDE,
         CHANNEL_CAPACITY,
-        MESSAGE_BYTES
+        MESSAGE_BYTES,
+        MAX_SHM_PAGES_PER_PROCESS,
+        MAX_SHM_BYTES_PER_PROCESS
     );
 }
 
@@ -550,10 +558,63 @@ fn alloc_shm_object(pages: usize) -> Option<usize> {
     Some(index)
 }
 
+/// Pages of shared-memory objects currently referenced by a process through
+/// its handles or mappings. Each object is counted once per process.
+fn process_shm_pages(slot: usize) -> usize {
+    let mut seen = [false; MAX_SHM_OBJECTS];
+    let mut total = 0usize;
+    for entry in handles()[slot].iter() {
+        if entry.kind == 1 {
+            let object = entry.object as usize;
+            if object < MAX_SHM_OBJECTS && !seen[object] && shm_objects()[object].used {
+                seen[object] = true;
+                total = total.saturating_add(shm_objects()[object].pages as usize);
+            }
+        }
+    }
+    for mapping in mappings()[slot].iter() {
+        if mapping.used {
+            let object = mapping.object as usize;
+            if object < MAX_SHM_OBJECTS && !seen[object] && shm_objects()[object].used {
+                seen[object] = true;
+                total = total.saturating_add(shm_objects()[object].pages as usize);
+            }
+        }
+    }
+    total
+}
+
+fn process_references_object(slot: usize, object: usize) -> bool {
+    for entry in handles()[slot].iter() {
+        if entry.kind == 1 && entry.object as usize == object {
+            return true;
+        }
+    }
+    for mapping in mappings()[slot].iter() {
+        if mapping.used && mapping.object as usize == object {
+            return true;
+        }
+    }
+    false
+}
+
 fn translate_handle(sender_slot: usize, receiver_slot: usize, handle: u64) -> Result<u64, u64> {
     let Some(object) = lookup_handle(sender_slot, handle) else {
         return Err(E_INVALID_ARGUMENT);
     };
+    let pages = shm_objects()[object].pages as usize;
+    if !process_references_object(receiver_slot, object)
+        && process_shm_pages(receiver_slot).saturating_add(pages) > MAX_SHM_PAGES_PER_PROCESS
+    {
+        kprintln!(
+            "FORGEFRAME: m4a handle pass refused receiver-slot={} reason=process-quota pages={} used-pages={} max-pages-per-process={} ret=-11",
+            receiver_slot,
+            pages,
+            process_shm_pages(receiver_slot),
+            MAX_SHM_PAGES_PER_PROCESS
+        );
+        return Err(E_NO_SPACE);
+    }
     let Some(new_handle) = alloc_handle(receiver_slot, object) else {
         return Err(E_NO_SPACE);
     };
@@ -593,6 +654,18 @@ fn shm_create(slot: usize, pid: u64, size: u64) -> u64 {
             "FORGEFRAME: m4a shm create refused pid={} reason=handle-table-full max={} ret=-11",
             pid,
             MAX_HANDLES
+        );
+        return E_NO_SPACE;
+    }
+    let used_by_process = process_shm_pages(slot);
+    if used_by_process.saturating_add(pages) > MAX_SHM_PAGES_PER_PROCESS {
+        kprintln!(
+            "FORGEFRAME: m4a shm create refused pid={} reason=process-quota pages={} used-pages={} max-pages-per-process={} max-bytes-per-process={} ret=-11",
+            pid,
+            pages,
+            used_by_process,
+            MAX_SHM_PAGES_PER_PROCESS,
+            MAX_SHM_BYTES_PER_PROCESS
         );
         return E_NO_SPACE;
     }

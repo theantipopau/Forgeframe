@@ -231,6 +231,20 @@ struct UiState {
     drag_dy: i64,
     desktop_shown: bool,
     shortcut_key: u32,
+    alt_down: bool,
+    alt_pending: bool,
+    alt_delivered: bool,
+    alt_consumed: bool,
+    alt_shortcut: bool,
+    alt_code: u32,
+    alt_down_mods: u32,
+    win_down: bool,
+    win_pending: bool,
+    win_delivered: bool,
+    win_consumed: bool,
+    win_shortcut: bool,
+    win_code: u32,
+    win_down_mods: u32,
 }
 
 impl UiState {
@@ -247,6 +261,20 @@ impl UiState {
         drag_dy: 0,
         desktop_shown: false,
         shortcut_key: 0,
+        alt_down: false,
+        alt_pending: false,
+        alt_delivered: false,
+        alt_consumed: false,
+        alt_shortcut: false,
+        alt_code: 0,
+        alt_down_mods: 0,
+        win_down: false,
+        win_pending: false,
+        win_delivered: false,
+        win_consumed: false,
+        win_shortcut: false,
+        win_code: 0,
+        win_down_mods: 0,
     };
 }
 
@@ -931,6 +959,13 @@ fn handle_peer_gone(message: &sys::Message) {
 }
 
 fn forget_window_state(owner: u64, id: u64) {
+    let was_focused = {
+        let state = ui();
+        state.focused_valid && state.focused_owner == owner && state.focused_id == id
+    };
+    if was_focused {
+        release_focus_modifiers(owner, id);
+    }
     let state = ui();
     if state.focused_valid && state.focused_owner == owner && state.focused_id == id {
         state.focused_valid = false;
@@ -999,6 +1034,8 @@ fn handle_click(x: i64, y: i64, down: bool) {
         if state.focused_valid {
             let old_owner = state.focused_owner;
             let old_id = state.focused_id;
+            release_focus_modifiers(old_owner, old_id);
+            let state = ui();
             if let Some(old_index) = find_window(old_owner, old_id) {
                 let old = windows()[old_index];
                 add_damage(old.x, old.y, old.outer_w(), old.outer_h());
@@ -1028,11 +1065,13 @@ fn handle_click(x: i64, y: i64, down: bool) {
         if state.focused_valid {
             let old_owner = state.focused_owner;
             let old_id = state.focused_id;
+            release_focus_modifiers(old_owner, old_id);
             if let Some(old_index) = find_window(old_owner, old_id) {
                 let old = windows()[old_index];
                 add_damage(old.x, old.y, old.outer_w(), old.outer_h());
             }
         }
+        let state = ui();
         state.focused_valid = true;
         state.focused_owner = window.owner;
         state.focused_id = window.id;
@@ -1167,6 +1206,9 @@ fn cycle_focus(direction: i64) {
     let old_owner = state.focused_owner;
     let old_id = state.focused_id;
     let old_focused = state.focused_valid;
+    if old_focused {
+        release_focus_modifiers(old_owner, old_id);
+    }
     add_damage(target.x, target.y, target.outer_w(), target.outer_h());
     if target_index + 1 < count {
         raise_window(target_index);
@@ -1212,7 +1254,7 @@ fn toggle_desktop() {
     put(b"\r\n");
 }
 
-fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) {
+fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
     let message = sys::Message {
         kind: sys::MSG_INPUT,
         flags: 0,
@@ -1238,40 +1280,409 @@ fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) {
     put(b" result=");
     put_i64(result);
     put(b"\r\n");
+    result
 }
 
-fn handle_key(event: &sys::InputEvent) {
-    // Alt and Win are compositor shortcut modifiers (Alt+Tab, Win+D). Consume
-    // both key-down and key-up so no client receives an unbalanced modifier.
-    if event.code == 0x38
-        || event.code == 0x138
-        || event.code == 0x15B
-        || event.code == 0x15C
-    {
-        put(b"FORGEFRAME: m4b compositor shortcut-mod kind=");
-        put_u64(event.kind as u64);
-        put(b" code=");
-        put_u64(event.code as u64);
-        put(b" mods=");
-        put_u64(event.mods as u64);
-        put(b" action=consume\r\n");
+fn log_shortcut_mod(kind: u32, code: u32, mods: u32) {
+    put(b"FORGEFRAME: m4b compositor shortcut-mod kind=");
+    put_u64(kind as u64);
+    put(b" code=");
+    put_u64(code as u64);
+    put(b" mods=");
+    put_u64(mods as u64);
+    put(b" action=consume\r\n");
+}
+
+fn send_modifier_event(owner: u64, id: u64, kind: u32, code: u32, mods: u32) -> i64 {
+    let event = sys::InputEvent {
+        kind,
+        mods,
+        code,
+        value: 0,
+        dx: 0,
+        dy: 0,
+        reserved: 0,
+    };
+    send_input_to_client(owner, id, &event)
+}
+
+fn focused_window() -> Option<(u64, u64)> {
+    let state = ui();
+    if state.focused_valid && find_window(state.focused_owner, state.focused_id).is_some() {
+        Some((state.focused_owner, state.focused_id))
+    } else {
+        None
+    }
+}
+
+fn is_alt_code(code: u32) -> bool {
+    code == 0x38 || code == 0x138
+}
+
+fn is_win_code(code: u32) -> bool {
+    code == 0x15B || code == 0x15C
+}
+
+/// Documented shortcuts in docs/design-language.md: Win+E, Win+D,
+/// Win+Left/Right, Win+Up/Down, Win+X and Win+L. Win+D is implemented now;
+/// the others are reserved and consumed by the compositor.
+fn is_win_shortcut(code: u32) -> bool {
+    matches!(
+        code,
+        0x12 | 0x20 | 0x14B | 0x14D | 0x148 | 0x150 | 0x2D | 0x26
+    )
+}
+
+fn handle_modifier_down(is_alt: bool, event: &sys::InputEvent) {
+    let already_down = {
+        let state = ui();
+        if is_alt {
+            state.alt_down
+        } else {
+            state.win_down
+        }
+    };
+    if already_down {
         return;
     }
     let state = ui();
+    if is_alt {
+        state.alt_down = true;
+        state.alt_pending = true;
+        state.alt_delivered = false;
+        state.alt_consumed = false;
+        state.alt_shortcut = false;
+        state.alt_code = event.code;
+        state.alt_down_mods = event.mods;
+    } else {
+        state.win_down = true;
+        state.win_pending = true;
+        state.win_delivered = false;
+        state.win_consumed = false;
+        state.win_shortcut = false;
+        state.win_code = event.code;
+        state.win_down_mods = event.mods;
+    }
+}
+
+fn handle_modifier_up(is_alt: bool, event: &sys::InputEvent) {
+    let (down, pending, delivered, consumed, shortcut, code, down_mods) = {
+        let state = ui();
+        if is_alt {
+            (
+                state.alt_down,
+                state.alt_pending,
+                state.alt_delivered,
+                state.alt_consumed,
+                state.alt_shortcut,
+                state.alt_code,
+                state.alt_down_mods,
+            )
+        } else {
+            (
+                state.win_down,
+                state.win_pending,
+                state.win_delivered,
+                state.win_consumed,
+                state.win_shortcut,
+                state.win_code,
+                state.win_down_mods,
+            )
+        }
+    };
+    if !down {
+        return;
+    }
+    if delivered {
+        if let Some((owner, id)) = focused_window() {
+            let _ = send_modifier_event(owner, id, sys::INPUT_KEY_UP, code, event.mods);
+        }
+    } else if pending {
+        if let Some((owner, id)) = focused_window() {
+            let _ = send_modifier_event(owner, id, sys::INPUT_KEY_DOWN, code, down_mods);
+            let _ = send_modifier_event(owner, id, sys::INPUT_KEY_UP, code, event.mods);
+        }
+    } else if consumed && shortcut {
+        log_shortcut_mod(2, code, event.mods);
+    }
+    let state = ui();
+    if is_alt {
+        state.alt_down = false;
+        state.alt_pending = false;
+        state.alt_delivered = false;
+        state.alt_consumed = false;
+        state.alt_shortcut = false;
+    } else {
+        state.win_down = false;
+        state.win_pending = false;
+        state.win_delivered = false;
+        state.win_consumed = false;
+        state.win_shortcut = false;
+    }
+}
+
+/// Deliver a held modifier down to the focused client before a non-shortcut
+/// key, so the client sees a balanced modifier pair and the key's modifier
+/// state. If the modifier was consumed by a shortcut, this re-delivers it to
+/// the new focus only when another key actually needs it.
+fn flush_modifier_to_focus(is_alt: bool) {
+    let (down, delivered, code, mods) = {
+        let state = ui();
+        if is_alt {
+            (
+                state.alt_down,
+                state.alt_delivered,
+                state.alt_code,
+                state.alt_down_mods,
+            )
+        } else {
+            (
+                state.win_down,
+                state.win_delivered,
+                state.win_code,
+                state.win_down_mods,
+            )
+        }
+    };
+    if !down || delivered {
+        return;
+    }
+    let mut delivered_now = false;
+    if let Some((owner, id)) = focused_window() {
+        let result = send_modifier_event(owner, id, sys::INPUT_KEY_DOWN, code, mods);
+        delivered_now = result == 0;
+    }
+    let state = ui();
+    if is_alt {
+        state.alt_delivered = delivered_now;
+        state.alt_pending = false;
+        state.alt_consumed = !delivered_now;
+        state.alt_shortcut = false;
+    } else {
+        state.win_delivered = delivered_now;
+        state.win_pending = false;
+        state.win_consumed = !delivered_now;
+        state.win_shortcut = false;
+    }
+}
+
+/// Consume a held modifier for a compositor shortcut. If the client already
+/// received the modifier down, send a balanced up to the old focus first.
+fn consume_modifier_for_shortcut(is_alt: bool) {
+    let (down, pending, delivered, consumed, shortcut, code, mods) = {
+        let state = ui();
+        if is_alt {
+            (
+                state.alt_down,
+                state.alt_pending,
+                state.alt_delivered,
+                state.alt_consumed,
+                state.alt_shortcut,
+                state.alt_code,
+                state.alt_down_mods,
+            )
+        } else {
+            (
+                state.win_down,
+                state.win_pending,
+                state.win_delivered,
+                state.win_consumed,
+                state.win_shortcut,
+                state.win_code,
+                state.win_down_mods,
+            )
+        }
+    };
+    if !down {
+        return;
+    }
+    if delivered {
+        if let Some((owner, id)) = focused_window() {
+            let up_mods = mods & !(if is_alt { sys::MOD_ALT } else { sys::MOD_WIN });
+            let _ = send_modifier_event(owner, id, sys::INPUT_KEY_UP, code, up_mods);
+        }
+    }
+    let should_log = pending || delivered;
+    let state = ui();
+    if is_alt {
+        state.alt_delivered = false;
+        state.alt_pending = false;
+        state.alt_consumed = true;
+        state.alt_shortcut = true;
+    } else {
+        state.win_delivered = false;
+        state.win_pending = false;
+        state.win_consumed = true;
+        state.win_shortcut = true;
+    }
+    if should_log && !(consumed && shortcut) {
+        log_shortcut_mod(1, code, mods);
+    }
+}
+
+/// Release any modifier state held by the old focused client when focus
+/// changes. Delivered modifiers get a balanced up; pending modifiers get a
+/// balanced down/up pair. A still-held physical modifier is re-delivered to
+/// the new focus only if a later non-shortcut key needs it.
+fn release_focus_modifiers(owner: u64, id: u64) {
+    let (alt_delivered, alt_pending, alt_code, alt_mods) = {
+        let state = ui();
+        (
+            state.alt_delivered,
+            state.alt_pending,
+            state.alt_code,
+            state.alt_down_mods,
+        )
+    };
+    if alt_delivered {
+        let _ = send_modifier_event(
+            owner,
+            id,
+            sys::INPUT_KEY_UP,
+            alt_code,
+            alt_mods & !sys::MOD_ALT,
+        );
+        let state = ui();
+        state.alt_delivered = false;
+        if state.alt_down {
+            state.alt_consumed = true;
+        }
+        state.alt_shortcut = false;
+        put(b"FORGEFRAME: m4b compositor modifier-release mod=alt reason=focus-change\r\n");
+    } else if alt_pending {
+        let _ = send_modifier_event(owner, id, sys::INPUT_KEY_DOWN, alt_code, alt_mods);
+        let _ = send_modifier_event(
+            owner,
+            id,
+            sys::INPUT_KEY_UP,
+            alt_code,
+            alt_mods & !sys::MOD_ALT,
+        );
+        let state = ui();
+        state.alt_pending = false;
+        if state.alt_down {
+            state.alt_consumed = true;
+        }
+        state.alt_shortcut = false;
+        put(b"FORGEFRAME: m4b compositor modifier-tap mod=alt reason=focus-change\r\n");
+    }
+    let (win_delivered, win_pending, win_code, win_mods) = {
+        let state = ui();
+        (
+            state.win_delivered,
+            state.win_pending,
+            state.win_code,
+            state.win_down_mods,
+        )
+    };
+    if win_delivered {
+        let _ = send_modifier_event(
+            owner,
+            id,
+            sys::INPUT_KEY_UP,
+            win_code,
+            win_mods & !sys::MOD_WIN,
+        );
+        let state = ui();
+        state.win_delivered = false;
+        if state.win_down {
+            state.win_consumed = true;
+        }
+        state.win_shortcut = false;
+        put(b"FORGEFRAME: m4b compositor modifier-release mod=win reason=focus-change\r\n");
+    } else if win_pending {
+        let _ = send_modifier_event(owner, id, sys::INPUT_KEY_DOWN, win_code, win_mods);
+        let _ = send_modifier_event(
+            owner,
+            id,
+            sys::INPUT_KEY_UP,
+            win_code,
+            win_mods & !sys::MOD_WIN,
+        );
+        let state = ui();
+        state.win_pending = false;
+        if state.win_down {
+            state.win_consumed = true;
+        }
+        state.win_shortcut = false;
+        put(b"FORGEFRAME: m4b compositor modifier-tap mod=win reason=focus-change\r\n");
+    }
+}
+
+fn route_key_to_focus(event: &sys::InputEvent) {
+    let (valid, owner, id) = {
+        let state = ui();
+        (state.focused_valid, state.focused_owner, state.focused_id)
+    };
+    if valid && find_window(owner, id).is_some() {
+        let _ = send_input_to_client(owner, id, event);
+        return;
+    }
+    if valid {
+        ui().focused_valid = false;
+    }
+    put(b"FORGEFRAME: m4b compositor key-unrouted kind=");
+    put_u64(event.kind as u64);
+    put(b" code=");
+    put_u64(event.code as u64);
+    put(b" reason=no-focus\r\n");
+}
+
+fn handle_key(event: &sys::InputEvent) {
+    if is_alt_code(event.code) {
+        if event.kind == sys::INPUT_KEY_DOWN {
+            handle_modifier_down(true, event);
+        } else {
+            handle_modifier_up(true, event);
+        }
+        return;
+    }
+    if is_win_code(event.code) {
+        if event.kind == sys::INPUT_KEY_DOWN {
+            handle_modifier_down(false, event);
+        } else {
+            handle_modifier_up(false, event);
+        }
+        return;
+    }
     if event.kind == sys::INPUT_KEY_DOWN {
-        if event.code == 0x0F && event.mods & sys::MOD_ALT != 0 {
-            state.shortcut_key = event.code;
+        let (alt_down, win_down) = {
+            let state = ui();
+            (state.alt_down, state.win_down)
+        };
+        if alt_down && event.code == 0x0F {
+            consume_modifier_for_shortcut(true);
+            ui().shortcut_key = event.code;
             let direction = if event.mods & sys::MOD_SHIFT != 0 { 1 } else { -1 };
+            put(b"FORGEFRAME: m4b compositor shortcut-action name=alt-tab\r\n");
             cycle_focus(direction);
             return;
         }
-        if event.code == 0x20 && event.mods & sys::MOD_WIN != 0 {
-            state.shortcut_key = event.code;
-            toggle_desktop();
+        if win_down && is_win_shortcut(event.code) {
+            consume_modifier_for_shortcut(false);
+            ui().shortcut_key = event.code;
+            if event.code == 0x20 {
+                put(b"FORGEFRAME: m4b compositor shortcut-action name=win-d\r\n");
+                toggle_desktop();
+            } else {
+                put(b"FORGEFRAME: m4b compositor shortcut-action name=win-reserved code=");
+                put_u64(event.code as u64);
+                put(b" action=consume\r\n");
+            }
             return;
         }
-    } else if state.shortcut_key == event.code {
-        state.shortcut_key = 0;
+        flush_modifier_to_focus(true);
+        flush_modifier_to_focus(false);
+        if ui().desktop_shown {
+            put(b"FORGEFRAME: m4b compositor key-unrouted reason=desktop-shown\r\n");
+            return;
+        }
+        route_key_to_focus(event);
+        return;
+    }
+    let shortcut_key = ui().shortcut_key;
+    if shortcut_key == event.code {
+        ui().shortcut_key = 0;
         put(b"FORGEFRAME: m4b compositor shortcut-keyup code=");
         put_u64(event.code as u64);
         put(b"\r\n");
@@ -1281,21 +1692,7 @@ fn handle_key(event: &sys::InputEvent) {
         put(b"FORGEFRAME: m4b compositor key-unrouted reason=desktop-shown\r\n");
         return;
     }
-    let state = ui();
-    if state.focused_valid {
-        let owner = state.focused_owner;
-        let id = state.focused_id;
-        if find_window(owner, id).is_some() {
-            send_input_to_client(owner, id, event);
-            return;
-        }
-        state.focused_valid = false;
-    }
-    put(b"FORGEFRAME: m4b compositor key-unrouted kind=");
-    put_u64(event.kind as u64);
-    put(b" code=");
-    put_u64(event.code as u64);
-    put(b" reason=no-focus\r\n");
+    route_key_to_focus(event);
 }
 
 fn handle_input_event(event: &sys::InputEvent) {

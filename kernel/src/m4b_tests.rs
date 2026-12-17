@@ -205,6 +205,8 @@ pub fn run_gate() -> ! {
     phase("click-b", 240);
     // Phase 5: host sends key 'b'; only focused B must receive it.
     phase("key-b", 120);
+    // Phase 5b: host sends Alt+F; the non-shortcut chord reaches focused B.
+    phase("alt-f", 160);
     // Phase 6: host sends Alt+Tab; focus cycles back to A.
     phase("alt-tab", 120);
     // Phase 7: host sends Win+D; desktop is shown.

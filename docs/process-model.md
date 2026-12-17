@@ -363,7 +363,7 @@ the test range. All other numbers are reserved and return `-1`
 | 15 | assigned (M3D) | `chdir(path, len, 0)` | `rdi` path, `rsi` length; set the per-process current directory to an existing validated directory |
 | 16 | assigned (M3D) | `readdir_fd(fd, index, buf, len)` | `rdi` directory fd, `rsi` index, `rdx` buffer, `r10` length; list a VFS directory (length-prefixed name; EOF `0`, small buffer `-1`) |
 | 17 | assigned (M3E) | `spawn(path, len, argv_ptr, argc)` | `rdi` path pointer, `rsi` length, `rdx` argv pointer (`u64` array), `r10` argc; reads an ELF64 from `/disk` through the M2B loader, copies the argument page through validated helpers, returns child pid or a negative error |
-| 18 | assigned (M4A, limits M4B) | `shm_create(size)` | `rdi` size in bytes; must be non-zero and a multiple of 4096; returns a per-process handle or `-1` bad size, `-12` larger than 2025 pages (8,294,400 bytes; 1920x1080x4 fits one object), `-11` handle table full or system-wide page limit reached (`min(free_frames/8, 16384)` pages at boot, documented cap 64 MiB) |
+| 18 | assigned (M4A, limits M4B) | `shm_create(size)` | `rdi` size in bytes; must be non-zero and a multiple of 4096; returns a per-process handle or `-1` bad size, `-12` larger than 2025 pages (8,294,400 bytes; 1920x1080x4 fits one object), `-11` handle table full, per-process quota (4096 pages / 16 MiB) or system-wide page limit reached (`min(free_frames/8, 16384)` pages at boot, documented cap 64 MiB) |
 | 19 | assigned (M4A, limits M4B) | `shm_map(handle)` | `rdi` handle; maps the object read/write, NX, user at `0x40000000 + slot*8294400`; returns the base address or `-1` bad handle, `-11` mapping cap (4) or table/frame limit |
 | 20 | assigned (M4A) | `shm_unmap(addr)` | `rdi` mapping base; unmaps every page of that mapping and drops its object reference; returns `0` or `-1` not mapped |
 | 21 | assigned (M4A) | `handle_close(handle)` | `rdi` handle; closes the handle and drops its object reference; returns `0` or `-1` bad handle |
@@ -400,6 +400,7 @@ the copy helpers before use.
 | Handles per process | 8 |
 | Shared-memory objects system-wide | 12 |
 | Pages per shared-memory object | 2025 (8,294,400 bytes = 1920x1080 32-bit buffer) |
+| Shared-memory pages per process | 4096 (16 MiB), counting each shared-memory object referenced by the process's handles or mappings once |
 | Shared-memory pages system-wide | `min(free_frames_at_boot / 8, 16384)`; documented cap 64 MiB (16,384 pages). At 256 MiB with 50,734 free frames the limit is 6,341 pages; at 512 MiB it scales with free RAM |
 | Shared-memory mappings per process | 4 |
 | Channels | 8 |
@@ -415,6 +416,12 @@ the copy helpers before use.
 - A shared-memory object is freed when its last handle and its last mapping
   are gone. Mappings are read/write, NX and user; the writable+executable
   combination is refused.
+- **Per-process quota:** a process may reference at most 4096 shared-memory
+  pages (16 MiB) through its handles and mappings. `shm_create` and handle
+  passing (`MSG_FLAG_PASS_HANDLE`) check the quota before allocating an
+  object, handle or frame; an over-quota request returns `-11` with no state
+  change and logs `reason=process-quota`. Passing a handle for an object the
+  receiver already references does not double-count it.
 - Only the first process spawned with the compositor role may call `fb_map`.
   Any other process gets `-3`. The mapping uses PCD+PWT (uncached; IA32_PAT is
   not reprogrammed) and NX. When the compositor maps it, the kernel stops
@@ -464,20 +471,28 @@ and print nothing; the input ring is 64 events of 32 bytes.
   Left click focuses and raises the window under the cursor; dragging the
   title bar moves the window; the focused window is drawn with a white border
   (`0x00FFFFFF`) instead of the unfocused orange. Alt+Tab cycles focus and
-  raises the next window; Win+D toggles showing the desktop. Alt and Win are
-  compositor shortcut modifiers: both their key-down and key-up events are
-  consumed, never forwarded to a client. Keyboard events are sent as `MSG_INPUT`
-  (`0x8003`) only to the focused window's client; a client never receives input
-  for another window. Idle with a still cursor copies 0 pixels and the
-  compositor blocks in `input_read`; its idle log carries a real cumulative
-  `total-pixels` counter, and the M4B gate measures zero compositor frame
-  copies in the idle window while no process is runnable and the CPU halts.
+  raises the next window; Win+D toggles showing the desktop. The compositor
+  keeps only its documented shortcuts: Alt+Tab, Win+D and the reserved
+  `docs/design-language.md` shortcuts Win+E, Win+Left/Right, Win+Up/Down,
+  Win+X and Win+L. All other Alt and Win key events, and the modifier state on
+  other keys, go to the focused client. A modifier down is buffered until the
+  chord is decided: a non-shortcut key flushes the modifier down and then the
+  key; a modifier tap sends a balanced down/up pair; a shortcut consumes the
+  modifier and logs `shortcut-mod ... action=consume`; and a focus change
+  releases a delivered modifier with a synthetic up and a pending modifier
+  with a balanced down/up pair, so clients never see unbalanced state.
+  Keyboard events are sent as `MSG_INPUT` (`0x8003`) only to the focused
+  window's client; a client never receives input for another window. Idle with
+  a still cursor copies 0 pixels and the compositor blocks in `input_read`; its
+  idle log carries a real cumulative `total-pixels` counter, and the M4B gate
+  measures zero compositor frame copies in the idle window while no process is
+  runnable and the CPU halts.
 
 The M4B verification gate (256 MiB and 512 MiB) drives QMP `input-send-event`
-for mouse moves, clicks, title-bar drag, Alt+Tab, Win+D and keys, checks focus,
-z-order and client receipt, pixel-checks the dragged screenshot, checks
-sync-loss recovery, idle halting, a 1920x1080 buffer create/map, over-limit
-refusals and no leaks.
+for mouse moves, clicks, title-bar drag, Alt+Tab, Win+D, Alt+F and keys, checks
+focus, z-order and client receipt, pixel-checks the dragged screenshot, checks
+sync-loss recovery, idle halting, a 1920x1080 buffer create/map, per-process
+and system over-limit refusals and no leaks.
 
 ## Fault containment proof
 

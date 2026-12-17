@@ -165,6 +165,24 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         };
         check(b"shm-map-edges-distinct", ok, if ok { 0 } else { -1 });
     }
+
+    // Per-process quota: two 1080p objects use 4050 of 4096 pages. A third
+    // 1080p request must return -11 with no state change; 46 more pages fill
+    // the quota exactly and the next page is refused.
+    let over_quota = sys::shm_create(sys::SHM_MAX_OBJECT_BYTES);
+    expect(b"process-quota-denied", over_quota, -11);
+    expect(
+        b"process-quota-first-unchanged",
+        sys::shm_size(first as u64),
+        sys::SHM_MAX_OBJECT_BYTES as i64,
+    );
+    let fill = sys::shm_create(46 * 4096);
+    check(b"process-quota-fill-to-limit", fill >= 0, fill);
+    expect(b"process-quota-exact-denied", sys::shm_create(4096), -11);
+    if fill >= 0 {
+        expect(b"process-quota-fill-close", sys::handle_close(fill as u64), 0);
+    }
+
     if first_map > 0 {
         expect(b"shm-unmap-1080p", sys::shm_unmap(first_map as u64), 0);
     }
