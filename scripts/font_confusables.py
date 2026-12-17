@@ -65,12 +65,9 @@ def render(glyphs: dict[int, list[str]], text: str) -> list[str]:
 
 def pixel_difference(left: list[str], right: list[str]) -> int:
     """Count pixels whose ink state differs after top-left alignment."""
-    width = max(max(len(row) for row in left), max(len(row) for row in right))
-    height = max(len(left), len(right))
+    width = max(len(left[0]), len(right[0]))
     diff = 0
-    for row in range(height):
-        left_row = left[row] if row < len(left) else ""
-        right_row = right[row] if row < len(right) else ""
+    for left_row, right_row in zip(left, right):
         for col in range(width):
             left_ink = col < len(left_row) and left_row[col] == "#"
             right_ink = col < len(right_row) and right_row[col] == "#"
@@ -80,7 +77,7 @@ def pixel_difference(left: list[str], right: list[str]) -> int:
 
 def check_face(
     label: str, glyphs: dict[int, list[str]], high: bool
-) -> tuple[int, list[str]]:
+) -> list[str]:
     failures: list[str] = []
     for left, right, min_low, min_high in PAIRS:
         minimum = min_high if high else min_low
@@ -89,7 +86,7 @@ def check_face(
             failures.append(
                 f"{label} {left!r} vs {right!r}: {got} differing pixels < minimum {minimum}"
             )
-    return len(PAIRS), failures
+    return failures
 
 
 def main() -> int:
@@ -117,8 +114,8 @@ def main() -> int:
         ("8x16", low, args.source, False),
         ("16x32", high, args.high_source, True),
     ):
-        count, face_failures = check_face(label, glyphs, is_high)
-        print(f"{label}: {count} pairs checked, {len(face_failures)} failed, {path}")
+        face_failures = check_face(label, glyphs, is_high)
+        print(f"{label}: {len(PAIRS)} pairs checked, {len(face_failures)} failed, {path}")
         failures += face_failures
 
     if failures:

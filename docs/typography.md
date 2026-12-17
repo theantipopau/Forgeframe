@@ -190,7 +190,8 @@ from the font source on its native cell grid (`#` ink, `.` blank); two-letter
 operands (`rn`, `cl`, `vv`) are placed side by side in two cells. It aligns
 both renders at the top-left, pads the narrower one with blank cells, and
 counts the pixels that are ink in one render and blank in the other (symmetric
-difference). Each face and pair has a documented minimum:
+difference). Each face and pair has a documented minimum (the `PAIRS` table
+in the script is authoritative; the table below mirrors it):
 
 | Pair | 8x16 minimum | 16x32 minimum |
 | --- | ---: | ---: |
