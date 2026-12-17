@@ -1531,8 +1531,138 @@ impl ProcessTables {
             && mapping.user == user
     }
 
-    pub fn root(&self) -> u64 {
+        pub fn root(&self) -> u64 {
         self.root
+    }
+
+    /// Runtime user mapping helper for M4A shared memory and the compositor
+    /// framebuffer grant. It walks an existing process root, allocates and
+    /// records any missing lower-half tables in the caller's resource list,
+    /// maps one 4 KiB page, and verifies the result through the same root.
+    #[allow(clippy::too_many_arguments)]
+    pub fn map_user_page_runtime(
+        &mut self,
+        virt: u64,
+        phys: u64,
+        writable: bool,
+        no_execute: bool,
+        uncached: bool,
+    ) -> Result<(), &'static str> {
+        if virt & 0xfff != 0 || phys & 0xfff != 0 || !is_canonical(virt) {
+            return Err("bad-address");
+        }
+        if virt >= USER_ADDRESS_LIMIT {
+            return Err("not-user-half");
+        }
+        if writable && !no_execute {
+            return Err("wx-refused");
+        }
+        let pml4 = (virt >> 39) & 0x1ff;
+        if pml4 >= 256 {
+            return Err("not-user-half");
+        }
+        let mut table = self.root & ADDRESS_MASK;
+        for shift in [39u32, 30, 21] {
+            let index = (virt >> shift) & 0x1ff;
+            let slot = table + index * 8;
+            // SAFETY: `table` is a page-table frame owned by this process and
+            // `slot` is inside it; the HHDM maps every managed frame.
+            let entry = unsafe { read_physical_u64(self.hhdm, slot) };
+            if entry & PRESENT == 0 {
+                let Some(child) = self.allocate_table() else {
+                    return Err("table-limit-or-out-of-frames");
+                };
+                let flags = PRESENT | WRITABLE | USER;
+                // SAFETY: `slot` is inside a table owned by this process.
+                unsafe { write_physical_u64(self.hhdm, slot, child | flags) };
+                table = child;
+            } else {
+                if entry & PAGE_SIZE != 0 {
+                    return Err("large-page");
+                }
+                if entry & USER == 0 {
+                    return Err("not-user");
+                }
+                table = entry & ADDRESS_MASK;
+            }
+        }
+        let slot = table + ((virt >> 12) & 0x1ff) * 8;
+        // SAFETY: `slot` is the leaf slot in a table owned by this process.
+        let old = unsafe { read_physical_u64(self.hhdm, slot) };
+        let mut bits = PRESENT | USER;
+        if writable {
+            bits |= WRITABLE;
+        }
+        if no_execute {
+            bits |= NO_EXECUTE;
+        }
+        if uncached {
+            bits |= PCD | PWT;
+        }
+        let new = phys | bits;
+        if old & PRESENT != 0 {
+            if old == new {
+                return Ok(());
+            }
+            return Err("already-mapped");
+        }
+        // SAFETY: `slot` is the leaf slot in a table owned by this process.
+        unsafe { write_physical_u64(self.hhdm, slot, new) };
+        let mapping = probe_from(self.root, virt, Some(self.hhdm));
+        if mapping.walked
+            && mapping.mapped
+            && mapping.physical == phys
+            && mapping.writable == writable
+            && mapping.no_execute == no_execute
+            && mapping.user
+            && mapping.uncached == uncached
+            && mapping.pcd == uncached
+            && mapping.pwt == uncached
+        {
+            Ok(())
+        } else {
+            Err("verify-failed")
+        }
+    }
+
+    /// Clear one runtime-mapped 4 KiB user leaf and invalidate the TLB entry.
+    /// Table frames stay owned by the process until teardown.
+    pub fn unmap_user_page_runtime(&mut self, virt: u64) -> Result<(), &'static str> {
+        if virt & 0xfff != 0 || !is_canonical(virt) || virt >= USER_ADDRESS_LIMIT {
+            return Err("bad-address");
+        }
+        let mut table = self.root & ADDRESS_MASK;
+        for shift in [39u32, 30, 21] {
+            let index = (virt >> shift) & 0x1ff;
+            let slot = table + index * 8;
+            // SAFETY: `table` is a page-table frame owned by this process.
+            let entry = unsafe { read_physical_u64(self.hhdm, slot) };
+            if entry & PRESENT == 0 {
+                return Err("not-mapped");
+            }
+            if entry & PAGE_SIZE != 0 {
+                return Err("large-page");
+            }
+            table = entry & ADDRESS_MASK;
+        }
+        let slot = table + ((virt >> 12) & 0x1ff) * 8;
+        // SAFETY: `slot` is the leaf slot in a table owned by this process.
+        let old = unsafe { read_physical_u64(self.hhdm, slot) };
+        if old & PRESENT == 0 {
+            return Err("not-mapped");
+        }
+        // SAFETY: `slot` is the leaf slot in a table owned by this process.
+        unsafe { write_physical_u64(self.hhdm, slot, 0) };
+        // SAFETY: invlpg is legal at CPL0 and only invalidates one TLB entry.
+        unsafe {
+            core::arch::asm!("invlpg [{}]", in(reg) virt, options(nostack, preserves_flags));
+        }
+        let mapping = probe_from(self.root, virt, Some(self.hhdm));
+        if mapping.walked && !mapping.mapped {
+            Ok(())
+        } else {
+            Err("verify-failed")
+        }
     }
 
     pub fn table_frames(&self) -> &[u64] {
@@ -1664,4 +1794,41 @@ unsafe fn write_physical_u64(hhdm: u64, physical: u64, value: u64) {
     let pointer = (hhdm + physical) as *mut u64;
     // SAFETY: see the function contract.
     unsafe { core::ptr::write_volatile(pointer, value) }
+}
+
+/// Free-function form of [`ProcessTables::map_user_page_runtime`] for the M4A
+/// IPC layer, which owns the process root and its table-frame list directly.
+#[allow(clippy::too_many_arguments)]
+pub fn map_user_page_runtime(
+    root: u64,
+    hhdm: u64,
+    virt: u64,
+    phys: u64,
+    writable: bool,
+    no_execute: bool,
+    uncached: bool,
+    table_frames: &mut [u64; MAX_PROCESS_TABLES],
+    table_count: &mut usize,
+) -> Result<(), &'static str> {
+    let mut tables = ProcessTables {
+        hhdm,
+        root,
+        tables: *table_frames,
+        table_count: *table_count,
+    };
+    let result = tables.map_user_page_runtime(virt, phys, writable, no_execute, uncached);
+    *table_frames = tables.tables;
+    *table_count = tables.table_count;
+    result
+}
+
+/// Free-function form of [`ProcessTables::unmap_user_page_runtime`].
+pub fn unmap_user_page_runtime(root: u64, hhdm: u64, virt: u64) -> Result<(), &'static str> {
+    let mut tables = ProcessTables {
+        hhdm,
+        root,
+        tables: [0; MAX_PROCESS_TABLES],
+        table_count: 0,
+    };
+    tables.unmap_user_page_runtime(virt)
 }

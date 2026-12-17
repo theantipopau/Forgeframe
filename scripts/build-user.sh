@@ -10,7 +10,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 mkdir -p build/user
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -26,6 +26,9 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m3d build/user/m3d.e
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e build/user/m3e.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e-args build/user/m3e-args.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e-read build/user/m3e-read.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-compositor build/user/compositor.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-demo build/user/demo.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m4a-probe build/user/m4a-probe.elf
 python scripts/ramfs_image.py \
     --source-dir user/ramfs \
     --out build/user/ramfs.img \

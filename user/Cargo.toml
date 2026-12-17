@@ -45,6 +45,18 @@ path = "src/m3e_read.rs"
 name = "forgeframe-m3e"
 path = "src/m3e.rs"
 
+[[bin]]
+name = "forgeframe-compositor"
+path = "src/compositor.rs"
+
+[[bin]]
+name = "forgeframe-demo"
+path = "src/demo.rs"
+
+[[bin]]
+name = "forgeframe-m4a-probe"
+path = "src/m4a_probe.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

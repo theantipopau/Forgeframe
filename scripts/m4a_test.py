@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""Milestone 4A compositor, window-model and crash gate.
+
+Modes:
+  gate     boot `m4a-gate-test`, capture a real QEMU screenshot when the gate
+           logs `screenshot-ready`, check expected pixel colours, check the
+           isolation/limit probe, damage-tracking figures, idle halts and the
+           no-leak baseline, and require QEMU exit status 73 (0x24).
+  crash    boot `m4a-crash-test`, let the compositor fault on purpose, capture
+           the restored kernel console, check console pixels and logs, and
+           require QEMU exit status 75 (0x25).
+  desktop  boot the normal `forgeframe-desktop.img`, wait for the desktop and
+           shell, capture the desktop screenshot, check pixels, then drive the
+           shell over COM1 to prove serial and shell still work.
+
+Exit status: 0 pass, 1 fail, 2 usage/environment.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+
+import ovmf  # noqa: E402
+import qemu as qemu_mod  # noqa: E402
+import screenshot  # noqa: E402
+
+GATE_EXIT = 73  # (0x24 << 1) | 1
+CRASH_EXIT = 75  # (0x25 << 1) | 1
+PROMPT = b"forgeframe> "
+
+DESKTOP = (0x1B, 0x24, 0x30)
+BORDER = (0xFF, 0x8A, 0x3D)
+TITLE = (0x2B, 0x3A, 0x4D)
+MARKER_A = (0xFF, 0xD2, 0x3D)
+MARKER_B = (0x3D, 0xD6, 0xFF)
+FRAME7_A = (0x3F, 0xA0, 0xE0)
+FRAME7_B = (0xD0, 0x50, 0xA0)
+CONSOLE_BG = (0x0C, 0x0F, 0x14)
+CONSOLE_TEXT = (0xE8, 0xEB, 0xF1)
+
+
+class Checks:
+    def __init__(self) -> None:
+        self.failures = 0
+        self.passed = 0
+
+    def ok(self, condition: bool, description: str) -> None:
+        print(f"  [{'ok' if condition else 'FAIL':4}] {description}")
+        if condition:
+            self.passed += 1
+        else:
+            self.failures += 1
+
+
+def parse_ppm(path: str) -> tuple[int, int, bytes]:
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if not data.startswith(b"P6"):
+        raise RuntimeError("screendump is not a binary PPM (P6)")
+    index = 2
+    fields: list[bytes] = []
+    while len(fields) < 3:
+        while index < len(data) and data[index : index + 1].isspace():
+            index += 1
+        if data[index : index + 1] == b"#":
+            while index < len(data) and data[index : index + 1] != b"\n":
+                index += 1
+            continue
+        start = index
+        while index < len(data) and not data[index : index + 1].isspace():
+            index += 1
+        fields.append(data[start:index])
+    index += 1
+    width, height, maxval = (int(field) for field in fields)
+    if maxval != 255:
+        raise RuntimeError(f"unsupported PPM maxval {maxval}")
+    pixels = data[index:]
+    if len(pixels) < width * height * 3:
+        raise RuntimeError("truncated PPM pixel data")
+    return width, height, pixels
+
+
+def pixel_at(pixels: bytes, width: int, x: int, y: int) -> tuple[int, int, int]:
+    offset = (y * width + x) * 3
+    return pixels[offset], pixels[offset + 1], pixels[offset + 2]
+
+
+def count_colour(pixels: bytes, width: int, height: int, colour: tuple[int, int, int]) -> int:
+    target = bytes(colour)
+    count = 0
+    stride = width * 3
+    for y in range(height):
+        row = pixels[y * stride : (y + 1) * stride]
+        for x in range(0, stride, 3):
+            if row[x : x + 3] == target:
+                count += 1
+    return count
+
+
+class Guest:
+    def __init__(
+        self,
+        image: str,
+        memory: str,
+        timeout: float,
+        log_path: str,
+        test_exit: bool,
+    ) -> None:
+        self.image = image
+        self.memory = memory
+        self.timeout = timeout
+        self.log_path = log_path
+        self.test_exit = test_exit
+        self.temp_dir = tempfile.mkdtemp(prefix="forgeframe-m4a-")
+        self.serial_bytes = bytearray()
+        self.serial_socket: socket.socket | None = None
+        self.qmp: screenshot.Qmp | None = None
+        self.exit_code: int | None = None
+        self.timed_out = False
+        self.serial_port = screenshot.free_port()
+        self.qmp_port = screenshot.free_port()
+        qemu_path = qemu_mod.find_qemu(None)
+        ovmf_code = ovmf.find_code(None)
+        ovmf_vars = ovmf.find_vars(None)
+        vars_path = os.path.join(self.temp_dir, "ovmf-vars.fd")
+        ovmf.prepare_vars(ovmf_vars, vars_path)
+        self.stderr_path = os.path.join(self.temp_dir, "qemu-stderr.txt")
+        self.stderr_handle = open(self.stderr_path, "w", encoding="utf-8", errors="replace")
+        command = [
+            qemu_path,
+            *qemu_mod.guest_arguments(
+                image=image,
+                ovmf_code=ovmf_code,
+                ovmf_vars=vars_path,
+                serial_tcp_port=self.serial_port,
+                qmp_port=self.qmp_port,
+                test_exit=test_exit,
+                memory=memory,
+            ),
+        ]
+        self.process = subprocess.Popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=self.stderr_handle,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                break
+            try:
+                self.serial_socket = socket.create_connection(
+                    ("127.0.0.1", self.serial_port), timeout=0.5
+                )
+                self.serial_socket.settimeout(0.05)
+                break
+            except OSError:
+                time.sleep(0.05)
+        if self.serial_socket is None:
+            raise RuntimeError("could not connect to the COM1 serial socket")
+        self.qmp = screenshot.Qmp(self.qmp_port)
+        self.qmp.command("qmp_capabilities")
+
+    def read_serial(self, duration: float = 0.0) -> None:
+        assert self.serial_socket is not None
+        deadline = time.monotonic() + duration
+        while True:
+            try:
+                chunk = self.serial_socket.recv(65536)
+                if not chunk:
+                    return
+                self.serial_bytes += chunk
+            except socket.timeout:
+                if time.monotonic() >= deadline:
+                    return
+            except OSError:
+                return
+
+    def wait_for(self, marker: bytes, timeout: float | None = None) -> bool:
+        deadline = time.monotonic() + (timeout if timeout is not None else self.timeout)
+        while time.monotonic() < deadline:
+            if marker in self.serial_bytes:
+                return True
+            if self.process.poll() is not None:
+                self.read_serial(0.1)
+                return marker in self.serial_bytes
+            self.read_serial(0.05)
+        return marker in self.serial_bytes
+
+    def wait_exit(self, timeout: float | None = None) -> int | None:
+        deadline = time.monotonic() + (timeout if timeout is not None else self.timeout)
+        while time.monotonic() < deadline:
+            self.read_serial(0.05)
+            if self.process.poll() is not None:
+                self.read_serial(0.2)
+                self.exit_code = self.process.returncode
+                return self.exit_code
+        self.timed_out = True
+        return None
+
+    def send_line(self, line: str) -> None:
+        assert self.serial_socket is not None
+        self.serial_socket.sendall(line.encode("ascii") + b"\r")
+
+    def capture(self, png_path: str) -> tuple[int, int, bytes]:
+        assert self.qmp is not None
+        ppm_path = os.path.join(self.temp_dir, "screen.ppm")
+        if os.path.exists(ppm_path):
+            os.remove(ppm_path)
+        reply = self.qmp.command("screendump", {"filename": ppm_path})
+        if "error" in reply:
+            raise RuntimeError(f"screendump failed: {reply['error']}")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if os.path.exists(ppm_path) and os.path.getsize(ppm_path) > 1024:
+                break
+            time.sleep(0.05)
+        if not os.path.exists(ppm_path):
+            raise RuntimeError(f"screendump did not create {ppm_path}")
+        width, height, pixels = parse_ppm(ppm_path)
+        os.makedirs(os.path.dirname(os.path.abspath(png_path)), exist_ok=True)
+        screenshot.ppm_to_png(ppm_path, png_path)
+        return width, height, pixels
+
+    def close(self) -> None:
+        try:
+            if self.serial_socket is not None:
+                self.serial_socket.close()
+        except OSError:
+            pass
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.stderr_handle.close()
+        with open(self.log_path, "wb") as handle:
+            handle.write(self.serial_bytes)
+
+
+def check_desktop_pixels(checks: Checks, width: int, height: int, pixels: bytes) -> None:
+    checks.ok(width == 1280 and height == 800, f"screenshot is 1280x800 (got {width}x{height})")
+    if width != 1280 or height != 800:
+        return
+    points = [
+        ("desktop background (10,10)", 10, 10, DESKTOP),
+        ("window A border (121,110)", 121, 110, BORDER),
+        ("window A title bar (140,110)", 140, 110, TITLE),
+        ("window A marker (138,142)", 138, 142, MARKER_A),
+        ("window A frame-7 content (222,226)", 222, 226, FRAME7_A),
+        ("window A bottom border (250,287)", 250, 287, BORDER),
+        ("desktop right of A (385,110)", 385, 110, DESKTOP),
+        ("window B border (561,310)", 561, 310, BORDER),
+        ("window B title bar (580,310)", 580, 310, TITLE),
+        ("window B marker (578,342)", 578, 342, MARKER_B),
+        ("window B frame-7 content (662,426)", 662, 426, FRAME7_B),
+        ("desktop between windows (400,400)", 400, 400, DESKTOP),
+    ]
+    for label, x, y, expected in points:
+        actual = pixel_at(pixels, width, x, y)
+        checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
+
+
+def check_gate_log(checks: Checks, log: str) -> None:
+    checks.ok(
+        "FORGEFRAME: m4a ipc init max-handles=8 max-shm-objects=12 max-shm-pages=512 max-shm-object-bytes=524288 max-mappings-per-process=4 channel-capacity=8 message-bytes=64"
+        in log,
+        "documented IPC limits logged",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a fb mapped" in log
+        and "cache=uncached nx=yes owner=compositor console=serial-only" in log,
+        "compositor framebuffer grant is uncached, NX and serial-only console",
+    )
+    checks.ok("FORGEFRAME: m4a console suspended action=serial-only" in log, "kernel console suspended")
+    checks.ok("FORGEFRAME: m4a compositor ready" in log, "compositor ready")
+    checks.ok(
+        "FORGEFRAME: m4a compositor frame=1 windows=0 damage_rects=1 pixels-copied=1024000" in log,
+        "initial desktop frame copied 1024000 pixels",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a compositor window-create" in log
+        and "x=120 y=100 w=256 h=160 outer=260x188 z=0" in log,
+        "window A created at 120,100 256x160 z=0",
+    )
+    checks.ok(
+        "x=560 y=300 w=256 h=160 outer=260x188 z=1" in log,
+        "window B created at 560,300 256x160 z=1",
+    )
+    checks.ok(
+        log.count("pixels-copied=40960") >= 14,
+        "each buffer update copied only its 256x160=40960 pixel rectangle",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a compositor idle frames=17 pixels-copied=0 action=channel-recv-block" in log,
+        "idle compositor copied 0 pixels and blocked in channel receive",
+    )
+    idle_match = re.search(
+        r"FORGEFRAME: m4a gate idle ticks-before=(\d+) ticks-after=(\d+) halts=(\d+) idle-halts-before=(\d+) idle-halts-after=(\d+) pixels-copied=0 action=idle-halt",
+        log,
+    )
+    checks.ok(
+        idle_match is not None
+        and int(idle_match.group(2)) > int(idle_match.group(1))
+        and int(idle_match.group(3)) > 0
+        and int(idle_match.group(5)) > int(idle_match.group(4)),
+        "idle desktop halted the CPU between frames (idle halts advanced)",
+    )
+    checks.ok("FORGEFRAME: m4a gate screenshot-ready" in log, "gate requested screenshot")
+    checks.ok("FORGEFRAME: m4a gate screenshot-done" in log, "gate continued after screenshot")
+    checks.ok("FORGEFRAME: m4a probe PASS failures=0" in log, "isolation/limit probe passed")
+    for check in [
+        "fb-map-denied result=PASS value=-3",
+        "shm-map-forged-999 result=PASS value=-1",
+        "shm-map-empty-table result=PASS value=-1",
+        "shm-create-too-large result=PASS value=-12",
+        "shm-map-fifth-denied result=PASS value=-11",
+        "handle-table-ninth-denied result=PASS value=-11",
+        "system-objects-eight result=PASS value=8",
+        "system-keep-four-mapped result=PASS value=4",
+        "system-objects-six-more result=PASS value=6",
+        "system-objects-thirteenth-denied result=PASS value=-11",
+        "channel-open-twice result=PASS value=-7",
+        "channel-send-bad-peer result=PASS value=-1",
+        "channel-send-bad-pointer result=PASS value=-2",
+        "channel-recv-bad-pointer result=PASS value=-2",
+        "channel-send-forged-handle result=PASS value=-1",
+        "window-create result=PASS value=0",
+        "window-create-second result=PASS value=0",
+        "window-move result=PASS value=0",
+        "window-resize result=PASS value=0",
+        "window-raise result=PASS value=0",
+        "window-hide result=PASS value=0",
+        "window-show result=PASS value=0",
+        "window-destroy result=PASS value=0",
+        "window-destroy-second result=PASS value=0",
+        "queue-drain-eight-acks result=PASS value=8",
+    ]:
+        checks.ok(check in log, f"probe check {check}")
+    checks.ok("FORGEFRAME: m4a compositor ack-failed" in log and "ret=-4" in log, "channel queue-full returned -4")
+    checks.ok(
+        "FORGEFRAME: m4a compositor window-move" in log and "id=7 x=920 y=120" in log,
+        "window move handled",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a compositor window-resize" in log and "id=7 w=96 h=64" in log,
+        "window resize handled",
+    )
+    checks.ok("FORGEFRAME: m4a compositor window-raise" in log and "id=7 z=3" in log, "window raise moved window 7 to the top z-order")
+    checks.ok("FORGEFRAME: m4a compositor window-show" in log and "visible=0" in log, "window hide handled")
+    checks.ok("FORGEFRAME: m4a compositor window-show" in log and "visible=1" in log, "window show handled")
+    checks.ok("FORGEFRAME: m4a compositor window-destroy" in log and "id=7" in log, "window destroy handled")
+    checks.ok("FORGEFRAME: m4a compositor window-destroy" in log and "id=8" in log, "second window destroy handled")
+    checks.ok("FORGEFRAME: m4a compositor peer-gone" in log, "compositor handled client peer-gone")
+    crash_match = re.search(
+        r"FORGEFRAME: m4a gate client-crash pid=(\d+) reason=divide-error compositor-alive=yes",
+        log,
+    )
+    checks.ok(crash_match is not None, "client crash left the compositor alive")
+    if crash_match:
+        crash_pid = crash_match.group(1)
+        checks.ok(
+            f"FORGEFRAME: m2a process killed pid={crash_pid} name=demo-crash reason=divide-error" in log,
+            "kernel contained the client divide-error fault",
+        )
+        peer_gone = f"FORGEFRAME: m4a compositor peer-gone pid={crash_pid} windows-removed=1"
+        checks.ok(peer_gone in log, "client crash removed only its window")
+        peer_index = log.find(peer_gone)
+        before_peer = log[max(0, peer_index - 400):peer_index] if peer_index >= 0 else ""
+        checks.ok(
+            "FORGEFRAME: m4a compositor frame=" in before_peer and "windows=2" in before_peer,
+            "two demo windows remained after the client crash",
+        )
+    probe_map = re.search(
+        r"FORGEFRAME: m4a shm map pid=(\d+) handle=0 base=0x40000000 pages=6 object=(\d+)",
+        log,
+    )
+    demo_before = []
+    if probe_map:
+        demo_before = re.findall(
+            r"FORGEFRAME: m4a shm map pid=(\d+) handle=0 base=0x40000000 pages=40 object=(\d+)",
+            log[: probe_map.start()],
+        )
+    checks.ok(
+        probe_map is not None
+        and len(demo_before) >= 2
+        and all(obj != probe_map.group(2) for _, obj in demo_before),
+        "probe handle 0 maps its own object, not a demo client's buffer",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a gate no-leak" in log and "pass=yes" in log,
+        "frames and heap returned to baseline after all processes exited",
+    )
+    sleep_done = re.findall(
+        r"FORGEFRAME: m4a sleep done pid=\d+ deadline=\d+ now=\d+ slices-while-asleep=(\d+) run-ticks-while-asleep=(\d+)",
+        log,
+    )
+    checks.ok(
+        len(sleep_done) > 0 and all(a == "0" and b == "0" for a, b in sleep_done),
+        "sleeping process used no time slices while asleep",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a gate sleep" in log and "slices-while-asleep=0" in log and "violations=0" in log,
+        "kernel sleep gate passed",
+    )
+    checks.ok("FORGEFRAME: m4a compositor ended" in log and "action=restore-kernel-console" in log, "compositor end restored console")
+    checks.ok("FORGEFRAME: m4a console restored action=redraw" in log, "kernel console restored")
+    checks.ok("FORGEFRAME: M4A PASS" in log, "kernel logged M4A PASS")
+    checks.ok("FORGEFRAME: FATAL" not in log, "no kernel FATAL")
+    checks.ok("KERNEL PANIC" not in log, "no kernel panic")
+
+
+def check_crash_log(checks: Checks, log: str) -> None:
+    checks.ok("FORGEFRAME: m4a compositor crash-now ticks=" in log, "compositor crashed on purpose")
+    checks.ok(
+        "name=compositor reason=divide-error" in log,
+        "kernel contained the compositor divide-error fault",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a compositor ended" in log
+        and "reason=divide-error action=restore-kernel-console" in log,
+        "kernel logged why it took the screen back",
+    )
+    checks.ok("FORGEFRAME: m4a console restored action=redraw" in log, "kernel redrew the text console")
+    checks.ok("FORGEFRAME: m4a crash screenshot-ready" in log, "crash gate requested screenshot")
+    checks.ok("FORGEFRAME: m4a crash screenshot-done" in log, "crash gate continued after screenshot")
+    checks.ok("FORGEFRAME: m4a crash no-leak" in log and "pass=yes" in log, "no leak after compositor crash")
+    checks.ok("FORGEFRAME: M4A CRASH PASS" in log, "kernel logged M4A CRASH PASS")
+    checks.ok("FORGEFRAME: FATAL" not in log, "no kernel FATAL")
+    checks.ok("KERNEL PANIC" not in log, "no kernel panic")
+
+
+def check_crash_pixels(checks: Checks, width: int, height: int, pixels: bytes) -> None:
+    checks.ok(width == 1280 and height == 800, f"screenshot is 1280x800 (got {width}x{height})")
+    if width != 1280 or height != 800:
+        return
+    bg = pixel_at(pixels, width, 10, 10)
+    checks.ok(bg == CONSOLE_BG, f"restored console background at (10,10) = {CONSOLE_BG} (got {bg})")
+    text_pixels = count_colour(pixels, width, height, CONSOLE_TEXT)
+    desktop_pixels = count_colour(pixels, width, height, DESKTOP)
+    border_pixels = count_colour(pixels, width, height, BORDER)
+    checks.ok(text_pixels > 100, f"restored console contains text pixels ({text_pixels})")
+    checks.ok(desktop_pixels == 0, f"desktop colour is gone after compositor crash ({desktop_pixels} pixels)")
+    checks.ok(border_pixels == 0, f"window border colour is gone after compositor crash ({border_pixels} pixels)")
+
+
+def check_desktop_log(checks: Checks, log: str) -> None:
+    checks.ok("FORGEFRAME: boot profile=desktop" in log, "boot profile is desktop")
+    checks.ok("FORGEFRAME: m4a desktop start profile=desktop" in log, "supervisor started desktop before shell")
+    checks.ok("FORGEFRAME: m4a compositor ready" in log, "compositor ready")
+    checks.ok("FORGEFRAME: m4a fb mapped" in log, "compositor mapped framebuffer")
+    checks.ok("FORGEFRAME: m3b shell ready" in log, "shell started with desktop")
+    checks.ok("FORGEFRAME: m4a demo done role=A" in log, "demo A finished its frames")
+    checks.ok("FORGEFRAME: m4a demo done role=B" in log, "demo B finished its frames")
+    checks.ok("FORGEFRAME: m4a compositor idle" in log and "pixels-copied=0" in log, "desktop idle copied 0 pixels")
+    checks.ok("Built-in commands" in log, "shell answered help over COM1 while desktop was running")
+    checks.ok("FORGEFRAME: FATAL" not in log, "no kernel FATAL")
+    checks.ok("KERNEL PANIC" not in log, "no kernel panic")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mode", choices=("gate", "crash", "desktop"), default="gate")
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--memory", default="256M")
+    parser.add_argument("--log-prefix", required=True)
+    parser.add_argument("--png", default=None)
+    parser.add_argument("--timeout", type=float, default=120.0)
+    args = parser.parse_args()
+    if not os.path.isfile(args.image):
+        raise SystemExit(f"error: image not found: {args.image}")
+    log_path = args.log_prefix + ".log"
+    png_path = args.png or (args.log_prefix + ".png")
+    os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(png_path)), exist_ok=True)
+
+    checks = Checks()
+    guest = Guest(
+        args.image,
+        args.memory,
+        args.timeout,
+        log_path,
+        test_exit=args.mode in ("gate", "crash"),
+    )
+    try:
+        if args.mode == "gate":
+            ready = guest.wait_for(b"FORGEFRAME: m4a gate screenshot-ready")
+            checks.ok(ready, "gate reached screenshot-ready")
+            width, height, pixels = guest.capture(png_path)
+            check_desktop_pixels(checks, width, height, pixels)
+            exit_code = guest.wait_exit()
+            checks.ok(exit_code == GATE_EXIT, f"QEMU exit status {GATE_EXIT} (got {exit_code})")
+            log = guest.serial_bytes.decode("utf-8", errors="replace")
+            check_gate_log(checks, log)
+        elif args.mode == "crash":
+            ready = guest.wait_for(b"FORGEFRAME: m4a crash screenshot-ready")
+            checks.ok(ready, "crash gate reached screenshot-ready")
+            width, height, pixels = guest.capture(png_path)
+            check_crash_pixels(checks, width, height, pixels)
+            exit_code = guest.wait_exit()
+            checks.ok(exit_code == CRASH_EXIT, f"QEMU exit status {CRASH_EXIT} (got {exit_code})")
+            log = guest.serial_bytes.decode("utf-8", errors="replace")
+            check_crash_log(checks, log)
+        else:
+            ready = guest.wait_for(b"FORGEFRAME: m4a demo done role=B")
+            checks.ok(ready, "desktop reached final demo frame")
+            width, height, pixels = guest.capture(png_path)
+            check_desktop_pixels(checks, width, height, pixels)
+            prompt_ok = guest.wait_for(PROMPT, timeout=30.0)
+            checks.ok(prompt_ok, "shell prompt appeared over COM1")
+            if prompt_ok:
+                start = len(guest.serial_bytes)
+                guest.send_line("help")
+                deadline = time.monotonic() + 20.0
+                while time.monotonic() < deadline:
+                    guest.read_serial(0.05)
+                    if b"Built-in commands" in guest.serial_bytes[start:] and PROMPT in guest.serial_bytes[start:]:
+                        break
+            log = guest.serial_bytes.decode("utf-8", errors="replace")
+            check_desktop_log(checks, log)
+    finally:
+        guest.close()
+
+    print(f"  screenshot: {png_path}")
+    print(f"  serial log: {log_path}")
+    print(f"M4A {args.mode.upper()} {'PASS' if checks.failures == 0 else 'FAIL'} checks={checks.passed}/{checks.passed + checks.failures}")
+    return 0 if checks.failures == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

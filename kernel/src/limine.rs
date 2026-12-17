@@ -129,6 +129,21 @@ pub struct StackSizeResponse {
     pub revision: u64,
 }
 
+/// Executable command line request (Limine protocol). The response points to a
+/// NUL-terminated string owned by the bootloader.
+#[repr(C)]
+pub struct ExecutableCmdlineRequest {
+    pub id: [u64; 4],
+    pub revision: u64,
+    pub response: *mut ExecutableCmdlineResponse,
+}
+
+#[repr(C)]
+pub struct ExecutableCmdlineResponse {
+    pub revision: u64,
+    pub cmdline: *const u8,
+}
+
 /// Memory map entry types (`LIMINE_MEMMAP_*`).
 pub mod memmap_type {
     pub const USABLE: u64 = 0;
@@ -249,8 +264,26 @@ static mut STACK_SIZE_REQUEST: StackSizeRequest = StackSizeRequest {
 };
 
 #[used]
+#[link_section = ".limine_requests"]
+static mut EXECUTABLE_CMDLINE_REQUEST: ExecutableCmdlineRequest = ExecutableCmdlineRequest {
+    id: [
+        COMMON_MAGIC_0,
+        COMMON_MAGIC_1,
+        0x4b16_1536_e598_651e,
+        0xb390_ad4a_2f1f_303a,
+    ],
+    revision: 0,
+    response: core::ptr::null_mut(),
+};
+
+#[used]
 #[link_section = ".limine_requests_end"]
 static REQUESTS_END: [u64; 2] = [0xadc0_e053_1bb1_0d03, 0x9572_709f_3176_4c62];
+
+/// Captured executable command line, copied before the M1C CR3 switch.
+const CMDLINE_MAX: usize = 256;
+static mut CMDLINE_BUFFER: [u8; CMDLINE_MAX] = [0; CMDLINE_MAX];
+static mut CMDLINE_LEN: usize = 0;
 
 // ---------------------------------------------------------------------------
 // Safe accessors.
@@ -400,6 +433,68 @@ pub fn hhdm_offset() -> Option<u64> {
     }
 }
 
+/// Copy the executable command line into a static buffer. Must run before the
+/// M1C CR3 switch while the bootloader response is still mapped.
+pub fn capture_cmdline() {
+    let mut length = 0usize;
+    // SAFETY: the request was filled in before handoff; the response and its
+    // NUL-terminated string are valid bootloader memory at this point.
+    unsafe {
+        let request = &*core::ptr::addr_of!(EXECUTABLE_CMDLINE_REQUEST);
+        if !request.response.is_null() {
+            let response = &*request.response;
+            if !response.cmdline.is_null() {
+                while length < CMDLINE_MAX {
+                    let byte = *response.cmdline.add(length);
+                    if byte == 0 {
+                        break;
+                    }
+                    (*core::ptr::addr_of_mut!(CMDLINE_BUFFER))[length] = byte;
+                    length += 1;
+                }
+            }
+        }
+        *core::ptr::addr_of_mut!(CMDLINE_LEN) = length;
+    }
+}
+
+#[allow(dead_code)]
+pub fn cmdline_len() -> usize {
+    // SAFETY: single-threaded boot; written once by capture_cmdline.
+    unsafe { *core::ptr::addr_of!(CMDLINE_LEN) }
+}
+
+/// True when the boot command line asks for the M4A desktop profile.
+#[allow(dead_code)]
+pub fn desktop_profile_requested() -> bool {
+    let needle = b"forgeframe.profile=desktop";
+    // SAFETY: single-threaded boot; the buffer is written once before use.
+    unsafe {
+        let buffer = &*core::ptr::addr_of!(CMDLINE_BUFFER);
+        let length = *core::ptr::addr_of!(CMDLINE_LEN);
+        if length < needle.len() {
+            return false;
+        }
+        let mut start = 0usize;
+        while start + needle.len() <= length {
+            let mut matched = true;
+            let mut index = 0usize;
+            while index < needle.len() {
+                if buffer[start + index] != needle[index] {
+                    matched = false;
+                    break;
+                }
+                index += 1;
+            }
+            if matched {
+                return true;
+            }
+            start += 1;
+        }
+        false
+    }
+}
+
 // Layout guards. The bootloader reads and writes these structures by offset, so
 // a field reordering, a missing `repr(C)`, or a changed pointer width would
 // corrupt every field after it without a compile error. These fail the build
@@ -420,4 +515,6 @@ const _: () = {
     assert!(size_of::<RsdpResponse>() == 16);
     assert!(size_of::<StackSizeRequest>() == 56);
     assert!(size_of::<StackSizeResponse>() == 8);
+    assert!(size_of::<ExecutableCmdlineRequest>() == 48);
+    assert!(size_of::<ExecutableCmdlineResponse>() == 16);
 };

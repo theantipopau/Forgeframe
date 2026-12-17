@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M3E plus Gate 2 boot screen:
+# Acceptance test for Forgeframe milestones M0 through M4A plus Gate 2 boot screen:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -77,6 +77,12 @@
 #      table full, readfile, two concurrent programs, crash containment, no
 #      focused frame/heap leaks), then run the normal-build shell over /disk/bin
 #      and update the kernel-entry-to-shell time in resources.txt.
+#  20. run the M4A compositor gate at 256 and 512 MiB (two demo windows, real
+#      QEMU screenshot pixel checks, damage tracking, idle halts, isolation and
+#      limit probe, window model operations, no leaks), the compositor-crash
+#      gate at 256 and 512 MiB (kernel console restored and redrawn), and the
+#      normal desktop profile at 256 MiB (supervisor starts compositor before
+#      shell; shell and serial console still work).
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1420,3 +1426,67 @@ echo ""
 echo "M3E GATE: PASS (256 MiB and 512 MiB fresh scratch, plus normal-build shell /disk/bin)"
 echo ""
 echo "M3E: PASS (exec from disk, argument page, refusals, concurrency, crash containment)"
+
+# ---------------------------------------------------------------------------
+# M4A: user-space compositor and window model.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4A compositor gate: build the dedicated images =="
+if ! ./scripts/build.sh --m4a-gate; then
+    echo "M4A GATE: FAIL (gate image build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --m4a-crash; then
+    echo "M4A GATE: FAIL (crash image build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4A GATE: FAIL (desktop image build)"
+    exit 1
+fi
+
+M4A_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M4A gate: $size (two windows, screenshot pixels, damage, probe, no leaks) =="
+    python scripts/m4a_test.py \
+        --mode gate \
+        --image build/forgeframe-test-m4a-gate.img \
+        --memory "$size" \
+        --log-prefix "build/logs/m4a-gate-$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M4A_FAIL=1
+    fi
+    echo ""
+    echo "== M4A crash gate: $size (compositor fault, console restored) =="
+    python scripts/m4a_test.py \
+        --mode crash \
+        --image build/forgeframe-test-m4a-crash.img \
+        --memory "$size" \
+        --log-prefix "build/logs/m4a-crash-$size" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M4A_FAIL=1
+    fi
+done
+echo ""
+echo "== M4A desktop profile: 256M (supervisor starts compositor before shell) =="
+python scripts/m4a_test.py \
+    --mode desktop \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --log-prefix build/logs/m4a-desktop-256M \
+    --timeout "$TIMEOUT"
+if [[ $? -ne 0 ]]; then
+    M4A_FAIL=1
+fi
+if [[ $M4A_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M4A GATE: FAIL (see build/logs/m4a-gate-*.log, m4a-crash-*.log and m4a-desktop-*.log)"
+    exit 1
+fi
+echo ""
+echo "M4A GATE: PASS (256 MiB and 512 MiB gate and crash, plus desktop profile)"
+echo ""
+echo "M4A: PASS (compositor, window model, damage tracking, isolation, crash restore, no leaks)"

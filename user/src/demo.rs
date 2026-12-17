@@ -1,0 +1,320 @@
+//! Forgeframe M4A demo client.
+//!
+//! Each demo process owns a shared-memory buffer, draws a distinct animated
+//! pattern into it, and asks the compositor to show it in a window. Cases:
+//!   0 = client A, 8 frames then block
+//!   1 = client B, 8 frames then block
+//!   2 = client A, continuous animation
+//!   3 = client B, continuous animation
+//!   4 = client A, crash after showing the window
+//!   5 = client B, crash after showing the window
+
+#![no_std]
+#![no_main]
+
+#[path = "sys.rs"]
+mod sys;
+
+use core::arch::global_asm;
+
+global_asm!(
+    r#"
+    .section .text._start, "ax"
+    .global _start
+_start:
+    jmp user_main
+    "#
+);
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+    sys::exit(99)
+}
+
+const WIDTH: u64 = 256;
+const HEIGHT: u64 = 160;
+const BUFFER_BYTES: u64 = WIDTH * HEIGHT * 4;
+const FRAMES: u64 = 8;
+const FRAME_TICKS: u64 = 16;
+const WINDOW_ID: u64 = 1;
+
+fn put(bytes: &[u8]) {
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let end = (offset + 200).min(bytes.len());
+        let result = sys::write(1, &bytes[offset..end]);
+        if result <= 0 {
+            return;
+        }
+        offset += result as usize;
+    }
+}
+
+fn put_byte(byte: u8) {
+    put(&[byte]);
+}
+
+fn put_u64(mut value: u64) {
+    if value == 0 {
+        put_byte(b'0');
+        return;
+    }
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    while value != 0 && count < 20 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    while count != 0 {
+        count -= 1;
+        put_byte(digits[count]);
+    }
+}
+
+fn put_i64(value: i64) {
+    if value < 0 {
+        put_byte(b'-');
+        put_u64(value.unsigned_abs());
+    } else {
+        put_u64(value as u64);
+    }
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+fn fill_pattern(buffer: u64, role_b: bool, frame: u64) {
+    let odd = frame & 1 != 0;
+    let (base_r, base_g, base_b) = if role_b {
+        if odd {
+            (0xd0u8, 0x50u8, 0xa0u8)
+        } else {
+            (0x7au8, 0x2fu8, 0x5au8)
+        }
+    } else if odd {
+        (0x3fu8, 0xa0u8, 0xe0u8)
+    } else {
+        (0x1fu8, 0x5fu8, 0xa8u8)
+    };
+    let base = rgb(base_r, base_g, base_b);
+    let marker = if role_b {
+        rgb(0x3d, 0xd6, 0xff)
+    } else {
+        rgb(0xff, 0xd2, 0x3d)
+    };
+    let mut y = 0u64;
+    while y < HEIGHT {
+        let mut x = 0u64;
+        while x < WIDTH {
+            let value = if x >= 8 && x < 24 && y >= 8 && y < 24 {
+                marker
+            } else {
+                base
+            };
+            let offset = (y * WIDTH + x) * 4;
+            // SAFETY: the shared buffer is mapped for BUFFER_BYTES and the
+            // offset is inside it; writes are volatile because the mapping is
+            // shared with the compositor.
+            unsafe {
+                core::ptr::write_volatile((buffer + offset) as *mut u32, value);
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+}
+
+fn crash_now() -> ! {
+    // Trigger a real #DE in ring 3 so the kernel records reason=divide-error.
+    // SAFETY: the instruction deliberately divides by zero; the kernel catches
+    // the user fault and removes only this process.
+    unsafe {
+        core::arch::asm!(
+            "xor rdx, rdx",
+            "xor rax, rax",
+            "xor rcx, rcx",
+            "div rcx",
+            options(nostack, nomem)
+        );
+    }
+    sys::exit(98)
+}
+
+fn send_update(role_b: bool, frame: u64) -> bool {
+    let message = sys::Message {
+        kind: sys::MSG_BUFFER_UPDATE,
+        flags: 0,
+        sender_pid: 0,
+        arg0: WINDOW_ID,
+        arg1: 0,
+        arg2: 0,
+        arg3: WIDTH,
+        arg4: HEIGHT,
+        handle: 0,
+    };
+    let sent = sys::channel_send(0, &message);
+    if sent != 0 {
+        put(b"FORGEFRAME: m4a demo update-send-failed role=");
+        put(if role_b { b"B" } else { b"A" });
+        put(b" frame=");
+        put_u64(frame);
+        put(b" ret=");
+        put_i64(sent);
+        put(b"\r\n");
+        return false;
+    }
+    let mut ack = sys::Message::EMPTY;
+    let received = sys::channel_recv(&mut ack);
+    if received != 0 || ack.kind != sys::MSG_ACK || ack.arg1 != 0 {
+        put(b"FORGEFRAME: m4a demo update-ack-failed role=");
+        put(if role_b { b"B" } else { b"A" });
+        put(b" frame=");
+        put_u64(frame);
+        put(b" ret=");
+        put_i64(received);
+        put(b" kind=");
+        put_u64(ack.kind as u64);
+        put(b" code=");
+        put_i64(ack.arg1 as i64);
+        put(b"\r\n");
+        return false;
+    }
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn user_main(case: u64) -> ! {
+    let role_b = case == 1 || case == 3 || case == 5;
+    let continuous = case == 2 || case == 3;
+    let crash_after = case == 4 || case == 5;
+    let role = if role_b { b"B" } else { b"A" };
+    put(b"FORGEFRAME: m4a demo start role=");
+    put(role);
+    put(b" case=");
+    put_u64(case);
+    put(b"\r\n");
+
+    let handle = sys::shm_create(BUFFER_BYTES);
+    if handle < 0 {
+        put(b"FORGEFRAME: m4a demo shm-create-failed role=");
+        put(role);
+        put(b" ret=");
+        put_i64(handle);
+        put(b"\r\n");
+        sys::exit(2);
+    }
+    let buffer = sys::shm_map(handle as u64);
+    if buffer < 0 {
+        put(b"FORGEFRAME: m4a demo shm-map-failed role=");
+        put(role);
+        put(b" ret=");
+        put_i64(buffer);
+        put(b"\r\n");
+        sys::exit(3);
+    }
+    let buffer = buffer as u64;
+    fill_pattern(buffer, role_b, 0);
+
+    let opened = sys::channel_open();
+    if opened != 0 {
+        put(b"FORGEFRAME: m4a demo channel-open-failed role=");
+        put(role);
+        put(b" ret=");
+        put_i64(opened);
+        put(b"\r\n");
+        sys::exit(4);
+    }
+
+    let (x, y) = if role_b { (560u64, 300u64) } else { (120u64, 100u64) };
+    let create = sys::Message {
+        kind: sys::MSG_WINDOW_CREATE,
+        flags: sys::MSG_FLAG_PASS_HANDLE,
+        sender_pid: 0,
+        arg0: WINDOW_ID,
+        arg1: x,
+        arg2: y,
+        arg3: WIDTH,
+        arg4: HEIGHT,
+        handle: handle as u64,
+    };
+    let sent = sys::channel_send(0, &create);
+    if sent != 0 {
+        put(b"FORGEFRAME: m4a demo create-send-failed role=");
+        put(role);
+        put(b" ret=");
+        put_i64(sent);
+        put(b"\r\n");
+        sys::exit(5);
+    }
+    let mut ack = sys::Message::EMPTY;
+    let received = sys::channel_recv(&mut ack);
+    if received != 0 || ack.kind != sys::MSG_ACK || ack.arg1 != 0 {
+        put(b"FORGEFRAME: m4a demo create-ack-failed role=");
+        put(role);
+        put(b" ret=");
+        put_i64(received);
+        put(b" kind=");
+        put_u64(ack.kind as u64);
+        put(b" code=");
+        put_i64(ack.arg1 as i64);
+        put(b"\r\n");
+        sys::exit(6);
+    }
+    put(b"FORGEFRAME: m4a demo window-created role=");
+    put(role);
+    put(b" x=");
+    put_u64(x);
+    put(b" y=");
+    put_u64(y);
+    put(b" w=");
+    put_u64(WIDTH);
+    put(b" h=");
+    put_u64(HEIGHT);
+    put(b"\r\n");
+
+    let mut frame = 1u64;
+    loop {
+        sys::sleep_ticks(FRAME_TICKS);
+        fill_pattern(buffer, role_b, frame);
+        if !send_update(role_b, frame) {
+            sys::exit(7);
+        }
+        put(b"FORGEFRAME: m4a demo frame role=");
+        put(role);
+        put(b" frame=");
+        put_u64(frame);
+        put(b"\r\n");
+        if !continuous && frame + 1 >= FRAMES {
+            break;
+        }
+        frame += 1;
+    }
+
+    if crash_after {
+        sys::sleep_ticks(FRAME_TICKS);
+        put(b"FORGEFRAME: m4a demo crash-now role=");
+        put(role);
+        put(b"\r\n");
+        crash_now();
+    }
+
+    put(b"FORGEFRAME: m4a demo done role=");
+    put(role);
+    put(b" frames=");
+    put_u64(FRAMES);
+    put(b" action=block\r\n");
+    loop {
+        let mut message = sys::Message::EMPTY;
+        let result = sys::channel_recv(&mut message);
+        if result != 0 {
+            put(b"FORGEFRAME: m4a demo recv-error role=");
+            put(role);
+            put(b" ret=");
+            put_i64(result);
+            put(b"\r\n");
+            sys::exit(8);
+        }
+    }
+}

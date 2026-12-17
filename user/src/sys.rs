@@ -28,6 +28,31 @@ pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
 /// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
 pub const SYS_SPAWN: u64 = 17;
+/// M4A shared-memory, handle, channel and framebuffer syscalls.
+pub const SYS_SHM_CREATE: u64 = 18;
+pub const SYS_SHM_MAP: u64 = 19;
+pub const SYS_SHM_UNMAP: u64 = 20;
+pub const SYS_HANDLE_CLOSE: u64 = 21;
+pub const SYS_CHANNEL_OPEN: u64 = 22;
+pub const SYS_CHANNEL_SEND: u64 = 23;
+pub const SYS_CHANNEL_RECV: u64 = 24;
+pub const SYS_FB_MAP: u64 = 25;
+pub const SYS_SHM_SIZE: u64 = 26;
+/// M4A blocking sleep: sleep(ticks).
+pub const SYS_SLEEP: u64 = 27;
+
+/// M4A message kinds and flags (must match kernel/src/ipc.rs).
+pub const MSG_FLAG_PASS_HANDLE: u32 = 1;
+pub const MSG_WINDOW_CREATE: u32 = 1;
+pub const MSG_WINDOW_DESTROY: u32 = 2;
+pub const MSG_WINDOW_MOVE: u32 = 3;
+pub const MSG_WINDOW_RESIZE: u32 = 4;
+pub const MSG_WINDOW_RAISE: u32 = 5;
+pub const MSG_WINDOW_SHOW: u32 = 6;
+pub const MSG_BUFFER_UPDATE: u32 = 7;
+pub const MSG_NOOP: u32 = 8;
+pub const MSG_ACK: u32 = 0x8001;
+pub const MSG_PEER_GONE: u32 = 0x8002;
 /// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
 /// exists only in the M3C gate kernel image.
 pub const SYS_BLOCK: u64 = 0x7F00;
@@ -43,6 +68,7 @@ pub const O_DIRECTORY: u64 = 32;
 pub const E_INVALID_ARGUMENT: i64 = -1;
 pub const E_BAD_POINTER: i64 = -2;
 pub const E_NOT_PERMITTED: i64 = -3;
+pub const E_QUEUE_FULL: i64 = -4;
 pub const E_NOT_FOUND: i64 = -5;
 pub const E_NO_FDS: i64 = -6;
 pub const E_EXISTS: i64 = -7;
@@ -75,6 +101,70 @@ pub struct SysInfo {
     pub shell_restarts: u64,
     pub max_shell_restarts: u64,
     pub console_pushed: u64,
+}
+
+/// Fixed 64-byte M4A channel message; layout matches kernel/src/ipc.rs.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Message {
+    pub kind: u32,
+    pub flags: u32,
+    pub sender_pid: u64,
+    pub arg0: u64,
+    pub arg1: u64,
+    pub arg2: u64,
+    pub arg3: u64,
+    pub arg4: u64,
+    pub handle: u64,
+}
+
+impl Message {
+    pub const EMPTY: Self = Self {
+        kind: 0,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 0,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+}
+
+/// Framebuffer geometry copied out by `SYS_FB_MAP` (96 bytes).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FbInfo {
+    pub base: u64,
+    pub width: u64,
+    pub height: u64,
+    pub pitch: u64,
+    pub bpp: u64,
+    pub red_size: u64,
+    pub red_shift: u64,
+    pub green_size: u64,
+    pub green_shift: u64,
+    pub blue_size: u64,
+    pub blue_shift: u64,
+    pub reserved: u64,
+}
+
+impl FbInfo {
+    pub const ZERO: Self = Self {
+        base: 0,
+        width: 0,
+        height: 0,
+        pitch: 0,
+        bpp: 0,
+        red_size: 0,
+        red_shift: 0,
+        green_size: 0,
+        green_shift: 0,
+        blue_size: 0,
+        blue_shift: 0,
+        reserved: 0,
+    };
 }
 
 impl SysInfo {
@@ -299,6 +389,75 @@ pub fn spawn(path: &[u8], argv: &[u64]) -> i64 {
         argv.as_ptr() as u64,
         argv.len() as u64,
     )
+}
+
+pub fn shm_create(size: u64) -> i64 {
+    // SAFETY: the kernel validates the size and returns a handle or error.
+    unsafe { syscall3(SYS_SHM_CREATE, size, 0, 0) as i64 }
+}
+
+pub fn shm_map(handle: u64) -> i64 {
+    // SAFETY: the kernel validates the handle before mapping.
+    unsafe { syscall3(SYS_SHM_MAP, handle, 0, 0) as i64 }
+}
+
+pub fn shm_unmap(address: u64) -> i64 {
+    // SAFETY: the kernel validates the address before unmapping.
+    unsafe { syscall3(SYS_SHM_UNMAP, address, 0, 0) as i64 }
+}
+
+pub fn handle_close(handle: u64) -> i64 {
+    // SAFETY: the kernel validates the handle before closing it.
+    unsafe { syscall3(SYS_HANDLE_CLOSE, handle, 0, 0) as i64 }
+}
+
+pub fn channel_open() -> i64 {
+    // SAFETY: opens the calling process's channel to the compositor.
+    unsafe { syscall3(SYS_CHANNEL_OPEN, 0, 0, 0) as i64 }
+}
+
+pub fn channel_send(peer_pid: u64, message: &Message) -> i64 {
+    // SAFETY: `message` is a live 64-byte user structure; the kernel validates it.
+    unsafe {
+        syscall3(
+            SYS_CHANNEL_SEND,
+            peer_pid,
+            message as *const Message as u64,
+            0,
+        ) as i64
+    }
+}
+
+pub fn channel_recv(message: &mut Message) -> i64 {
+    // SAFETY: the kernel validates the destination before copying 64 bytes.
+    unsafe { syscall3(SYS_CHANNEL_RECV, message as *mut Message as u64, 0, 0) as i64 }
+}
+
+pub fn fb_map(info: &mut FbInfo) -> i64 {
+    // SAFETY: the kernel validates the destination and length before copying.
+    unsafe {
+        syscall3(
+            SYS_FB_MAP,
+            info as *mut FbInfo as u64,
+            core::mem::size_of::<FbInfo>() as u64,
+            0,
+        ) as i64
+    }
+}
+
+pub fn shm_size(handle: u64) -> i64 {
+    // SAFETY: the kernel validates the handle before reading the object size.
+    unsafe { syscall3(SYS_SHM_SIZE, handle, 0, 0) as i64 }
+}
+
+/// Block until at least `ticks` timer ticks have elapsed. The kernel puts the
+/// process in `BlockedSleep`; it uses no time slices while asleep and the idle
+/// task halts the CPU.
+pub fn sleep_ticks(ticks: u64) {
+    // SAFETY: the kernel validates the tick count and blocks until the deadline.
+    unsafe {
+        syscall3(SYS_SLEEP, ticks, 0, 0);
+    }
 }
 
 pub fn exit(status: u64) -> ! {

@@ -50,6 +50,10 @@ mod m3c_tests;
 mod m3d_tests;
 #[cfg(feature = "m3e-gate-test")]
 mod m3e_tests;
+#[cfg(feature = "m4a-gate-test")]
+mod m4a_tests;
+#[cfg(feature = "m4a-crash-test")]
+mod m4a_crash_tests;
 mod supervisor;
 #[cfg(feature = "m3b-gate-test")]
 mod m3b_tests;
@@ -96,6 +100,7 @@ mod elf;
 mod fat32;
 mod framebuffer;
 mod heap;
+mod ipc;
 mod limine;
 #[cfg(any(
     feature = "m2a-gate-test",
@@ -161,10 +166,15 @@ const _: () = {
     let m3c = cfg!(feature = "m3c-gate-test") as u8;
     let m3d = cfg!(feature = "m3d-gate-test") as u8;
     let m3e = cfg!(feature = "m3e-gate-test") as u8;
+    let m4a_gate = cfg!(feature = "m4a-gate-test") as u8;
+    let m4a_crash = cfg!(feature = "m4a-crash-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
-    let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8 * (m1e + m3b + m3c + m3d + m3e);
+    let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8
+        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash);
     assert!(
-        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c + m3d + m3e <= 1
+        m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c + m3d + m3e
+            + m4a_gate + m4a_crash
+            <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
     );
@@ -177,6 +187,8 @@ const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
     || cfg!(feature = "m3c-gate-test")
     || cfg!(feature = "m3d-gate-test")
     || cfg!(feature = "m3e-gate-test")
+    || cfg!(feature = "m4a-gate-test")
+    || cfg!(feature = "m4a-crash-test")
     || !cfg!(any(
         feature = "m1a-pf-test",
         feature = "m1a-gp-test",
@@ -276,6 +288,25 @@ pub extern "C" fn kernel_main() -> ! {
         );
         halt_forever();
     }
+
+    // Copy the executable command line while the bootloader response is still
+    // mapped, before the M1C CR3 switch. The M4A desktop profile is selected
+    // by `forgeframe.profile=desktop` in this string.
+    limine::capture_cmdline();
+    #[cfg(any(
+        not(feature = "qemu-test-exit"),
+        feature = "m4a-gate-test",
+        feature = "m4a-crash-test"
+    ))]
+    kprintln!(
+        "FORGEFRAME: boot profile={} cmdline-bytes={}",
+        if limine::desktop_profile_requested() {
+            "desktop"
+        } else {
+            "default"
+        },
+        limine::cmdline_len()
+    );
 
     // Install exception handling before any bootloader pointer is dereferenced.
     // After this point a bad pointer produces a report instead of a silent
@@ -769,6 +800,16 @@ fn run_exception_test() {
     m3e_tests::run_gate()
 }
 
+#[cfg(feature = "m4a-gate-test")]
+fn run_exception_test() {
+    m4a_tests::run_gate()
+}
+
+#[cfg(feature = "m4a-crash-test")]
+fn run_exception_test() {
+    m4a_crash_tests::run_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -804,6 +845,8 @@ fn run_exception_test() {
     feature = "m3b-gate-test",
     feature = "m3c-gate-test",
     feature = "m3d-gate-test",
-    feature = "m3e-gate-test"
+    feature = "m3e-gate-test",
+    feature = "m4a-gate-test",
+    feature = "m4a-crash-test"
 )))]
 fn run_exception_test() {}

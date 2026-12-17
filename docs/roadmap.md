@@ -341,6 +341,8 @@ for the next deadline so an idle system sleeps without periodic ticks.
   failure reason, explicit driver targets, and repeatable benchmarks with
   sample counts, medians and tail latencies reported separately from VM
   results.
+- Map the framebuffer write-combining through PAT instead of uncached, and
+  measure frame copy time on real hardware.
 - x2APIC timer path required; firmware may hand over in x2APIC mode on modern
   hardware. M1E currently fails closed in that case.
 

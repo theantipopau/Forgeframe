@@ -1,0 +1,451 @@
+//! Forgeframe M4A isolation and limit probe.
+//!
+//! Runs as an ordinary client process next to the compositor and the two demo
+//! clients. It checks the documented shared-memory, handle, channel and
+//! framebuffer error contracts from ring 3 and logs one PASS/FAIL line per
+//! check.
+
+#![no_std]
+#![no_main]
+
+#[path = "sys.rs"]
+mod sys;
+
+use core::arch::global_asm;
+
+global_asm!(
+    r#"
+    .section .text._start, "ax"
+    .global _start
+_start:
+    jmp user_main
+    "#
+);
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+    sys::exit(99)
+}
+
+fn put(bytes: &[u8]) {
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let end = (offset + 200).min(bytes.len());
+        let result = sys::write(1, &bytes[offset..end]);
+        if result <= 0 {
+            return;
+        }
+        offset += result as usize;
+    }
+}
+
+fn put_byte(byte: u8) {
+    put(&[byte]);
+}
+
+fn put_u64(mut value: u64) {
+    if value == 0 {
+        put_byte(b'0');
+        return;
+    }
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    while value != 0 && count < 20 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    while count != 0 {
+        count -= 1;
+        put_byte(digits[count]);
+    }
+}
+
+fn put_i64(value: i64) {
+    if value < 0 {
+        put_byte(b'-');
+        put_u64(value.unsigned_abs());
+    } else {
+        put_u64(value as u64);
+    }
+}
+
+static mut FAILURES: u64 = 0;
+
+fn failures() -> &'static mut u64 {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(FAILURES) }
+}
+
+fn check(name: &[u8], ok: bool, value: i64) {
+    put(b"FORGEFRAME: m4a probe check=");
+    put(name);
+    put(b" result=");
+    if ok {
+        put(b"PASS");
+    } else {
+        put(b"FAIL");
+        *failures() += 1;
+    }
+    put(b" value=");
+    put_i64(value);
+    put(b"\r\n");
+}
+
+fn expect(name: &[u8], actual: i64, expected: i64) {
+    check(name, actual == expected, actual);
+}
+
+fn send_and_ack(name: &[u8], message: &sys::Message) -> i64 {
+    let sent = sys::channel_send(0, message);
+    if sent != 0 {
+        check(name, false, sent);
+        return sent;
+    }
+    let mut ack = sys::Message::EMPTY;
+    let received = sys::channel_recv(&mut ack);
+    if received != 0 || ack.kind != sys::MSG_ACK {
+        check(name, false, received);
+        return -1;
+    }
+    let code = ack.arg1 as i64;
+    check(name, code == 0, code);
+    code
+}
+
+#[no_mangle]
+pub extern "C" fn user_main(_case: u64) -> ! {
+    put(b"FORGEFRAME: m4a probe start\r\n");
+
+    // Framebuffer grant: only the compositor may map it.
+    let mut info = sys::FbInfo::ZERO;
+    expect(b"fb-map-denied", sys::fb_map(&mut info), -3);
+
+    // Forged handles and handles before any object exists.
+    expect(b"shm-map-forged-999", sys::shm_map(999), -1);
+    expect(b"shm-map-forged-max", sys::shm_map(0xffff_ffff), -1);
+    expect(b"shm-map-empty-table", sys::shm_map(0), -1);
+    expect(b"shm-size-forged", sys::shm_size(999), -1);
+
+    // Size validation.
+    expect(b"shm-create-zero", sys::shm_create(0), -1);
+    expect(b"shm-create-unaligned", sys::shm_create(4097), -1);
+    expect(b"shm-create-too-large", sys::shm_create(528384), -12);
+
+    // Mapping limit: four mappings per process.
+    let handle = sys::shm_create(4096);
+    check(b"shm-create-4k", handle == 0, handle);
+    expect(b"shm-size-4k", sys::shm_size(0), 4096);
+    let map0 = sys::shm_map(0);
+    let map1 = sys::shm_map(0);
+    let map2 = sys::shm_map(0);
+    let map3 = sys::shm_map(0);
+    check(
+        b"shm-map-four",
+        map0 > 0 && map1 > 0 && map2 > 0 && map3 > 0,
+        map3,
+    );
+    expect(b"shm-map-fifth-denied", sys::shm_map(0), -11);
+    expect(b"shm-unmap-0", sys::shm_unmap(map0 as u64), 0);
+    expect(b"shm-unmap-1", sys::shm_unmap(map1 as u64), 0);
+    expect(b"shm-unmap-2", sys::shm_unmap(map2 as u64), 0);
+    expect(b"shm-unmap-3", sys::shm_unmap(map3 as u64), 0);
+    expect(b"shm-unmap-twice", sys::shm_unmap(map0 as u64), -1);
+    expect(b"handle-close-0", sys::handle_close(0), 0);
+    expect(b"shm-map-closed", sys::shm_map(0), -1);
+    expect(b"handle-close-twice", sys::handle_close(0), -1);
+
+    // Per-process handle table cap: eight handles.
+    let mut handles = [0i64; 8];
+    let mut created = 0usize;
+    while created < 8 {
+        let h = sys::shm_create(4096);
+        handles[created] = h;
+        if h < 0 {
+            break;
+        }
+        created += 1;
+    }
+    check(b"handle-table-eight", created == 8, created as i64);
+    expect(b"handle-table-ninth-denied", sys::shm_create(4096), -11);
+    let mut index = 0usize;
+    while index < created {
+        let _ = sys::handle_close(handles[index] as u64);
+        index += 1;
+    }
+
+    // System-wide object cap (12): the two demo buffers already hold two
+    // objects. Create eight objects, keep four alive through mappings after
+    // closing every handle, then create six more before the next is refused.
+    let mut keep_handles = [0i64; 8];
+    let mut keep_created = 0usize;
+    while keep_created < 8 {
+        let h = sys::shm_create(4096);
+        keep_handles[keep_created] = h;
+        if h < 0 {
+            break;
+        }
+        keep_created += 1;
+    }
+    check(b"system-objects-eight", keep_created == 8, keep_created as i64);
+    let mut kept_bases = [0i64; 4];
+    let mut kept_mapped = 0usize;
+    while kept_mapped < 4 {
+        let base = sys::shm_map(keep_handles[kept_mapped] as u64);
+        kept_bases[kept_mapped] = base;
+        if base < 0 {
+            break;
+        }
+        kept_mapped += 1;
+    }
+    check(b"system-keep-four-mapped", kept_mapped == 4, kept_mapped as i64);
+    let mut index = 0usize;
+    while index < keep_created {
+        let _ = sys::handle_close(keep_handles[index] as u64);
+        index += 1;
+    }
+    let mut system_handles = [0i64; 6];
+    let mut system_created = 0usize;
+    while system_created < 6 {
+        let h = sys::shm_create(4096);
+        system_handles[system_created] = h;
+        if h < 0 {
+            break;
+        }
+        system_created += 1;
+    }
+    check(
+        b"system-objects-six-more",
+        system_created == 6,
+        system_created as i64,
+    );
+    expect(b"system-objects-thirteenth-denied", sys::shm_create(4096), -11);
+    let mut index = 0usize;
+    while index < system_created {
+        let _ = sys::handle_close(system_handles[index] as u64);
+        index += 1;
+    }
+    let mut index = 0usize;
+    while index < kept_mapped {
+        let _ = sys::shm_unmap(kept_bases[index] as u64);
+        index += 1;
+    }
+
+    // Channel errors before and after opening.
+    let mut message = sys::Message::EMPTY;
+    expect(b"channel-recv-before-open", sys::channel_recv(&mut message), -3);
+    expect(b"channel-open", sys::channel_open(), 0);
+    expect(b"channel-open-twice", sys::channel_open(), -7);
+    let noop = sys::Message {
+        kind: sys::MSG_NOOP,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 0,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    expect(b"channel-send-bad-peer", sys::channel_send(123, &noop), -1);
+    let bad_send = unsafe { sys::syscall3(sys::SYS_CHANNEL_SEND, 0, 0, 0) as i64 };
+    expect(b"channel-send-bad-pointer", bad_send, -2);
+    let bad_recv = unsafe { sys::syscall3(sys::SYS_CHANNEL_RECV, 0, 0, 0) as i64 };
+    expect(b"channel-recv-bad-pointer", bad_recv, -2);
+    let forged = sys::Message {
+        kind: sys::MSG_WINDOW_CREATE,
+        flags: sys::MSG_FLAG_PASS_HANDLE,
+        sender_pid: 0,
+        arg0: 1,
+        arg1: 0,
+        arg2: 0,
+        arg3: 256,
+        arg4: 160,
+        handle: 999,
+    };
+    expect(b"channel-send-forged-handle", sys::channel_send(0, &forged), -1);
+    expect(b"channel-send-noop", sys::channel_send(0, &noop), 0);
+
+    // Window model: create, move, resize, raise, hide/show and destroy a
+    // probe-owned window backed by a probe-owned shared buffer.
+    let window_handle = sys::shm_create(96 * 64 * 4);
+    check(b"window-shm-create", window_handle == 0, window_handle);
+    let window_buffer = sys::shm_map(0);
+    check(b"window-shm-map", window_buffer > 0, window_buffer);
+    if window_buffer > 0 {
+        let mut offset = 0u64;
+        while offset < 96 * 64 * 4 {
+            unsafe {
+                core::ptr::write_volatile((window_buffer as u64 + offset) as *mut u32, 0x0000_ff00);
+            }
+            offset += 4;
+        }
+    }
+    let create = sys::Message {
+        kind: sys::MSG_WINDOW_CREATE,
+        flags: sys::MSG_FLAG_PASS_HANDLE,
+        sender_pid: 0,
+        arg0: 7,
+        arg1: 900,
+        arg2: 100,
+        arg3: 64,
+        arg4: 48,
+        handle: 0,
+    };
+    send_and_ack(b"window-create", &create);
+    let create_second = sys::Message {
+        kind: sys::MSG_WINDOW_CREATE,
+        flags: sys::MSG_FLAG_PASS_HANDLE,
+        sender_pid: 0,
+        arg0: 8,
+        arg1: 1000,
+        arg2: 100,
+        arg3: 32,
+        arg4: 24,
+        handle: 0,
+    };
+    send_and_ack(b"window-create-second", &create_second);
+    let move_msg = sys::Message {
+        kind: sys::MSG_WINDOW_MOVE,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 7,
+        arg1: 920,
+        arg2: 120,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    send_and_ack(b"window-move", &move_msg);
+    let resize_msg = sys::Message {
+        kind: sys::MSG_WINDOW_RESIZE,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 7,
+        arg1: 96,
+        arg2: 64,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    send_and_ack(b"window-resize", &resize_msg);
+    let raise_msg = sys::Message {
+        kind: sys::MSG_WINDOW_RAISE,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 7,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    send_and_ack(b"window-raise", &raise_msg);
+    let hide_msg = sys::Message {
+        kind: sys::MSG_WINDOW_SHOW,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 7,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    send_and_ack(b"window-hide", &hide_msg);
+    let show_msg = sys::Message {
+        kind: sys::MSG_WINDOW_SHOW,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 7,
+        arg1: 1,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    send_and_ack(b"window-show", &show_msg);
+    let destroy_msg = sys::Message {
+        kind: sys::MSG_WINDOW_DESTROY,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 7,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    send_and_ack(b"window-destroy", &destroy_msg);
+    let destroy_second = sys::Message {
+        kind: sys::MSG_WINDOW_DESTROY,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 8,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    send_and_ack(b"window-destroy-second", &destroy_second);
+    if window_buffer > 0 {
+        expect(b"window-shm-unmap", sys::shm_unmap(window_buffer as u64), 0);
+    }
+    expect(b"window-handle-close", sys::handle_close(0), 0);
+
+    // Queue-full error: eight invalid window requests make the compositor
+    // send eight ACKs without this process receiving them; the ninth ACK
+    // must fail with -4 in the compositor. Then drain the eight ACKs.
+    let invalid = sys::Message {
+        kind: sys::MSG_WINDOW_CREATE,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 1,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let mut sent = 0u64;
+    while sent < 8 {
+        let result = sys::channel_send(0, &invalid);
+        if result != 0 {
+            break;
+        }
+        sent += 1;
+    }
+    check(b"queue-fill-send-eight", sent == 8, sent as i64);
+    // Let the compositor consume the eight requests and fill this process's
+    // reply queue with eight ACKs, then send a ninth request whose ACK must
+    // fail with -4 in the compositor.
+    sys::sleep_ticks(8);
+    let ninth = sys::channel_send(0, &invalid);
+    check(b"queue-overflow-send-ninth", ninth == 0, ninth);
+    sys::sleep_ticks(8);
+    let mut acks = 0u64;
+    let mut ack_ok = true;
+    while acks < 8 {
+        let mut ack = sys::Message::EMPTY;
+        let result = sys::channel_recv(&mut ack);
+        if result != 0 || ack.kind != sys::MSG_ACK || ack.arg1 as i64 != -1 {
+            ack_ok = false;
+            break;
+        }
+        acks += 1;
+    }
+    check(b"queue-drain-eight-acks", ack_ok && acks == 8, acks as i64);
+
+    let failed = *failures();
+    put(b"FORGEFRAME: m4a probe ");
+    if failed == 0 {
+        put(b"PASS");
+    } else {
+        put(b"FAIL");
+    }
+    put(b" failures=");
+    put_u64(failed);
+    put(b"\r\n");
+    sys::exit(if failed == 0 { 0 } else { 1 })
+}

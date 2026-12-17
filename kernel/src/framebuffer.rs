@@ -31,7 +31,7 @@ struct Rgb {
 /// Documented dark background colour (`#0c0f14`) for the boot screen.
 const BACKGROUND: Rgb = Rgb { r: 0x0c, g: 0x0f, b: 0x14 };
 const MUTED: Rgb = Rgb { r: 0x93, g: 0x9d, b: 0xad };
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 const TEXT: Rgb = Rgb { r: 0xe8, g: 0xeb, b: 0xf1 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -816,12 +816,12 @@ pub fn run_boot_logo_fixtures() -> bool {
 /// input (so the boot logo remains until input), and mirrors only user-space
 /// stdout (`SYS_WRITE`). Kernel logs stay on COM1. Fixed-size storage, no
 /// allocator, and all bounds are clamped to the framebuffer.
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 const TERM_MAX_COLS: usize = 96;
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 const TERM_MAX_ROWS: usize = 32;
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 #[derive(Clone, Copy)]
 struct TerminalGeometry {
     scale: i64,
@@ -833,7 +833,7 @@ struct TerminalGeometry {
     origin_y: i64,
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 struct TerminalBuffer {
     armed: bool,
     input_seen: bool,
@@ -849,7 +849,7 @@ struct TerminalBuffer {
     grid: [u32; TERM_MAX_COLS * TERM_MAX_ROWS],
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 impl TerminalBuffer {
     const fn new() -> Self {
         Self {
@@ -869,17 +869,48 @@ impl TerminalBuffer {
     }
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 static mut TERMINAL: TerminalBuffer = TerminalBuffer::new();
 
-#[cfg(not(feature = "qemu-test-exit"))]
+/// True while the M4A compositor owns the framebuffer. The kernel keeps
+/// writing serial output but stops drawing the text console to the screen.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
+static CONSOLE_SUSPENDED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
+pub fn console_is_suspended() -> bool {
+    CONSOLE_SUSPENDED.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Stop drawing the kernel text console when the compositor maps the screen.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
+pub fn console_suspend_for_compositor() {
+    CONSOLE_SUSPENDED.store(true, core::sync::atomic::Ordering::Release);
+    crate::kprintln!("FORGEFRAME: m4a console suspended action=serial-only");
+}
+
+/// Take the screen back after the compositor dies and redraw the text console.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
+pub fn console_restore_after_compositor() {
+    CONSOLE_SUSPENDED.store(false, core::sync::atomic::Ordering::Release);
+    let t = terminal_mut();
+    if t.armed {
+        t.active = true;
+        let font = terminal_font(t);
+        terminal_paint_full(t, &font);
+    }
+    crate::kprintln!("FORGEFRAME: m4a console restored action=redraw");
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_mut() -> &'static mut TerminalBuffer {
     // SAFETY: single core. All callers run with IF=0 in syscall or syscall/shell
     // context; the terminal is only used from those paths in the normal build.
     unsafe { &mut *core::ptr::addr_of_mut!(TERMINAL) }
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_font(t: &mut TerminalBuffer) -> font::ConsoleFont<'static> {
     if let Some(font) = t.font {
         return font;
@@ -889,7 +920,7 @@ fn terminal_font(t: &mut TerminalBuffer) -> font::ConsoleFont<'static> {
     font
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_geometry(fb: &Framebuffer) -> TerminalGeometry {
     let width = fb.width as i64;
     let height = fb.height as i64;
@@ -915,7 +946,7 @@ fn terminal_geometry(fb: &Framebuffer) -> TerminalGeometry {
     }
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_clear_grid(t: &mut TerminalBuffer) {
     t.grid.fill(0x20);
     t.col = 0;
@@ -925,7 +956,8 @@ fn terminal_clear_grid(t: &mut TerminalBuffer) {
 }
 
 /// Arm the framebuffer shell console for the normal shell supervisor.
-#[cfg(not(feature = "qemu-test-exit"))]
+#[allow(dead_code)]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 pub fn terminal_arm() {
     let t = terminal_mut();
     *t = TerminalBuffer::new();
@@ -939,20 +971,21 @@ pub fn terminal_arm() {
 
 /// Note that the user supplied console input. Called when the shell pops bytes
 /// from the console ring.
-#[cfg(not(feature = "qemu-test-exit"))]
+#[allow(dead_code)]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 pub fn terminal_note_input() {
     let t = terminal_mut();
     t.input_seen = true;
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 enum TerminalPaint {
     None,
     Cell(usize, usize),
     Full,
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_scroll(t: &mut TerminalBuffer) {
     let mut row = 0usize;
     while row + 1 < t.rows {
@@ -974,7 +1007,7 @@ fn terminal_scroll(t: &mut TerminalBuffer) {
 }
 
 /// Advance to a new line. Returns true when the screen scrolled.
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_newline(t: &mut TerminalBuffer) -> bool {
     t.col = 0;
     if t.row + 1 < t.rows {
@@ -987,7 +1020,7 @@ fn terminal_newline(t: &mut TerminalBuffer) -> bool {
     }
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_put(t: &mut TerminalBuffer, code: u32) -> TerminalPaint {
     let mut full = false;
     if t.col >= t.cols {
@@ -1007,7 +1040,7 @@ fn terminal_put(t: &mut TerminalBuffer, code: u32) -> TerminalPaint {
     }
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_apply(t: &mut TerminalBuffer, byte: u8) -> TerminalPaint {
     if t.escape == 1 {
         if byte == b'[' {
@@ -1099,7 +1132,7 @@ fn terminal_apply(t: &mut TerminalBuffer, byte: u8) -> TerminalPaint {
     }
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_paint_full(t: &TerminalBuffer, font: &font::ConsoleFont<'static>) {
     let Some(fb) = crate::limine::framebuffer() else {
         return;
@@ -1129,7 +1162,7 @@ fn terminal_paint_full(t: &TerminalBuffer, font: &font::ConsoleFont<'static>) {
     }
 }
 
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 fn terminal_paint_cell(
     t: &TerminalBuffer,
     row: usize,
@@ -1158,8 +1191,11 @@ fn terminal_paint_cell(
 }
 
 /// Mirror one byte of user-space stdout into the framebuffer terminal.
-#[cfg(not(feature = "qemu-test-exit"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
 pub fn terminal_user_byte(byte: u8) {
+    if console_is_suspended() {
+        return;
+    }
     let t = terminal_mut();
     if !t.armed {
         return;

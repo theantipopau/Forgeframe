@@ -92,6 +92,15 @@ m3c-gate-test = ["qemu-test-exit"]
 m3d-gate-test = ["qemu-test-exit"]
 # Milestone 3E exec-from-disk gate. Never enable this for an image meant for hardware.
 m3e-gate-test = ["qemu-test-exit"]
+# M4A framebuffer text console compiled into a QEMU test image so the crash
+# gate can prove the kernel redraws the console after the compositor dies.
+framebuffer-console = []
+# M4A desktop profile: the normal image embeds the compositor and demo clients
+# and the supervisor starts them before the shell when the boot cmdline asks.
+m4a-desktop = []
+# Milestone 4A compositor/window-model gate and compositor-crash gate.
+m4a-gate-test = ["qemu-test-exit", "framebuffer-console"]
+m4a-crash-test = ["qemu-test-exit", "framebuffer-console"]
 
 [profile.dev]
 panic = "abort"

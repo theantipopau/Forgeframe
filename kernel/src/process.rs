@@ -148,6 +148,18 @@ pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
 /// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
 pub const SYS_SPAWN: u64 = 17;
+/// M4A shared-memory, handle, channel and framebuffer syscalls.
+pub const SYS_SHM_CREATE: u64 = 18;
+pub const SYS_SHM_MAP: u64 = 19;
+pub const SYS_SHM_UNMAP: u64 = 20;
+pub const SYS_HANDLE_CLOSE: u64 = 21;
+pub const SYS_CHANNEL_OPEN: u64 = 22;
+pub const SYS_CHANNEL_SEND: u64 = 23;
+pub const SYS_CHANNEL_RECV: u64 = 24;
+pub const SYS_FB_MAP: u64 = 25;
+pub const SYS_SHM_SIZE: u64 = 26;
+/// M4A blocking sleep syscall: sleep(ticks).
+pub const SYS_SLEEP: u64 = 27;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -173,6 +185,8 @@ pub const E_INVALID_ARGUMENT: u64 = (-1i64) as u64;
 pub const E_BAD_POINTER: u64 = (-2i64) as u64;
 #[allow(dead_code)]
 pub const E_NOT_PERMITTED: u64 = (-3i64) as u64;
+/// M4A channel queue full.
+pub const E_QUEUE_FULL: u64 = (-4i64) as u64;
 #[allow(dead_code)]
 pub const E_NOT_FOUND: u64 = (-5i64) as u64;
 #[allow(dead_code)]
@@ -274,6 +288,23 @@ pub static M3D_ELF: &[u8] = include_bytes!("../../build/user/m3d.elf");
 /// M3E exec-from-disk gate user program, embedded only in the M3E gate image.
 #[cfg(feature = "m3e-gate-test")]
 pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
+/// M4A compositor and demo clients, embedded for the desktop profile and the
+/// M4A gate/crash images.
+#[cfg(any(
+    feature = "m4a-desktop",
+    feature = "m4a-gate-test",
+    feature = "m4a-crash-test"
+))]
+pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.elf");
+#[cfg(any(
+    feature = "m4a-desktop",
+    feature = "m4a-gate-test",
+    feature = "m4a-crash-test"
+))]
+pub static DEMO_ELF: &[u8] = include_bytes!("../../build/user/demo.elf");
+/// M4A isolation/limit probe, embedded only in the M4A gate image.
+#[cfg(feature = "m4a-gate-test")]
+pub static M4A_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4a-probe.elf");
 
 const _: () = {
     assert!(USER_STACK_BASE == 0x7ff000);
@@ -812,7 +843,7 @@ fn syscall_write(fd: u64, pointer: u64, length: u64) -> u64 {
     }
     for byte in slice.iter() {
         serial::write_byte(*byte);
-        #[cfg(not(feature = "qemu-test-exit"))]
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
         crate::framebuffer::terminal_user_byte(*byte);
     }
     length
@@ -968,6 +999,21 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_SPAWN => {
             if scheduled {
                 crate::sched::syscall_spawn_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_SHM_CREATE | SYS_SHM_MAP | SYS_SHM_UNMAP | SYS_HANDLE_CLOSE | SYS_CHANNEL_OPEN
+        | SYS_CHANNEL_SEND | SYS_CHANNEL_RECV | SYS_FB_MAP | SYS_SHM_SIZE => {
+            if scheduled {
+                crate::sched::syscall_ipc_current(frame, number)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_SLEEP => {
+            if scheduled {
+                crate::sched::syscall_sleep_current(frame, frame.rdi)
             } else {
                 E_NOT_PERMITTED
             }

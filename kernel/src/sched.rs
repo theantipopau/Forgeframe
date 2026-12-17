@@ -46,7 +46,11 @@ static mut SPAWN_ARG_PAGE: [u8; process::USER_ARG_PAGE_SIZE] =
     [0u8; process::USER_ARG_PAGE_SIZE];
 use crate::ramfs;
 use crate::vfs;
-#[cfg(feature = "m2c-gate-test")]
+#[cfg(any(
+    feature = "m2c-gate-test",
+    feature = "m4a-gate-test",
+    feature = "m4a-crash-test"
+))]
 use crate::timer;
 
 /// Documented maximum live/zombie processes in the table.
@@ -74,6 +78,8 @@ pub enum ProcessState {
     Blocked,
     BlockedConsole,
     BlockedFsLock,
+    BlockedChannel,
+    BlockedSleep,
     Zombie,
 }
 
@@ -112,6 +118,12 @@ struct Pcb {
     fs_nr: u64,
     fs_args: [u64; 4],
     fds: [vfs::FdEntry; vfs::MAX_FDS],
+    is_compositor: bool,
+    channel_pending: bool,
+    channel_ptr: u64,
+    sleep_deadline: u64,
+    sleep_slices: u64,
+    sleep_run_ticks: u64,
 }
 
 const EMPTY_CWD: [u8; vfs::MAX_PATH_BYTES] = {
@@ -157,6 +169,12 @@ impl Pcb {
         fs_nr: 0,
         fs_args: [0; 4],
         fds: [vfs::FdEntry::CLOSED; vfs::MAX_FDS],
+        is_compositor: false,
+        channel_pending: false,
+        channel_ptr: 0,
+        sleep_deadline: 0,
+        sleep_slices: 0,
+        sleep_run_ticks: 0,
     };
 }
 
@@ -219,6 +237,8 @@ static CONSOLE_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static IDLE_HALTS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_WAITERS: AtomicU64 = AtomicU64::new(0);
+static SLEEP_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static SLEEP_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
 static mut FS_LOCK_HELD: bool = false;
 
 core::arch::global_asm!(
@@ -407,7 +427,9 @@ pub fn live_count() -> u64 {
             | ProcessState::Running
             | ProcessState::Blocked
             | ProcessState::BlockedConsole
-            | ProcessState::BlockedFsLock => count += 1,
+            | ProcessState::BlockedFsLock
+            | ProcessState::BlockedChannel
+            | ProcessState::BlockedSleep => count += 1,
             _ => {}
         }
     }
@@ -459,6 +481,12 @@ pub fn init() -> bool {
         kprintln!("FORGEFRAME: FATAL: m2c clean FPU state constants are wrong");
         return false;
     }
+    #[cfg(any(
+        not(feature = "qemu-test-exit"),
+        feature = "m4a-gate-test",
+        feature = "m4a-crash-test"
+    ))]
+    crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
     true
 }
@@ -502,7 +530,20 @@ pub fn spawn(
     case: u64,
     parent_pid: u64,
 ) -> Result<u64, SpawnError> {
-    spawn_configured(name, image, elf_label, case, parent_pid, None, 0)
+    spawn_configured(name, image, elf_label, case, parent_pid, None, 0, false)
+}
+
+/// Spawn the first process with the M4A compositor role. A second call spawns
+/// an ordinary process whose framebuffer request is refused with -3.
+#[allow(dead_code)]
+pub fn spawn_compositor(
+    name: &'static str,
+    image: &[u8],
+    elf_label: &'static str,
+    case: u64,
+    parent_pid: u64,
+) -> Result<u64, SpawnError> {
+    spawn_configured(name, image, elf_label, case, parent_pid, None, 0, true)
 }
 
 /// M3E spawn path with an optional argument page. The existing internal
@@ -515,6 +556,7 @@ fn spawn_configured(
     parent_pid: u64,
     args_page: Option<&[u8; process::USER_ARG_PAGE_SIZE]>,
     argc: u64,
+    compositor_role: bool,
 ) -> Result<u64, SpawnError> {
     if !INITIALIZED.load(Ordering::SeqCst) {
         return Err(SpawnError::Invariant("scheduler-uninitialised"));
@@ -598,6 +640,20 @@ fn spawn_configured(
         pcb.saved.rflags = 0x202;
         pcb.saved.rsp = USER_STACK_TOP - 8;
         pcb.saved.ss = gdt::USER_DATA_SELECTOR as u64 | 3;
+        let assigned = if compositor_role {
+            crate::ipc::assign_compositor(slot, pid)
+        } else {
+            false
+        };
+        pcb.is_compositor = assigned;
+        if compositor_role {
+            kprintln!(
+                "FORGEFRAME: m4a compositor role pid={} slot={} assigned={}",
+                pid,
+                slot,
+                yes_no(assigned)
+            );
+        }
     }
     // Ownership has moved into the target PCB; clear the static scratch copy
     // so stale frame ids cannot be mistaken for frames still owned by it.
@@ -747,7 +803,7 @@ pub fn syscall_spawn_current(frame: &SyscallFrame) -> u64 {
     let path = core::str::from_utf8(&normalized_path[..normalized_len]).unwrap_or("?");
     let image = unsafe { core::slice::from_raw_parts(elf_pointer as *const u8, size) };
     let arg_page = unsafe { &*core::ptr::addr_of!(SPAWN_ARG_PAGE) };
-    match spawn_configured("disk-program", image, "disk.elf", 0, pid, Some(arg_page), argc) {
+    match spawn_configured("disk-program", image, "disk.elf", 0, pid, Some(arg_page), argc, false) {
         Ok(child) => child,
         Err(SpawnError::ElfRefused(reason)) => {
             kprintln!(
@@ -877,6 +933,53 @@ pub fn note_syscall() {
     }
 }
 
+fn sleepers_expired(now: u64) -> bool {
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::BlockedSleep && now >= pcb.sleep_deadline {
+            return true;
+        }
+    }
+    false
+}
+
+/// Wake processes whose tick deadline has passed. Runs outside interrupt
+/// context in the scheduler loop, so logging is safe here.
+fn complete_sleeps() {
+    let now = crate::timer::ticks();
+    for slot in 0..MAX_PROCESSES {
+        let (blocked, deadline) = {
+            let pcb = pcb_ref(slot);
+            (pcb.state == ProcessState::BlockedSleep, pcb.sleep_deadline)
+        };
+        if !blocked || now < deadline {
+            continue;
+        }
+        let (pid, slices_asleep, run_asleep) = {
+            let pcb = pcb_mut(slot);
+            let slices_asleep = pcb.slices.saturating_sub(pcb.sleep_slices);
+            let run_asleep = pcb.run_ticks.saturating_sub(pcb.sleep_run_ticks);
+            pcb.sleep_deadline = 0;
+            pcb.sleep_slices = 0;
+            pcb.sleep_run_ticks = 0;
+            pcb.state = ProcessState::Ready;
+            pcb.saved.rax = 0;
+            (pcb.pid, slices_asleep, run_asleep)
+        };
+        if slices_asleep != 0 || run_asleep != 0 {
+            SLEEP_VIOLATIONS.fetch_add(1, Ordering::Relaxed);
+        }
+        kprintln!(
+            "FORGEFRAME: m4a sleep done pid={} deadline={} now={} slices-while-asleep={} run-ticks-while-asleep={}",
+            pid,
+            deadline,
+            now,
+            slices_asleep,
+            run_asleep
+        );
+    }
+}
+
 /// Timer tick hook called from the APIC/PIC tick path while IF=0 and the heap
 /// interrupt-context flag is set. It prints nothing and allocates nothing.
 pub fn on_timer_tick(frame: *mut TrapFrame) {
@@ -892,11 +995,12 @@ pub fn on_timer_tick(frame: *mut TrapFrame) {
     if trap.cs & 3 != 3 {
         return;
     }
+    let sleeper_ready = sleepers_expired(crate::timer::ticks());
     let preempt = {
         let pcb = pcb_mut(slot);
         pcb.run_ticks += 1;
         pcb.slice_used += 1;
-        if pcb.slice_used >= TIME_SLICE_TICKS {
+        if pcb.slice_used >= TIME_SLICE_TICKS || sleeper_ready {
             pcb.saved = *trap;
             // SAFETY: current process's FPU area, IF=0, CPL0.
             unsafe { pcb.fpu.save() };
@@ -925,6 +1029,37 @@ pub fn syscall_yield_current(frame: &SyscallFrame) -> ! {
     pcb.state = ProcessState::Ready;
     pcb.slice_used = 0;
     pcb.yields += 1;
+    enter_scheduler()
+}
+
+/// Block the current process until `ticks` timer ticks have elapsed. The
+/// process uses no time slices while it is in `BlockedSleep`.
+pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("sleep without a running process");
+    }
+    if ticks == 0 {
+        return 0;
+    }
+    let pid = pcb_ref(slot).pid;
+    let now = crate::timer::ticks();
+    let deadline = now.saturating_add(ticks);
+    save_current_syscall_context(frame, 0);
+    let pcb = pcb_mut(slot);
+    pcb.sleep_deadline = deadline;
+    pcb.sleep_slices = pcb.slices;
+    pcb.sleep_run_ticks = pcb.run_ticks;
+    pcb.slice_used = 0;
+    pcb.state = ProcessState::BlockedSleep;
+    SLEEP_BLOCKS.fetch_add(1, Ordering::Relaxed);
+    kprintln!(
+        "FORGEFRAME: m4a sleep block pid={} ticks={} now={} deadline={} state=blocked-sleep",
+        pid,
+        ticks,
+        now,
+        deadline
+    );
     enter_scheduler()
 }
 
@@ -1063,6 +1198,83 @@ fn complete_fs_waits() {
             number,
             result as i64
         );
+    }
+}
+
+/// Complete M4A channel receives that blocked in the scheduler loop. Runs
+/// outside interrupt context; no allocation and no spinning.
+fn complete_channel_waits() {
+    for slot in 0..MAX_PROCESSES {
+        let (blocked, pending) = {
+            let pcb = pcb_ref(slot);
+            (
+                pcb.state == ProcessState::BlockedChannel,
+                pcb.channel_pending,
+            )
+        };
+        if !blocked || !pending {
+            continue;
+        }
+        let (pid, root, pointer, is_compositor) = {
+            let pcb = pcb_ref(slot);
+            (pcb.pid, pcb.root, pcb.channel_ptr, pcb.is_compositor)
+        };
+        if let Some(result) =
+            crate::ipc::try_complete_recv(slot, pid, root, is_compositor, pointer)
+        {
+            let pcb = pcb_mut(slot);
+            pcb.channel_pending = false;
+            pcb.channel_ptr = 0;
+            pcb.state = ProcessState::Ready;
+            pcb.saved.rax = result;
+            kprintln!(
+                "FORGEFRAME: m4a channel recv completed pid={} ret={} state=ready",
+                pid,
+                result as i64
+            );
+        }
+    }
+}
+
+/// Execute one M4A syscall for the current process. A blocking receive saves
+/// the syscall context, marks the process BlockedChannel and sleeps in the
+/// scheduler until `complete_channel_waits` wakes it.
+pub fn syscall_ipc_current(frame: &SyscallFrame, number: u64) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("ipc syscall without a running process");
+    }
+    let (pid, root, is_compositor) = {
+        let pcb = pcb_ref(slot);
+        (pcb.pid, pcb.root, pcb.is_compositor)
+    };
+    let outcome = {
+        let pcb = pcb_mut(slot);
+        crate::ipc::dispatch(
+            number,
+            frame,
+            slot,
+            pid,
+            root,
+            &mut pcb.resources,
+            is_compositor,
+        )
+    };
+    match outcome {
+        crate::ipc::IpcOutcome::Done(value) => value,
+        crate::ipc::IpcOutcome::Block { ptr } => {
+            save_current_syscall_context(frame, 0);
+            let pcb = pcb_mut(slot);
+            pcb.state = ProcessState::BlockedChannel;
+            pcb.channel_pending = true;
+            pcb.channel_ptr = ptr;
+            kprintln!(
+                "FORGEFRAME: m4a channel recv blocked pid={} ptr=0x{:016x} state=blocked-channel",
+                pid,
+                ptr
+            );
+            enter_scheduler()
+        }
     }
 }
 
@@ -1392,6 +1604,23 @@ fn record_and_reap(slot: usize, reason: &'static str) {
             snapshot.kill_reason
         );
     }
+    // M4A: unmap shared/framebuffer pages and release handles/channels before
+    // the process's own page-table frames are freed.
+    crate::ipc::release_process(slot, snapshot.pid, snapshot.root);
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
+    if snapshot.is_compositor {
+        crate::framebuffer::console_restore_after_compositor();
+        let reason = if snapshot.killed {
+            snapshot.kill_reason
+        } else {
+            "exit"
+        };
+        kprintln!(
+            "FORGEFRAME: m4a compositor ended pid={} reason={} action=restore-kernel-console",
+            snapshot.pid,
+            reason
+        );
+    }
     let (freed, failed) = process::release_resources(&snapshot.resources);
     history_record(RunRecord {
         pid: snapshot.pid,
@@ -1477,6 +1706,11 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.console_pending = false;
         pcb.console_ptr = 0;
         pcb.console_len = 0;
+        pcb.channel_pending = false;
+        pcb.channel_ptr = 0;
+        pcb.sleep_deadline = 0;
+        pcb.sleep_slices = 0;
+        pcb.sleep_run_ticks = 0;
         if pcb.fs_pending {
             FS_LOCK_WAITERS.fetch_sub(1, Ordering::Relaxed);
         }
@@ -1484,6 +1718,9 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.fs_nr = 0;
         pcb.fs_args = [0; 4];
     }
+    // M4A: release channel queues and mark the compositor dead immediately.
+    // This only updates bounded static state; no allocation or frame free.
+    crate::ipc::on_process_zombie(slot, pid);
     // Children of an exiting process become orphans; the kernel reaps them.
     for child in 0..MAX_PROCESSES {
         if child == slot {
@@ -1653,6 +1890,8 @@ fn parent_alive(parent_pid: u64) -> bool {
                 | ProcessState::Blocked
                 | ProcessState::BlockedConsole
                 | ProcessState::BlockedFsLock
+                | ProcessState::BlockedChannel
+                | ProcessState::BlockedSleep
         ),
         None => false,
     }
@@ -1757,15 +1996,46 @@ pub fn console_block_count() -> u64 {
     CONSOLE_BLOCKS.load(Ordering::Relaxed)
 }
 
-fn scheduler_loop(stop_live_at_most: Option<u64>, stop_on_fs_lock: bool) {
+/// Count of blocking sleep calls.
+#[allow(dead_code)]
+pub fn sleep_block_count() -> u64 {
+    SLEEP_BLOCKS.load(Ordering::Relaxed)
+}
+
+/// Count of sleeps that wrongly used time slices or run ticks while blocked.
+#[allow(dead_code)]
+pub fn sleep_violation_count() -> u64 {
+    SLEEP_VIOLATIONS.load(Ordering::Relaxed)
+}
+
+fn scheduler_loop(
+    stop_live_at_most: Option<u64>,
+    stop_on_fs_lock: bool,
+    stop_pid: Option<u64>,
+    stop_after_ticks: Option<u64>,
+    stop_all_blocked: bool,
+) {
     if !INITIALIZED.load(Ordering::SeqCst) {
         fatal("scheduler used before init");
     }
     cpu::disable_interrupts();
+    let deadline = stop_after_ticks.map(|ticks| crate::timer::ticks().saturating_add(ticks));
     loop {
         reap_deferred();
         complete_console_reads();
         complete_fs_waits();
+        complete_channel_waits();
+        complete_sleeps();
+        if let Some(pid) = stop_pid {
+            if slot_for_pid(pid).is_none() {
+                return;
+            }
+        }
+        if let Some(deadline) = deadline {
+            if crate::timer::ticks() >= deadline {
+                return;
+            }
+        }
         if stop_on_fs_lock {
             let mut blocked = false;
             for slot in 0..MAX_PROCESSES {
@@ -1783,6 +2053,9 @@ fn scheduler_loop(stop_live_at_most: Option<u64>, stop_on_fs_lock: bool) {
                 return;
             }
         }
+        if stop_all_blocked && pick_ready().is_none() && live_count() > 0 {
+            return;
+        }
         if let Some(slot) = pick_ready() {
             launch_slot(slot);
             continue;
@@ -1791,12 +2064,18 @@ fn scheduler_loop(stop_live_at_most: Option<u64>, stop_on_fs_lock: bool) {
             // Reap any last orphan left by the final process.
             reap_deferred();
             if live_count() == 0 && zombie_count() == 0 {
-                // The system is idle: the next round-robin search starts at
-                // slot 0 rather than an old cursor from a recycled slot.
-                unsafe {
-                    *core::ptr::addr_of_mut!(LAST_SLOT) = NO_SLOT;
+                if deadline.is_none() {
+                    // The system is idle: the next round-robin search starts at
+                    // slot 0 rather than an old cursor from a recycled slot.
+                    unsafe {
+                        *core::ptr::addr_of_mut!(LAST_SLOT) = NO_SLOT;
+                    }
+                    return;
                 }
-                return;
+                // A timed run (screenshot window) keeps halting until its
+                // deadline even after every process has exited.
+                idle_halt_once();
+                continue;
             }
             continue;
         }
@@ -1809,14 +2088,54 @@ fn scheduler_loop(stop_live_at_most: Option<u64>, stop_on_fs_lock: bool) {
 /// Run ready processes round robin until there are no live processes left.
 /// All reaping and wait completion happen here, outside interrupt context.
 pub fn run_until_no_live() {
-    scheduler_loop(None, false);
+    scheduler_loop(None, false, None, None, false);
+}
+
+/// M4A gate/desktop helper: run until the given pid has been reaped.
+#[allow(dead_code)]
+pub fn run_until_pid_gone(pid: u64) {
+    scheduler_loop(None, false, Some(pid), None, false);
+}
+
+/// M4A gate/desktop helper: run the scheduler for at least `ticks` timer ticks.
+#[allow(dead_code)]
+pub fn run_for_ticks(ticks: u64) {
+    scheduler_loop(None, false, None, Some(ticks), false);
+}
+
+/// M4A gate helper: run until every live process is blocked.
+#[cfg(any(feature = "m4a-gate-test", feature = "m4a-crash-test"))]
+pub fn run_until_all_blocked() {
+    scheduler_loop(None, false, None, None, true);
+}
+
+/// M4A gate helper: mark every live process for termination. The caller runs
+/// the scheduler afterwards so reaping happens outside interrupt context.
+#[cfg(any(feature = "m4a-gate-test", feature = "m4a-crash-test"))]
+pub fn gate_terminate_all() {
+    for slot in 0..MAX_PROCESSES {
+        let state = pcb_ref(slot).state;
+        if state != ProcessState::Empty && state != ProcessState::Zombie {
+            let pid = pcb_ref(slot).pid;
+            mark_zombie(
+                slot,
+                process::kill_status("gate-terminate"),
+                true,
+                "gate-terminate",
+            );
+            kprintln!(
+                "FORGEFRAME: m4a gate terminate pid={} reason=gate-terminate",
+                pid
+            );
+        }
+    }
 }
 
 /// Gate helper: run the scheduler until at most `limit` live processes remain,
 /// leaving zombies in place so the gate can inspect them before more spawns.
 #[cfg(feature = "m2c-gate-test")]
 pub fn run_until_live_at_most(limit: u64) {
-    scheduler_loop(Some(limit), false);
+    scheduler_loop(Some(limit), false, None, None, false);
 }
 
 /// Gate helper: hold the filesystem lock from kernel context to prove that a
@@ -1850,7 +2169,7 @@ pub fn fs_lock_block_count() -> u64 {
 /// until no live processes remain.
 #[cfg(feature = "m3d-gate-test")]
 pub fn run_until_fs_lock_blocked() -> Option<u64> {
-    scheduler_loop(None, true);
+    scheduler_loop(None, true, None, None, false);
     for slot in 0..MAX_PROCESSES {
         let pcb = pcb_ref(slot);
         if pcb.state == ProcessState::BlockedFsLock {
@@ -1872,7 +2191,11 @@ pub fn idle_forever() -> ! {
 
 /// Idle task probe used by the M2C gate after every live process is gone: halt
 /// with interrupts enabled until at least `min_ticks` timer ticks arrive.
-#[cfg(feature = "m2c-gate-test")]
+#[cfg(any(
+    feature = "m2c-gate-test",
+    feature = "m4a-gate-test",
+    feature = "m4a-crash-test"
+))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();
     let before = timer::ticks();

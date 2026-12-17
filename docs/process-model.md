@@ -318,7 +318,7 @@ and gets no kernel privileges; the kernel does not implement the NT kernel ABI
 or Windows drivers. This is planned work: Forgeframe does not run Windows
 programs today.
 
-## Syscall ABI (M3E version)
+## Syscall ABI (M4A version)
 
 - x86_64 `syscall`/`sysret`; SYSCALL loads CS/SS from `IA32_STAR`, clears
   IF/DF/TF/AC via `IA32_FMASK`, and enters `IA32_LSTAR`. The entry stub
@@ -327,7 +327,7 @@ programs today.
 - Number in `rax`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`.
 - Return value in `rax`: non-negative result, or a negative error code from a
   small fixed set (`-1` invalid argument, `-2` bad pointer, `-3` not permitted,
-  `-4` would block, `-5` not found, `-6` descriptor table full, `-7` exists,
+  `-4` channel queue full (M4A), `-5` not found, `-6` descriptor table full, `-7` exists,
   `-8` not a directory, `-9` is a directory, `-10` not empty, `-11` no space,
   `-12` too large, `-14` I/O error).
 - No user pointer is dereferenced before validation. Copy-in and copy-out happen
@@ -363,7 +363,17 @@ the test range. All other numbers are reserved and return `-1`
 | 15 | assigned (M3D) | `chdir(path, len, 0)` | `rdi` path, `rsi` length; set the per-process current directory to an existing validated directory |
 | 16 | assigned (M3D) | `readdir_fd(fd, index, buf, len)` | `rdi` directory fd, `rsi` index, `rdx` buffer, `r10` length; list a VFS directory (length-prefixed name; EOF `0`, small buffer `-1`) |
 | 17 | assigned (M3E) | `spawn(path, len, argv_ptr, argc)` | `rdi` path pointer, `rsi` length, `rdx` argv pointer (`u64` array), `r10` argc; reads an ELF64 from `/disk` through the M2B loader, copies the argument page through validated helpers, returns child pid or a negative error |
-| 18..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 18 | assigned (M4A) | `shm_create(size)` | `rdi` size in bytes; must be non-zero and a multiple of 4096; returns a per-process handle or `-1` bad size, `-12` larger than 128 pages (512 KiB), `-11` handle table or system cap full |
+| 19 | assigned (M4A) | `shm_map(handle)` | `rdi` handle; maps the object read/write, NX, user at `0x40000000 + slot*0x80000`; returns the base address or `-1` bad handle, `-11` mapping cap (4) or table/frame limit |
+| 20 | assigned (M4A) | `shm_unmap(addr)` | `rdi` mapping base; unmaps every page of that mapping and drops its object reference; returns `0` or `-1` not mapped |
+| 21 | assigned (M4A) | `handle_close(handle)` | `rdi` handle; closes the handle and drops its object reference; returns `0` or `-1` bad handle |
+| 22 | assigned (M4A) | `channel_open()` | no arguments; opens the calling client's bounded channel to the compositor; returns `0`, `-3` compositor role, `-5` no compositor, `-7` already open, `-11` channel table full (8) |
+| 23 | assigned (M4A) | `channel_send(peer_pid, msg_ptr)` | `rdi` peer pid (0 for a client to the compositor; client pid for the compositor), `rsi` 64-byte message; returns `0`, `-1` bad peer/handle, `-2` bad pointer, `-3` no channel/role, `-4` queue full (8), `-5` peer gone, `-11` receiver handle table full |
+| 24 | assigned (M4A) | `channel_recv(msg_ptr)` | `rdi` 64-byte message destination; copies one queued message or blocks in `BlockedChannel` until one arrives; returns `0`, `-2` bad pointer, `-3` no channel, `-5` compositor gone; a dead client is reported to the compositor as `MSG_PEER_GONE` |
+| 25 | assigned (M4A) | `fb_map(info_ptr, len)` | `rdi` 96-byte `FbInfo` destination, `rsi` length; only the first process started as compositor may map the framebuffer; maps uncached (PCD+PWT), NX, read/write user pages and suspends the kernel text console; returns `0`, `-1` short buffer, `-2` bad pointer, `-3` not compositor, `-5` no framebuffer, `-11` table/frame limit, `-12` more than 4096 pages |
+| 26 | assigned (M4A) | `shm_size(handle)` | `rdi` handle; returns the object size in bytes or `-1` bad handle |
+| 27 | assigned (M4A) | `sleep(ticks)` | `rdi` tick count; blocks in `BlockedSleep` until the tick deadline and returns `0`; zero ticks returns immediately |
+| 28..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -377,6 +387,46 @@ normal builds never dispatch the test range `0x7F00..=0x7FFF`.
 
 The shell, file manager and compositor use this same surface; none gets a
 privileged shortcut.
+
+### M4A shared memory, handles, channels and framebuffer grant
+
+All M4A state is static and bounded; no syscall allocates from the kernel heap
+and no interrupt handler touches it. Every user pointer is validated through
+the copy helpers before use.
+
+| Limit | Value |
+| --- | --- |
+| Handles per process | 8 |
+| Shared-memory objects system-wide | 12 |
+| Pages per shared-memory object | 128 (512 KiB) |
+| Shared-memory pages system-wide | 512 (2 MiB) |
+| Shared-memory mappings per process | 4 |
+| Channels | 8 |
+| Messages per channel direction | 8 |
+| Message size | 64 bytes |
+| Shared-memory mapping window | `0x40000000`, four 512 KiB slots |
+| Framebuffer mapping window | `0x50000000`, up to 4096 pages |
+
+- A handle is an index into the calling process's own table. The same number
+  in another process names nothing; handles are translated only when a message
+  carries `MSG_FLAG_PASS_HANDLE` through the compositor channel. A forged or
+  closed handle returns `-1`.
+- A shared-memory object is freed when its last handle and its last mapping
+  are gone. Mappings are read/write, NX and user; the writable+executable
+  combination is refused.
+- Only the first process spawned with the compositor role may call `fb_map`.
+  Any other process gets `-3`. The mapping uses PCD+PWT (uncached; IA32_PAT is
+  not reprogrammed) and NX. When the compositor maps it, the kernel stops
+  drawing the text console to the screen and keeps serial output. When the
+  compositor dies, the kernel unmaps its pages, takes the screen back, redraws
+  the console and logs `reason=<fault-or-exit> action=restore-kernel-console`.
+- A client's `channel_recv` blocks in `ProcessState::BlockedChannel`; the
+  scheduler loop completes it when a message arrives or the compositor dies.
+  The compositor's receive blocks the same way until a client message or a
+  synthetic `MSG_PEER_GONE` arrives. A full queue returns `-4`; a dead peer
+  returns `-5`.
+- Message layout (little-endian, 64 bytes): `kind u32@0`, `flags u32@4`,
+  `sender_pid u64@8`, `arg0..arg4 u64@16..48`, `handle u64@56`.
 
 ## Fault containment proof
 

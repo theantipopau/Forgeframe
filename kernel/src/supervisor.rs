@@ -80,6 +80,39 @@ pub fn leak_failures() -> u64 {
 /// Run the shell supervisor until the restart limit is reached.
 #[cfg(any(feature = "m3b-gate-test", not(feature = "qemu-test-exit")))]
 pub fn supervise() -> SupervisorSummary {
+    #[cfg(not(feature = "qemu-test-exit"))]
+    crate::framebuffer::terminal_arm();
+    #[allow(unused_mut)]
+    let mut desktop_live = 0u64;
+    #[cfg(feature = "m4a-desktop")]
+    if crate::limine::desktop_profile_requested() {
+        let comp = match sched::spawn_compositor(
+            "compositor",
+            process::COMPOSITOR_ELF,
+            "compositor.elf",
+            0,
+            0,
+        ) {
+            Ok(pid) => pid,
+            Err(_) => fatal("compositor spawn failed"),
+        };
+        let demo_a = match sched::spawn("demo-a", process::DEMO_ELF, "demo.elf", 0, 0) {
+            Ok(pid) => pid,
+            Err(_) => fatal("demo-a spawn failed"),
+        };
+        let demo_b = match sched::spawn("demo-b", process::DEMO_ELF, "demo.elf", 1, 0) {
+            Ok(pid) => pid,
+            Err(_) => fatal("demo-b spawn failed"),
+        };
+        desktop_live = sched::live_count();
+        kprintln!(
+            "FORGEFRAME: m4a desktop start profile=desktop compositor-pid={} demo-a-pid={} demo-b-pid={} live={}",
+            comp,
+            demo_a,
+            demo_b,
+            desktop_live
+        );
+    }
     let Some(stats) = frames::stats() else {
         fatal("frame stats unavailable");
     };
@@ -91,16 +124,15 @@ pub fn supervise() -> SupervisorSummary {
     SHELL_TERMINATIONS.store(0, Ordering::SeqCst);
     LEAK_FAILURES.store(0, Ordering::SeqCst);
     kprintln!(
-        "FORGEFRAME: m3b supervisor start shell=m3b.elf max-restarts={} max-line-bytes={} baseline-free-frames={} baseline-allocated-frames={} baseline-heap-in-use={}",
+        "FORGEFRAME: m3b supervisor start shell=m3b.elf max-restarts={} max-line-bytes={} baseline-free-frames={} baseline-allocated-frames={} baseline-heap-in-use={} desktop-live={}",
         MAX_SHELL_RESTARTS,
         SHELL_MAX_LINE_BYTES,
         baseline_free,
         baseline_allocated,
-        baseline_heap
+        baseline_heap,
+        desktop_live
     );
 
-    #[cfg(not(feature = "qemu-test-exit"))]
-    crate::framebuffer::terminal_arm();
     let mut restarts = 0u64;
     let mut terminations = 0u64;
     loop {
@@ -122,7 +154,7 @@ pub fn supervise() -> SupervisorSummary {
                 pid
             );
         }
-        sched::run_until_no_live();
+        sched::run_until_pid_gone(pid);
         let record = match sched::history_for(pid) {
             Some(record) => record,
             None => fatal("shell history record missing after reap"),
@@ -143,9 +175,9 @@ pub fn supervise() -> SupervisorSummary {
         let clean = free_equal
             && allocated_equal
             && heap_equal
-            && live == 0
+            && live == desktop_live
             && zombies == 0
-            && occupied == 0;
+            && occupied == live;
         if !clean {
             LEAK_FAILURES.fetch_add(1, Ordering::SeqCst);
         }

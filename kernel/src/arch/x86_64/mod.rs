@@ -84,6 +84,12 @@ pub const QEMU_M3D_DIRTY_EXIT_CODE: u32 = 0x22;
 /// Exit value for a passed M3E exec-from-disk gate. QEMU turns it into status 71.
 #[cfg(feature = "m3e-gate-test")]
 pub const QEMU_M3E_EXIT_CODE: u32 = 0x23;
+/// Exit value for a passed M4A compositor gate. QEMU turns it into status 73.
+#[cfg(feature = "m4a-gate-test")]
+pub const QEMU_M4A_EXIT_CODE: u32 = 0x24;
+/// Exit value for a passed M4A compositor-crash gate. QEMU turns it into status 75.
+#[cfg(feature = "m4a-crash-test")]
+pub const QEMU_M4A_CRASH_EXIT_CODE: u32 = 0x25;
 
 /// Write one byte to an I/O port.
 ///
