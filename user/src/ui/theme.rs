@@ -1,13 +1,12 @@
-//! Forgeframe theme tokens: colour, spacing, radius and typography.
+//! Forgeframe theme tokens: colour, spacing, radius, typography and motion.
 //!
-//! `docs/specs/tokens.md` is not on main yet, so these names are provisional
-//! and listed in `docs/milestone-4d.md` for Agent 2 to align. Light and dark
-//! themes share the same semantic token names; one accent colour drives
-//! highlights, selection, focus and key controls.
+//! The names and values follow `docs/specs/tokens.md`. Dark, light and
+//! high-contrast themes share the same semantic token names; one accent colour
+//! drives highlights, selection and key controls.
 
 use super::draw::Color;
 
-/// Provisional accent colour shared by both themes.
+/// Default accent colour shared by all themes.
 pub const ACCENT: Color = 0x004C_9AFF;
 
 #[derive(Clone, Copy)]
@@ -26,6 +25,7 @@ pub struct Theme {
     pub color_pressed: Color,
     pub color_disabled: Color,
     pub color_selection: Color,
+    pub color_selection_text: Color,
     pub color_field_bg: Color,
     pub color_list_bg: Color,
     pub color_button: Color,
@@ -43,6 +43,10 @@ pub struct Theme {
     pub radius_lg: i64,
     pub font_scale_body: i64,
     pub font_scale_heading: i64,
+    pub focus_width: i64,
+    pub motion_fast_ms: u64,
+    pub motion_normal_ms: u64,
+    pub motion_slow_ms: u64,
 }
 
 pub const DARK: Theme = Theme {
@@ -54,12 +58,13 @@ pub const DARK: Theme = Theme {
     color_text_muted: 0x009A_A7B8,
     color_border: 0x003A_4A5E,
     color_accent: ACCENT,
-    color_accent_text: 0x00FF_FFFF,
+    color_accent_text: 0x000C_1420,
     color_focus: 0x00FF_FFFF,
     color_hover: 0x0034_465C,
     color_pressed: 0x001F_5FA8,
     color_disabled: 0x004A_5565,
     color_selection: 0x002F_6FBF,
+    color_selection_text: 0x00FF_FFFF,
     color_field_bg: 0x0018_212C,
     color_list_bg: 0x001E_2937,
     color_button: 0x002E_4055,
@@ -77,6 +82,10 @@ pub const DARK: Theme = Theme {
     radius_lg: 12,
     font_scale_body: 1,
     font_scale_heading: 2,
+    focus_width: 2,
+    motion_fast_ms: 90,
+    motion_normal_ms: 160,
+    motion_slow_ms: 220,
 };
 
 pub const LIGHT: Theme = Theme {
@@ -88,12 +97,13 @@ pub const LIGHT: Theme = Theme {
     color_text_muted: 0x005A_6678,
     color_border: 0x00C5_CDEB,
     color_accent: ACCENT,
-    color_accent_text: 0x00FF_FFFF,
+    color_accent_text: 0x000C_1420,
     color_focus: 0x001B_2430,
     color_hover: 0x00EA_F1FF,
     color_pressed: 0x00BF_D6FF,
     color_disabled: 0x00D5_DAE2,
     color_selection: 0x00BF_D6FF,
+    color_selection_text: 0x000C_1420,
     color_field_bg: 0x00FF_FFFF,
     color_list_bg: 0x00F7_F9FC,
     color_button: 0x00E6_EBF2,
@@ -111,4 +121,47 @@ pub const LIGHT: Theme = Theme {
     radius_lg: 12,
     font_scale_body: 1,
     font_scale_heading: 2,
+    focus_width: 2,
+    motion_fast_ms: 90,
+    motion_normal_ms: 160,
+    motion_slow_ms: 220,
+};
+
+pub const HIGH_CONTRAST: Theme = Theme {
+    name: "high-contrast",
+    color_bg: 0x0000_0000,
+    color_surface: 0x0000_0000,
+    color_surface_alt: 0x0016_1616,
+    color_text: 0x00FF_FFFF,
+    color_text_muted: 0x00D8_D8D8,
+    color_border: 0x00FF_FFFF,
+    color_accent: ACCENT,
+    color_accent_text: 0x0000_0000,
+    color_focus: 0x00FF_FF00,
+    color_hover: 0x0026_2626,
+    color_pressed: 0x004A_4A4A,
+    color_disabled: 0x0033_3333,
+    color_selection: 0x00FF_FF00,
+    color_selection_text: 0x0000_0000,
+    color_field_bg: 0x0000_0000,
+    color_list_bg: 0x0000_0000,
+    color_button: 0x001C_1C1C,
+    color_button_text: 0x00FF_FFFF,
+    color_title_bg: 0x0016_1616,
+    color_title_text: 0x00FF_FFFF,
+    color_cursor: 0x00FF_FFFF,
+    space_xs: 4,
+    space_sm: 8,
+    space_md: 12,
+    space_lg: 16,
+    space_xl: 24,
+    radius_sm: 4,
+    radius_md: 8,
+    radius_lg: 12,
+    font_scale_body: 1,
+    font_scale_heading: 2,
+    focus_width: 3,
+    motion_fast_ms: 90,
+    motion_normal_ms: 160,
+    motion_slow_ms: 220,
 };

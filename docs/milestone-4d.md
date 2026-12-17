@@ -25,10 +25,12 @@ No external crates are used. The library follows
   `build/generated/console_font.bin`; `scripts/build.sh` now generates the font
   asset before building user programs. Font sources and the blob format are
   unchanged.
-- **Theme (`ui::theme`):** colour, spacing, radius and typography tokens in one
-  module with `DARK` and `LIGHT` values and one shared `ACCENT` colour.
-  `docs/specs/tokens.md` is not on main yet, so the names below are
-  provisional for Agent 2 to align.
+- **Theme (`ui::theme`):** colour, spacing, radius, typography, focus-width and
+  motion tokens in one module with `DARK`, `LIGHT` and `HIGH_CONTRAST` values
+  and one shared `ACCENT` colour. Names and values follow
+  `docs/specs/tokens.md`; the token delta (`color_accent_text`, 
+  `color_selection_text`, `focus_width`, motion timings and the high-contrast
+  theme) is applied.
 - **Widgets (`ui::widgets`):** label, button (normal, hover, pressed, focused,
   disabled), single-line text field (cursor and backspace), list (scroll,
   selection, hover) and title bar. Tab and Shift+Tab move keyboard focus;
@@ -49,13 +51,14 @@ No external crates are used. The library follows
   The compositor, toolkit demo, legacy demo and M4A/M4B probes line-buffer
   each log line into one write syscall so COM1 output never interleaves.
 
-## Provisional theme token names
+## Theme token names (canonical, from `docs/specs/tokens.md`)
 
 Colour tokens: `color_bg`, `color_surface`, `color_surface_alt`, `color_text`,
 `color_text_muted`, `color_border`, `color_accent`, `color_accent_text`,
 `color_focus`, `color_hover`, `color_pressed`, `color_disabled`,
-`color_selection`, `color_field_bg`, `color_list_bg`, `color_button`,
-`color_button_text`, `color_title_bg`, `color_title_text`, `color_cursor`.
+`color_selection`, `color_selection_text`, `color_field_bg`, `color_list_bg`,
+`color_button`, `color_button_text`, `color_title_bg`, `color_title_text`,
+`color_cursor`.
 
 Spacing tokens: `space_xs` (4), `space_sm` (8), `space_md` (12), `space_lg`
 (16), `space_xl` (24).
@@ -65,7 +68,11 @@ Radius tokens: `radius_sm` (4), `radius_md` (8), `radius_lg` (12).
 Typography tokens: `font_scale_body` (1, 8x16), `font_scale_heading` (2,
 16x32).
 
-Accent: `ACCENT = 0x004C9AFF` (shared by both themes).
+Focus and motion: `focus_width` (2, high contrast 3), `motion_fast_ms` (90),
+`motion_normal_ms` (160), `motion_slow_ms` (220).
+
+Themes: `DARK`, `LIGHT`, `HIGH_CONTRAST`. Accent: `ACCENT = 0x004C9AFF`
+(shared by all themes).
 
 ## Toolkit API summary
 
@@ -75,7 +82,7 @@ Accent: `ACCENT = 0x004C9AFF` (shared by both themes).
 - `ui::font::{Font, CONSOLE_FONT_BLOB, embedded_font, draw_text, text_width,
   draw_text_clipped}`: `Font::parse`, `Font::from_blob`, `is_valid`, `reason`,
   `for_each_run`, `find`, `index_for`, `glyph_count`, `fallback_index`.
-- `ui::theme::{Theme, DARK, LIGHT, ACCENT}`.
+- `ui::theme::{Theme, DARK, LIGHT, HIGH_CONTRAST, ACCENT}`.
 - `ui::widgets::{Label, Button, ButtonState, TextField, List, TitleBar,
   TextBuffer}`.
 - `ui::app::{WindowClient, DamageList}`.

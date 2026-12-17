@@ -13,6 +13,28 @@ pub const MAX_FIELD_CHARS: usize = 32;
 pub const MAX_BUTTON_LABEL: usize = 24;
 pub const MAX_LIST_ITEMS: usize = 8;
 
+/// Draw the focus ring inside a rounded control using the theme focus width.
+fn draw_focus_ring(canvas: &mut Canvas, rect: Rect, radius: i64, theme: &Theme) {
+    let width = theme.focus_width.max(1);
+    let mut inset = 0i64;
+    while inset < width {
+        let w = rect.w - 2 * inset;
+        let h = rect.h - 2 * inset;
+        if w <= 0 || h <= 0 {
+            break;
+        }
+        canvas.stroke_rounded_rect(
+            rect.x + inset,
+            rect.y + inset,
+            w,
+            h,
+            (radius - inset).max(0),
+            theme.color_focus,
+        );
+        inset += 1;
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct TextBuffer {
     bytes: [u8; MAX_TEXT],
@@ -164,11 +186,6 @@ impl Button {
         } else {
             theme.color_button_text
         };
-        let border = if focused {
-            theme.color_focus
-        } else {
-            theme.color_border
-        };
         canvas.fill_rounded_rect(
             self.rect.x,
             self.rect.y,
@@ -177,14 +194,18 @@ impl Button {
             theme.radius_md,
             fill,
         );
-        canvas.stroke_rounded_rect(
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            theme.radius_md,
-            border,
-        );
+        if focused {
+            draw_focus_ring(canvas, self.rect, theme.radius_md, theme);
+        } else {
+            canvas.stroke_rounded_rect(
+                self.rect.x,
+                self.rect.y,
+                self.rect.w,
+                self.rect.h,
+                theme.radius_md,
+                theme.color_border,
+            );
+        }
         let scale = theme.font_scale_body;
         let text_w = font::text_width(font, self.label(), scale);
         let tx = self.rect.x + (self.rect.w - text_w) / 2;
@@ -228,11 +249,6 @@ impl TextField {
     }
 
     pub fn draw(&self, canvas: &mut Canvas, font: &Font, theme: &Theme, focused: bool) {
-        let border = if focused {
-            theme.color_focus
-        } else {
-            theme.color_border
-        };
         canvas.fill_rounded_rect(
             self.rect.x,
             self.rect.y,
@@ -241,14 +257,18 @@ impl TextField {
             theme.radius_sm,
             theme.color_field_bg,
         );
-        canvas.stroke_rounded_rect(
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            theme.radius_sm,
-            border,
-        );
+        if focused {
+            draw_focus_ring(canvas, self.rect, theme.radius_sm, theme);
+        } else {
+            canvas.stroke_rounded_rect(
+                self.rect.x,
+                self.rect.y,
+                self.rect.w,
+                self.rect.h,
+                theme.radius_sm,
+                theme.color_border,
+            );
+        }
         let scale = theme.font_scale_body;
         let tx = self.rect.x + theme.space_sm;
         let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
@@ -384,11 +404,6 @@ impl List {
         focused: bool,
         hovered_row: Option<usize>,
     ) {
-        let border = if focused {
-            theme.color_focus
-        } else {
-            theme.color_border
-        };
         canvas.fill_rounded_rect(
             self.rect.x,
             self.rect.y,
@@ -397,14 +412,18 @@ impl List {
             theme.radius_sm,
             theme.color_list_bg,
         );
-        canvas.stroke_rounded_rect(
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            theme.radius_sm,
-            border,
-        );
+        if focused {
+            draw_focus_ring(canvas, self.rect, theme.radius_sm, theme);
+        } else {
+            canvas.stroke_rounded_rect(
+                self.rect.x,
+                self.rect.y,
+                self.rect.w,
+                self.rect.h,
+                theme.radius_sm,
+                theme.color_border,
+            );
+        }
         let old = canvas.clip();
         canvas.set_clip(self.rect);
         let scale = theme.font_scale_body;
@@ -427,7 +446,7 @@ impl List {
                 canvas.fill_rect(row_x, row_y, row_w, row_height, theme.color_hover);
             }
             let text_color = if selected {
-                theme.color_accent_text
+                theme.color_selection_text
             } else {
                 theme.color_text
             };
