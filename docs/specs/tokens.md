@@ -9,8 +9,9 @@ radii, type scales, focus width or motion timings.
 
 - The M4D toolkit module `ui::theme` holds `DARK`, `LIGHT` and one shared
   `ACCENT` colour. Its provisional colour, spacing, radius and typography
-  names are adopted unchanged as the canonical names below. **No colour,
-  spacing, radius or typography token is renamed.**
+  names are adopted unchanged as the canonical names below; the `Theme`
+  field names match the token names one-to-one. **No colour, spacing, radius
+  or typography token is renamed.**
 - Two toolkit changes are required to match this specification:
   - `color_accent_text` is dark ink `#0c1420` in both themes. White on
     `#4c9aff` is only 2.85:1 and fails the text contrast target; `#0c1420` is
@@ -166,7 +167,7 @@ The taskbar spans the full screen width and has square corners (radius 0).
   1280x800 and 800x600.
 - At 125%, 150% and 200%, layout tokens (`space_*`, `radius_*`, `focus_width`,
   hit targets, borders and component metrics) multiply by the scale factor and
-  round to the nearest integer logical pixel, with a minimum of 1 px for any
+  round to the nearest physical pixel, with a minimum of 1 px for any
   non-zero line or gap.
 - Glyph scale stays an integer. The display-scale setting and its exact
   glyph-scale mapping belong to M4D; it must keep text crisp with integer

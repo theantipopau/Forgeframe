@@ -6,7 +6,7 @@ are logical pixels at 100%. `W` and `H` are the screen size.
 
 ## Surface and layout
 
-- Flyout surface 384x480 (height capped at `H - 72`), fill `color_surface`,
+- Flyout surface 384x480 (height capped at `H - 64`), fill `color_surface`,
   1 px `color_border`, clipped to `radius_lg` (12) by the compositor.
 - Position: `x = W - 8 - 384`, bottom edge 8 px above the taskbar:
   `y = H - 56 - 480`. On 1280x800 that is (888, 264); on 800x600 it is

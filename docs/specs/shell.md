@@ -49,7 +49,7 @@ Flyout sizes at 100%:
 | --- | --- | --- |
 | Start menu | 560 wide, `272 + grid_h` high; 348 high for 6 pinned apps (`grid_h = 76`) | `x = (W - w) / 2`, bottom at `H - 56` |
 | Quick Settings | 384 x 196 | `x = W - 8 - 384`, bottom at `H - 56` |
-| Notifications | 384 x 480, height capped at `H - 72` | `x = W - 8 - 384`, bottom at `H - 56` |
+| Notifications | 384 x 480, height capped at `H - 64` | `x = W - 8 - 384`, bottom at `H - 56` |
 
 On 1280x800: Start at (360, 396), Quick Settings at (888, 548),
 Notifications at (888, 264). On 800x600: Start at (120, 196), Quick Settings
