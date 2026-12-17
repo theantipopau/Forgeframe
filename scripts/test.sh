@@ -1327,7 +1327,7 @@ if ! python scripts/brand_asset.py --check \
     cat build/logs/brand-check.err
     exit 1
 fi
-echo "BRAND ASSETS: PASS (marks, lockup, banner, app icon, ICO, site WebPs, boot logo and brand sheet match a fresh SVG render)"
+echo "BRAND ASSETS: PASS (marks, lockup, banner, app icon, ICO, site WebPs, boot logo, wordmark and brand sheet match a fresh SVG render)"
 
 # ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no

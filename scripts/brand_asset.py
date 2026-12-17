@@ -17,6 +17,7 @@ Sources (assets/brand/src/):
   app_icon_512.svg  rounded app icon tile (#1b2430) with the white mark
   wordmark.svg      "Forgeframe OS" wordmark: white Forgeframe, blue OS
   wordmark_ink.svg  "Forgeframe OS" wordmark: brand ink Forgeframe, blue OS
+                    (same glyph paths as wordmark.svg; only fills differ)
   lockup_horizontal.svg  white mark + wordmark.svg (nested SVG image)
   hero_banner.svg   dark 1672x501 banner with stripes, mark and wordmark.svg
 
@@ -1150,8 +1151,22 @@ def _render_brand_sheet(
     sheet.save_png(os.path.join(out_root, "assets/brand/brand_sheet.png"))
 
 
+def _check_wordmark_variants() -> None:
+    """The white and brand ink wordmarks must share identical glyph geometry."""
+    geometry = []
+    for name in ("wordmark.svg", "wordmark_ink.svg"):
+        try:
+            root = ET.parse(_source_path(name)).getroot()
+        except (ET.ParseError, OSError) as error:
+            raise BrandError(f"{name}: cannot parse: {error}") from error
+        geometry.append([element.attrib.get("d") for element in root.iter() if element.tag.endswith("path")])
+    if geometry[0] != geometry[1]:
+        raise BrandError("wordmark.svg and wordmark_ink.svg must share the same glyph paths; only fills differ")
+
+
 def build(out_root: str, repo_root: str, include_sheet: bool = True, quiet: bool = False) -> list[str]:
     """Render every brand asset; return the relative paths written."""
+    _check_wordmark_variants()
     glyphs = (
         font_asset.parse_source(os.path.join(repo_root, "fonts/console/forgeframe-console.txt")),
         font_asset.parse_high_source(os.path.join(repo_root, "fonts/console/forgeframe-console-16x32.txt")),
