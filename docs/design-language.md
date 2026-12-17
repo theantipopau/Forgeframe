@@ -72,8 +72,10 @@ Forgeframe owns every visual and audio asset in the base system.
 
 - **Icons:** an original Forgeframe icon set with consistent stroke, corner and
   metaphor rules. Do not use, copy or trace any Microsoft icon.
-- **Logo and brand:** the existing Forgeframe mark and wordmark, used through
-  the brand rules already recorded in the repository.
+- **Logo and brand:** the Forgeframe frame-corner-and-ember mark (brand ink
+  `#1b2430` or white frame, brand orange `#ff8a3d` ember) and the existing
+  wordmark, used through the brand rules in
+  [`specs/icons.md`](specs/icons.md#brand-mark-v2).
 - **Colours:** Forgeframe colour tokens for surfaces, text, borders, accent and
   states. Tokens support light, dark and high-contrast themes.
 - **Wallpapers:** original Forgeframe wallpapers.

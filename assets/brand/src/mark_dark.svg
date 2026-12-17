@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Forgeframe mark: dark background</title>
+  <desc>The Forgeframe brand mark in white and brand orange on a dark rounded tile (#0c0f14). For dark and light surfaces where a tile is wanted.</desc>
+  <rect x="0" y="0" width="512" height="512" rx="96" ry="96" fill="#0c0f14"/>
+  <g transform="translate(64,64) scale(16)">
+    <path fill="#ffffff" d="M6.4,3 L21,3 L21,6.4 L6.4,6.4 L6.4,21 L3,21 L3,6.4 Q3,3 6.4,3 Z"/>
+    <path fill="#ff8a3d" d="M15.4,10.6 L19.8,15 L15.4,19.4 L11,15 Z"/>
+  </g>
+</svg>

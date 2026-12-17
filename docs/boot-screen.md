@@ -5,13 +5,19 @@ after M3B (`163e11d`).
 
 ## Brand sources and host conversion
 
-The two source PNGs are the single source of truth and are never edited by
-hand:
+The boot logo is built from two PNGs that are never edited by hand:
 
-- `imgs/mark_colour_transparent.png` (227x242, RGBA8)
-- `imgs/wordmark_large_transparent.png` (1064x163, RGBA8)
+- `imgs/mark_white_transparent.png` (256x256, RGBA8), rendered from the brand
+  SVG source `assets/brand/src/mark_white.svg` by `scripts/brand_asset.py`;
+  the white frame and brand orange ember read well on the dark `#0c0f14`
+  boot background
+- `imgs/wordmark_large_transparent.png` (1064x163, RGBA8), the existing
+  wordmark artwork
 
-`scripts/logo_asset.py --out build/generated/boot_logo.bin --manifest
+`scripts/brand_asset.py` renders the brand PNGs, ICO, site WebPs and review
+sheet from `assets/brand/src/` (see
+[`specs/icons.md`](specs/icons.md#brand-mark-v2)). `scripts/logo_asset.py
+--out build/generated/boot_logo.bin --manifest
 build/generated/boot_logo.txt` runs at build time from `scripts/build.sh` before
 Cargo. It uses only the Python standard library: a PNG decoder for 8-bit
 RGBA/RGB non-interlaced images (filters 0-4, chunk CRC validation), a 5-bit
@@ -20,8 +26,8 @@ colours, and a transparent palette entry 0. Runs are encoded as `(count, index)`
 for counts 1-254, or `(255, u16 count, index)` for longer runs. No external
 crates are added to the kernel.
 
-The generated blob is embedded with `include_bytes!` and is 51,804 bytes
-(mark 19,810 bytes, wordmark 31,982 bytes). At the Gate 2 commit (`df4cd19`)
+The generated blob is embedded with `include_bytes!` and is 34,462 bytes
+(mark 2,468 bytes, wordmark 31,982 bytes; mark 256x256). At the Gate 2 commit (`df4cd19`)
 the stripped release kernel grew from 286,768 bytes at M3B to 330,840 bytes, a
 44,072-byte delta within the 150 KiB logo budget (153,600 bytes). Later
 milestones add kernel code: `scripts/test.sh` still records the cumulative
@@ -50,7 +56,7 @@ untrusted input by `kernel/src/font.rs`.
 Layout uses the largest integer downscale factor from 1 to 8 that fits the
 logo and status block inside the framebuffer with a 16 px margin. On the
 default 1280x800 framebuffer the source pixels are used (divisor 1); at
-800x600 the logo is drawn at divisor 2 (`mark=113x121`, `wordmark=532x81`). If
+800x600 the logo is drawn at divisor 2 (`mark=128x128`, `wordmark=532x81`). If
 no factor fits, the screen falls back to the text status block centred on the
 background. A missing or unsupported framebuffer also falls back safely.
 

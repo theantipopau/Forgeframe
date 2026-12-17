@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 128" width="712" height="128">
+  <title>Forgeframe horizontal lockup</title>
+  <desc>The white and brand orange Forgeframe mark beside the existing Forgeframe OS wordmark (unchanged wordmark artwork) for dark backgrounds.</desc>
+  <g transform="translate(8,4) scale(5)">
+    <path fill="#ffffff" d="M6.4,3 L21,3 L21,6.4 L6.4,6.4 L6.4,21 L3,21 L3,6.4 Q3,3 6.4,3 Z"/>
+    <path fill="#ff8a3d" d="M15.4,10.6 L19.8,15 L15.4,19.4 L11,15 Z"/>
+  </g>
+  <image href="../../../imgs/wordmark_large_transparent.png" x="144" y="22" width="552" height="84.56"/>
+</svg>

@@ -13,7 +13,7 @@ installed system-wide.
 | Limine | 12.11.3 (`limine-binary.zip`, sha256 `e441f2c36038c3f59077f3ca0c4f1c67b90044353fad091d1ea2781f40d85cdd`) | BSD-2-Clause | Booting the kernel | `BOOTX64.EFI` (UEFI x86_64 loader) and the boot protocol implementation |
 | OVMF (edk2 via `rust-osdev/ovmf-prebuilt`) | `edk2-stable202611-r1` (`-bin.tar.xz`, sha256 `b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554`) | BSD-2-Clause-Patent | UEFI firmware in the VM | `x64/code.fd` (3,653,632 bytes) and `x64/vars.fd` (540,672 bytes) |
 | QEMU for Windows x86_64 | 10.2.0, build `20251224` (`qemu-w64-setup-20251224.exe`, sha512 `f37d9ee8f498879b7ca92a9959d30ce7971f9894f584de574f2ac6f5ba925a7265e9d8556d0f56bc75e4e384fc7cac6baed78a89c2e42cdbef109724f01ec16c`) | GPL-2.0 | Running the VM | `qemu-system-x86_64.exe`, BIOS/VGA ROMs, `isa-debug-exit` |
-| Python | 3.12 (host) | PSF-2.0 | Image builder, logo converter, font compiler, icon compiler, smoke test, screenshot tool | `scripts/*.py` need no third-party packages; `scripts/logo_asset.py`, `scripts/font_asset.py`, `scripts/font_gap_check.py`, `scripts/font_nearest_match.py`, `scripts/icon_asset.py` and `scripts/icon_check.py` use only the Python standard library (PNG decode, palette/RLE encode, glyph-source validation, bitmap compile, PNG specimen/compare/word-check writer, box/block gap check, 16x32-to-8x16 nearest-match check, strict SVG-subset parse and rasterise, FFICON1 compile/fixture writer/sheet renderer and strict decoder/check) |
+| Python | 3.12 (host) | PSF-2.0 | Image builder, logo converter, brand asset renderer, font compiler, icon compiler, smoke test, screenshot tool | `scripts/*.py` need no third-party packages; `scripts/logo_asset.py`, `scripts/brand_asset.py`, `scripts/webp_lossless.py`, `scripts/font_asset.py`, `scripts/font_gap_check.py`, `scripts/font_nearest_match.py`, `scripts/icon_asset.py` and `scripts/icon_check.py` use only the Python standard library (PNG decode, palette/RLE encode, brand SVG-subset parse and 4x-supersample rasterise, PNG/ICO writer, lossless WebP VP8L encoder, brand sheet renderer, glyph-source validation, bitmap compile, PNG specimen/compare/word-check writer, box/block gap check, 16x32-to-8x16 nearest-match check, strict SVG-subset parse and rasterise, FFICON1 compile/fixture writer/sheet renderer and strict decoder/check) |
 | 7-Zip | host install | LGPL-2.1-or-later | Unpacking the QEMU installer and the OVMF archive | Never invoked by the kernel or the image itself |
 | Git Bash (MSYS2) | host install | GPL-2.0-or-later | Shell for the scripts | Bash, `curl`, `sha256sum`, `unzip` |
 
@@ -99,8 +99,32 @@ These cost real debugging time, so they are recorded rather than hidden.
   `scripts/icon_blob.py` is the shared strict decoder. `scripts/icon_check.py`
   is the fixture/contrast/sheet check. `scripts/icon_nearest_match.py` checks
   that every 16 px icon is nearest to itself by the documented margin. The
-  format, parser rules, Start options and brand mark review are in
+  format, parser rules, Start options and brand mark v2 are in
   [`specs/icons.md`](specs/icons.md).
+
+## Brand assets
+
+- The Forgeframe brand mark and lockups are original artwork in
+  [`assets/brand/src/`](../assets/brand/src/): six SVG sources (colour,
+  white and dark-background marks, app icon, horizontal lockup and hero
+  banner) drawn from scratch for this repository under the code licence
+  (MIT OR Apache-2.0). The mark is the approved Start option C shape: a
+  top-left frame corner in brand ink `#1b2430` (or white) with an ember
+  diamond in brand orange `#ff8a3d`. The existing wordmark artwork
+  `imgs/wordmark_large_transparent.png` is referenced unchanged by the
+  lockup and banner sources.
+- `scripts/brand_asset.py` (Python standard library only) validates the
+  strict SVG subset, rasterises with 4x supersample coverage and
+  area-filtered image scaling, and writes the mark, lockup, banner, app
+  icon, `imgs/forgeframe.ico` (16-256 px), `imgs/img_suite.png`, site
+  favicon and WebPs, the boot logo input and
+  `assets/brand/brand_sheet.png`. `scripts/webp_lossless.py` (standard
+  library only) is its lossless WebP (VP8L) encoder, checked to
+  round-trip pixels exactly. The kernel boot logo blob is built by
+  `scripts/logo_asset.py` from the rendered white mark and the wordmark
+  (34,462 bytes, within the 150 KiB budget). No image editor, AI image
+  generator or third-party graphics library is used, and no bitmap is
+  edited by hand.
 
 ## Not used
 

@@ -1312,6 +1312,24 @@ fi
 echo "ICONS: PASS (18 icons, 144 glyphs, 33 malformed fixtures rejected, sheets match, 16 px nearest-match margin ok)"
 
 # ---------------------------------------------------------------------------
+# Brand assets: the SVG sources in assets/brand/src/ render to the committed
+# marks, lockup, banner, app icon, ICO, site WebPs, boot logo input and brand
+# sheet. brand_asset.py --check renders every asset to a temp directory and
+# compares it byte for byte with the committed file, so no brand bitmap is
+# hand-edited or AI-generated.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== brand asset: render SVG sources and compare with committed files =="
+if ! python scripts/brand_asset.py --check \
+    > build/logs/brand-check.out 2> build/logs/brand-check.err; then
+    echo "BRAND ASSETS: FAIL (brand asset render differs from committed files)"
+    cat build/logs/brand-check.out
+    cat build/logs/brand-check.err
+    exit 1
+fi
+echo "BRAND ASSETS: PASS (marks, lockup, banner, app icon, ICO, site WebPs, boot logo and brand sheet match a fresh SVG render)"
+
+# ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no
 # m3c-gate-test feature: its kernel must not contain the gate-only block
 # syscall handler, and calling the old number 9 or the reserved test-range

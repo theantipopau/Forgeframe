@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1672 501" width="1672" height="501">
+  <title>Forgeframe hero banner</title>
+  <desc>Dark Forgeframe banner with subtle diagonal stripes, the white and brand orange mark on the left and the existing Forgeframe OS wordmark on the right. Used by the README and the project site.</desc>
+  <rect x="0" y="0" width="1672" height="501" fill="#0c0f14"/>
+  <polygon points="1050,0 1230,0 750,501 570,501" fill="#101b2a"/>
+  <polygon points="1310,0 1420,0 940,501 830,501" fill="#142235"/>
+  <polygon points="1520,0 1620,0 1140,501 1040,501" fill="#101b2a"/>
+  <g transform="translate(94,70) scale(15)">
+    <path fill="#ffffff" d="M6.4,3 L21,3 L21,6.4 L6.4,6.4 L6.4,21 L3,21 L3,6.4 Q3,3 6.4,3 Z"/>
+    <path fill="#ff8a3d" d="M15.4,10.6 L19.8,15 L15.4,19.4 L11,15 Z"/>
+  </g>
+  <image href="../../../imgs/wordmark_large_transparent.png" x="446" y="166.24" width="1100" height="168.52"/>
+</svg>

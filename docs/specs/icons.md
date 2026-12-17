@@ -6,11 +6,11 @@ Status: **Specification and design assets** for M4D. It follows
 simple rectangle placeholder glyphs; this set is the original icon asset that
 replaces those placeholders. The icon boxes and sizes match the M4C shell
 metrics (`16x16` Start, search and tray glyphs, `24x24` taskbar and tile
-glyphs, `32x32` Start-grid glyphs). The Start button uses the new Forgeframe
+glyphs, `32x32` Start-grid glyphs). The Start button uses the Forgeframe
 Start mark (option C: a bold top-left frame corner with a solid ember
-diamond at lower right), not the four-pane brand mark in `imgs/`; see
-[Start mark options](#start-mark-options) and
-[Brand mark review](#brand-mark-review-not-changed).
+diamond at lower right), which is also the Forgeframe brand mark since
+brand v2; see [Start mark options](#start-mark-options) and
+[Brand mark v2](#brand-mark-v2).
 
 ## Style rules
 
@@ -90,36 +90,81 @@ Option C was approved from this sheet and is the default in `src/start.svg`
 byte-identical to `src/start.svg`, so the default and the options sheet cannot
 drift. To switch to option A or B, copy that option to `src/start.svg`, set
 `CURRENT_START_OPTION` in `scripts/icon_asset.py` to that option, update the
-status column above, recompile and rerun the checks. The Start button uses
-this Start mark, not the four-pane brand mark in `imgs/`.
+status column above, recompile and rerun the checks. Since brand v2 this
+Start mark is also the Forgeframe brand mark; see [Brand mark v2](#brand-mark-v2).
 
-## Brand mark review (not changed)
+## Brand mark v2
 
-The brand marks in `imgs/` were reviewed for the four-pane perspective shape
-that the Start icon must not resemble. These files share that shape and are
-**not changed** in this branch; they need a separate brand decision:
+The brand mark was replaced in the brand v2 rebrand. It is the approved Start
+option C shape: a bold top-left frame corner with a solid ember diamond at
+lower right. The ember uses brand orange `#ff8a3d` (the Forgeframe orange
+noted in [`tokens.md`](tokens.md)); the frame uses brand ink `#1b2430`
+(light `color_text` / dark `color_bg`). The white variant uses a white frame
+with the same orange ember for dark surfaces. The wordmark text style does
+not change: `imgs/wordmark_large_transparent.png` is the existing artwork,
+unchanged.
 
-| File | What it shows |
+SVG sources are in [`assets/brand/src/`](../../assets/brand/src/):
+
+| Source | Shows |
 | --- | --- |
-| `imgs/mark_colour_transparent.png` | Colour four-pane perspective mark |
-| `imgs/mark_white_transparent.png` | White four-pane perspective mark |
-| `imgs/mark_large_ondark.png` | Four-pane perspective mark on a dark tile |
-| `imgs/app_icon_512.png` | Four-pane perspective mark in a rounded app tile |
-| `imgs/forgeframe.ico` | Windows icon bundle of the app icon (16-256 px) |
-| `imgs/lockup_horizontal_transparent.png` | Four-pane mark plus wordmark |
-| `imgs/hero_banner_ondark.png` | Four-pane mark plus wordmark on a dark banner |
-| `imgs/img_suite.png` | Reference sheet showing the mark, app icon and lockup |
-| `imgs/boot-screen.png` | QEMU boot screenshot with the mark |
-| `imgs/boot-screen-800x600.png` | 800x600 QEMU boot screenshot with the mark |
+| `mark_colour.svg` | Colour mark on a 24x24 grid: brand ink frame, brand orange ember (light backgrounds) |
+| `mark_white.svg` | White mark on a 24x24 grid: white frame, brand orange ember (dark backgrounds) |
+| `mark_dark.svg` | White mark on a dark rounded tile (`#0c0f14`) |
+| `app_icon_512.svg` | App icon: rounded brand ink tile (`#1b2430`, border `#3a4a5e`) with the white mark |
+| `lockup_horizontal.svg` | White mark plus the unchanged wordmark PNG (712x128, transparent) |
+| `hero_banner.svg` | Dark 1672x501 banner: diagonal stripes, white mark, unchanged wordmark |
 
-The generated boot logo blob (`build/generated/boot_logo.bin`, built from
-`imgs/mark_colour_transparent.png` by `scripts/logo_asset.py`) and the site
-copies (`site/assets/mark.webp`, `site/assets/favicon.png`,
-`site/assets/hero-banner.webp`, `site/assets/boot-screen.webp`) also share the
-shape. These files do not:
-`imgs/wordmark_large_transparent.png` (wordmark only),
-`imgs/shell-session.png` and `imgs/shell-session-800x600.png` (terminal
-captures).
+`scripts/brand_asset.py` (Python standard library only) parses this strict SVG
+subset (solid fills, paths, rects, circles, polygons, translated/scaled
+groups and local PNG `<image>` references), rasterises at 4x supersample
+coverage with area-filtered image scaling, and writes every brand bitmap
+deterministically. No bitmap is hand-edited or AI-generated.
+`scripts/webp_lossless.py` (standard library only) encodes the lossless VP8L
+WebPs. Run `python scripts/brand_asset.py` to regenerate everything from the
+SVG sources, or `python scripts/brand_asset.py --check` to render to a temp
+directory and compare with the committed files.
+
+Rendered files (all listed here were replaced in brand v2):
+
+| File | Size | Shows |
+| --- | --- | --- |
+| `imgs/mark_colour_transparent.png` | 256x256 | Colour mark (ink frame, orange ember), 32 px transparent margin |
+| `imgs/mark_white_transparent.png` | 256x256 | White mark (white frame, orange ember), 32 px transparent margin |
+| `imgs/mark_large_ondark.png` | 512x512 | White mark on a dark rounded tile (`#0c0f14`) |
+| `imgs/app_icon_512.png` | 512x512 | Rounded brand ink app icon with the white mark, transparent corners |
+| `imgs/forgeframe.ico` | 16-256 | Windows icon bundle rendered from `app_icon_512.svg` at 16, 24, 32, 48, 64, 128 and 256 px |
+| `imgs/lockup_horizontal_transparent.png` | 712x128 | White mark plus unchanged wordmark, transparent |
+| `imgs/hero_banner_ondark.png` | 1672x501 | Dark banner with diagonal stripes, white mark and wordmark |
+| `imgs/img_suite.png` | 1672x941 | Reference sheet: hero banner, app icon, colour mark on light, white mark on dark, lockup |
+| `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot with the new mark (recaptured) |
+| `imgs/boot-screen-800x600.png` | 800x600 | Real QEMU boot screenshot at 800x600 (downscale 2, recaptured) |
+| `assets/brand/brand_sheet.png` | 1920x3443 | Review sheet: mark 16-512 px on dark and light, lockup, app icon, dark mark, banner, old vs new boot screen |
+
+Site assets rendered from the same sources:
+
+| File | Size | Shows |
+| --- | --- | --- |
+| `site/assets/favicon.png` | 64x64 | App icon PNG |
+| `site/assets/mark.webp` | 64x64 | Dark-background mark on a dark tile, lossless WebP |
+| `site/assets/hero-banner.webp` | 1672x501 | Hero banner, lossless WebP |
+| `site/assets/boot-screen.webp` | 1280x800 | Lossless WebP of `imgs/boot-screen.png` |
+
+The kernel boot logo (`build/generated/boot_logo.bin`) is built at build time
+by `scripts/logo_asset.py` from the rendered white mark
+(`imgs/mark_white_transparent.png`) and the unchanged wordmark: 34,462 bytes
+(mark 2,468, wordmark 31,982, mark 256x256), within the 150 KiB
+(153,600-byte) budget. `docs/boot-screen.md` records the layout at 1280x800
+and 800x600.
+
+These files do not change: `imgs/wordmark_large_transparent.png` (existing
+wordmark), `imgs/shell-session.png` and `imgs/shell-session-800x600.png`
+(terminal captures), `site/assets/shell-session.webp` and
+`site/assets/font-specimen.webp`. `assets/brand/reference/old-boot-screen.png`
+keeps the pre-v2 1280x800 QEMU capture only for the old-versus-new comparison
+on the brand sheet. The shell's M4C placeholder glyphs (including the Start
+placeholder in `user/src/shell.rs`) are unchanged until the FFICON1 blob is
+wired into the shell in M4D.
 
 ## Themes, variants and tinting
 
@@ -517,7 +562,8 @@ Replace `draw_icon` with a call to `ui::icons` using this table:
   (`do-not-disturb`, blob ID 17); the Quick Settings tile label still carries
   the state.
 - The Start button uses blob ID 0 (`start`), the approved frame-corner and
-  ember Start mark. It does not use the four-pane brand mark in `imgs/`. The
+  ember Start mark, which is also the brand v2 mark (see
+  [Brand mark v2](#brand-mark-v2)). The
   Shell icon (blob ID 8) is a window frame with a solid taskbar strip and a
   small Start diamond; it replaces the old four-square taskbar mark.
 

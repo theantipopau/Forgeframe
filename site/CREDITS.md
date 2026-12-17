@@ -69,12 +69,16 @@ SOFTWARE.
 
 | Site asset | Source in this repository | Notes |
 | --- | --- | --- |
-| `assets/hero-banner.webp` | `imgs/hero_banner_ondark.png` | Forgeframe banner, 1672x501, WebP quality 82. |
+| `assets/hero-banner.webp` | `imgs/hero_banner_ondark.png` | Forgeframe banner, 1672x501, lossless WebP (rendered from `assets/brand/src/hero_banner.svg`). |
 | `assets/boot-screen.webp` | `imgs/boot-screen.png` | Real QEMU boot capture, 1280x800, lossless WebP. |
 | `assets/shell-session.webp` | `imgs/shell-session.png` | Real QEMU shell capture, 1280x800, lossless WebP. |
 | `assets/font-specimen.webp` | `fonts/console/specimen.png` | Forgeframe Console specimen, 720x870, lossless WebP. |
-| `assets/mark.webp` | `imgs/mark_colour_transparent.png` | Forgeframe mark, 64x68, lossless WebP. |
-| `assets/favicon.png` | `imgs/app_icon_512.png` | Forgeframe application icon, 64x64 PNG. |
+| `assets/mark.webp` | `assets/brand/src/mark_dark.svg` | Dark-background Forgeframe mark, 64x64, lossless WebP. |
+| `assets/favicon.png` | `assets/brand/src/app_icon_512.svg` | Forgeframe application icon, 64x64 PNG. |
+
+All brand images are rendered from the SVG sources in `assets/brand/src/` by
+`scripts/brand_asset.py`; the mark is the frame-corner-and-ember design with
+brand ink `#1b2430` / white and brand orange `#ff8a3d`.
 
 The Forgeframe brand assets belong to the Forgeframe project. Code in the
 repository is dual-licensed under **MIT OR Apache-2.0**. Fonts and font
