@@ -989,9 +989,27 @@ def decode_blob_glyphs(blob: bytes) -> dict[tuple[int, int, int], list[int]]:
     return glyphs
 
 
+def rgb(value: int) -> tuple[int, int, int]:
+    """Convert a 0xRRGGBB token colour to an (r, g, b) tuple."""
+    return ((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF)
+
+
+class SheetCanvas:
+    """A review sheet image with the Forgeframe Console text helpers."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.low = font_asset.parse_source(os.path.join(ROOT, "fonts/console/forgeframe-console.txt"))
+        self.high = font_asset.parse_high_source(os.path.join(ROOT, "fonts/console/forgeframe-console-16x32.txt"))
+        self.img = font_asset.Image(width, height, SHEET_BG)
+
+    def text(self, x: int, y: int, value: str, colour: tuple[int, int, int]) -> int:
+        return font_asset.draw_text(self.img, self.low, value, x, y, 1, colour)
+
+    def text_high(self, x: int, y: int, value: str, colour: tuple[int, int, int], scale: int = 1) -> int:
+        return font_asset.draw_text_high(self.img, self.high, self.low, value, x, y, scale, colour)
+
+
 def render_sheet(blob: bytes, path: str, tokens: dict[str, tuple[int, int, int]]) -> tuple[int, int]:
-    low = font_asset.parse_source(os.path.join(ROOT, "fonts/console/forgeframe-console.txt"))
-    high = font_asset.parse_high_source(os.path.join(ROOT, "fonts/console/forgeframe-console-16x32.txt"))
     glyphs = decode_blob_glyphs(blob)
     themes = []
     for index in range(len(THEME_NAMES)):
@@ -1007,19 +1025,13 @@ def render_sheet(blob: bytes, path: str, tokens: dict[str, tuple[int, int, int]]
     row_h = 54
     panel_h = 150 + len(ICONS) * row_h + 14
     height = panel_top + panel_h + 44
-    img = font_asset.Image(width, height, SHEET_BG)
-
-    def text(x: int, y: int, value: str, colour: tuple[int, int, int]) -> int:
-        return font_asset.draw_text(img, low, value, x, y, 1, colour)
-
-    def text_high(x: int, y: int, value: str, colour: tuple[int, int, int], scale: int = 1) -> int:
-        return font_asset.draw_text_high(img, high, low, value, x, y, scale, colour)
+    sheet = SheetCanvas(width, height)
+    img = sheet.img
+    text = sheet.text
+    text_high = sheet.text_high
 
     text_high(margin, 28, "FORGEFRAME ICONS", SHEET_ACCENT, 2)
     text(margin, 108, "ORIGINAL GEOMETRIC ICON SET - 18 ICONS X 4 SIZES X 3 THEMES", SHEET_TEXT)
-    def rgb(value: int) -> tuple[int, int, int]:
-        return ((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF)
-
     header_muted = rgb(tokens["color_text_muted"][0])
     text(margin, 128, "SOLID FILLED SHAPES - ONE INK PER THEME (COLOR_TEXT) - HIGH CONTRAST IS OPAQUE AND BOLDER FROM 24 PX - DRAWN FROM THE COMPILED FFICON1 BLOB", header_muted)
     size_line = "SIZES 16 24 32 48 PX"
@@ -1077,16 +1089,11 @@ def render_start_options(
     """Render the three Start options side by side for review."""
     if options_dir is None:
         options_dir = START_OPTIONS_DIR
-    low = font_asset.parse_source(os.path.join(ROOT, "fonts/console/forgeframe-console.txt"))
-    high = font_asset.parse_high_source(os.path.join(ROOT, "fonts/console/forgeframe-console-16x32.txt"))
     option_glyphs = []
     for name, _title, _desc in START_OPTIONS:
         svg_path = os.path.join(options_dir, name + ".svg")
         shapes = parse_svg(svg_path, name + ".svg")
         option_glyphs.append({size: rasterise(shapes, size) for size in SIZES})
-
-    def rgb(value: int) -> tuple[int, int, int]:
-        return ((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF)
 
     width = 1920
     margin = 32
@@ -1096,13 +1103,10 @@ def render_start_options(
     panel_gap = 16
     panel_h = 494
     height = panel_top + panel_h + 44
-    img = font_asset.Image(width, height, SHEET_BG)
-
-    def text(x: int, y: int, value: str, colour: tuple[int, int, int]) -> int:
-        return font_asset.draw_text(img, low, value, x, y, 1, colour)
-
-    def text_high(x: int, y: int, value: str, colour: tuple[int, int, int], scale: int = 1) -> int:
-        return font_asset.draw_text_high(img, high, low, value, x, y, scale, colour)
+    sheet = SheetCanvas(width, height)
+    img = sheet.img
+    text = sheet.text
+    text_high = sheet.text_high
 
     text_high(margin, 28, "FORGEFRAME START OPTIONS", SHEET_ACCENT, 2)
     text(margin, 108, "THREE ORIGINAL START MARKS - NO FOUR-PANE GRID - NO PERSPECTIVE TILT - CHOOSE ONE", SHEET_TEXT)

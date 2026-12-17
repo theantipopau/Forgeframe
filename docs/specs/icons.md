@@ -19,12 +19,13 @@ mark in `imgs/`; see [Start mark options](#start-mark-options) and
   the ink colour from the tokens. Shape carries the meaning; colour never
   carries meaning alone.
 - **Solid geometry and weight:** every icon is a solid filled silhouette
-  with negative-space details; no icon is an outline-only shape. There are no
+  with negative-space details; no icon uses thin outlines. There are no
   strokes, gradients, filters, shadows, text, transforms, scripts or external
-  references. Frames and rings (Start, Shell, Search) use bold walls of at
-  least 2.8 units. Negative-space details are at least 2 units wide; rails
-  and arcs are 2.0 to 2.8 units thick; container corners use 1.2 to 3.2 unit
-  radii.
+  references. Frames and rings (Start, Shell, Search) are bold filled walls
+  of at least 2.8 units. Negative-space details are at least 2 units wide,
+  except the gap around the Start diamond in `start.svg` (1.8 units) and the
+  Start notch in `shell.svg` (1.4 units from the strip edge); rails and arcs
+  are 2.0 to 2.8 units thick; container corners use 1.2 to 3.4 unit radii.
 - **Family look:** solid rounded-square tiles with negative-space glyphs for
   the app family (Files, Terminal, Task Manager, Photos); solid pages with a
   cut top-right corner for Editor (two text lines) and Document (no lines); a
@@ -110,7 +111,8 @@ that the Start icon must not resemble. These files share that shape and are
 The generated boot logo blob (`build/generated/boot_logo.bin`, built from
 `imgs/mark_colour_transparent.png` by `scripts/logo_asset.py`) and the site
 copies (`site/assets/mark.webp`, `site/assets/favicon.png`,
-`site/assets/hero-banner.webp`) also share the shape. These files do not:
+`site/assets/hero-banner.webp`, `site/assets/boot-screen.webp`) also share the
+shape. These files do not:
 `imgs/wordmark_large_transparent.png` (wordmark only),
 `imgs/shell-session.png` and `imgs/shell-session-800x600.png` (terminal
 captures).
@@ -176,7 +178,8 @@ compares each icon's 16 px mask with all 17 other icons' 16 px masks:
 
 The margin is the distance to the nearest other icon minus the distance to
 itself (0), so each icon must be closer to itself than to any other icon by
-at least those margins. A tie for nearest fails. The current set has a
+at least those margins. A duplicate icon (distance 0) fails; a tie between
+two other icons only changes which look-alike is named. The current set has a
 minimum high-contrast margin of 20 px and a minimum normal margin of 250
 alpha units, both between Editor (03) and Document (10). The closest pairs
 by high-contrast distance are:
@@ -228,7 +231,8 @@ high-contrast mask, run-length encodes each glyph, writes the blob and
 manifest, writes the malformed fixtures, renders the review sheet from the
 compiled blob (not from raw vectors) and renders the Start options sheet from
 `assets/icons/start-options/`. `scripts/icon_check.py` is the independent host
-check; `scripts/icon_nearest_match.py` is the 16 px nearest-match check.
+check; `scripts/icon_nearest_match.py` is the 16 px nearest-match check. Both
+use the shared strict decoder in `scripts/icon_blob.py`.
 
 ```bash
 python scripts/icon_asset.py         # compile sources, fixtures, manifest, sheets

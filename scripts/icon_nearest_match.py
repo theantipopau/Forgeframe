@@ -13,15 +13,16 @@ Each icon must be closer to itself (distance 0) than to any other icon by at
 least MIN_MARGIN_HC pixels on the high-contrast mask and at least
 MIN_MARGIN_NORMAL alpha units on the normal mask. The margin is the distance
 to the nearest other icon minus the distance to itself (0), so the check
-requires every icon's nearest other icon to be at least that far away. A tie
-for nearest fails.
+requires every icon's nearest other icon to be at least that far away. A
+duplicate icon (distance 0) fails.
 
 The margins are 16 px and 200 alpha units. The current set has a minimum
 high-contrast margin of 20 pixels (editor vs document) and a minimum normal
 margin of 250 alpha units (editor vs document), so both have headroom.
 
 Tie handling: when two other icons have the same distance, the lower icon ID
-is listed first, and the failure names the nearest look-alike.
+is listed first. A tie between two other icons only changes which look-alike
+is named, not the pass/fail result.
 
 Exit status: 0 pass, 1 failure or validation error, 2 usage error.
 Usage: python scripts/icon_nearest_match.py [--blob PATH] [--icon NAME ...]
@@ -39,7 +40,7 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import icon_asset  # noqa: E402
-import icon_check  # noqa: E402
+import icon_blob  # noqa: E402
 
 MIN_MARGIN_HC = 16
 MIN_MARGIN_NORMAL = 200
@@ -74,7 +75,7 @@ def check_glyphs(
     """Check every 16 px icon against all others.
 
     glyphs maps (icon_id, size_index, variant) to pixels, as returned by
-    icon_check.decode_icon_blob. Returns (results, failures); each result has
+    icon_blob.decode_icon_blob. Returns (results, failures); each result has
     icon_id, name, hc (distance, other_id), normal (distance, other_id),
     margin_hc, margin_normal and passed.
     """
@@ -151,8 +152,8 @@ def main() -> int:
         print(f"error: cannot read blob: {error}", file=sys.stderr)
         return 1
     try:
-        decoded = icon_check.decode_icon_blob(blob)
-    except icon_check.BlobError as error:
+        decoded = icon_blob.decode_icon_blob(blob)
+    except icon_blob.BlobError as error:
         print(f"error: invalid blob: {error.reason}", file=sys.stderr)
         return 1
     if decoded["icon_count"] != len(names):
