@@ -64,12 +64,31 @@ THEME_BYTES = 8
 SIZE_BYTES = 4
 GLYPH_BYTES = 12
 
-# Theme index, name, default ink (color_text from docs/specs/tokens.md), variant.
-THEMES = (
-    ("dark", 0xE8EBF1, 0),
-    ("light", 0x1B2430, 0),
-    ("high-contrast", 0xFFFFFF, 1),
+# Theme order, names and mask variant per theme. Inks come from color_text in
+# docs/specs/tokens.md so the token table stays the single source of truth.
+THEME_NAMES = ("dark", "light", "high-contrast")
+THEME_VARIANTS = (0, 0, 1)
+TOKEN_ROW_RE = re.compile(
+    r"^\|\s*`(color_[a-z_]+)`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|\s*`#([0-9a-fA-F]{6})`\s*\|"
 )
+
+
+def parse_tokens(path: str) -> dict[str, tuple[int, int, int]]:
+    """Read colour token rows from docs/specs/tokens.md: name -> (dark, light, hc)."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except OSError as error:
+        raise IconError(f"cannot read tokens: {error}") from None
+    tokens: dict[str, tuple[int, int, int]] = {}
+    for line in lines:
+        match = TOKEN_ROW_RE.match(line)
+        if match:
+            tokens[match.group(1)] = tuple(int(match.group(i), 16) for i in (2, 3, 4))
+    for required in ("color_text", "color_surface", "color_border", "color_text_muted"):
+        if required not in tokens:
+            raise IconError(f"tokens.md is missing {required}")
+    return tokens
 
 # Icon IDs are fixed and documented in docs/specs/icons.md. Never renumber.
 ICONS = (
@@ -77,10 +96,10 @@ ICONS = (
     ("files", "Folder with a sheet peeking out"),
     ("terminal", "Rounded window tile with prompt chevron and underscore"),
     ("editor", "Page with folded corner and text lines"),
-    ("browser", "Solid globe with negative-space meridians and equator"),
+    ("browser", "Globe ring with meridian ellipse and equator bar"),
     ("photos", "Rounded picture tile with sun and mountains"),
     ("settings", "Three slider rails with square knobs"),
-    ("task-manager", "Window tile with activity pulse trace"),
+    ("task-manager", "Rounded tile with activity bars"),
     ("shell", "Window with taskbar and four-pane Start mark"),
     ("app", "Generic app window with title bar"),
     ("document", "Page outline with folded corner"),
@@ -93,14 +112,9 @@ ICONS = (
     ("do-not-disturb", "Crescent moon"),
 )
 
-# Token colours from docs/specs/tokens.md used for sheet contrast checks.
-TOKEN_SURFACE = ((0x24, 0x30, 0x3F), (0xFF, 0xFF, 0xFF), (0x00, 0x00, 0x00))  # color_surface
-TOKEN_BORDER = ((0x3A, 0x4A, 0x5E), (0xC5, 0xCD, 0xEB), (0xFF, 0xFF, 0xFF))  # color_border
-TOKEN_MUTED = ((0x9A, 0xA7, 0xB8), (0x5A, 0x66, 0x78), (0xD8, 0xD8, 0xD8))  # color_text_muted
 SHEET_BG = (0x0C, 0x0F, 0x14)
 SHEET_TEXT = (0xE8, 0xEB, 0xF1)
 SHEET_ACCENT = (0x4C, 0x9A, 0xFF)
-SHEET_RULE = (0x33, 0x3D, 0x4D)
 
 
 class IconError(Exception):
@@ -428,6 +442,8 @@ def parse_svg(path: str, where: str) -> list[Shape]:
         if tag == "title":
             if child.attrib:
                 raise IconError(f"{where}: title takes no attributes")
+            if list(child):
+                raise IconError(f"{where}: title must not have child elements")
             if not (child.text or "").strip():
                 raise IconError(f"{where}: empty title")
             titles += 1
@@ -435,6 +451,8 @@ def parse_svg(path: str, where: str) -> list[Shape]:
         if tag == "desc":
             if child.attrib:
                 raise IconError(f"{where}: desc takes no attributes")
+            if list(child):
+                raise IconError(f"{where}: desc must not have child elements")
             continue
         if tag not in _SHAPE_ATTRS:
             raise IconError(f"{where}: unsupported element <{tag}>")
@@ -637,7 +655,7 @@ def encode_runs(pixels: list[int]) -> bytes:
     return bytes(stream)
 
 
-def decode_runs(stream: bytes, pixel_count: int, where: str = "stream") -> list[int]:
+def decode_runs(stream: bytes, pixel_count: int) -> list[int]:
     """Decode one glyph stream; raises IconError with the parser reason code."""
     pixels: list[int] = []
     position = 0
@@ -671,7 +689,7 @@ def decode_runs(stream: bytes, pixel_count: int, where: str = "stream") -> list[
     return pixels
 
 
-def build_glyphs(src_dir: str) -> tuple[list[dict], dict[str, dict[str, int]]]:
+def build_glyphs(src_dir: str) -> list[dict]:
     """Parse all SVG sources and rasterise every glyph."""
     if not os.path.isdir(src_dir):
         raise IconError(f"icon source directory not found: {src_dir}")
@@ -684,11 +702,9 @@ def build_glyphs(src_dir: str) -> tuple[list[dict], dict[str, dict[str, int]]]:
     if extra:
         raise IconError(f"unexpected icon source(s): {', '.join(extra)}")
     glyphs: list[dict] = []
-    stats: dict[str, dict[str, int]] = {}
     for icon_id, (name, _desc) in enumerate(ICONS):
         path = os.path.join(src_dir, name + ".svg")
         shapes = parse_svg(path, name + ".svg")
-        stats[name] = {}
         for size_index, size in enumerate(SIZES):
             normal, hc = rasterise(shapes, size)
             if normal.count(0) == len(normal):
@@ -708,22 +724,15 @@ def build_glyphs(src_dir: str) -> tuple[list[dict], dict[str, dict[str, int]]]:
                         "stream": stream,
                     }
                 )
-            stats[name][str(size)] = sum(1 for p in normal if p)
-    return glyphs, stats
+    return glyphs
 
 
-def build_blob(glyphs: list[dict], theme_overrides: dict | None = None, size_overrides: list[int] | None = None) -> bytes:
+def build_blob(glyphs: list[dict], inks: tuple[int, ...]) -> bytes:
     """Encode glyphs (in canonical order) into the FFICON1 blob."""
     icon_count = len(ICONS)
     glyph_count = len(glyphs)
-    themes = []
-    for index, (name, ink, variant) in enumerate(THEMES):
-        if theme_overrides and index in theme_overrides:
-            ink, variant = theme_overrides[index]
-        themes.append((ink, variant))
+    themes = [(inks[index], THEME_VARIANTS[index]) for index in range(len(THEME_NAMES))]
     sizes = list(SIZES)
-    if size_overrides is not None:
-        sizes = size_overrides
     body_offset = HEADER_BYTES + THEME_BYTES * len(themes) + SIZE_BYTES * SIZE_COUNT + GLYPH_BYTES * glyph_count
     table = bytearray()
     streams = bytearray()
@@ -749,7 +758,7 @@ def build_blob(glyphs: list[dict], theme_overrides: dict | None = None, size_ove
         VERSION,
         icon_count,
         SIZE_COUNT,
-        len(THEMES),
+        len(THEME_NAMES),
         VARIANT_COUNT,
         0,
         glyph_count,
@@ -766,7 +775,7 @@ def mutate_stream(blob: bytes, glyph_index: int, new_stream: bytes) -> bytes:
     """Rebuild a structurally valid blob with one glyph stream replaced."""
     themes = []
     start = HEADER_BYTES
-    for _ in range(len(THEMES)):
+    for _ in range(len(THEME_NAMES)):
         themes.append(struct.unpack_from("<IBBH", blob, start))
         start += THEME_BYTES
     sizes = []
@@ -792,7 +801,7 @@ def mutate_stream(blob: bytes, glyph_index: int, new_stream: bytes) -> bytes:
     total = body_offset + len(streams)
     icon_count = struct.unpack_from("<B", blob, 9)[0]
     header = MAGIC + struct.pack(
-        "<BBBBBBHI", VERSION, icon_count, SIZE_COUNT, len(THEMES), VARIANT_COUNT, 0, glyph_count, total
+        "<BBBBBBHI", VERSION, icon_count, SIZE_COUNT, len(THEME_NAMES), VARIANT_COUNT, 0, glyph_count, total
     )
     theme_bytes = b"".join(struct.pack("<IBBH", ink, variant, r1, r2) for ink, variant, r1, r2 in themes)
     size_bytes = b"".join(struct.pack("<HH", size, r) for size, r in sizes)
@@ -810,9 +819,8 @@ def write_fixtures(glyphs: list[dict], blob: bytes, out_dir: str) -> list[tuple[
         data[offset : offset + len(payload)] = payload
         return bytes(data)
 
-    body_offset = HEADER_BYTES + THEME_BYTES * len(THEMES) + SIZE_BYTES * SIZE_COUNT + GLYPH_BYTES * len(glyphs)
     theme_offset = HEADER_BYTES
-    size_offset = theme_offset + THEME_BYTES * len(THEMES)
+    size_offset = theme_offset + THEME_BYTES * len(THEME_NAMES)
     table_offset = size_offset + SIZE_BYTES * SIZE_COUNT
     fixtures: list[tuple[str, str, str]] = []
 
@@ -856,6 +864,9 @@ def write_fixtures(glyphs: list[dict], blob: bytes, out_dir: str) -> list[tuple[
     add("bad-glyph-reserved.bin", "bad-glyph-reserved", "glyph reserved byte set", patch(bytearray(blob), table_offset + 3, b"\x01"))
     add("bad-stream-offset.bin", "bad-stream-offset", "first glyph stream offset moved by 1", patch(bytearray(blob), table_offset + 4, struct.pack("<I", first[4] + 1)))
     add("bad-stream-length.bin", "bad-stream-length", "first glyph stream length set to 0", patch(bytearray(blob), table_offset + 8, struct.pack("<I", 0)))
+    last_offset = table_offset + (len(glyphs) - 1) * GLYPH_BYTES
+    last = struct.unpack_from("<BBBBII", blob, last_offset)
+    add("stream-past-end.bin", "bad-stream-length", "last glyph stream length extended past the blob", patch(bytearray(blob), last_offset + 8, struct.pack("<I", last[5] + 1)))
     trailing = bytearray(blob) + b"\x00"
     struct.pack_into("<I", trailing, 16, len(trailing))
     add("trailing-data.bin", "trailing-data", "extra byte appended after the last stream", bytes(trailing))
@@ -926,12 +937,12 @@ def decode_blob_glyphs(blob: bytes) -> dict[tuple[int, int, int], list[int]]:
     return glyphs
 
 
-def render_sheet(blob: bytes, path: str) -> tuple[int, int]:
+def render_sheet(blob: bytes, path: str, tokens: dict[str, tuple[int, int, int]]) -> tuple[int, int]:
     low = font_asset.parse_source(os.path.join(ROOT, "fonts/console/forgeframe-console.txt"))
     high = font_asset.parse_high_source(os.path.join(ROOT, "fonts/console/forgeframe-console-16x32.txt"))
     glyphs = decode_blob_glyphs(blob)
     themes = []
-    for index in range(len(THEMES)):
+    for index in range(len(THEME_NAMES)):
         ink, variant, _r1, _r2 = struct.unpack_from("<IBBH", blob, HEADER_BYTES + index * THEME_BYTES)
         themes.append((ink, variant))
 
@@ -954,19 +965,23 @@ def render_sheet(blob: bytes, path: str) -> tuple[int, int]:
 
     text_high(margin, 28, "FORGEFRAME ICONS", SHEET_ACCENT, 2)
     text(margin, 108, "ORIGINAL GEOMETRIC ICON SET - 18 ICONS X 4 SIZES X 3 THEMES", SHEET_TEXT)
-    text(margin, 128, "ONE INK PER THEME (COLOR_TEXT) - HIGH CONTRAST IS OPAQUE AND BOLDER FROM 24 PX - DRAWN FROM THE COMPILED FFICON1 BLOB", TOKEN_MUTED[0])
-    size_line = "SIZES 16 24 32 48 PX"
-    text(width - margin - len(size_line) * 8, 128, size_line, TOKEN_MUTED[0])
+    def rgb(value: int) -> tuple[int, int, int]:
+        return ((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF)
 
-    for theme_index, (theme_name, _ink_unused, _variant_unused) in enumerate(THEMES):
+    header_muted = rgb(tokens["color_text_muted"][0])
+    text(margin, 128, "ONE INK PER THEME (COLOR_TEXT) - HIGH CONTRAST IS OPAQUE AND BOLDER FROM 24 PX - DRAWN FROM THE COMPILED FFICON1 BLOB", header_muted)
+    size_line = "SIZES 16 24 32 48 PX"
+    text(width - margin - len(size_line) * 8, 128, size_line, header_muted)
+
+    for theme_index, theme_name in enumerate(THEME_NAMES):
         px0 = margin + theme_index * (panel_w + panel_gap)
         py0 = panel_top
-        surface = TOKEN_SURFACE[theme_index]
-        border = TOKEN_BORDER[theme_index]
-        muted = TOKEN_MUTED[theme_index]
+        surface = rgb(tokens["color_surface"][theme_index])
+        border = rgb(tokens["color_border"][theme_index])
+        muted = rgb(tokens["color_text_muted"][theme_index])
         ink, variant = themes[theme_index]
-        ink_rgb = ((ink >> 16) & 0xFF, (ink >> 8) & 0xFF, ink & 0xFF)
-        grid = TOKEN_MUTED[theme_index] if theme_index == 1 else (0x33, 0x33, 0x33) if theme_index == 2 else border
+        ink_rgb = rgb(ink)
+        grid = muted if theme_index == 1 else (0x33, 0x33, 0x33) if theme_index == 2 else border
         img.rect(px0, py0, panel_w, panel_h, surface)
         img.frame(px0, py0, panel_w, panel_h, border)
         label = theme_name.upper()
@@ -998,7 +1013,7 @@ def render_sheet(blob: bytes, path: str) -> tuple[int, int]:
         img.rect(px0 + 16, rows_y + len(ICONS) * row_h, panel_w - 32, 1, grid)
 
     footer = "FORGEFRAME - ICON SHEET - GENERATED BY SCRIPTS/ICON_ASSET.PY FROM ASSETS/ICONS/SRC - REVIEW COPY"
-    text(margin, height - 30, footer, TOKEN_MUTED[0])
+    text(margin, height - 30, footer, header_muted)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     img.save_png(path)
     return width, height
@@ -1009,27 +1024,31 @@ def render_sheet(blob: bytes, path: str) -> tuple[int, int]:
 # ---------------------------------------------------------------------------
 
 
-def compile_all(src_dir: str, fixtures_dir: str | None) -> tuple[bytes, str, list[tuple[str, str, str]], dict[str, dict[str, int]]]:
-    glyphs, stats = build_glyphs(src_dir)
-    blob = build_blob(glyphs)
+def compile_all(
+    src_dir: str, fixtures_dir: str | None, tokens_path: str
+) -> tuple[bytes, str, list[tuple[str, str, str]], dict[str, tuple[int, int, int]]]:
+    tokens = parse_tokens(tokens_path)
+    glyphs = build_glyphs(src_dir)
+    inks = tuple(tokens["color_text"])
+    blob = build_blob(glyphs, inks)
     # Round-trip decode of the valid blob before writing anything.
     decode_blob_glyphs(blob)
     fixtures: list[tuple[str, str, str]] = []
     if fixtures_dir is not None:
         fixtures = write_fixtures(glyphs, blob, fixtures_dir)
-    body_offset = HEADER_BYTES + THEME_BYTES * len(THEMES) + SIZE_BYTES * SIZE_COUNT + GLYPH_BYTES * len(glyphs)
+    body_offset = HEADER_BYTES + THEME_BYTES * len(THEME_NAMES) + SIZE_BYTES * SIZE_COUNT + GLYPH_BYTES * len(glyphs)
     table_bytes = GLYPH_BYTES * len(glyphs)
     lines = [
         "# Forgeframe icon build manifest",
         f"icons={len(ICONS)}",
         f"sizes={','.join(str(size) for size in SIZES)}",
-        f"themes={','.join(name for name, _ink, _variant in THEMES)}",
-        f"theme-inks={','.join(f'#{ink:06X}' for _name, ink, _variant in THEMES)}",
-        f"theme-variants={','.join(str(variant) for _name, _ink, variant in THEMES)}",
+        f"themes={','.join(THEME_NAMES)}",
+        f"theme-inks={','.join(f'#{ink:06X}' for ink in inks)}",
+        f"theme-variants={','.join(str(variant) for variant in THEME_VARIANTS)}",
         f"variants={','.join(VARIANTS)}",
         f"glyphs={len(glyphs)}",
         f"header-bytes={HEADER_BYTES}",
-        f"theme-bytes={THEME_BYTES * len(THEMES)}",
+        f"theme-bytes={THEME_BYTES * len(THEME_NAMES)}",
         f"size-bytes={SIZE_BYTES * SIZE_COUNT}",
         f"table-bytes={table_bytes}",
         f"body-offset={body_offset}",
@@ -1044,7 +1063,7 @@ def compile_all(src_dir: str, fixtures_dir: str | None) -> tuple[bytes, str, lis
     for icon_id, (name, _desc) in enumerate(ICONS):
         lines.append(f"icon-{icon_id:02d}={name}")
     manifest = "\n".join(lines) + "\n"
-    return blob, manifest, fixtures, stats
+    return blob, manifest, fixtures, tokens
 
 
 def main() -> int:
@@ -1054,15 +1073,19 @@ def main() -> int:
     parser.add_argument("--manifest", default=os.path.join(ROOT, "assets/icons/icons.txt"))
     parser.add_argument("--sheet", default=os.path.join(ROOT, "assets/icons/sheet.png"))
     parser.add_argument("--fixtures", default=os.path.join(ROOT, "assets/icons/fixtures"))
+    parser.add_argument("--tokens", default=os.path.join(ROOT, "docs/specs/tokens.md"))
     parser.add_argument("--no-fixtures", action="store_true", help="skip malformed fixture output")
     parser.add_argument("--no-sheet", action="store_true", help="skip the review sheet")
     args = parser.parse_args()
     try:
         fixtures_dir = None if args.no_fixtures else args.fixtures
-        blob, manifest, fixtures, _stats = compile_all(args.src, fixtures_dir)
+        blob, manifest, fixtures, tokens = compile_all(args.src, fixtures_dir, args.tokens)
     except IconError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    except OSError as error:
+        print(f"error: fixtures: {error}", file=sys.stderr)
+        return 2
     try:
         for path in (args.out, args.manifest):
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -1072,7 +1095,7 @@ def main() -> int:
             handle.write(manifest)
         sheet_size = None
         if not args.no_sheet:
-            sheet_size = render_sheet(blob, args.sheet)
+            sheet_size = render_sheet(blob, args.sheet, tokens)
     except (OSError, IconError) as error:
         print(f"error: output: {error}", file=sys.stderr)
         return 2

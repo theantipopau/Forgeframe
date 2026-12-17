@@ -6,8 +6,9 @@ independent strict decoder that follows the parser rules in
 docs/specs/icons.md, rejects every malformed fixture with its expected reason,
 accepts the valid blob, compares the decoded glyphs with a fresh render of the
 SVG sources, checks the high-contrast opacity rule, checks theme ink contrast
-against docs/specs/tokens.md, checks the sheet matches the blob, and proves the
-SVG source validator rejects bad sources.
+against docs/specs/tokens.md, checks the sheet pixels match the blob, checks
+the icon table in docs/specs/icons.md, and proves the SVG source validator
+rejects bad sources.
 
 Python standard library only. Exit status 0 pass, 1 fail.
 """
@@ -27,6 +28,7 @@ ROOT = os.path.dirname(SCRIPT_DIR)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import icon_asset  # noqa: E402
+import logo_asset  # noqa: E402
 
 MAGIC = b"FFICON1\x00"
 VERSION = 1
@@ -209,6 +211,7 @@ def main() -> int:
     parser.add_argument("--fixtures", default=os.path.join(ROOT, "assets/icons/fixtures"))
     parser.add_argument("--sheet", default=os.path.join(ROOT, "assets/icons/sheet.png"))
     parser.add_argument("--tokens", default=os.path.join(ROOT, "docs/specs/tokens.md"))
+    parser.add_argument("--docs", default=os.path.join(ROOT, "docs/specs/icons.md"))
     args = parser.parse_args()
 
     def fail(message: str) -> int:
@@ -263,53 +266,17 @@ def main() -> int:
     on_disk = sorted(f for f in os.listdir(args.fixtures) if f.endswith(".bin"))
     if sorted(listed) != on_disk:
         return fail("fixture manifest does not match fixture files on disk")
-    if fixture_count < 25:
-        return fail(f"only {fixture_count} malformed fixtures")
+    if fixture_count != 33:
+        return fail(f"expected 33 malformed fixtures, found {fixture_count}")
 
-    # 3. Decoded glyphs must equal a fresh render of the SVG sources.
-    try:
-        glyphs, _stats = icon_asset.build_glyphs(args.src)
-        fresh_blob = icon_asset.build_blob(glyphs)
-    except icon_asset.IconError as error:
-        return fail(f"source error: {error}")
-    if fresh_blob != blob:
-        return fail("committed blob differs from a fresh compile of the SVG sources")
-    for glyph in glyphs:
-        key = (glyph["icon_id"], glyph["size_index"], glyph["variant"])
-        if decoded["glyphs"].get(key) != glyph["pixels"]:
-            return fail(f"decoded glyph {key} differs from the SVG render")
-
-    # 4. High-contrast masks are opaque; normal masks carry antialiasing.
-    partial_normal = 0
-    for (icon_id, size_index, variant), pixels in decoded["glyphs"].items():
-        if variant == 1:
-            if any(alpha not in (0, 15) for alpha in pixels):
-                return fail(f"high-contrast glyph ({icon_id},{size_index}) has partial alpha")
-        else:
-            partial_normal += sum(1 for alpha in pixels if 0 < alpha < 15)
-    if partial_normal == 0:
-        return fail("normal glyphs have no antialiased pixels")
-
-    # 5. 24 px glyphs keep a clear 1 px border inside the icon box.
-    for icon_id in range(decoded["icon_count"]):
-        pixels = decoded["glyphs"][(icon_id, 1, 0)]
-        size = 24
-        for index in range(size):
-            if (
-                pixels[index] != 0
-                or pixels[(size - 1) * size + index] != 0
-                or pixels[index * size] != 0
-                or pixels[index * size + size - 1] != 0
-            ):
-                return fail(f"icon {icon_id} touches the 24 px icon box edge")
-
-    # 6. Theme inks match tokens.md color_text and meet contrast on color_surface.
+    # 3. Theme inks match tokens.md color_text and meet contrast on color_surface.
     try:
         tokens = parse_token_colours(args.tokens)
     except OSError as error:
         return fail(f"cannot read tokens: {error}")
-    if "color_text" not in tokens or "color_surface" not in tokens:
-        return fail("tokens.md is missing color_text or color_surface")
+    for required in ("color_text", "color_surface", "color_border", "color_text_muted"):
+        if required not in tokens:
+            return fail(f"tokens.md is missing {required}")
     expected_inks = tokens["color_text"]
     surfaces = tokens["color_surface"]
     contrasts = []
@@ -323,32 +290,85 @@ def main() -> int:
     if [variant for _ink, variant in decoded["themes"]] != [0, 0, 1]:
         return fail("theme variants are not [normal, normal, high-contrast]")
 
-    # 7. The committed sheet must match a fresh render of the blob.
+    # 4. Decoded glyphs must equal a fresh render of the SVG sources.
     try:
-        with open(args.sheet, "rb") as handle:
-            sheet_bytes = handle.read()
-    except OSError as error:
+        glyphs = icon_asset.build_glyphs(args.src)
+        fresh_blob = icon_asset.build_blob(glyphs, expected_inks)
+    except icon_asset.IconError as error:
+        return fail(f"source error: {error}")
+    if fresh_blob != blob:
+        return fail("committed blob differs from a fresh compile of the SVG sources")
+    for glyph in glyphs:
+        key = (glyph["icon_id"], glyph["size_index"], glyph["variant"])
+        if decoded["glyphs"].get(key) != glyph["pixels"]:
+            return fail(f"decoded glyph {key} differs from the SVG render")
+
+    # 5. High-contrast masks are opaque; normal masks carry antialiasing.
+    partial_normal = 0
+    for (icon_id, size_index, variant), pixels in decoded["glyphs"].items():
+        if variant == 1:
+            if any(alpha not in (0, 15) for alpha in pixels):
+                return fail(f"high-contrast glyph ({icon_id},{size_index}) has partial alpha")
+        else:
+            partial_normal += sum(1 for alpha in pixels if 0 < alpha < 15)
+    if partial_normal == 0:
+        return fail("normal glyphs have no antialiased pixels")
+
+    # 6. 24 px glyphs keep a clear 1 px border inside the icon box.
+    for icon_id in range(decoded["icon_count"]):
+        pixels = decoded["glyphs"][(icon_id, 1, 0)]
+        size = 24
+        for index in range(size):
+            if (
+                pixels[index] != 0
+                or pixels[(size - 1) * size + index] != 0
+                or pixels[index * size] != 0
+                or pixels[index * size + size - 1] != 0
+            ):
+                return fail(f"icon {icon_id} touches the 24 px icon box edge")
+
+    # 7. The committed sheet must match a fresh render of the blob, pixel for pixel.
+    try:
+        sheet_w, sheet_h, sheet_pixels = logo_asset.read_png_rgba(args.sheet)
+    except (OSError, ValueError) as error:
         return fail(f"cannot read sheet: {error}")
-    if not sheet_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        return fail("sheet is not a PNG")
-    sheet_w, sheet_h = struct.unpack_from(">II", sheet_bytes, 16)
     with tempfile.TemporaryDirectory() as tmp:
         fresh_sheet = os.path.join(tmp, "sheet.png")
         try:
-            fresh_size = icon_asset.render_sheet(blob, fresh_sheet)
-        except (OSError, icon_asset.IconError) as error:
+            fresh_size = icon_asset.render_sheet(blob, fresh_sheet, tokens)
+            fresh_w, fresh_h, fresh_pixels = logo_asset.read_png_rgba(fresh_sheet)
+        except (OSError, ValueError, icon_asset.IconError) as error:
             return fail(f"sheet render failed: {error}")
-        with open(fresh_sheet, "rb") as handle:
-            fresh_bytes = handle.read()
-    if fresh_bytes != sheet_bytes:
-        return fail("committed sheet differs from a fresh render of the blob")
-    if (sheet_w, sheet_h) != fresh_size:
+    if (sheet_w, sheet_h) != fresh_size or (fresh_w, fresh_h) != fresh_size:
         return fail("sheet dimensions do not match the render")
+    if sheet_pixels != fresh_pixels:
+        return fail("committed sheet pixels differ from a fresh render of the blob")
 
-    # 8. Negative controls: the SVG source validator must reject bad sources.
+    # 8. The icon table in docs/specs/icons.md must match the compiler metadata.
+    try:
+        with open(args.docs, "r", encoding="utf-8") as handle:
+            docs_text = handle.read()
+    except OSError as error:
+        return fail(f"cannot read docs: {error}")
+    row_re = re.compile(
+        r"^\|\s*(\d+)\s*\|\s*`([a-z0-9-]+)`\s*\|\s*`([a-z0-9-]+\.svg)`\s*\|\s*([^|]+?)\s*\|"
+    )
+    doc_rows = []
+    for line in docs_text.splitlines():
+        match = row_re.match(line)
+        if match:
+            doc_rows.append((match.group(1), match.group(2), match.group(3), match.group(4)))
+    expected_rows = [
+        (str(icon_id), name, name + ".svg", desc) for icon_id, (name, desc) in enumerate(icon_asset.ICONS)
+    ]
+    if doc_rows != expected_rows:
+        return fail("docs/specs/icons.md icon table differs from the compiler metadata")
+
+    # 9. Negative controls: the SVG source validator must reject bad sources.
     negative_cases = {
         "bad-viewbox": ("start.svg", lambda text: text.replace('viewBox="0 0 24 24"', 'viewBox="0 0 32 32"')),
         "script-element": ("start.svg", lambda text: text.replace("</svg>", "<script>alert(1)</script></svg>")),
+        "desc-script": ("start.svg", lambda text: text.replace("</desc>", "<script>x</script></desc>")),
         "stroke-attribute": ("start.svg", lambda text: text.replace('fill="currentColor"', 'stroke="currentColor"', 1)),
         "out-of-viewbox": ("start.svg", lambda text: text.replace('d="M3,8 L11,5.51 L11,11.06 L3,13.9 Z"', 'd="M3,8 L30,5.51 L11,11.06 L3,13.9 Z"')),
         "bad-path": ("start.svg", lambda text: text.replace('d="M3,8 L11,5.51 L11,11.06 L3,13.9 Z"', 'd="M3,8 L11,5.51 Q11 Z"')),

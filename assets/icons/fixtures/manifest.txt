@@ -23,6 +23,7 @@ bad-glyph-variant.bin | bad-glyph-variant | glyph variant set to 2
 bad-glyph-reserved.bin | bad-glyph-reserved | glyph reserved byte set
 bad-stream-offset.bin | bad-stream-offset | first glyph stream offset moved by 1
 bad-stream-length.bin | bad-stream-length | first glyph stream length set to 0
+stream-past-end.bin | bad-stream-length | last glyph stream length extended past the blob
 trailing-data.bin | trailing-data | extra byte appended after the last stream
 bad-run-count.bin | bad-run-count | first run count is 0
 bad-run-long.bin | bad-run-count | 255-form run count below 255

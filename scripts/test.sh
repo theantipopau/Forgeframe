@@ -1271,9 +1271,9 @@ echo "FONT WORD CHECK: PASS (rendered at 2x into build/generated/word_check.png)
 
 # ---------------------------------------------------------------------------
 # Forgeframe icon set: SVG sources, FFICON1 blob, malformed fixtures and sheet.
-# The compile is deterministic; the committed blob, manifest and sheet must
-# match a fresh compile, and icon_check.py runs the strict decoder, fixtures,
-# source negative controls, contrast checks and sheet comparison.
+# The compile is deterministic; the committed blob and manifest must match a
+# fresh compile, and icon_check.py runs the strict decoder, fixtures, source
+# negative controls, contrast checks and a pixel comparison of the sheet.
 # ---------------------------------------------------------------------------
 echo ""
 echo "== icon asset: compile SVG sources, check blob, fixtures and sheet =="
@@ -1298,15 +1298,11 @@ if ! cmp -s "$ICON_TMP/icons.txt" assets/icons/icons.txt; then
     echo "ICONS: FAIL (manifest differs from committed assets/icons/icons.txt)"
     exit 1
 fi
-if ! cmp -s "$ICON_TMP/sheet.png" assets/icons/sheet.png; then
-    echo "ICONS: FAIL (rendered sheet differs from committed assets/icons/sheet.png)"
-    exit 1
-fi
 if ! python scripts/icon_check.py; then
     echo "ICONS: FAIL (blob, fixtures, sources, sheet or contrast check)"
     exit 1
 fi
-echo "ICONS: PASS (18 icons, 144 glyphs, 32 malformed fixtures rejected, sheet matches)"
+echo "ICONS: PASS (18 icons, 144 glyphs, 33 malformed fixtures rejected, sheet pixels match)"
 
 # ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no

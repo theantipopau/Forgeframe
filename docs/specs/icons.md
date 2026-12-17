@@ -17,9 +17,11 @@ glyphs, `32x32` Start-grid glyphs).
   carries meaning alone.
 - **Solid geometry:** every mark is a filled shape. There are no strokes,
   gradients, filters, shadows, text, transforms, scripts or external
-  references. Negative-space details are at least 2 units wide; rails and
-  arcs are 2.2 to 2.8 units thick; container corners use 1.2 to 3.2 unit
-  radii.
+  references. Negative-space details are at least 2 units wide, except the
+  compact taskbar squares in `shell.svg` (0.9-unit gaps), the tab-to-sheet gap
+  in `files.svg` (about 1.4 units) and the folded-corner flaps in `editor.svg`
+  and `document.svg` (about 1.8 units); rails and arcs are 2.0 to 2.8 units
+  thick; container corners use 1.2 to 3.2 unit radii.
 - **Family look:** rounded-square tiles for app glyphs (Terminal, Task
   Manager, Photos, Shell, App), folded-corner pages (Editor, Document),
   rounded folder pockets (Files, Folder), bold rounded bars and arcs for tray
@@ -40,9 +42,9 @@ new icons after the last ID. The source file is
 | --- | --- | --- | --- | --- |
 | 0 | `start` | `start.svg` | Forgeframe mark: skewed four-pane window with diagonal slash | Start button 16x16 |
 | 1 | `files` | `files.svg` | Folder with a sheet peeking out | Files app 24/32; pinned taskbar and Start grid |
-| 2 | `terminal` | `terminal.svg` | Rounded tile with prompt chevron and underscore | Terminal app 24/32 |
+| 2 | `terminal` | `terminal.svg` | Rounded window tile with prompt chevron and underscore | Terminal app 24/32 |
 | 3 | `editor` | `editor.svg` | Page with folded corner and text lines | Editor app 24/32 |
-| 4 | `browser` | `browser.svg` | Globe ring with meridian and equator | Browser app 24/32 |
+| 4 | `browser` | `browser.svg` | Globe ring with meridian ellipse and equator bar | Browser app 24/32 |
 | 5 | `photos` | `photos.svg` | Rounded picture tile with sun and mountains | Photos app 24/32 |
 | 6 | `settings` | `settings.svg` | Three slider rails with square knobs | Settings app 24/32 |
 | 7 | `task-manager` | `task-manager.svg` | Rounded tile with activity bars | Task Manager app 24/32 |
@@ -86,10 +88,11 @@ The blob has three themes and two mask variants:
 ## Sizes and display scale
 
 The blob stores four pixel sizes: **16, 24, 32 and 48**. They cover the
-shell's 16, 24 and 32 logical boxes at 100, 125, 150 and 200 percent display
-scale. The caller picks the stored asset whose pixel size is nearest to
-`logical_size * scale` (a tie picks the larger asset) and draws it at its
-native pixel size, centred in the logical box:
+shell's 16, 24 and 32 logical boxes at 100, 125 and 150 percent display scale
+natively, and the 16 and 24 px boxes at 200 percent. The caller picks the
+stored asset whose pixel size is nearest to `logical_size * scale` (a tie
+picks the larger asset) and draws it at its native pixel size, centred in the
+logical box:
 
 | Logical box | 100% | 125% | 150% | 200% |
 | --- | --- | --- | --- | --- |
@@ -98,9 +101,10 @@ native pixel size, centred in the logical box:
 | 32 px (Start grid) | 32 -> 32 | 40 -> 48 | 48 -> 48 | 64 -> 48 |
 
 The 48 px asset is the largest stored resolution. At 200% the 32 px Start-grid
-box uses the 48 px asset centred in the 64 px box; do not upscale bitmaps. If
-M4D later needs a native 64 px asset, re-render the same SVG sources and add a
-new format version.
+box (64 px physical) uses the 48 px asset centred, so the icon is drawn at 75
+percent of the box; do not upscale bitmaps. If M4D later needs a native 64 px
+asset for that box, re-render the same SVG sources and add a new format
+version.
 
 ## SVG source subset
 
@@ -109,7 +113,8 @@ simple, reviewable and safe to parse:
 
 - Root `<svg>` with `viewBox="0 0 24 24"`, optional `width="24"`,
   `height="24"` and `color="#rrggbb"` (for standalone viewers only). Exactly
-  one non-empty `<title>`; optional `<desc>`.
+  one non-empty `<title>`; optional `<desc>`. Neither may have child
+  elements.
 - Shapes: `<path>`, `<rect>` (with optional `rx`/`ry`), `<circle>` and
   `<polygon>`. Allowed attributes are `fill` (`currentColor`, `none` or a hex
   colour) and `fill-rule` (`nonzero` or `evenodd`).
@@ -118,14 +123,16 @@ simple, reviewable and safe to parse:
   filling.
 - Rejected: any other element or attribute (including `stroke`, `transform`,
   `style`, `class`, `id`), groups, `defs`, `use`, `script`, `text`, `image`,
-  external references, coordinates outside `0..24`, empty shapes, a missing
-  or extra icon source, and a missing or duplicate `<title>`.
+  external references, child elements inside `<title>` or `<desc>`,
+  coordinates outside `0..24`, empty shapes, a missing or extra icon source,
+  and a missing or duplicate `<title>`.
 - `fill` colour is ignored for the mask: every non-`none` shape is ink. The
   artwork is monochrome by design.
 
 ## Host pipeline
 
-`scripts/icon_asset.py` uses only the Python standard library. It parses and
+`scripts/icon_asset.py` uses only the Python standard library. It reads the
+theme inks and sheet colours from [`tokens.md`](tokens.md), parses and
 validates every SVG, rasterises each icon at 16, 24, 32 and 48 px with 16x16
 supersampling, quantises normal coverage to 4-bit alpha, derives the opaque
 high-contrast mask, run-length encodes each glyph, writes the blob and
@@ -143,14 +150,15 @@ Outputs:
 - `assets/icons/src/*.svg`: 18 original sources.
 - `assets/icons/forgeframe-icons.bin`: 33,410-byte embedded blob (144 glyphs).
 - `assets/icons/icons.txt`: build manifest (key=value).
-- `assets/icons/fixtures/*.bin` and `fixtures/manifest.txt`: 32 malformed
+- `assets/icons/fixtures/*.bin` and `fixtures/manifest.txt`: 33 malformed
   fixtures and their expected reasons.
 - `assets/icons/sheet.png`: 1920x1364 review sheet, every icon at every size
   and theme, drawn from the compiled blob with Forgeframe Console labels.
 
 `scripts/test.sh` compiles the sources to `build/logs/icons-check/`, compares
-the blob, manifest and sheet byte-for-byte with the committed files, and runs
-`scripts/icon_check.py`. The compile is deterministic.
+the blob and manifest byte-for-byte with the committed files, and runs
+`scripts/icon_check.py`, which also compares the committed sheet with a fresh
+render pixel for pixel. The compile is deterministic.
 
 ## FFICON1 embedded format
 
@@ -303,14 +311,16 @@ Additional loader rules:
 
 ## Malformed fixtures
 
-`assets/icons/fixtures/` holds 32 malformed blobs derived from the valid blob.
+`assets/icons/fixtures/` holds 33 malformed blobs derived from the valid blob.
 `fixtures/manifest.txt` lists each file, its expected reason code and the
 mutation. `scripts/icon_check.py` decodes every fixture with its independent
 strict decoder and requires the exact reason code; it also requires the valid
 blob to decode, compares decoded glyphs with a fresh SVG render, checks the
 high-contrast opacity rule, checks the 24 px clear border, checks theme inks
 and contrast against `tokens.md`, compares the committed sheet with a fresh
-render, and runs six negative controls against the SVG source validator.
+render pixel for pixel, checks the icon table in this document against the
+compiler metadata, and runs seven negative controls against the SVG source
+validator.
 
 | Fixture | Expected reason |
 | --- | --- |
@@ -338,6 +348,7 @@ render, and runs six negative controls against the SVG source validator.
 | `bad-glyph-order.bin` | `bad-glyph-order` |
 | `bad-stream-offset.bin` | `bad-stream-offset` |
 | `bad-stream-length.bin` | `bad-stream-length` |
+| `stream-past-end.bin` | `bad-stream-length` |
 | `trailing-data.bin` | `trailing-data` |
 | `bad-run-count.bin` | `bad-run-count` |
 | `bad-run-long.bin` | `bad-run-count` |
@@ -365,15 +376,46 @@ render, and runs six negative controls against the SVG source validator.
   glyphs=144 bytes=33410` or `FORGEFRAME: icons result=invalid
   reason=<code>`; on failure draw no icon and keep the shell running.
 - The M4C shell specs' placeholder rectangle glyphs are replaced by these
-  assets: Start uses `start` (ID 0) at 16 px; Search uses `search` (ID 12);
-  pinned apps use IDs 1, 2, 3, 4, 5, 6; running app buttons and recommended
-  rows use `app` (ID 9); the tray uses `network` (13), `volume` (14),
-  `battery` (15) and `notifications` (16); Quick Settings tiles use 13, 14,
-  15 and `do-not-disturb` (17).
+  assets. Use the mapping table below; do not pass the shell's existing
+  placeholder numbers straight to the blob loader.
+
+### Mapping from the M4C shell placeholders
+
+`user/src/shell.rs` already numbers its placeholder glyphs. `AppDef.icon`
+0..5 and `draw_icon` kinds 0..13 are a different numbering from the blob IDs.
+Replace `draw_icon` with a call to `ui::icons` using this table:
+
+| M4C shell use | Shell number | Blob ID | Icon |
+| --- | --- | --- | --- |
+| Start button (16 px) | `draw_icon` kind 7 | 0 | `start` |
+| Pinned Files | `AppDef.icon` 0, kind 0 | 1 | `files` |
+| Pinned Terminal | `AppDef.icon` 1, kind 1 | 2 | `terminal` |
+| Pinned Editor | `AppDef.icon` 2, kind 2 | 3 | `editor` |
+| Pinned Browser | `AppDef.icon` 3, kind 3 | 4 | `browser` |
+| Pinned Photos | `AppDef.icon` 4, kind 4 | 5 | `photos` |
+| Pinned Settings | `AppDef.icon` 5, kind 5 | 6 | `settings` |
+| Running app button | kind 6 | 9 | `app` |
+| Search button (16 px) | kind 8 | 12 | `search` |
+| Tray network | kind 9 | 13 | `network` |
+| Tray sound | kind 10 | 14 | `volume` |
+| Tray power | kind 11 | 15 | `battery` |
+| Tray notifications (16 px) | kind 12 | 16 | `notifications` |
+| Quick Settings Do Not Disturb | kind 13 | 17 | `do-not-disturb` |
+| Unknown or fallback | default branch | 9 | `app` |
+
+- The shell's `disabled` slash overlay for network, sound and power (kinds 9,
+  10 and 11) is a state cue, not part of the icon. Keep drawing the slash (or
+  another non-colour cue) over the new glyph when the device is unavailable.
+- The shell's kind 0 folder is the Files app icon (blob ID 1). Use blob ID 11
+  (`folder`) for a generic folder in lists and dialogs.
+- The shell's kind 13 circle-with-minus is replaced by the crescent moon
+  (`do-not-disturb`, blob ID 17); the Quick Settings tile label still carries
+  the state.
 
 ## Review sheet
 
 [`assets/icons/sheet.png`](../../assets/icons/sheet.png) shows every icon at
 16, 24, 32 and 48 px in the dark, light and high-contrast themes, drawn from
 the compiled blob on the theme `color_surface` with the theme `color_text`
-ink. Regenerate it with `python scripts/icon_asset.py`.
+ink. Panel, border and muted label colours also come from `tokens.md`.
+Regenerate it with `python scripts/icon_asset.py`.
