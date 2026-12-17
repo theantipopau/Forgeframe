@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
-  <title>Start option C: frame corner and ember diamond</title>
-  <desc>A bold top-left frame corner holds a solid ember diamond at lower right.</desc>
+  <title>Start: frame corner and ember diamond</title>
+  <desc>Forgeframe Start mark: a bold top-left frame corner holds a solid ember diamond at lower right. No four-pane grid and no perspective tilt.</desc>
   <path fill="currentColor" d="M6.4,3 L21,3 L21,6.4 L6.4,6.4 L6.4,21 L3,21 L3,6.4 Q3,3 6.4,3 Z"/>
   <path fill="currentColor" d="M15.4,10.6 L19.8,15 L15.4,19.4 L11,15 Z"/>
 </svg>

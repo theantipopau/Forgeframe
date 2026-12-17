@@ -44,8 +44,8 @@ every theme).
 
 ### Start button (40x40, centre group start)
 
-- 16x16 original Forgeframe Start glyph (bold frame with ember diamond; see
-  [`icons.md`](icons.md)) centred at `(x + 12, y + 12)`.
+- 16x16 original Forgeframe Start glyph (bold frame corner with ember diamond;
+  see [`icons.md`](icons.md)) centred at `(x + 12, y + 12)`.
 - Opens or closes Start. While Start is open: `color_hover` fill plus the
   12x2 accent bar.
 

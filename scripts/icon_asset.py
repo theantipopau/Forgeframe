@@ -93,7 +93,7 @@ def parse_tokens(path: str) -> dict[str, tuple[int, int, int]]:
 
 # Icon IDs are fixed and documented in docs/specs/icons.md. Never renumber.
 ICONS = (
-    ("start", "Bold rounded frame with a solid ember diamond"),
+    ("start", "Bold frame corner with a solid ember diamond"),
     ("files", "Rounded app tile with a negative-space folder and tab"),
     ("terminal", "Rounded window tile with prompt chevron and underscore"),
     ("editor", "Solid page with a cut corner and two text lines"),
@@ -113,12 +113,13 @@ ICONS = (
     ("do-not-disturb", "Crescent moon"),
 )
 
-# Start options for review: option A is the current default in src/start.svg.
+# Start options: option C is the approved default in src/start.svg.
 START_OPTIONS = (
-    ("option-a", "OPTION A - FRAME AND EMBER", "CURRENT DEFAULT. BOLD ROUNDED FRAME WITH A SOLID EMBER DIAMOND."),
+    ("option-a", "OPTION A - FRAME AND EMBER", "BOLD ROUNDED FRAME WITH A SOLID EMBER DIAMOND."),
     ("option-b", "OPTION B - F FROM A FRAME CORNER", "BOLD LETTER F BUILT FROM A ROUNDED FRAME CORNER."),
-    ("option-c", "OPTION C - FRAME CORNER AND EMBER", "BOLD TOP-LEFT FRAME CORNER WITH A SOLID EMBER DIAMOND AT LOWER RIGHT."),
+    ("option-c", "OPTION C - FRAME CORNER AND EMBER", "FRAME CORNER WITH SOLID EMBER DIAMOND AT LOWER RIGHT."),
 )
+CURRENT_START_OPTION = "option-c"
 START_OPTIONS_DIR = os.path.join(ROOT, "assets/icons/start-options")
 
 SHEET_BG = (0x0C, 0x0F, 0x14)
@@ -1111,10 +1112,11 @@ def render_start_options(
     text_high(margin, 28, "FORGEFRAME START OPTIONS", SHEET_ACCENT, 2)
     text(margin, 108, "THREE ORIGINAL START MARKS - NO FOUR-PANE GRID - NO PERSPECTIVE TILT - CHOOSE ONE", SHEET_TEXT)
     header_muted = rgb(tokens["color_text_muted"][0])
+    current_letter = CURRENT_START_OPTION.rsplit("-", 1)[-1].upper()
     text(
         margin,
         128,
-        "OPTION A IS THE CURRENT DEFAULT IN THE BLOB - ALL OPTIONS ARE SOLID FILLED SHAPES - SHOWN AT 16, 24, 32 AND 48 PX",
+        f"OPTION {current_letter} IS THE CURRENT DEFAULT IN THE BLOB - ALL OPTIONS ARE SOLID FILLED SHAPES - SHOWN AT 16, 24, 32 AND 48 PX",
         header_muted,
     )
 
@@ -1123,13 +1125,14 @@ def render_start_options(
     panel_ink = rgb(tokens["color_text"][0])
     panel_muted = rgb(tokens["color_text_muted"][0])
 
-    for option_index, (_name, title, desc) in enumerate(START_OPTIONS):
+    for option_index, (name, title, desc) in enumerate(START_OPTIONS):
         px0 = margin + option_index * (panel_w + panel_gap)
         py0 = panel_top
         img.rect(px0, py0, panel_w, panel_h, panel_surface)
         img.frame(px0, py0, panel_w, panel_h, panel_border)
+        display_desc = ("CURRENT DEFAULT. " + desc) if name == CURRENT_START_OPTION else desc
         text_high(px0 + 16, py0 + 16, title, panel_ink, 1)
-        text(px0 + 16, py0 + 56, desc, panel_muted)
+        text(px0 + 16, py0 + 56, display_desc, panel_muted)
         strip_y = py0 + 88
         for theme_index, theme_name in enumerate(THEME_NAMES):
             surface = rgb(tokens["color_surface"][theme_index])

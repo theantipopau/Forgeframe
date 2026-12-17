@@ -7,8 +7,9 @@ simple rectangle placeholder glyphs; this set is the original icon asset that
 replaces those placeholders. The icon boxes and sizes match the M4C shell
 metrics (`16x16` Start, search and tray glyphs, `24x24` taskbar and tile
 glyphs, `32x32` Start-grid glyphs). The Start button uses the new Forgeframe
-Start mark (a bold frame with a solid ember diamond), not the four-pane brand
-mark in `imgs/`; see [Start mark options](#start-mark-options) and
+Start mark (option C: a bold top-left frame corner with a solid ember
+diamond at lower right), not the four-pane brand mark in `imgs/`; see
+[Start mark options](#start-mark-options) and
 [Brand mark review](#brand-mark-review-not-changed).
 
 ## Style rules
@@ -29,14 +30,15 @@ mark in `imgs/`; see [Start mark options](#start-mark-options) and
 - **Family look:** solid rounded-square tiles with negative-space glyphs for
   the app family (Files, Terminal, Task Manager, Photos); solid pages with a
   cut top-right corner for Editor (two text lines) and Document (no lines); a
-  solid folder for Folder; a bold rounded frame with a solid ember diamond
-  for Start; a bold window frame with a solid taskbar strip and Start diamond
+  solid folder for Folder; a bold top-left frame corner with a solid ember
+  diamond for Start; a bold window frame with a solid taskbar strip and Start diamond
   for Shell; a solid window with a negative title bar slot for App; a solid
   globe disc for Browser; two bold sliders for Settings; a bold magnifier for
   Search; and solid bars, arcs and silhouettes for the tray glyphs.
 - **Original work:** every icon is drawn from scratch for Forgeframe. No
   Microsoft icon is used, copied, traced or adapted. The Start mark has no
-  four-pane grid and no perspective tilt; it is a frame with an ember diamond.
+  four-pane grid and no perspective tilt; it is a top-left frame corner with
+  an ember diamond.
   The metaphors (folder, page, globe, picture, sliders, bell, speaker,
   battery, signal arcs, crescent) are generic roles drawn in the Forgeframe
   style.
@@ -49,7 +51,7 @@ new icons after the last ID. The source file is
 
 | ID | Name | Source | Meaning | Shell use |
 | --- | --- | --- | --- | --- |
-| 0 | `start` | `start.svg` | Bold rounded frame with a solid ember diamond | Start button 16x16 |
+| 0 | `start` | `start.svg` | Bold frame corner with a solid ember diamond | Start button 16x16 |
 | 1 | `files` | `files.svg` | Rounded app tile with a negative-space folder and tab | Files app 24/32; pinned taskbar and Start grid |
 | 2 | `terminal` | `terminal.svg` | Rounded window tile with prompt chevron and underscore | Terminal app 24/32 |
 | 3 | `editor` | `editor.svg` | Solid page with a cut corner and two text lines | Editor app 24/32 |
@@ -79,15 +81,17 @@ in `assets/icons/start-options/` and shown side by side in
 
 | Option | Source | Shape | Status |
 | --- | --- | --- | --- |
-| A | `option-a.svg` | Bold rounded frame with a solid ember diamond | Current default (`src/start.svg`, blob ID 0) |
+| A | `option-a.svg` | Bold rounded frame with a solid ember diamond | Alternative |
 | B | `option-b.svg` | Bold letter F built from a rounded frame corner | Alternative |
-| C | `option-c.svg` | Bold top-left frame corner with a solid ember diamond at lower right | Alternative |
+| C | `option-c.svg` | Bold top-left frame corner with a solid ember diamond at lower right | Current default (`src/start.svg`, blob ID 0) |
 
-`scripts/icon_check.py` requires `option-a.svg` to be byte-identical to
-`src/start.svg`, so the default and the options sheet cannot drift. To switch
-to option B or C, copy that option to `src/start.svg` and to `option-a.svg`,
-recompile and rerun the checks. The Start button uses this Start mark, not the
-four-pane brand mark in `imgs/`.
+Option C was approved from this sheet and is the default in `src/start.svg`
+(blob ID 0). `scripts/icon_check.py` requires `option-c.svg` to be
+byte-identical to `src/start.svg`, so the default and the options sheet cannot
+drift. To switch to option A or B, copy that option to `src/start.svg`, set
+`CURRENT_START_OPTION` in `scripts/icon_asset.py` to that option, update the
+status column above, recompile and rerun the checks. The Start button uses
+this Start mark, not the four-pane brand mark in `imgs/`.
 
 ## Brand mark review (not changed)
 
@@ -188,11 +192,11 @@ by high-contrast distance are:
 | --- | --- | --- |
 | Editor (03) vs Document (10) | 20 px | 250 |
 | Files (01) vs Shell (08) | 28 px | 479 |
-| Start (00) vs Shell (08) | 28 px | 728 |
 | Terminal (02) vs Task Manager (07) | 29 px | 354 |
 | Files (01) vs Task Manager (07) | 29 px | 388 |
 | Document (10) vs Folder (11) | 32 px | 646 |
-| Start (00) vs Files (01) | 32 px | 709 |
+| Files (01) vs Terminal (02) | 36 px | 478 |
+| Task Manager (07) vs Folder (11) | 39 px | 662 |
 
 `scripts/icon_nearest_match.py` runs the check against the committed blob
 (exit status 0 pass, 1 fail, 2 usage error). `scripts/icon_check.py` also
@@ -244,8 +248,8 @@ Outputs:
 
 - `assets/icons/src/*.svg`: 18 original sources.
 - `assets/icons/start-options/option-{a,b,c}.svg`: three Start mark options
-  (`option-a.svg` is the current default and equals `src/start.svg`).
-- `assets/icons/forgeframe-icons.bin`: 30,840-byte embedded blob (144 glyphs).
+  (`option-c.svg` is the current default and equals `src/start.svg`).
+- `assets/icons/forgeframe-icons.bin`: 30,346-byte embedded blob (144 glyphs).
 - `assets/icons/icons.txt`: build manifest (key=value).
 - `assets/icons/fixtures/*.bin` and `fixtures/manifest.txt`: 33 malformed
   fixtures and their expected reasons.
@@ -279,7 +283,7 @@ variants.
 | 12 | 1 | variant_count | must be `2` |
 | 13 | 1 | reserved | must be `0` |
 | 14 | 2 | glyph_count | must equal `icon_count * size_count * variant_count` (`144`) |
-| 16 | 4 | total_bytes | must equal the blob length (`30,840`) |
+| 16 | 4 | total_bytes | must equal the blob length (`30,346`) |
 
 ### Theme records (3 x 8 bytes, offset 20)
 
@@ -464,7 +468,7 @@ metadata, and runs seven negative controls against the SVG source validator.
 - Embed the committed blob with
   `include_bytes!("../../../assets/icons/forgeframe-icons.bin")` from
   `user/src/ui/icons.rs` (or copy it to `build/generated/` in `build.sh` and
-  include from there). The blob is 30,840 bytes.
+  include from there). The blob is 30,346 bytes.
 - Suggested API in `ui::icons`: `IconSet::parse(&'static [u8])` (validates all
   rules above and stores the slice plus `valid`), `is_valid()`,
   `glyph(icon_id, size_index, variant) -> Option<Glyph>`, and
@@ -474,7 +478,7 @@ metadata, and runs seven negative controls against the SVG source validator.
   48 px -> 3. Map themes: dark -> 0, light -> 1, high contrast -> 2. Use the
   theme's variant for the mask and the caller's token colour as the tint.
 - Suggested startup log line: `FORGEFRAME: icons result=ok icons=18
-  glyphs=144 bytes=30840` or `FORGEFRAME: icons result=invalid
+  glyphs=144 bytes=30346` or `FORGEFRAME: icons result=invalid
   reason=<code>`; on failure draw no icon and keep the shell running.
 - The M4C shell specs' placeholder rectangle glyphs are replaced by these
   assets. Use the mapping table below; do not pass the shell's existing
@@ -512,10 +516,10 @@ Replace `draw_icon` with a call to `ui::icons` using this table:
 - The shell's kind 13 circle-with-minus is replaced by the crescent moon
   (`do-not-disturb`, blob ID 17); the Quick Settings tile label still carries
   the state.
-- The Start button uses blob ID 0 (`start`), the new frame-and-ember Start
-  mark. It does not use the four-pane brand mark in `imgs/`. The Shell icon
-  (blob ID 8) is a window frame with a solid taskbar strip and a small Start
-  diamond; it replaces the old four-square taskbar mark.
+- The Start button uses blob ID 0 (`start`), the approved frame-corner and
+  ember Start mark. It does not use the four-pane brand mark in `imgs/`. The
+  Shell icon (blob ID 8) is a window frame with a solid taskbar strip and a
+  small Start diamond; it replaces the old four-square taskbar mark.
 
 ## Review sheets
 

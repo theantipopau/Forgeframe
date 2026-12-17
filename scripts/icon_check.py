@@ -225,8 +225,9 @@ def main() -> int:
     if sheet_pixels != fresh_pixels:
         return fail("committed sheet pixels differ from a fresh render of the blob")
 
-    # 9. Start options: option A is the current default, and the options sheet matches.
+    # 9. Start options: the current option is the default, and the options sheet matches.
     expected_options = ["option-a.svg", "option-b.svg", "option-c.svg"]
+    current_option = icon_asset.CURRENT_START_OPTION + ".svg"
     try:
         option_files = sorted(f for f in os.listdir(args.start_options_src) if f.endswith(".svg"))
     except OSError as error:
@@ -234,24 +235,21 @@ def main() -> int:
     if option_files != expected_options:
         return fail(f"start options are {option_files}, expected {expected_options}")
     try:
-        with open(os.path.join(args.start_options_src, "option-a.svg"), "rb") as handle:
-            option_a = handle.read()
+        option_data = {}
+        for name in expected_options:
+            with open(os.path.join(args.start_options_src, name), "rb") as handle:
+                option_data[name] = handle.read()
         with open(os.path.join(args.src, "start.svg"), "rb") as handle:
             start_svg = handle.read()
-        other_options = {}
-        for other in ("option-b.svg", "option-c.svg"):
-            with open(os.path.join(args.start_options_src, other), "rb") as handle:
-                other_options[other] = handle.read()
     except OSError as error:
         return fail(f"cannot read start option source: {error}")
-    if option_a != start_svg:
-        return fail("start-options/option-a.svg differs from src/start.svg (option A must be the current default)")
-    option_data = {"option-a.svg": option_a, **other_options}
     option_names = sorted(option_data)
     for index, left in enumerate(option_names):
         for right in option_names[index + 1 :]:
             if option_data[left] == option_data[right]:
                 return fail(f"start-options/{left} is identical to {right}")
+    if option_data[current_option] != start_svg:
+        return fail(f"start-options/{current_option} differs from src/start.svg (option {current_option[7].upper()} must be the current default)")
     try:
         options_w, options_h, options_pixels = logo_asset.read_png_rgba(args.start_options)
     except (OSError, ValueError) as error:
@@ -287,15 +285,18 @@ def main() -> int:
     ]
     if doc_rows != expected_rows:
         return fail("docs/specs/icons.md icon table differs from the compiler metadata")
-    option_row_re = re.compile(r"^\|\s*([A-C])\s*\|\s*`(option-[a-c]\.svg)`\s*\|")
+    option_row_re = re.compile(
+        r"^\|\s*([A-C])\s*\|\s*`(option-[a-c]\.svg)`\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$"
+    )
     doc_option_rows = []
     for line in docs_text.splitlines():
         match = option_row_re.match(line)
         if match:
-            doc_option_rows.append((match.group(1), match.group(2)))
-    expected_option_rows = [
-        (chr(ord("A") + index), name + ".svg") for index, (name, _title, _desc) in enumerate(icon_asset.START_OPTIONS)
-    ]
+            doc_option_rows.append((match.group(1), match.group(2), match.group(4)))
+    expected_option_rows = []
+    for index, (name, _title, _desc) in enumerate(icon_asset.START_OPTIONS):
+        status = "Current default (`src/start.svg`, blob ID 0)" if name == icon_asset.CURRENT_START_OPTION else "Alternative"
+        expected_option_rows.append((chr(ord("A") + index), name + ".svg", status))
     if doc_option_rows != expected_option_rows:
         return fail("docs/specs/icons.md Start options table differs from the compiler metadata")
 
@@ -305,8 +306,8 @@ def main() -> int:
         "script-element": ("start.svg", lambda text: text.replace("</svg>", "<script>alert(1)</script></svg>")),
         "desc-script": ("start.svg", lambda text: text.replace("</desc>", "<script>x</script></desc>")),
         "stroke-attribute": ("start.svg", lambda text: text.replace('fill="currentColor"', 'stroke="currentColor"', 1)),
-        "out-of-viewbox": ("start.svg", lambda text: text.replace('d="M12,7.8 L16.2,12 L12,16.2 L7.8,12 Z"', 'd="M12,7.8 L30,12 L12,16.2 L7.8,12 Z"')),
-        "bad-path": ("start.svg", lambda text: text.replace('d="M12,7.8 L16.2,12 L12,16.2 L7.8,12 Z"', 'd="M12,7.8 L16.2,12 Q12 Z"')),
+        "out-of-viewbox": ("start.svg", lambda text: text.replace('d="M15.4,10.6 L19.8,15 L15.4,19.4 L11,15 Z"', 'd="M15.4,10.6 L30,15 L15.4,19.4 L11,15 Z"')),
+        "bad-path": ("start.svg", lambda text: text.replace('d="M15.4,10.6 L19.8,15 L15.4,19.4 L11,15 Z"', 'd="M15.4,10.6 L19.8,15 Q15 Z"')),
     }
     for case, (filename, mutate) in negative_cases.items():
         with tempfile.TemporaryDirectory() as tmp:
