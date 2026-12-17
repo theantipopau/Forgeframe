@@ -1619,3 +1619,34 @@ echo ""
 echo "M4D GATE: PASS (256 MiB and 512 MiB)"
 echo ""
 echo "M4D: PASS (shared toolkit, bitmap text, widgets, damage, idle blocking, font fallback, no leaks)"
+
+# ---------------------------------------------------------------------------
+# M4C: desktop shell, taskbar, Start, Quick Settings and notifications.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4C desktop shell gate: build the dedicated image =="
+if ! ./scripts/build.sh --m4c-gate; then
+    echo "M4C GATE: FAIL (gate image build)"
+    exit 1
+fi
+
+M4C_FAIL=0
+for size in 256M 512M; do
+    for res in 1280x800 800x600; do
+        echo ""
+        echo "== M4C gate: $size $res (taskbar, Start, Files launch, Quick Settings, notifications, idle, no leaks) =="
+        python scripts/m4c_test.py             --image build/forgeframe-test-m4c-gate.img             --memory "$size"             --resolution "$res"             --log-prefix "build/logs/m4c-gate-$size-$res"             --png-prefix "build/screenshots/m4c-gate-$size-$res"             --timeout 180
+        if [[ $? -ne 0 ]]; then
+            M4C_FAIL=1
+        fi
+    done
+done
+if [[ $M4C_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M4C GATE: FAIL (see build/logs/m4c-gate-*.log and build/screenshots/m4c-gate-*/)"
+    exit 1
+fi
+echo ""
+echo "M4C GATE: PASS (256 MiB and 512 MiB at 1280x800 and 800x600)"
+echo ""
+echo "M4C: PASS (taskbar, Start, Files launch, Quick Settings, notifications, fixed clock, idle, no leaks)"

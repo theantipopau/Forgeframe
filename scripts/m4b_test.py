@@ -198,11 +198,11 @@ def check_boot_log(checks: m4a.Checks, log: str) -> dict:
             message_bytes,
         ) = (int(value, 16) if index == 8 else int(value) for index, value in enumerate(ipc_match.groups()))
         checks.ok(
-            max_handles == 8
-            and max_objects == 12
+            max_handles == 20
+            and max_objects == 24
             and object_pages == 2025
             and object_bytes == 8294400
-            and max_mappings == 4
+            and max_mappings == 20
             and map_base == 0x40000000
             and map_stride == 8294400,
             "SHM object limit 2025 pages (8,294,400 bytes) and stride 8,294,400",

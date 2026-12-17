@@ -105,6 +105,8 @@ m4a-crash-test = ["qemu-test-exit", "framebuffer-console"]
 m4b-gate-test = ["qemu-test-exit", "framebuffer-console"]
 # Milestone 4D-core shared toolkit/text gate.
 m4d-gate-test = ["qemu-test-exit", "framebuffer-console"]
+# Milestone 4C desktop shell gate.
+m4c-gate-test = ["qemu-test-exit", "framebuffer-console"]
 
 [profile.dev]
 panic = "abort"

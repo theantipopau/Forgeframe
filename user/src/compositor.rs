@@ -48,8 +48,12 @@ const MIN_W: i64 = 32;
 const MIN_H: i64 = 24;
 const MAX_W: i64 = 512;
 const MAX_H: i64 = 384;
+const MAX_SHELL_W: i64 = 1920;
+const MAX_SHELL_H: i64 = 1080;
+const FLYOUT_RADIUS: i64 = 12;
+const MAX_META: usize = 8;
 
-const MAX_WINDOWS: usize = 8;
+const MAX_WINDOWS: usize = 16;
 const MAX_DAMAGE: usize = 32;
 const MAX_WORK: usize = 16;
 const TITLE_MASK_ROW_WORDS: usize = 8;
@@ -209,6 +213,9 @@ struct Window {
     buffer_ptr: u64,
     buffer_size: u64,
     pointer_events: bool,
+    shell: bool,
+    flyout: bool,
+    minimized: bool,
 }
 
 impl Window {
@@ -225,14 +232,25 @@ impl Window {
         buffer_ptr: 0,
         buffer_size: 0,
         pointer_events: false,
+        shell: false,
+        flyout: false,
+        minimized: false,
     };
 
     fn outer_w(&self) -> i64 {
-        self.w + 2 * BORDER
+        if self.shell {
+            self.w
+        } else {
+            self.w + 2 * BORDER
+        }
     }
 
     fn outer_h(&self) -> i64 {
-        self.h + TITLE_H + 2 * BORDER
+        if self.shell {
+            self.h
+        } else {
+            self.h + TITLE_H + 2 * BORDER
+        }
     }
 }
 
@@ -339,9 +357,125 @@ impl UiState {
 
 static mut UI: UiState = UiState::EMPTY;
 
+#[derive(Clone, Copy)]
+struct ShellState {
+    owner: u64,
+    ready: bool,
+    dirty: bool,
+    outstanding: u64,
+}
+
+static mut SHELL_STATE: ShellState = ShellState {
+    owner: 0,
+    ready: false,
+    dirty: false,
+    outstanding: 0,
+};
+
+static mut TEST_NOTIFY_ENABLED: bool = false;
+
+fn test_notify_enabled() -> bool {
+    // SAFETY: single-threaded user process; set once from the spawn case.
+    unsafe { *core::ptr::addr_of!(TEST_NOTIFY_ENABLED) }
+}
+
 fn ui() -> &'static mut UiState {
     // SAFETY: single-threaded user process.
     unsafe { &mut *core::ptr::addr_of_mut!(UI) }
+}
+
+fn shell_state() -> &'static mut ShellState {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(SHELL_STATE) }
+}
+
+fn shell_owner() -> u64 {
+    shell_state().owner
+}
+
+fn mark_state_dirty() {
+    shell_state().dirty = true;
+}
+
+fn send_shell_command(command: u64) {
+    let owner = shell_owner();
+    if owner == 0 {
+        return;
+    }
+    let message = sys::Message {
+        kind: sys::MSG_SHELL_COMMAND,
+        flags: 0,
+        sender_pid: 0,
+        arg0: command,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let _ = sys::channel_send(owner, &message);
+}
+
+fn send_shell_dismiss(reason: u64) -> bool {
+    let Some((owner, _id)) = visible_flyout() else {
+        return false;
+    };
+    let message = sys::Message {
+        kind: sys::MSG_SHELL_DISMISS,
+        flags: 0,
+        sender_pid: 0,
+        arg0: reason,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let _ = sys::channel_send(owner, &message);
+    true
+}
+
+fn visible_flyout() -> Option<(u64, u64)> {
+    let count = *window_count();
+    let mut index = count;
+    while index != 0 {
+        index -= 1;
+        let window = windows()[index];
+        if window.used && window.visible && window.shell && window.flyout {
+            return Some((window.owner, window.id));
+        }
+    }
+    None
+}
+
+fn find_shell_target(x: i64, y: i64) -> Option<usize> {
+    let count = *window_count();
+    let mut pass = 0usize;
+    while pass < 2 {
+        let mut index = count;
+        while index != 0 {
+            index -= 1;
+            let window = windows()[index];
+            if !window.used || !window.visible || !window.shell {
+                continue;
+            }
+            if pass == 0 && !window.flyout {
+                continue;
+            }
+            if pass == 1 && window.flyout {
+                continue;
+            }
+            let lx = x - window.x;
+            let ly = y - window.y;
+            if lx >= 0 && ly >= 0 && lx < window.w && ly < window.h {
+                if !window.flyout || in_rounded_r(lx, ly, window.w, window.h, FLYOUT_RADIUS) {
+                    return Some(index);
+                }
+            }
+        }
+        pass += 1;
+    }
+    None
 }
 
 fn font() -> &'static Font<'static> {
@@ -600,10 +734,14 @@ fn add_damage(x: i64, y: i64, w: i64, h: i64) {
 }
 
 fn in_rounded(lx: i64, ly: i64, w: i64, h: i64) -> bool {
-    if RADIUS <= 0 {
+    in_rounded_r(lx, ly, w, h, RADIUS)
+}
+
+fn in_rounded_r(lx: i64, ly: i64, w: i64, h: i64, radius: i64) -> bool {
+    if radius <= 0 {
         return true;
     }
-    let r = RADIUS;
+    let r = radius;
     let check = |dx: i64, dy: i64| -> bool { dx * dx + dy * dy <= r * r };
     if lx < r && ly < r {
         return check(r - 1 - lx, r - 1 - ly);
@@ -640,6 +778,24 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
     let outer_w = window.outer_w();
     let outer_h = window.outer_h();
     if lx < 0 || ly < 0 || lx >= outer_w || ly >= outer_h {
+        return pack_color(screen, DESKTOP_COLOR);
+    }
+    if window.shell {
+        if window.flyout && !in_rounded_r(lx, ly, window.w, window.h, FLYOUT_RADIUS) {
+            return pack_color(screen, DESKTOP_COLOR);
+        }
+        let offset = ((ly as u64) * (window.w as u64) + lx as u64) * 4;
+        if offset + 4 <= window.buffer_size {
+            // SAFETY: the shell buffer is mapped for the whole window and the
+            // offset was checked against the validated size.
+            let value = unsafe {
+                core::ptr::read_volatile((window.buffer_ptr + offset) as *const u32)
+            };
+            let r = ((value >> 16) & 0xff) as u8;
+            let g = ((value >> 8) & 0xff) as u8;
+            let b = (value & 0xff) as u8;
+            return screen.pack(r, g, b);
+        }
         return pack_color(screen, DESKTOP_COLOR);
     }
     if !in_rounded(lx, ly, outer_w, outer_h) {
@@ -710,13 +866,15 @@ fn cursor_pixel_at(lx: i64, ly: i64) -> Option<u32> {
 
 fn compose_base_pixel(px: i64, py: i64) -> u32 {
     let screen = display();
+    let count = *window_count();
+    // Base layer: topmost app window, or the desktop when Win+D is active.
+    let mut base = pack_color(screen, DESKTOP_COLOR);
     if !ui().desktop_shown {
-        let count = *window_count();
         let mut index = count;
         while index != 0 {
             index -= 1;
             let window = windows()[index];
-            if !window.used || !window.visible {
+            if !window.used || !window.visible || window.shell {
                 continue;
             }
             if px >= window.x
@@ -724,11 +882,39 @@ fn compose_base_pixel(px: i64, py: i64) -> u32 {
                 && px < window.x + window.outer_w()
                 && py < window.y + window.outer_h()
             {
-                return window_pixel(index, &window, px, py);
+                base = window_pixel(index, &window, px, py);
+                break;
             }
         }
     }
-    pack_color(screen, DESKTOP_COLOR)
+    // Shell taskbar stays above app windows; flyouts stay above the taskbar.
+    let mut pass = 0usize;
+    while pass < 2 {
+        let mut index = count;
+        while index != 0 {
+            index -= 1;
+            let window = windows()[index];
+            if !window.used || !window.visible || !window.shell {
+                continue;
+            }
+            if pass == 0 && window.flyout {
+                continue;
+            }
+            if pass == 1 && !window.flyout {
+                continue;
+            }
+            let lx = px - window.x;
+            let ly = py - window.y;
+            if lx >= 0 && ly >= 0 && lx < window.w && ly < window.h {
+                if window.flyout && !in_rounded_r(lx, ly, window.w, window.h, FLYOUT_RADIUS) {
+                    continue;
+                }
+                return window_pixel(index, &window, px, py);
+            }
+        }
+        pass += 1;
+    }
+    base
 }
 
 fn compose_pixel(px: i64, py: i64) -> u32 {
@@ -885,20 +1071,47 @@ fn handle_create(message: &sys::Message) {
     let w = message.arg3 as i64;
     let h = message.arg4 as i64;
     let handle = message.handle;
-    if message.flags & sys::MSG_FLAG_PASS_HANDLE == 0
-        || w < MIN_W
+    let shell = message.flags & sys::MSG_FLAG_SHELL != 0;
+    let flyout = message.flags & sys::MSG_FLAG_SHELL_FLYOUT != 0;
+    let initial_hidden = message.flags & sys::MSG_FLAG_INITIAL_HIDDEN != 0;
+    if (flyout && !shell)
+        || message.flags & sys::MSG_FLAG_PASS_HANDLE == 0
+        || (shell && shell_owner() != owner)
+    {
+        send_ack(owner, id, -1);
+        return;
+    }
+    let max_w = if shell { MAX_SHELL_W } else { MAX_W };
+    let max_h = if shell { MAX_SHELL_H } else { MAX_H };
+    if w < MIN_W
         || h < MIN_H
-        || w > MAX_W
-        || h > MAX_H
+        || w > max_w
+        || h > max_h
         || find_window(owner, id).is_some()
         || *window_count() >= MAX_WINDOWS
     {
         send_ack(owner, id, -1);
         return;
     }
-    let outer_w = w + 2 * BORDER;
-    let outer_h = h + TITLE_H + 2 * BORDER;
     let screen = display();
+    if shell {
+        let mut shell_count = 0usize;
+        let mut index = 0usize;
+        let count = *window_count();
+        while index < count {
+            let window = windows()[index];
+            if window.used && window.shell && window.owner == owner {
+                shell_count += 1;
+            }
+            index += 1;
+        }
+        if shell_count >= 4 || (flyout && (w > 640 || h > 640)) || (!flyout && h > 64) {
+            send_ack(owner, id, -1);
+            return;
+        }
+    }
+    let outer_w = if shell { w } else { w + 2 * BORDER };
+    let outer_h = if shell { h } else { h + TITLE_H + 2 * BORDER };
     if outer_w > screen.width || outer_h > screen.height {
         send_ack(owner, id, -1);
         return;
@@ -915,6 +1128,7 @@ fn handle_create(message: &sys::Message) {
         return;
     }
     let (cx, cy) = clamp_position(x, y, outer_w, outer_h);
+    let visible = if shell { !initial_hidden } else { true };
     let index = *window_count();
     windows()[index] = Window {
         used: true,
@@ -924,16 +1138,24 @@ fn handle_create(message: &sys::Message) {
         y: cy,
         w,
         h,
-        visible: true,
+        visible,
         buffer_handle: handle,
         buffer_ptr: buffer_ptr as u64,
         buffer_size: size as u64,
         pointer_events: message.flags & sys::MSG_FLAG_POINTER_EVENTS != 0,
+        shell,
+        flyout,
+        minimized: false,
     };
     clear_title(index);
     *window_count() = index + 1;
-    add_damage(cx, cy, outer_w, outer_h);
-    present();
+    if !shell {
+        mark_state_dirty();
+    }
+    if visible {
+        add_damage(cx, cy, outer_w, outer_h);
+        present();
+    }
     put(b"FORGEFRAME: m4a compositor window-create owner=");
     put_u64(owner);
     put(b" id=");
@@ -968,6 +1190,9 @@ fn handle_destroy(message: &sys::Message) {
     let _ = sys::shm_unmap(window.buffer_ptr);
     let _ = sys::handle_close(window.buffer_handle);
     forget_window_state(window.owner, window.id);
+    if !window.shell {
+        mark_state_dirty();
+    }
     remove_window(index);
     present();
     put(b"FORGEFRAME: m4a compositor window-destroy owner=");
@@ -1094,10 +1319,20 @@ fn handle_show(message: &sys::Message) {
     };
     let mut window = windows()[index];
     if window.visible != visible {
-        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        if !(window.shell && visible) {
+            add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        }
         window.visible = visible;
+        if visible {
+            window.minimized = false;
+        }
         windows()[index] = window;
-        present();
+        if !window.shell {
+            mark_state_dirty();
+        }
+        if !(window.shell && visible) {
+            present();
+        }
         put(b"FORGEFRAME: m4a compositor window-show owner=");
         put_u64(owner);
         put(b" id=");
@@ -1138,6 +1373,10 @@ fn handle_set_title(message: &sys::Message) {
         word += 1;
     }
     let window = windows()[index];
+    if window.shell {
+        send_ack(owner, id, 0);
+        return;
+    }
     // SAFETY: single-threaded user process.
     unsafe {
         let mut byte = 0usize;
@@ -1150,6 +1389,7 @@ fn handle_set_title(message: &sys::Message) {
     rebuild_title_mask(index);
     add_damage(window.x + BORDER, window.y + BORDER, window.w, TITLE_H);
     present();
+    mark_state_dirty();
     put(b"FORGEFRAME: m4d compositor title-set owner=");
     put_u64(owner);
     put(b" id=");
@@ -1186,8 +1426,12 @@ fn handle_update(message: &sys::Message) {
         send_ack(owner, id, -1);
         return;
     }
-    let content_x = window.x + BORDER;
-    let content_y = window.y + BORDER + TITLE_H;
+    let content_x = if window.shell { window.x } else { window.x + BORDER };
+    let content_y = if window.shell {
+        window.y
+    } else {
+        window.y + BORDER + TITLE_H
+    };
     add_damage(content_x + dx, content_y + dy, dw, dh);
     present();
     send_ack(owner, id, 0);
@@ -1195,7 +1439,9 @@ fn handle_update(message: &sys::Message) {
 
 fn handle_peer_gone(message: &sys::Message) {
     let owner = message.sender_pid;
+    let was_shell = owner != 0 && owner == shell_owner();
     let mut removed = 0u64;
+    let mut removed_app = false;
     let mut index = 0usize;
     while index < *window_count() {
         let window = windows()[index];
@@ -1204,10 +1450,39 @@ fn handle_peer_gone(message: &sys::Message) {
             let _ = sys::shm_unmap(window.buffer_ptr);
             let _ = sys::handle_close(window.buffer_handle);
             forget_window_state(window.owner, window.id);
+            if !window.shell {
+                removed_app = true;
+            }
             remove_window(index);
             removed += 1;
         } else {
             index += 1;
+        }
+    }
+    if was_shell {
+        let shell = shell_state();
+        shell.owner = 0;
+        shell.ready = false;
+        shell.dirty = false;
+        shell.outstanding = 0;
+    } else {
+        let target = shell_owner();
+        if target != 0 {
+            let wake = sys::Message {
+                kind: sys::MSG_SHELL_REAP,
+                flags: 0,
+                sender_pid: 0,
+                arg0: owner,
+                arg1: 0,
+                arg2: 0,
+                arg3: 0,
+                arg4: 0,
+                handle: 0,
+            };
+            let _ = sys::channel_send(target, &wake);
+        }
+        if removed_app {
+            mark_state_dirty();
         }
     }
     if removed > 0 {
@@ -1248,7 +1523,7 @@ fn hit_test(x: i64, y: i64) -> Option<(usize, bool)> {
     while index != 0 {
         index -= 1;
         let window = windows()[index];
-        if !window.used || !window.visible {
+        if !window.used || !window.visible || window.shell {
             continue;
         }
         let lx = x - window.x;
@@ -1271,7 +1546,7 @@ fn hit_test(x: i64, y: i64) -> Option<(usize, bool)> {
     None
 }
 
-fn handle_click(x: i64, y: i64, down: bool) {
+fn handle_click(x: i64, y: i64, down: bool) -> bool {
     if !down {
         let state = ui();
         if state.drag_active {
@@ -1284,11 +1559,20 @@ fn handle_click(x: i64, y: i64, down: bool) {
             put_u64(id);
             put(b"\r\n");
         }
-        return;
+        return false;
+    }
+    if find_shell_target(x, y).is_some() {
+        // Shell surfaces never change app focus or z-order.
+        return false;
+    }
+    if visible_flyout().is_some() {
+        // Pointer press outside an open flyout dismisses it; press is consumed.
+        let _ = send_shell_dismiss(5);
+        return true;
     }
     if ui().desktop_shown {
         put(b"FORGEFRAME: m4b compositor click-ignored reason=desktop-shown\r\n");
-        return;
+        return false;
     }
     let Some((index, in_title)) = hit_test(x, y) else {
         let state = ui();
@@ -1305,10 +1589,11 @@ fn handle_click(x: i64, y: i64, down: bool) {
             state.focused_valid = false;
             state.focused_owner = 0;
             state.focused_id = 0;
+            mark_state_dirty();
             present();
             put(b"FORGEFRAME: m4b compositor focus-none action=desktop-click\r\n");
         }
-        return;
+        return false;
     };
     let count = *window_count();
     let clicked = windows()[index];
@@ -1338,6 +1623,7 @@ fn handle_click(x: i64, y: i64, down: bool) {
         state.focused_owner = window.owner;
         state.focused_id = window.id;
         add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        mark_state_dirty();
     }
     if in_title {
         state.drag_active = true;
@@ -1360,6 +1646,7 @@ fn handle_click(x: i64, y: i64, down: bool) {
     put(b" title=");
     put_u64(if in_title { 1 } else { 0 });
     put(b"\r\n");
+    false
 }
 
 fn handle_mouse_move(dx: i64, dy: i64) {
@@ -1429,7 +1716,7 @@ fn cycle_focus(direction: i64) {
     let mut index = 0usize;
     while index < count {
         let window = windows()[index];
-        if window.used && window.visible {
+        if window.used && window.visible && !window.shell {
             visible[visible_count] = index;
             visible_count += 1;
         }
@@ -1489,6 +1776,7 @@ fn cycle_focus(direction: i64) {
     state.focused_valid = true;
     state.focused_owner = raised.owner;
     state.focused_id = raised.id;
+    mark_state_dirty();
     present();
     put(b"FORGEFRAME: m4b compositor focus-cycle owner=");
     put_u64(raised.owner);
@@ -1524,7 +1812,7 @@ fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
         arg0: (event.kind as u64) | ((event.mods as u64) << 32),
         arg1: (event.code as u64) | (((event.value as u32) as u64) << 32),
         arg2: ((event.dx as u32) as u64) | (((event.dy as u32) as u64) << 32),
-        arg3: 0,
+        arg3: id,
         arg4: 0,
         handle: 0,
     };
@@ -1577,6 +1865,16 @@ fn focused_window() -> Option<(u64, u64)> {
     }
 }
 
+/// Keyboard modifier events go to the open flyout when one has focus;
+/// otherwise they go to the focused app window.
+fn modifier_target() -> Option<(u64, u64)> {
+    if let Some((owner, id)) = visible_flyout() {
+        Some((owner, id))
+    } else {
+        focused_window()
+    }
+}
+
 fn is_alt_code(code: u32) -> bool {
     code == 0x38 || code == 0x138
 }
@@ -1591,7 +1889,7 @@ fn is_win_code(code: u32) -> bool {
 fn is_win_shortcut(code: u32) -> bool {
     matches!(
         code,
-        0x12 | 0x20 | 0x14B | 0x14D | 0x148 | 0x150 | 0x2D | 0x26
+        0x12 | 0x20 | 0x14B | 0x14D | 0x148 | 0x150 | 0x2D | 0x26 | 0x1E | 0x31
     )
 }
 
@@ -1656,11 +1954,14 @@ fn handle_modifier_up(is_alt: bool, event: &sys::InputEvent) {
         return;
     }
     if delivered {
-        if let Some((owner, id)) = focused_window() {
+        if let Some((owner, id)) = modifier_target() {
             let _ = send_modifier_event(owner, id, sys::INPUT_KEY_UP, code, event.mods);
         }
     } else if pending {
-        if let Some((owner, id)) = focused_window() {
+        if !is_alt && shell_owner() != 0 {
+            // M4C: a lone Win tap toggles the Start menu.
+            send_shell_command(1);
+        } else if let Some((owner, id)) = modifier_target() {
             let _ = send_modifier_event(owner, id, sys::INPUT_KEY_DOWN, code, down_mods);
             let _ = send_modifier_event(owner, id, sys::INPUT_KEY_UP, code, event.mods);
         }
@@ -1710,7 +2011,7 @@ fn flush_modifier_to_focus(is_alt: bool) {
         return;
     }
     let mut delivered_now = false;
-    if let Some((owner, id)) = focused_window() {
+    if let Some((owner, id)) = modifier_target() {
         let result = send_modifier_event(owner, id, sys::INPUT_KEY_DOWN, code, mods);
         delivered_now = result == 0;
     }
@@ -1759,7 +2060,7 @@ fn consume_modifier_for_shortcut(is_alt: bool) {
         return;
     }
     if delivered {
-        if let Some((owner, id)) = focused_window() {
+        if let Some((owner, id)) = modifier_target() {
             let up_mods = mods & !(if is_alt { sys::MOD_ALT } else { sys::MOD_WIN });
             let _ = send_modifier_event(owner, id, sys::INPUT_KEY_UP, code, up_mods);
         }
@@ -1872,6 +2173,10 @@ fn release_focus_modifiers(owner: u64, id: u64) {
 }
 
 fn route_key_to_focus(event: &sys::InputEvent) {
+    if let Some((flyout_owner, flyout_id)) = visible_flyout() {
+        let _ = send_input_to_client(flyout_owner, flyout_id, event);
+        return;
+    }
     let (valid, owner, id) = {
         let state = ui();
         (state.focused_valid, state.focused_owner, state.focused_id)
@@ -1917,6 +2222,9 @@ fn handle_key(event: &sys::InputEvent) {
             ui().shortcut_key = event.code;
             let direction = if event.mods & sys::MOD_SHIFT != 0 { 1 } else { -1 };
             put(b"FORGEFRAME: m4b compositor shortcut-action name=alt-tab\r\n");
+            if visible_flyout().is_some() {
+                let _ = send_shell_dismiss(6);
+            }
             cycle_focus(direction);
             return;
         }
@@ -1925,7 +2233,14 @@ fn handle_key(event: &sys::InputEvent) {
             ui().shortcut_key = event.code;
             if event.code == 0x20 {
                 put(b"FORGEFRAME: m4b compositor shortcut-action name=win-d\r\n");
+                send_shell_command(4);
                 toggle_desktop();
+            } else if event.code == 0x1E {
+                put(b"FORGEFRAME: m4b compositor shortcut-action name=win-a\r\n");
+                send_shell_command(2);
+            } else if event.code == 0x31 {
+                put(b"FORGEFRAME: m4b compositor shortcut-action name=win-n\r\n");
+                send_shell_command(3);
             } else {
                 put(b"FORGEFRAME: m4b compositor shortcut-action name=win-reserved code=");
                 put_u64(event.code as u64);
@@ -1958,6 +2273,9 @@ fn handle_key(event: &sys::InputEvent) {
 }
 
 fn find_pointer_target(x: i64, y: i64) -> Option<usize> {
+    if let Some(index) = find_shell_target(x, y) {
+        return Some(index);
+    }
     if ui().desktop_shown {
         return None;
     }
@@ -1968,6 +2286,7 @@ fn find_pointer_target(x: i64, y: i64) -> Option<usize> {
         let window = windows()[index];
         if window.used
             && window.visible
+            && !window.shell
             && window.pointer_events
             && x >= window.x
             && y >= window.y
@@ -1981,10 +2300,14 @@ fn find_pointer_target(x: i64, y: i64) -> Option<usize> {
 }
 
 fn pointer_local(window: &Window, x: i64, y: i64) -> (i64, i64) {
-    (
-        x - (window.x + BORDER),
-        y - (window.y + BORDER + TITLE_H),
-    )
+    if window.shell {
+        (x - window.x, y - window.y)
+    } else {
+        (
+            x - (window.x + BORDER),
+            y - (window.y + BORDER + TITLE_H),
+        )
+    }
 }
 
 fn send_pointer_event(
@@ -2106,7 +2429,21 @@ fn route_pointer_up(x: i64, y: i64, button: u32) {
 }
 
 fn route_pointer_wheel(x: i64, y: i64, value: i32) {
-    if ui().desktop_shown {
+    if let Some(index) = find_shell_target(x, y) {
+        let window = windows()[index];
+        let (lx, ly) = pointer_local(&window, x, y);
+        send_pointer_event(
+            window.owner,
+            window.id,
+            sys::INPUT_MOUSE_WHEEL,
+            0,
+            value,
+            lx,
+            ly,
+        );
+        return;
+    }
+    if visible_flyout().is_some() || ui().desktop_shown {
         return;
     }
     let mut target = find_pointer_target(x, y);
@@ -2153,8 +2490,10 @@ fn handle_input_event(event: &sys::InputEvent) {
                 let state = ui();
                 let x = state.cursor_x;
                 let y = state.cursor_y;
-                handle_click(x, y, true);
-                route_pointer_down(x, y, event.code);
+                let suppress = handle_click(x, y, true);
+                if !suppress {
+                    route_pointer_down(x, y, event.code);
+                }
             }
         }
         sys::INPUT_MOUSE_UP => {
@@ -2185,6 +2524,328 @@ fn handle_input_event(event: &sys::InputEvent) {
     }
 }
 
+fn focus_window_index(index: usize) -> bool {
+    let window = windows()[index];
+    let (valid, old_owner, old_id) = {
+        let state = ui();
+        (state.focused_valid, state.focused_owner, state.focused_id)
+    };
+    if valid && old_owner == window.owner && old_id == window.id {
+        return false;
+    }
+    if valid {
+        release_focus_modifiers(old_owner, old_id);
+        if let Some(old_index) = find_window(old_owner, old_id) {
+            let old = windows()[old_index];
+            add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+        }
+    }
+    let state = ui();
+    state.focused_valid = true;
+    state.focused_owner = window.owner;
+    state.focused_id = window.id;
+    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    true
+}
+
+fn clear_focus() -> bool {
+    let (valid, old_owner, old_id) = {
+        let state = ui();
+        (state.focused_valid, state.focused_owner, state.focused_id)
+    };
+    if !valid {
+        return false;
+    }
+    release_focus_modifiers(old_owner, old_id);
+    if let Some(old_index) = find_window(old_owner, old_id) {
+        let old = windows()[old_index];
+        add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+    }
+    let state = ui();
+    state.focused_valid = false;
+    state.focused_owner = 0;
+    state.focused_id = 0;
+    true
+}
+
+fn handle_shell_hello(message: &sys::Message) {
+    let owner = message.sender_pid;
+    if owner == 0 {
+        return;
+    }
+    let shell = shell_state();
+    if shell.owner != 0 && shell.owner != owner {
+        put(b"FORGEFRAME: m4c compositor shell-hello rejected owner=");
+        put_u64(owner);
+        put(b"\r\n");
+        return;
+    }
+    shell.owner = owner;
+    shell.ready = false;
+    shell.dirty = true;
+    shell.outstanding = 0;
+    let screen = display();
+    let reply = sys::Message {
+        kind: sys::MSG_SHELL_SCREEN,
+        flags: 0,
+        sender_pid: 0,
+        arg0: screen.width as u64,
+        arg1: screen.height as u64,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let _ = sys::channel_send(owner, &reply);
+    put(b"FORGEFRAME: m4c compositor shell-hello owner=");
+    put_u64(owner);
+    put(b" width=");
+    put_i64(screen.width);
+    put(b" height=");
+    put_i64(screen.height);
+    put(b"\r\n");
+}
+
+fn handle_shell_ready(message: &sys::Message) {
+    let owner = message.sender_pid;
+    if owner == 0 || owner != shell_owner() {
+        return;
+    }
+    let shell = shell_state();
+    shell.ready = true;
+    shell.dirty = true;
+    put(b"FORGEFRAME: m4c compositor shell-ready owner=");
+    put_u64(owner);
+    put(b"\r\n");
+}
+
+fn handle_state_ack() {
+    let shell = shell_state();
+    if shell.outstanding > 0 {
+        shell.outstanding -= 1;
+    }
+}
+
+fn title_words(index: usize) -> [u64; 4] {
+    let mut bytes = [0u8; 32];
+    // SAFETY: index is a live window index and the compositor is single-threaded.
+    unsafe {
+        let mut i = 0usize;
+        while i < 32 {
+            bytes[i] = TITLES[index][i];
+            i += 1;
+        }
+    }
+    let mut words = [0u64; 4];
+    let mut w = 0usize;
+    while w < 4 {
+        let base = w * 8;
+        words[w] = (bytes[base] as u64)
+            | ((bytes[base + 1] as u64) << 8)
+            | ((bytes[base + 2] as u64) << 16)
+            | ((bytes[base + 3] as u64) << 24)
+            | ((bytes[base + 4] as u64) << 32)
+            | ((bytes[base + 5] as u64) << 40)
+            | ((bytes[base + 6] as u64) << 48)
+            | ((bytes[base + 7] as u64) << 56);
+        w += 1;
+    }
+    words
+}
+
+fn maybe_send_state() {
+    let owner = {
+        let shell = shell_state();
+        if shell.owner == 0 || !shell.ready || !shell.dirty || shell.outstanding > 0 {
+            return;
+        }
+        shell.owner
+    };
+    let total = *window_count();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < total {
+        let window = windows()[i];
+        if window.used && !window.shell && count < MAX_META {
+            count += 1;
+        }
+        i += 1;
+    }
+    let (focus_valid, focus_owner, focus_id) = {
+        let state = ui();
+        (state.focused_valid, state.focused_owner, state.focused_id)
+    };
+    let mut sent = 0u64;
+    if count == 0 {
+        let message = sys::Message {
+            kind: sys::MSG_WINDOW_STATE,
+            flags: 0,
+            sender_pid: 0,
+            arg0: 0,
+            arg1: 0,
+            arg2: 0,
+            arg3: 0,
+            arg4: 0,
+            handle: 0,
+        };
+        if sys::channel_send(owner, &message) == 0 {
+            sent = 1;
+        }
+    } else {
+        let mut index = 0usize;
+        i = 0;
+        while i < total && index < count {
+            let window = windows()[i];
+            i += 1;
+            if !window.used || window.shell {
+                continue;
+            }
+            let mut flags = 0u64;
+            if focus_valid && focus_owner == window.owner && focus_id == window.id {
+                flags |= 1;
+            }
+            if window.visible {
+                flags |= 2;
+            }
+            if window.minimized {
+                flags |= 4;
+            }
+            let words = title_words(i - 1);
+            let arg0 = (window.owner & 0xffff)
+                | ((window.id & 0xffff) << 16)
+                | (flags << 32)
+                | ((index as u64) << 40)
+                | ((count as u64) << 48);
+            let message = sys::Message {
+                kind: sys::MSG_WINDOW_STATE,
+                flags: 0,
+                sender_pid: 0,
+                arg0,
+                arg1: words[0],
+                arg2: words[1],
+                arg3: words[2],
+                arg4: words[3],
+                handle: 0,
+            };
+            if sys::channel_send(owner, &message) == 0 {
+                sent += 1;
+            }
+            index += 1;
+        }
+    }
+    let expected = if count == 0 { 1 } else { count as u64 };
+    let shell = shell_state();
+    if sent == expected {
+        shell.dirty = false;
+        shell.outstanding = sent;
+    } else {
+        shell.dirty = true;
+        shell.outstanding = sent;
+    }
+}
+
+fn handle_test_notify(message: &sys::Message) {
+    let owner = message.sender_pid;
+    let target = shell_owner();
+    if !test_notify_enabled() {
+        send_ack(owner, 0, -1);
+        return;
+    }
+    if target == 0 || !shell_state().ready {
+        send_ack(owner, 0, -3);
+        return;
+    }
+    let forward = sys::Message {
+        kind: sys::MSG_SHELL_NOTIFY,
+        flags: 0,
+        sender_pid: 0,
+        arg0: message.arg0,
+        arg1: message.arg1,
+        arg2: message.arg2,
+        arg3: message.arg3,
+        arg4: message.arg4,
+        handle: 0,
+    };
+    let result = sys::channel_send(target, &forward);
+    if result == 0 {
+        send_ack(owner, 0, 0);
+    } else {
+        send_ack(owner, 0, result);
+    }
+}
+
+fn handle_activate(message: &sys::Message) {
+    let sender = message.sender_pid;
+    if sender != shell_owner() {
+        send_ack(sender, message.arg1, -1);
+        return;
+    }
+    let target_owner = message.arg0;
+    let target_id = message.arg1;
+    let Some(index) = find_window(target_owner, target_id) else {
+        send_ack(sender, target_id, -1);
+        return;
+    };
+    let mut window = windows()[index];
+    if window.shell {
+        send_ack(sender, target_id, -1);
+        return;
+    }
+    if !window.visible || window.minimized {
+        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        window.visible = true;
+        window.minimized = false;
+        windows()[index] = window;
+    }
+    let count = *window_count();
+    if index + 1 < count {
+        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        raise_window(index);
+    }
+    let top_index = count - 1;
+    focus_window_index(top_index);
+    let top = windows()[top_index];
+    add_damage(top.x, top.y, top.outer_w(), top.outer_h());
+    present();
+    mark_state_dirty();
+    send_ack(sender, target_id, 0);
+}
+
+fn handle_minimize(message: &sys::Message) {
+    let sender = message.sender_pid;
+    if sender != shell_owner() {
+        send_ack(sender, message.arg1, -1);
+        return;
+    }
+    let target_owner = message.arg0;
+    let target_id = message.arg1;
+    let Some(index) = find_window(target_owner, target_id) else {
+        send_ack(sender, target_id, -1);
+        return;
+    };
+    let mut window = windows()[index];
+    if window.shell {
+        send_ack(sender, target_id, -1);
+        return;
+    }
+    if window.visible {
+        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    }
+    window.visible = false;
+    window.minimized = true;
+    windows()[index] = window;
+    let (focus_valid, focus_owner, focus_id) = {
+        let state = ui();
+        (state.focused_valid, state.focused_owner, state.focused_id)
+    };
+    if focus_valid && focus_owner == window.owner && focus_id == window.id {
+        clear_focus();
+    }
+    present();
+    mark_state_dirty();
+    send_ack(sender, target_id, 0);
+}
+
 fn handle_message(message: &sys::Message) {
     match message.kind {
         sys::MSG_WINDOW_CREATE => handle_create(message),
@@ -2195,6 +2856,12 @@ fn handle_message(message: &sys::Message) {
         sys::MSG_WINDOW_SHOW => handle_show(message),
         sys::MSG_BUFFER_UPDATE => handle_update(message),
         sys::MSG_WINDOW_SET_TITLE => handle_set_title(message),
+        sys::MSG_WINDOW_ACTIVATE => handle_activate(message),
+        sys::MSG_WINDOW_MINIMIZE => handle_minimize(message),
+        sys::MSG_SHELL_HELLO => handle_shell_hello(message),
+        sys::MSG_SHELL_READY => handle_shell_ready(message),
+        sys::MSG_SHELL_STATE_ACK => handle_state_ack(),
+        sys::MSG_TEST_NOTIFY => handle_test_notify(message),
         sys::MSG_PEER_GONE => handle_peer_gone(message),
         sys::MSG_NOOP => {}
         _ => {
@@ -2205,6 +2872,7 @@ fn handle_message(message: &sys::Message) {
             put(b"\r\n");
         }
     }
+    maybe_send_state();
 }
 
 fn current_ticks() -> u64 {
@@ -2242,6 +2910,11 @@ pub extern "C" fn user_main(case: u64) -> ! {
         put_i64(result);
         put(b"\r\n");
         sys::exit(2);
+    }
+    // M4C gate passes case 1 to enable the test-only notification hook.
+    // SAFETY: single-threaded process; written once before use.
+    unsafe {
+        *core::ptr::addr_of_mut!(TEST_NOTIFY_ENABLED) = case == 1;
     }
     // SAFETY: single-threaded process; DISPLAY/TOTAL_PIXELS are written once
     // before use.

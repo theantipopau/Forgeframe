@@ -27,7 +27,7 @@ gestures and GPU.
 | Mouse IRQ | ISA IRQ12 -> vector 67 (desktop/M4B gate only) |
 | Pages per shared-memory object | 2025 (8,294,400 bytes) |
 | Shared-memory pages system-wide | `min(free_frames_at_boot/8, 16384)`, cap 64 MiB |
-| Shared-memory mappings per process | 4 |
+| Shared-memory mappings per process | 20 |
 | Shared-memory mapping window | `0x40000000`, stride 8,294,400 bytes |
 
 - `SYS_INPUT_READ` is compositor-only and blocks in `ProcessState::BlockedInput`.

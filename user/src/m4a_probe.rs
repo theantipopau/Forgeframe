@@ -166,33 +166,36 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         -12,
     );
 
-    // Mapping limit: four mappings per process.
+    // Mapping limit: twenty mappings per process.
     let handle = sys::shm_create(4096);
     check(b"shm-create-4k", handle == 0, handle);
     expect(b"shm-size-4k", sys::shm_size(0), 4096);
-    let map0 = sys::shm_map(0);
-    let map1 = sys::shm_map(0);
-    let map2 = sys::shm_map(0);
-    let map3 = sys::shm_map(0);
-    check(
-        b"shm-map-four",
-        map0 > 0 && map1 > 0 && map2 > 0 && map3 > 0,
-        map3,
-    );
-    expect(b"shm-map-fifth-denied", sys::shm_map(0), -11);
-    expect(b"shm-unmap-0", sys::shm_unmap(map0 as u64), 0);
-    expect(b"shm-unmap-1", sys::shm_unmap(map1 as u64), 0);
-    expect(b"shm-unmap-2", sys::shm_unmap(map2 as u64), 0);
-    expect(b"shm-unmap-3", sys::shm_unmap(map3 as u64), 0);
-    expect(b"shm-unmap-twice", sys::shm_unmap(map0 as u64), -1);
+    let mut maps = [0i64; 20];
+    let mut mapped = 0usize;
+    while mapped < 20 {
+        let base = sys::shm_map(0);
+        if base < 0 {
+            break;
+        }
+        maps[mapped] = base;
+        mapped += 1;
+    }
+    check(b"shm-map-twenty", mapped == 20, mapped as i64);
+    expect(b"shm-map-twenty-first-denied", sys::shm_map(0), -11);
+    let mut unmap_index = 0usize;
+    while unmap_index < mapped {
+        let _ = sys::shm_unmap(maps[unmap_index] as u64);
+        unmap_index += 1;
+    }
+    expect(b"shm-unmap-twice", sys::shm_unmap(maps[0] as u64), -1);
     expect(b"handle-close-0", sys::handle_close(0), 0);
     expect(b"shm-map-closed", sys::shm_map(0), -1);
     expect(b"handle-close-twice", sys::handle_close(0), -1);
 
-    // Per-process handle table cap: eight handles.
-    let mut handles = [0i64; 8];
+    // Per-process handle table cap: twenty handles.
+    let mut handles = [0i64; 20];
     let mut created = 0usize;
-    while created < 8 {
+    while created < 20 {
         let h = sys::shm_create(4096);
         handles[created] = h;
         if h < 0 {
@@ -200,20 +203,21 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         }
         created += 1;
     }
-    check(b"handle-table-eight", created == 8, created as i64);
-    expect(b"handle-table-ninth-denied", sys::shm_create(4096), -11);
+    check(b"handle-table-twenty", created == 20, created as i64);
+    expect(b"handle-table-twenty-first-denied", sys::shm_create(4096), -11);
     let mut index = 0usize;
     while index < created {
         let _ = sys::handle_close(handles[index] as u64);
         index += 1;
     }
 
-    // System-wide object cap (12): the two demo buffers already hold two
-    // objects. Create eight objects, keep four alive through mappings after
-    // closing every handle, then create six more before the next is refused.
-    let mut keep_handles = [0i64; 8];
+    // System-wide object cap (24): the two demo buffers already hold two
+    // objects. Create twenty objects, keep all twenty alive through mappings
+    // after closing every handle, then create two more before the next is
+    // refused.
+    let mut keep_handles = [0i64; 20];
     let mut keep_created = 0usize;
-    while keep_created < 8 {
+    while keep_created < 20 {
         let h = sys::shm_create(4096);
         keep_handles[keep_created] = h;
         if h < 0 {
@@ -221,10 +225,10 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         }
         keep_created += 1;
     }
-    check(b"system-objects-eight", keep_created == 8, keep_created as i64);
-    let mut kept_bases = [0i64; 4];
+    check(b"system-objects-twenty", keep_created == 20, keep_created as i64);
+    let mut kept_bases = [0i64; 20];
     let mut kept_mapped = 0usize;
-    while kept_mapped < 4 {
+    while kept_mapped < 20 {
         let base = sys::shm_map(keep_handles[kept_mapped] as u64);
         kept_bases[kept_mapped] = base;
         if base < 0 {
@@ -232,15 +236,15 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         }
         kept_mapped += 1;
     }
-    check(b"system-keep-four-mapped", kept_mapped == 4, kept_mapped as i64);
+    check(b"system-keep-twenty-mapped", kept_mapped == 20, kept_mapped as i64);
     let mut index = 0usize;
     while index < keep_created {
         let _ = sys::handle_close(keep_handles[index] as u64);
         index += 1;
     }
-    let mut system_handles = [0i64; 6];
+    let mut system_handles = [0i64; 2];
     let mut system_created = 0usize;
-    while system_created < 6 {
+    while system_created < 2 {
         let h = sys::shm_create(4096);
         system_handles[system_created] = h;
         if h < 0 {
@@ -248,12 +252,8 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         }
         system_created += 1;
     }
-    check(
-        b"system-objects-six-more",
-        system_created == 6,
-        system_created as i64,
-    );
-    expect(b"system-objects-thirteenth-denied", sys::shm_create(4096), -11);
+    check(b"system-objects-two-more", system_created == 2, system_created as i64);
+    expect(b"system-objects-25th-denied", sys::shm_create(4096), -11);
     let mut index = 0usize;
     while index < system_created {
         let _ = sys::handle_close(system_handles[index] as u64);

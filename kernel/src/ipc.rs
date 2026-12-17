@@ -19,9 +19,9 @@ use crate::process::{
 use crate::sched::MAX_PROCESSES;
 
 /// Documented per-process handle table size.
-pub const MAX_HANDLES: usize = 8;
+pub const MAX_HANDLES: usize = 20;
 /// Documented maximum shared-memory objects in the system.
-pub const MAX_SHM_OBJECTS: usize = 12;
+pub const MAX_SHM_OBJECTS: usize = 24;
 /// Documented maximum pages in one shared-memory object (1920x1080x4 bytes).
 pub const MAX_SHM_OBJECT_PAGES: usize = 2025;
 /// Documented maximum bytes in one shared-memory object.
@@ -36,7 +36,7 @@ pub const MAX_SHM_BYTES_PER_PROCESS: u64 = (MAX_SHM_PAGES_PER_PROCESS as u64) * 
 /// MAX_SHM_TOTAL_CAP_PAGES). The dynamic limit is computed once at boot.
 pub const MAX_SHM_TOTAL_CAP_PAGES: usize = 16_384;
 /// Documented per-process shared-memory mapping cap.
-pub const MAX_SHM_MAPPINGS: usize = 4;
+pub const MAX_SHM_MAPPINGS: usize = 20;
 /// Documented maximum client/compositor channels.
 pub const MAX_CHANNELS: usize = 8;
 /// Documented fixed channel queue capacity in messages.
@@ -430,6 +430,24 @@ pub fn compositor_alive() -> bool {
 
 pub fn compositor_fb_mapped() -> bool {
     compositor().fb_mapped
+}
+
+/// True when a client channel has a compositor message or peer-gone event
+/// queued for `slot`.
+pub fn client_has_pending(slot: usize) -> bool {
+    if slot >= MAX_PROCESSES {
+        return false;
+    }
+    let index = proc_channel()[slot];
+    if index < 0 {
+        return false;
+    }
+    let channel_index = index as usize;
+    if channel_index >= MAX_CHANNELS {
+        return false;
+    }
+    let channel = channels()[channel_index];
+    channel.used && (channel.s2c.len > 0 || channel.peer_gone_pending)
 }
 
 /// True when the compositor has client messages or peer-gone events queued.
@@ -1146,6 +1164,7 @@ fn channel_send(
         if !channels()[found].s2c.push(message) {
             return E_QUEUE_FULL;
         }
+        crate::sched::wake_client_for_channel(receiver_slot);
         crate::sched::wake_compositor_for_channel();
         return 0;
     }
@@ -1345,6 +1364,7 @@ pub fn on_process_zombie(slot: usize, pid: u64) {
                 channels()[index].c2s.clear();
                 channels()[index].s2c.clear();
                 channels()[index].peer_gone_pending = false;
+                crate::sched::wake_client_for_channel(client_slot);
             }
         }
         return;

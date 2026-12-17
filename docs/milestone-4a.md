@@ -26,24 +26,29 @@ All state is static and bounded; no syscall allocates from the kernel heap and
 no interrupt handler touches M4A state. User pointers are validated through
 the existing copy helpers.
 
+M4A originally used 8 handles/mappings, 128 pages (512 KiB) per object and
+512 pages (2 MiB) system-wide. M4B raised the page limits and mapping slots;
+M4C raised the handle, mapping and object counts. The current values are:
+
 | Limit | Value |
 | --- | --- |
-| Handles per process | 8 |
-| Shared-memory objects system-wide | 12 |
-| Pages per shared-memory object | 128 (512 KiB) |
-| Shared-memory pages system-wide | 512 (2 MiB) |
-| Shared-memory mappings per process | 4 |
+| Handles per process | 20 |
+| Shared-memory objects system-wide | 24 |
+| Pages per shared-memory object | 2025 (8,294,400 bytes = 1920x1080 32-bit buffer) |
+| Shared-memory pages per process | 4096 (16 MiB), counting each referenced object once |
+| Shared-memory pages system-wide | `min(free_frames_at_boot / 8, 16384)`, cap 64 MiB |
+| Shared-memory mappings per process | 20 |
 | Channels | 8 |
 | Messages per channel direction | 8 |
 | Message size | 64 bytes |
-| Shared-memory mapping window | `0x40000000`, four 512 KiB slots |
+| Shared-memory mapping window | `0x40000000`, twenty 8,294,400-byte slots |
 | Framebuffer mapping window | `0x50000000`, up to 4096 pages |
 
 - **Shared memory**: `shm_create`, `shm_map`, `shm_unmap`, `shm_size`,
   `handle_close`. Sizes must be non-zero multiples of 4096. Mappings are
   read/write, NX and user; the writable+executable combination is refused.
   Objects are freed when the last handle and the last mapping are gone.
-- **Handles**: a per-process table of 8 entries. A handle is meaningful only
+- **Handles**: a per-process table of 20 entries. A handle is meaningful only
   in its owning process. Handles are translated only when a message carries
   `MSG_FLAG_PASS_HANDLE` through the compositor channel; a forged or closed
   handle returns `-1`.

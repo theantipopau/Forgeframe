@@ -96,6 +96,16 @@ pub fn supervise() -> SupervisorSummary {
             Ok(pid) => pid,
             Err(_) => fatal("compositor spawn failed"),
         };
+        let desktop_shell = match sched::spawn(
+            "desktop-shell",
+            process::DESKTOP_SHELL_ELF,
+            "shell.elf",
+            0,
+            0,
+        ) {
+            Ok(pid) => pid,
+            Err(_) => fatal("desktop shell spawn failed"),
+        };
         let toolkit_demo = match sched::spawn(
             "toolkit-demo",
             process::TOOLKIT_DEMO_ELF,
@@ -108,8 +118,9 @@ pub fn supervise() -> SupervisorSummary {
         };
         desktop_live = sched::live_count();
         kprintln!(
-            "FORGEFRAME: m4a desktop start profile=desktop compositor-pid={} toolkit-demo-pid={} live={}",
+            "FORGEFRAME: m4a desktop start profile=desktop compositor-pid={} shell-pid={} toolkit-demo-pid={} live={}",
             comp,
+            desktop_shell,
             toolkit_demo,
             desktop_live
         );

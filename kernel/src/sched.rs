@@ -51,7 +51,8 @@ use crate::vfs;
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
-    feature = "m4d-gate-test"
+    feature = "m4d-gate-test",
+    feature = "m4c-gate-test"
 ))]
 use crate::timer;
 
@@ -150,6 +151,7 @@ struct Pcb {
     sleep_deadline: u64,
     sleep_slices: u64,
     sleep_run_ticks: u64,
+    sleep_wake_channel: bool,
     input_pending: bool,
     input_ptr: u64,
 }
@@ -203,6 +205,7 @@ impl Pcb {
         sleep_deadline: 0,
         sleep_slices: 0,
         sleep_run_ticks: 0,
+        sleep_wake_channel: false,
         input_pending: false,
         input_ptr: 0,
     };
@@ -478,7 +481,7 @@ pub fn zombie_count() -> u64 {
 }
 
 /// Number of runnable processes (excludes the halt-only idle task).
-#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test"))]
+#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test"))]
 pub fn ready_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -529,7 +532,8 @@ pub fn init() -> bool {
         feature = "m4a-gate-test",
         feature = "m4a-crash-test",
         feature = "m4b-gate-test",
-        feature = "m4d-gate-test"
+        feature = "m4d-gate-test",
+        feature = "m4c-gate-test"
     ))]
     crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
@@ -1007,6 +1011,7 @@ fn complete_sleeps() {
             pcb.sleep_deadline = 0;
             pcb.sleep_slices = 0;
             pcb.sleep_run_ticks = 0;
+            pcb.sleep_wake_channel = false;
             pcb.state = ProcessState::Ready;
             pcb.saved.rax = 0;
             (pcb.pid, slices_asleep, run_asleep)
@@ -1098,8 +1103,13 @@ pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
     if slot >= MAX_PROCESSES {
         fatal("sleep without a running process");
     }
+    let wakeable = ticks & (1u64 << 63) != 0;
+    let ticks = ticks & !(1u64 << 63);
     if ticks == 0 {
         return 0;
+    }
+    if wakeable && crate::ipc::client_has_pending(slot) {
+        return 1;
     }
     let pid = pcb_ref(slot).pid;
     let now = crate::timer::ticks();
@@ -1109,6 +1119,7 @@ pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
     pcb.sleep_deadline = deadline;
     pcb.sleep_slices = pcb.slices;
     pcb.sleep_run_ticks = pcb.run_ticks;
+    pcb.sleep_wake_channel = wakeable;
     pcb.slice_used = 0;
     pcb.state = ProcessState::BlockedSleep;
     SLEEP_BLOCKS.fetch_add(1, Ordering::Relaxed);
@@ -1212,6 +1223,23 @@ pub fn wake_input_reader_from_irq() {
 /// client dies.
 pub fn wake_compositor_for_channel() {
     wake_compositor_in_input();
+}
+
+/// Wake a process sleeping with the wake-on-channel flag when a channel
+/// message is queued for it. Timeout sleepers keep their full deadline.
+pub fn wake_client_for_channel(slot: usize) {
+    if slot >= MAX_PROCESSES {
+        return;
+    }
+    let pcb = pcb_mut(slot);
+    if pcb.state == ProcessState::BlockedSleep && pcb.sleep_wake_channel {
+        pcb.sleep_deadline = 0;
+        pcb.sleep_slices = 0;
+        pcb.sleep_run_ticks = 0;
+        pcb.sleep_wake_channel = false;
+        pcb.state = ProcessState::Ready;
+        pcb.saved.rax = 1;
+    }
 }
 
 /// Complete a woken input read in scheduler context, outside interrupt
@@ -1907,6 +1935,7 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.sleep_deadline = 0;
         pcb.sleep_slices = 0;
         pcb.sleep_run_ticks = 0;
+        pcb.sleep_wake_channel = false;
         pcb.input_pending = false;
         pcb.input_ptr = 0;
         if pcb.fs_pending {
@@ -1957,6 +1986,56 @@ pub fn kill_current_scheduled(reason: &'static str) -> ! {
     }
     mark_zombie(slot, process::kill_status(reason), true, reason);
     enter_scheduler()
+}
+
+pub fn syscall_getpid_current() -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("getpid without a running process");
+    }
+    pcb_ref(slot).pid
+}
+
+/// M4C non-blocking poll of a child. Returns 0 when the child was reaped into
+/// `status_ptr`, 1 when the child is still live, -2 for a bad status pointer
+/// and -3 when the target is not this process's child.
+pub fn syscall_wait_nohang_current(frame: &SyscallFrame) -> u64 {
+    let parent_slot = current_slot();
+    if parent_slot >= MAX_PROCESSES {
+        fatal("wait-nohang without a running process");
+    }
+    let parent_pid = pcb_ref(parent_slot).pid;
+    let target_pid = frame.rdi;
+    let status_ptr = frame.rsi;
+    let Some(child_slot) = slot_for_pid(target_pid) else {
+        return E_NOT_PERMITTED;
+    };
+    if target_pid == parent_pid || pcb_ref(child_slot).parent_pid != parent_pid {
+        return E_NOT_PERMITTED;
+    }
+    let parent_root = pcb_ref(parent_slot).root;
+    if let Err(_reason) = process::validate_user_write(parent_root, status_ptr, 8) {
+        return E_BAD_POINTER;
+    }
+    if pcb_ref(child_slot).state != ProcessState::Zombie {
+        return 1;
+    }
+    let status = pcb_ref(child_slot).exit_status;
+    match copy_status_out(parent_root, status_ptr, status) {
+        Ok(()) => {
+            kprintln!(
+                "FORGEFRAME: m4c wait-nohang complete parent={} child={} status=0x{:x} result=0x{:x} ptr=0x{:016x} copy=ok",
+                parent_pid,
+                target_pid,
+                status,
+                status,
+                status_ptr
+            );
+            record_and_reap(child_slot, "wait-nohang");
+            0
+        }
+        Err(_reason) => E_BAD_POINTER,
+    }
 }
 
 pub fn syscall_wait_current(frame: &SyscallFrame) -> u64 {
@@ -2308,7 +2387,8 @@ pub fn run_for_ticks(ticks: u64) {
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
-    feature = "m4d-gate-test"
+    feature = "m4d-gate-test",
+    feature = "m4c-gate-test"
 ))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
@@ -2320,7 +2400,8 @@ pub fn run_until_all_blocked() {
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
-    feature = "m4d-gate-test"
+    feature = "m4d-gate-test",
+    feature = "m4c-gate-test"
 ))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
@@ -2406,7 +2487,8 @@ pub fn idle_forever() -> ! {
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
-    feature = "m4d-gate-test"
+    feature = "m4d-gate-test",
+    feature = "m4c-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();

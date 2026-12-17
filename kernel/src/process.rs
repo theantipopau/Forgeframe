@@ -162,6 +162,10 @@ pub const SYS_SHM_SIZE: u64 = 26;
 pub const SYS_SLEEP: u64 = 27;
 /// M4B compositor-only input event read: input_read(event_ptr, len).
 pub const SYS_INPUT_READ: u64 = 28;
+/// M4C current process id: getpid() -> pid.
+pub const SYS_GETPID: u64 = 29;
+/// M4C non-blocking child poll: wait_nohang(pid, status_ptr).
+pub const SYS_WAIT_NOHANG: u64 = 30;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -297,7 +301,8 @@ pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
-    feature = "m4d-gate-test"
+    feature = "m4d-gate-test",
+    feature = "m4c-gate-test"
 ))]
 pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.elf");
 #[cfg(any(
@@ -306,9 +311,14 @@ pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.e
     feature = "m4b-gate-test"
 ))]
 pub static DEMO_ELF: &[u8] = include_bytes!("../../build/user/demo.elf");
-/// M4D toolkit demo, embedded for the desktop profile and the M4D gate.
-#[cfg(any(feature = "m4a-desktop", feature = "m4d-gate-test"))]
+/// M4D toolkit demo, embedded for the desktop profile and the M4D/M4C gates.
+#[cfg(any(feature = "m4a-desktop", feature = "m4d-gate-test", feature = "m4c-gate-test"))]
 pub static TOOLKIT_DEMO_ELF: &[u8] = include_bytes!("../../build/user/toolkit-demo.elf");
+/// M4C desktop shell and test client, embedded for desktop and the M4C gate.
+#[cfg(any(feature = "m4a-desktop", feature = "m4c-gate-test"))]
+pub static DESKTOP_SHELL_ELF: &[u8] = include_bytes!("../../build/user/shell.elf");
+#[cfg(feature = "m4c-gate-test")]
+pub static M4C_TEST_CLIENT_ELF: &[u8] = include_bytes!("../../build/user/m4c-test-client.elf");
 /// M4A isolation/limit probe, embedded only in the M4A gate image.
 #[cfg(feature = "m4a-gate-test")]
 pub static M4A_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4a-probe.elf");
@@ -1031,6 +1041,20 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_INPUT_READ => {
             if scheduled {
                 crate::sched::syscall_input_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_GETPID => {
+            if scheduled {
+                crate::sched::syscall_getpid_current()
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_WAIT_NOHANG => {
+            if scheduled {
+                crate::sched::syscall_wait_nohang_current(frame)
             } else {
                 E_NOT_PERMITTED
             }

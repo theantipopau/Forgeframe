@@ -65,6 +65,18 @@ path = "src/m4b_probe.rs"
 name = "forgeframe-toolkit-demo"
 path = "src/toolkit_demo.rs"
 
+[[bin]]
+name = "forgeframe-shell"
+path = "src/shell.rs"
+
+[[bin]]
+name = "forgeframe-m4c-files"
+path = "src/m4c_files.rs"
+
+[[bin]]
+name = "forgeframe-m4c-test-client"
+path = "src/m4c_test_client.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

@@ -364,7 +364,7 @@ the test range. All other numbers are reserved and return `-1`
 | 16 | assigned (M3D) | `readdir_fd(fd, index, buf, len)` | `rdi` directory fd, `rsi` index, `rdx` buffer, `r10` length; list a VFS directory (length-prefixed name; EOF `0`, small buffer `-1`) |
 | 17 | assigned (M3E) | `spawn(path, len, argv_ptr, argc)` | `rdi` path pointer, `rsi` length, `rdx` argv pointer (`u64` array), `r10` argc; reads an ELF64 from `/disk` through the M2B loader, copies the argument page through validated helpers, returns child pid or a negative error |
 | 18 | assigned (M4A, limits M4B) | `shm_create(size)` | `rdi` size in bytes; must be non-zero and a multiple of 4096; returns a per-process handle or `-1` bad size, `-12` larger than 2025 pages (8,294,400 bytes; 1920x1080x4 fits one object), `-11` handle table full, per-process quota (4096 pages / 16 MiB) or system-wide page limit reached (`min(free_frames/8, 16384)` pages at boot, documented cap 64 MiB) |
-| 19 | assigned (M4A, limits M4B) | `shm_map(handle)` | `rdi` handle; maps the object read/write, NX, user at `0x40000000 + slot*8294400`; returns the base address or `-1` bad handle, `-11` mapping cap (4) or table/frame limit |
+| 19 | assigned (M4A, limits M4B) | `shm_map(handle)` | `rdi` handle; maps the object read/write, NX, user at `0x40000000 + slot*8294400`; returns the base address or `-1` bad handle, `-11` mapping cap (20) or table/frame limit |
 | 20 | assigned (M4A) | `shm_unmap(addr)` | `rdi` mapping base; unmaps every page of that mapping and drops its object reference; returns `0` or `-1` not mapped |
 | 21 | assigned (M4A) | `handle_close(handle)` | `rdi` handle; closes the handle and drops its object reference; returns `0` or `-1` bad handle |
 | 22 | assigned (M4A) | `channel_open()` | no arguments; opens the calling client's bounded channel to the compositor; returns `0`, `-3` compositor role, `-5` no compositor, `-7` already open, `-11` channel table full (8) |
@@ -372,9 +372,11 @@ the test range. All other numbers are reserved and return `-1`
 | 24 | assigned (M4A) | `channel_recv(msg_ptr)` | `rdi` 64-byte message destination; copies one queued message or blocks in `BlockedChannel` until one arrives; returns `0`, `-2` bad pointer, `-3` no channel, `-5` compositor gone; a dead client is reported to the compositor as `MSG_PEER_GONE` |
 | 25 | assigned (M4A) | `fb_map(info_ptr, len)` | `rdi` 96-byte `FbInfo` destination, `rsi` length; only the first process started as compositor may map the framebuffer; maps uncached (PCD+PWT), NX, read/write user pages and suspends the kernel text console; returns `0`, `-1` short buffer, `-2` bad pointer, `-3` not compositor, `-5` no framebuffer, `-11` table/frame limit, `-12` more than 4096 pages |
 | 26 | assigned (M4A) | `shm_size(handle)` | `rdi` handle; returns the object size in bytes or `-1` bad handle |
-| 27 | assigned (M4A) | `sleep(ticks)` | `rdi` tick count; blocks in `BlockedSleep` until the tick deadline and returns `0`; zero ticks returns immediately |
+| 27 | assigned (M4A, M4C wakeable) | `sleep(ticks)` | `rdi` tick count; blocks in `BlockedSleep` until the tick deadline and returns `0`; zero ticks returns immediately. Bit 63 (M4C) requests wake-on-channel: a queued compositor message wakes the sleeper early with return `1` and a pending message returns `1` before blocking |
 | 28 | assigned (M4B) | `input_read(event_ptr, len)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32); compositor only. Returns `0` when one event is copied, `1` when channel work is pending and no event was copied, `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard or channel work wakes the compositor |
-| 29..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 29 | assigned (M4C) | `getpid()` | no arguments; returns the calling process pid |
+| 30 | assigned (M4C) | `wait_nohang(pid, status_ptr)` | `rdi` child pid, `rsi` status pointer; returns `0` after reaping an exited child into `status_ptr` (reap reason `wait-nohang`), `1` when the child is still live, `-2` bad status pointer, `-3` not this process's child |
+| 31..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -397,16 +399,16 @@ the copy helpers before use.
 
 | Limit | Value |
 | --- | --- |
-| Handles per process | 8 |
-| Shared-memory objects system-wide | 12 |
+| Handles per process | 20 |
+| Shared-memory objects system-wide | 24 |
 | Pages per shared-memory object | 2025 (8,294,400 bytes = 1920x1080 32-bit buffer) |
 | Shared-memory pages per process | 4096 (16 MiB), counting each shared-memory object referenced by the process's handles or mappings once |
 | Shared-memory pages system-wide | `min(free_frames_at_boot / 8, 16384)`; documented cap 64 MiB (16,384 pages). At 256 MiB with 50,734 free frames the limit is 6,341 pages; at 512 MiB it scales with free RAM |
-| Shared-memory mappings per process | 4 |
+| Shared-memory mappings per process | 20 |
 | Channels | 8 |
 | Messages per channel direction | 8 |
 | Message size | 64 bytes |
-| Shared-memory mapping window | `0x40000000`, four 8,294,400-byte slots (`stride=8294400`) |
+| Shared-memory mapping window | `0x40000000`, twenty 8,294,400-byte slots (`stride=8294400`) |
 | Framebuffer mapping window | `0x50000000`, up to 4096 pages |
 
 - A handle is an index into the calling process's own table. The same number
@@ -518,6 +520,44 @@ and system over-limit refusals and no leaks.
 - **Idle:** toolkit apps block in `channel_recv`; the compositor blocks in
   `input_read`. The M4D gate measures zero compositor frame copies in the idle
   window while no process is runnable and the CPU halts.
+
+### M4C desktop shell
+
+- **Syscalls:** `getpid` (29) returns the caller pid; `wait_nohang` (30)
+  polls one child without blocking, writes the exit status and reaps a zombie
+  with reason `wait-nohang`. Both are scheduler-aware and return `-3` to an
+  unscheduled caller.
+- **Backend limits:** `MAX_HANDLES` and `MAX_SHM_MAPPINGS` are 20 per process
+  and `MAX_SHM_OBJECTS` is 24 system-wide so the compositor can hold the
+  shell's surfaces, four demo windows and the launched Files window at the
+  same time, and so the M4A probe can test the 20-handle and 25th-object
+  limits. The per-process quota of 4096 shared-memory pages (16 MiB) is
+  unchanged and still bounds total shared memory per process. M4A/M4B gate
+  expectations and docs are updated to match.
+- **Shell messages (user-space protocol, kinds 10..14 and 0x8005..0x800B):**
+  `MSG_WINDOW_ACTIVATE` (10), `MSG_WINDOW_MINIMIZE` (11), `MSG_SHELL_HELLO`
+  (12), `MSG_TEST_NOTIFY` (13), `MSG_SHELL_READY` (14, shell to compositor);
+  compositor-to-shell `MSG_SHELL_DISMISS` (`0x8005`), `MSG_SHELL_COMMAND`
+  (`0x8006`), `MSG_SHELL_SCREEN` (`0x8007`), `MSG_SHELL_NOTIFY` (`0x8008`),
+  `MSG_SHELL_REAP` (`0x8009`) and `MSG_SHELL_STATE_ACK` (`0x800B`). Shell
+  surfaces use `MSG_FLAG_SHELL = 4`, `MSG_FLAG_SHELL_FLYOUT = 8` and
+  `MSG_FLAG_INITIAL_HIDDEN = 16`.
+- **Shell authorization:** the first `MSG_SHELL_HELLO` fixes the shell owner;
+  later hellos from another process are rejected. Only the shell owner may
+  create shell surfaces or send activate/minimize requests. `MSG_TEST_NOTIFY`
+  is accepted only when the compositor was spawned in M4C gate test mode
+  (case 1); normal desktop runs reject it. Keyboard modifier events follow
+  flyout focus when a flyout is open instead of leaking to the app behind it.
+- **Layering:** the compositor draws base app/desktop pixels first, then
+  non-flyout shell surfaces (taskbar), then flyout surfaces with rounded clip
+  checks, so Start, Quick Settings and Notifications sit above app windows.
+- **Clock:** the shell reads `SYS_SYSINFO.ticks` and `tick_hz` and renders a
+  fixed epoch start `2026-12-17 00:00:00 UTC` (epoch day 20804, Thursday),
+  logging `clock source=none`. It sleeps with the wake-on-channel `SYS_SLEEP`
+  flag until the next minute boundary, logs `clock-update time=HH:MM`, redraws
+  only the taskbar clock rectangle, and at midnight redraws the date and the
+  calendar when Notifications is open. This overrides the spec `--:--` fallback
+  until an RTC exists.
 
 ## Fault containment proof
 

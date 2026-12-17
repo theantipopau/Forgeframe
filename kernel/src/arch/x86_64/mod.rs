@@ -96,6 +96,9 @@ pub const QEMU_M4B_EXIT_CODE: u32 = 0x26;
 /// Exit value for a passed M4D-core toolkit gate. QEMU turns it into status 79.
 #[cfg(feature = "m4d-gate-test")]
 pub const QEMU_M4D_EXIT_CODE: u32 = 0x27;
+/// Exit value for a passed M4C desktop-shell gate. QEMU turns it into status 81.
+#[cfg(feature = "m4c-gate-test")]
+pub const QEMU_M4C_EXIT_CODE: u32 = 0x28;
 
 /// Write one byte to an I/O port.
 ///
@@ -157,7 +160,7 @@ pub unsafe fn outl(port: u16, value: u32) {
 /// # Safety
 /// Same contract as [`inb`].
 #[inline]
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test"))]
 pub unsafe fn inl(port: u16) -> u32 {
     let value: u32;
     // SAFETY: `in` reads DX into EAX. No memory is accessed, no flags change.

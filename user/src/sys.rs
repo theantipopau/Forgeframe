@@ -42,6 +42,10 @@ pub const SYS_SHM_SIZE: u64 = 26;
 pub const SYS_SLEEP: u64 = 27;
 /// M4B compositor-only input read: input_read(event_ptr, 32).
 pub const SYS_INPUT_READ: u64 = 28;
+/// M4C current process id: getpid() -> pid.
+pub const SYS_GETPID: u64 = 29;
+/// M4C non-blocking child poll: wait_nohang(pid, status_ptr).
+pub const SYS_WAIT_NOHANG: u64 = 30;
 
 /// M4B input event kinds and modifier bits (must match kernel/src/input.rs).
 pub const INPUT_KEY_DOWN: u32 = 1;
@@ -62,6 +66,10 @@ pub const SHM_MAX_OBJECT_BYTES: u64 = 8_294_400;
 pub const MSG_FLAG_PASS_HANDLE: u32 = 1;
 /// M4D opt-in: the compositor routes pointer events to this window.
 pub const MSG_FLAG_POINTER_EVENTS: u32 = 2;
+/// M4C shell surface flags (frameless, no chrome, shell layer).
+pub const MSG_FLAG_SHELL: u32 = 4;
+pub const MSG_FLAG_SHELL_FLYOUT: u32 = 8;
+pub const MSG_FLAG_INITIAL_HIDDEN: u32 = 16;
 pub const MSG_WINDOW_CREATE: u32 = 1;
 pub const MSG_WINDOW_DESTROY: u32 = 2;
 pub const MSG_WINDOW_MOVE: u32 = 3;
@@ -72,10 +80,23 @@ pub const MSG_BUFFER_UPDATE: u32 = 7;
 pub const MSG_NOOP: u32 = 8;
 /// M4D window title: up to 32 bytes packed little-endian in arg1..arg4.
 pub const MSG_WINDOW_SET_TITLE: u32 = 9;
+/// M4C shell/client messages.
+pub const MSG_WINDOW_ACTIVATE: u32 = 10;
+pub const MSG_WINDOW_MINIMIZE: u32 = 11;
+pub const MSG_SHELL_HELLO: u32 = 12;
+pub const MSG_TEST_NOTIFY: u32 = 13;
+pub const MSG_SHELL_READY: u32 = 14;
 pub const MSG_ACK: u32 = 0x8001;
 pub const MSG_PEER_GONE: u32 = 0x8002;
 /// Compositor -> focused client: one keyboard input event encoded in arg0..2.
 pub const MSG_INPUT: u32 = 0x8003;
+pub const MSG_WINDOW_STATE: u32 = 0x8004;
+pub const MSG_SHELL_DISMISS: u32 = 0x8005;
+pub const MSG_SHELL_COMMAND: u32 = 0x8006;
+pub const MSG_SHELL_SCREEN: u32 = 0x8007;
+pub const MSG_SHELL_NOTIFY: u32 = 0x8008;
+pub const MSG_SHELL_REAP: u32 = 0x8009;
+pub const MSG_SHELL_STATE_ACK: u32 = 0x800B;
 /// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
 /// exists only in the M3C gate kernel image.
 pub const SYS_BLOCK: u64 = 0x7F00;
@@ -270,6 +291,17 @@ pub fn yield_now() -> i64 {
 pub fn wait(pid: u64, status_ptr: u64) -> i64 {
     // SAFETY: the kernel validates `status_ptr` before writing through it.
     unsafe { syscall3(SYS_WAIT, pid, status_ptr, 0) as i64 }
+}
+
+pub fn getpid() -> i64 {
+    // SAFETY: no pointers; returns the calling process id.
+    unsafe { syscall3(SYS_GETPID, 0, 0, 0) as i64 }
+}
+
+/// Poll a child without blocking: 0 = reaped, 1 = still running, <0 = error.
+pub fn wait_nohang(pid: u64, status_ptr: u64) -> i64 {
+    // SAFETY: the kernel validates `status_ptr` before writing through it.
+    unsafe { syscall3(SYS_WAIT_NOHANG, pid, status_ptr, 0) as i64 }
 }
 
 pub fn open(path: &[u8]) -> i64 {
@@ -506,6 +538,13 @@ pub fn sleep_ticks(ticks: u64) {
     unsafe {
         syscall3(SYS_SLEEP, ticks, 0, 0);
     }
+}
+
+/// Sleep until `ticks` elapsed or a channel message is queued for this
+/// process. Bit 63 asks the kernel to wake early with return value 1.
+pub fn sleep_wakeable(ticks: u64) -> i64 {
+    // SAFETY: the kernel masks the wake flag and validates the remaining ticks.
+    unsafe { syscall3(SYS_SLEEP, ticks | (1u64 << 63), 0, 0) as i64 }
 }
 
 /// Compositor-only input read. Returns 0 when one 32-byte event was copied,
