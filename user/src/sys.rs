@@ -60,6 +60,8 @@ pub const SHM_MAX_OBJECT_BYTES: u64 = 8_294_400;
 
 /// M4A message kinds and flags (must match kernel/src/ipc.rs).
 pub const MSG_FLAG_PASS_HANDLE: u32 = 1;
+/// M4D opt-in: the compositor routes pointer events to this window.
+pub const MSG_FLAG_POINTER_EVENTS: u32 = 2;
 pub const MSG_WINDOW_CREATE: u32 = 1;
 pub const MSG_WINDOW_DESTROY: u32 = 2;
 pub const MSG_WINDOW_MOVE: u32 = 3;
@@ -68,6 +70,8 @@ pub const MSG_WINDOW_RAISE: u32 = 5;
 pub const MSG_WINDOW_SHOW: u32 = 6;
 pub const MSG_BUFFER_UPDATE: u32 = 7;
 pub const MSG_NOOP: u32 = 8;
+/// M4D window title: up to 32 bytes packed little-endian in arg1..arg4.
+pub const MSG_WINDOW_SET_TITLE: u32 = 9;
 pub const MSG_ACK: u32 = 0x8001;
 pub const MSG_PEER_GONE: u32 = 0x8002;
 /// Compositor -> focused client: one keyboard input event encoded in arg0..2.

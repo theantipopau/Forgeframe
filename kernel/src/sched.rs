@@ -50,7 +50,8 @@ use crate::vfs;
     feature = "m2c-gate-test",
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
-    feature = "m4b-gate-test"
+    feature = "m4b-gate-test",
+    feature = "m4d-gate-test"
 ))]
 use crate::timer;
 
@@ -477,7 +478,7 @@ pub fn zombie_count() -> u64 {
 }
 
 /// Number of runnable processes (excludes the halt-only idle task).
-#[cfg(feature = "m4b-gate-test")]
+#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test"))]
 pub fn ready_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -527,7 +528,8 @@ pub fn init() -> bool {
         not(feature = "qemu-test-exit"),
         feature = "m4a-gate-test",
         feature = "m4a-crash-test",
-        feature = "m4b-gate-test"
+        feature = "m4b-gate-test",
+        feature = "m4d-gate-test"
     ))]
     crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
@@ -2302,14 +2304,24 @@ pub fn run_for_ticks(ticks: u64) {
 }
 
 /// M4A gate helper: run until every live process is blocked.
-#[cfg(any(feature = "m4a-gate-test", feature = "m4a-crash-test", feature = "m4b-gate-test"))]
+#[cfg(any(
+    feature = "m4a-gate-test",
+    feature = "m4a-crash-test",
+    feature = "m4b-gate-test",
+    feature = "m4d-gate-test"
+))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
 }
 
 /// M4A gate helper: mark every live process for termination. The caller runs
 /// the scheduler afterwards so reaping happens outside interrupt context.
-#[cfg(any(feature = "m4a-gate-test", feature = "m4a-crash-test", feature = "m4b-gate-test"))]
+#[cfg(any(
+    feature = "m4a-gate-test",
+    feature = "m4a-crash-test",
+    feature = "m4b-gate-test",
+    feature = "m4d-gate-test"
+))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
         let state = pcb_ref(slot).state;
@@ -2393,7 +2405,8 @@ pub fn idle_forever() -> ! {
     feature = "m2c-gate-test",
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
-    feature = "m4b-gate-test"
+    feature = "m4b-gate-test",
+    feature = "m4d-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();

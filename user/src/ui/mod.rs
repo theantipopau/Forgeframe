@@ -1,0 +1,13 @@
+//! Forgeframe shared no_std UI toolkit (M4D-core).
+//!
+//! Every Forgeframe app links this library: a bounds-checked software renderer,
+//! the untrusted Forgeframe Console bitmap-font parser, theme tokens, widgets
+//! and the compositor window client helpers. No external crates are used.
+
+#![allow(dead_code)]
+
+pub mod app;
+pub mod draw;
+pub mod font;
+pub mod theme;
+pub mod widgets;

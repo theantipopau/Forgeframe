@@ -1,0 +1,260 @@
+//! Compositor window client helpers and damage tracking for toolkit apps.
+//!
+//! An app creates one shared buffer and one window, draws with [`Canvas`], and
+//! reports only changed widget rectangles as `MSG_BUFFER_UPDATE` messages. The
+//! event loop blocks in `channel_recv` when idle, so an idle app uses no CPU.
+
+use super::draw::{Canvas, Rect};
+use crate::sys;
+
+pub const MAX_DAMAGE_RECTS: usize = 6;
+
+#[derive(Clone, Copy)]
+pub struct DamageList {
+    rects: [Rect; MAX_DAMAGE_RECTS],
+    count: usize,
+}
+
+impl DamageList {
+    pub const fn new() -> Self {
+        Self {
+            rects: [Rect::EMPTY; MAX_DAMAGE_RECTS],
+            count: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn get(&self, index: usize) -> Option<Rect> {
+        if index < self.count {
+            Some(self.rects[index])
+        } else {
+            None
+        }
+    }
+
+    /// Add one damage rectangle. When the bounded list is full, merge all
+    /// pending rectangles into one bounding rectangle so no damage is lost.
+    pub fn add(&mut self, rect: Rect) {
+        if rect.is_empty() {
+            return;
+        }
+        if self.count < MAX_DAMAGE_RECTS {
+            self.rects[self.count] = rect;
+            self.count += 1;
+            return;
+        }
+        let mut merged = rect;
+        let mut index = 0usize;
+        while index < self.count {
+            merged = merged.union(self.rects[index]);
+            index += 1;
+        }
+        self.rects[0] = merged;
+        self.count = 1;
+    }
+}
+
+pub struct WindowClient {
+    pub window_id: u64,
+    pub width: i64,
+    pub height: i64,
+    pub buffer: u64,
+    pub handle: u64,
+    pub buffer_size: u64,
+}
+
+fn pack_title(title: &[u8]) -> [u64; 4] {
+    let mut bytes = [0u8; 32];
+    let mut index = 0usize;
+    while index < title.len() && index < 32 {
+        bytes[index] = title[index];
+        index += 1;
+    }
+    let mut words = [0u64; 4];
+    let mut word = 0usize;
+    while word < 4 {
+        let base = word * 8;
+        words[word] = (bytes[base] as u64)
+            | ((bytes[base + 1] as u64) << 8)
+            | ((bytes[base + 2] as u64) << 16)
+            | ((bytes[base + 3] as u64) << 24)
+            | ((bytes[base + 4] as u64) << 32)
+            | ((bytes[base + 5] as u64) << 40)
+            | ((bytes[base + 6] as u64) << 48)
+            | ((bytes[base + 7] as u64) << 56);
+        word += 1;
+    }
+    words
+}
+
+fn wait_ack() -> Result<(), i64> {
+    loop {
+        let mut message = sys::Message::EMPTY;
+        let result = sys::channel_recv(&mut message);
+        if result != 0 {
+            return Err(result);
+        }
+        if message.kind == sys::MSG_ACK {
+            if message.arg1 as i64 == 0 {
+                return Ok(());
+            }
+            return Err(message.arg1 as i64);
+        }
+        if message.kind == sys::MSG_PEER_GONE {
+            return Err(-5);
+        }
+    }
+}
+
+impl WindowClient {
+    pub fn create(
+        window_id: u64,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        title: &[u8],
+        pointer_events: bool,
+    ) -> Result<Self, i64> {
+        if width <= 0 || height <= 0 {
+            return Err(-1);
+        }
+        let raw_size = (width as u64)
+            .saturating_mul(height as u64)
+            .saturating_mul(4);
+        // shm_create requires a whole number of 4096-byte pages.
+        let size = raw_size.saturating_add(4095) & !4095u64;
+        let handle = sys::shm_create(size);
+        if handle < 0 {
+            return Err(handle);
+        }
+        let handle = handle as u64;
+        let buffer = sys::shm_map(handle);
+        if buffer < 0 {
+            let _ = sys::handle_close(handle);
+            return Err(buffer);
+        }
+        let buffer = buffer as u64;
+        let opened = sys::channel_open();
+        if opened != 0 {
+            let _ = sys::shm_unmap(buffer);
+            let _ = sys::handle_close(handle);
+            return Err(opened);
+        }
+        let mut flags = sys::MSG_FLAG_PASS_HANDLE;
+        if pointer_events {
+            flags |= sys::MSG_FLAG_POINTER_EVENTS;
+        }
+        let create = sys::Message {
+            kind: sys::MSG_WINDOW_CREATE,
+            flags,
+            sender_pid: 0,
+            arg0: window_id,
+            arg1: x as u64,
+            arg2: y as u64,
+            arg3: width as u64,
+            arg4: height as u64,
+            handle,
+        };
+        let sent = sys::channel_send(0, &create);
+        if sent != 0 {
+            let _ = sys::shm_unmap(buffer);
+            let _ = sys::handle_close(handle);
+            return Err(sent);
+        }
+        if let Err(code) = wait_ack() {
+            let _ = sys::shm_unmap(buffer);
+            let _ = sys::handle_close(handle);
+            return Err(code);
+        }
+        let words = pack_title(title);
+        let set_title = sys::Message {
+            kind: sys::MSG_WINDOW_SET_TITLE,
+            flags: 0,
+            sender_pid: 0,
+            arg0: window_id,
+            arg1: words[0],
+            arg2: words[1],
+            arg3: words[2],
+            arg4: words[3],
+            handle: 0,
+        };
+        let sent = sys::channel_send(0, &set_title);
+        if sent != 0 {
+            let _ = sys::shm_unmap(buffer);
+            let _ = sys::handle_close(handle);
+            return Err(sent);
+        }
+        if let Err(code) = wait_ack() {
+            let _ = sys::shm_unmap(buffer);
+            let _ = sys::handle_close(handle);
+            return Err(code);
+        }
+        Ok(Self {
+            window_id,
+            width,
+            height,
+            buffer,
+            handle,
+            buffer_size: size,
+        })
+    }
+
+    /// Borrow the mapped shared buffer as a bounds-checked canvas.
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        let count = ((self.width.max(0) as usize).saturating_mul(self.height.max(0) as usize))
+            .min((self.buffer_size / 4) as usize);
+        // SAFETY: the kernel mapped `buffer` read/write for `buffer_size` bytes
+        // and the slice length is clamped to that mapping.
+        let pixels = unsafe { core::slice::from_raw_parts_mut(self.buffer as *mut u32, count) };
+        Canvas::new(pixels, self.width, self.height)
+    }
+
+    pub fn send_update(&self, rect: Rect) -> i64 {
+        if rect.is_empty() {
+            return 0;
+        }
+        let message = sys::Message {
+            kind: sys::MSG_BUFFER_UPDATE,
+            flags: 0,
+            sender_pid: 0,
+            arg0: self.window_id,
+            arg1: rect.x as u64,
+            arg2: rect.y as u64,
+            arg3: rect.w as u64,
+            arg4: rect.h as u64,
+            handle: 0,
+        };
+        sys::channel_send(0, &message)
+    }
+
+    /// Send one `MSG_BUFFER_UPDATE` per damage rectangle.
+    pub fn flush(&self, damage: &DamageList) -> i64 {
+        let mut index = 0usize;
+        while index < damage.count() {
+            if let Some(rect) = damage.get(index) {
+                let result = self.send_update(rect);
+                if result != 0 {
+                    return result;
+                }
+            }
+            index += 1;
+        }
+        0
+    }
+
+    pub fn recv(&self, message: &mut sys::Message) -> i64 {
+        sys::channel_recv(message)
+    }
+}

@@ -48,6 +48,13 @@ FRAME7_A = (0x3F, 0xA0, 0xE0)
 FRAME7_B = (0xD0, 0x50, 0xA0)
 CONSOLE_BG = (0x0C, 0x0F, 0x14)
 CONSOLE_TEXT = (0xE8, 0xEB, 0xF1)
+SURFACE = (0x24, 0x30, 0x3F)
+TEXT = (0xE8, 0xEB, 0xF1)
+MUTED = (0x9A, 0xA7, 0xB8)
+FIELD_BG = (0x18, 0x21, 0x2C)
+BUTTON = (0x2E, 0x40, 0x55)
+DISABLED = (0x4A, 0x55, 0x65)
+LIST_BG = (0x1E, 0x29, 0x37)
 
 
 class Checks:
@@ -273,6 +280,28 @@ def check_desktop_pixels(checks: Checks, width: int, height: int, pixels: bytes)
         checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
 
 
+def check_toolkit_desktop_pixels(checks: Checks, width: int, height: int, pixels: bytes) -> None:
+    checks.ok(width == 1280 and height == 800, f"screenshot is 1280x800 (got {width}x{height})")
+    if width != 1280 or height != 800:
+        return
+    points = [
+        ("desktop background (10,10)", 10, 10, DESKTOP),
+        ("toolkit window border (121,110)", 121, 110, BORDER),
+        ("toolkit window title bar (140,110)", 140, 110, TITLE),
+        ("toolkit window title text (451,109)", 451, 109, TEXT),
+        ("toolkit window content surface (130,134)", 130, 134, SURFACE),
+        ("toolkit heading text (140,148)", 140, 148, TEXT),
+        ("toolkit text field background (142,218)", 142, 218, FIELD_BG),
+        ("toolkit Apply button fill (142,266)", 142, 266, BUTTON),
+        ("toolkit Disabled button fill (278,266)", 278, 266, DISABLED),
+        ("toolkit list background (142,322)", 142, 322, LIST_BG),
+        ("desktop right of window (700,200)", 700, 200, DESKTOP),
+    ]
+    for label, x, y, expected in points:
+        actual = pixel_at(pixels, width, x, y)
+        checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
+
+
 def check_gate_log(checks: Checks, log: str) -> None:
     ipc_init = re.search(
         r"FORGEFRAME: m4a ipc init max-handles=8 max-shm-objects=12 "
@@ -471,8 +500,18 @@ def check_desktop_log(checks: Checks, log: str) -> None:
     checks.ok("FORGEFRAME: m4a compositor ready" in log, "compositor ready")
     checks.ok("FORGEFRAME: m4a fb mapped" in log, "compositor mapped framebuffer")
     checks.ok("FORGEFRAME: m3b shell ready" in log, "shell started with desktop")
-    checks.ok("FORGEFRAME: m4a demo done role=A" in log, "demo A finished its frames")
-    checks.ok("FORGEFRAME: m4a demo done role=B" in log, "demo B finished its frames")
+    checks.ok(
+        "FORGEFRAME: m4d demo ready window=1 w=480 h=360 title=Forgeframe Toolkit" in log,
+        "toolkit demo created its window and title",
+    )
+    checks.ok(
+        "FORGEFRAME: m4d demo idle action=channel-recv-block" in log,
+        "toolkit demo blocked in channel_recv when idle",
+    )
+    checks.ok(
+        "FORGEFRAME: m4d compositor title-set" in log and "len=18" in log,
+        "compositor drew the toolkit window title",
+    )
     checks.ok(
         "FORGEFRAME: m4a compositor idle" in log and "action=input-read-block" in log,
         "desktop idle compositor blocked in input_read",
@@ -526,10 +565,10 @@ def main() -> int:
             log = guest.serial_bytes.decode("utf-8", errors="replace")
             check_crash_log(checks, log)
         else:
-            ready = guest.wait_for(b"FORGEFRAME: m4a demo done role=B")
-            checks.ok(ready, "desktop reached final demo frame")
+            ready = guest.wait_for(b"FORGEFRAME: m4d demo ready window=1 w=480 h=360 title=Forgeframe Toolkit")
+            checks.ok(ready, "desktop reached toolkit demo ready state")
             width, height, pixels = guest.capture(png_path)
-            check_desktop_pixels(checks, width, height, pixels)
+            check_toolkit_desktop_pixels(checks, width, height, pixels)
             prompt_ok = guest.wait_for(PROMPT, timeout=30.0)
             checks.ok(prompt_ok, "shell prompt appeared over COM1")
             if prompt_ok:

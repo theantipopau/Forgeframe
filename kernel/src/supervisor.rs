@@ -96,20 +96,21 @@ pub fn supervise() -> SupervisorSummary {
             Ok(pid) => pid,
             Err(_) => fatal("compositor spawn failed"),
         };
-        let demo_a = match sched::spawn("demo-a", process::DEMO_ELF, "demo.elf", 0, 0) {
+        let toolkit_demo = match sched::spawn(
+            "toolkit-demo",
+            process::TOOLKIT_DEMO_ELF,
+            "toolkit-demo.elf",
+            0,
+            0,
+        ) {
             Ok(pid) => pid,
-            Err(_) => fatal("demo-a spawn failed"),
-        };
-        let demo_b = match sched::spawn("demo-b", process::DEMO_ELF, "demo.elf", 1, 0) {
-            Ok(pid) => pid,
-            Err(_) => fatal("demo-b spawn failed"),
+            Err(_) => fatal("toolkit-demo spawn failed"),
         };
         desktop_live = sched::live_count();
         kprintln!(
-            "FORGEFRAME: m4a desktop start profile=desktop compositor-pid={} demo-a-pid={} demo-b-pid={} live={}",
+            "FORGEFRAME: m4a desktop start profile=desktop compositor-pid={} toolkit-demo-pid={} live={}",
             comp,
-            demo_a,
-            demo_b,
+            toolkit_demo,
             desktop_live
         );
     }

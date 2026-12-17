@@ -103,6 +103,8 @@ m4a-gate-test = ["qemu-test-exit", "framebuffer-console"]
 m4a-crash-test = ["qemu-test-exit", "framebuffer-console"]
 # Milestone 4B input/focus gate: desktop profile with PS/2 mouse IRQ12.
 m4b-gate-test = ["qemu-test-exit", "framebuffer-console"]
+# Milestone 4D-core shared toolkit/text gate.
+m4d-gate-test = ["qemu-test-exit", "framebuffer-console"]
 
 [profile.dev]
 panic = "abort"

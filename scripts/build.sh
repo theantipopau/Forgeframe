@@ -37,6 +37,7 @@
 #   scripts/build.sh --m4a-gate         -> build/forgeframe-test-m4a-gate.img
 #   scripts/build.sh --m4a-crash        -> build/forgeframe-test-m4a-crash.img
 #   scripts/build.sh --m4b-gate         -> build/forgeframe-test-m4b-gate.img
+#   scripts/build.sh --m4d-gate         -> build/forgeframe-test-m4d-gate.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
 # exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
@@ -83,8 +84,9 @@ DESKTOP=0
 M4A_GATE=0
 M4A_CRASH=0
 M4B_GATE=0
+M4D_GATE=0
 CONFIG="boot/limine.conf"
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -115,6 +117,7 @@ while [[ $# -gt 0 ]]; do
         --m4a-gate) M4A_GATE=1 ;;
         --m4a-crash) M4A_CRASH=1 ;;
         --m4b-gate) M4B_GATE=1 ;;
+        --m4d-gate) M4D_GATE=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
@@ -131,9 +134,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH + M4B_GATE))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --m4a-gate, --m4a-crash, --m4b-gate, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --m4a-gate, --m4a-crash, --m4b-gate, --m4d-gate, --exception" >&2
     exit 2
 fi
 
@@ -256,6 +259,10 @@ elif [[ $M4B_GATE -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-m4b-gate.img"
     FEATURES=(--features qemu-test-exit,m4b-gate-test)
+elif [[ $M4D_GATE -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m4d-gate.img"
+    FEATURES=(--features qemu-test-exit,m4d-gate-test)
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)
@@ -278,22 +285,22 @@ if [[ $missing -ne 0 ]]; then
     exit 2
 fi
 
-echo "== user programs (static ELF64 ET_EXEC at 0x400000) =="
-if ! ./scripts/build-user.sh; then
-    echo "error: user program build failed" >&2
+echo "== console font asset (host-only Python standard library) =="
+mkdir -p build/generated
+if ! python scripts/font_asset.py --out build/generated/console_font.bin --manifest build/generated/console_font.txt; then
+    echo "error: console font conversion failed" >&2
     exit 1
 fi
 
 echo "== boot logo asset (host-only Python standard library) =="
-mkdir -p build/generated
 if ! python scripts/logo_asset.py --out build/generated/boot_logo.bin --manifest build/generated/boot_logo.txt; then
     echo "error: boot logo conversion failed" >&2
     exit 1
 fi
 
-echo "== console font asset (host-only Python standard library) =="
-if ! python scripts/font_asset.py --out build/generated/console_font.bin --manifest build/generated/console_font.txt; then
-    echo "error: console font conversion failed" >&2
+echo "== user programs (static ELF64 ET_EXEC at 0x400000) =="
+if ! ./scripts/build-user.sh; then
+    echo "error: user program build failed" >&2
     exit 1
 fi
 

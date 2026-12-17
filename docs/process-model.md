@@ -494,6 +494,31 @@ focus, z-order and client receipt, pixel-checks the dragged screenshot, checks
 sync-loss recovery, idle halting, a 1920x1080 buffer create/map, per-process
 and system over-limit refusals and no leaks.
 
+### M4D-core shared toolkit and window titles
+
+- **Toolkit:** `user/src/ui/` is a `no_std` library linked by the compositor
+  and toolkit apps. `ui::draw` provides bounds-checked fill, rounded rectangle,
+  one-pixel borders, blit and clipping into a client shared buffer. `ui::font`
+  parses the embedded `FFFONT1\0` Forgeframe Console blob as untrusted input
+  (8x16, and 16x32 at 2x) and falls back to a built-in replacement glyph on any
+  malformed header, table, offset or length. `ui::theme` holds light/dark colour,
+  spacing, radius and typography tokens; `ui::widgets` provides label, button,
+  text field, list and title bar; `ui::app` provides the window client and
+  bounded damage list.
+- **Window titles:** `MSG_WINDOW_SET_TITLE` (kind 9) carries up to 32 title
+  bytes packed little-endian in `arg1..arg4`. The compositor renders the title
+  with the toolkit `TitleBar` widget into a bounded scratch canvas and keeps a
+  1-bit text mask per window; titles are right-aligned so legacy title-bar hit
+  areas and pixel checks are unchanged.
+- **Pointer events:** a window opts in with `MSG_FLAG_POINTER_EVENTS = 2` on
+  `MSG_WINDOW_CREATE`. The compositor routes mouse move, button and wheel
+  events as `MSG_INPUT` with window-content-local coordinates to the topmost
+  opted-in window under the cursor; legacy windows do not set the flag and keep
+  their M4A/M4B behaviour.
+- **Idle:** toolkit apps block in `channel_recv`; the compositor blocks in
+  `input_read`. The M4D gate measures zero compositor frame copies in the idle
+  window while no process is runnable and the CPU halts.
+
 ## Fault containment proof
 
 M2 is complete only when a user program can be made to fail in each of these

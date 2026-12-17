@@ -28,15 +28,41 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     sys::exit(99)
 }
 
+static mut LOG_BUF: [u8; 512] = [0; 512];
+static mut LOG_LEN: usize = 0;
+
+/// Buffer one log line and write it with a single syscall so lines from the
+/// probe and compositor processes never interleave mid-line on COM1.
 fn put(bytes: &[u8]) {
-    let mut offset = 0usize;
-    while offset < bytes.len() {
-        let end = (offset + 200).min(bytes.len());
-        let result = sys::write(1, &bytes[offset..end]);
-        if result <= 0 {
-            return;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        // SAFETY: single-threaded user process.
+        unsafe {
+            let len = *core::ptr::addr_of!(LOG_LEN);
+            if len < 512 {
+                let buf = &mut *core::ptr::addr_of_mut!(LOG_BUF);
+                buf[len] = byte;
+                *core::ptr::addr_of_mut!(LOG_LEN) = len + 1;
+            }
         }
-        offset += result as usize;
+        if byte == b'\n' {
+            // SAFETY: single-threaded user process.
+            unsafe {
+                let len = *core::ptr::addr_of!(LOG_LEN);
+                let buf = &*core::ptr::addr_of!(LOG_BUF);
+                let mut written = 0usize;
+                while written < len {
+                    let result = sys::write(1, &buf[written..len]);
+                    if result <= 0 {
+                        break;
+                    }
+                    written += result as usize;
+                }
+                *core::ptr::addr_of_mut!(LOG_LEN) = 0;
+            }
+        }
+        index += 1;
     }
 }
 

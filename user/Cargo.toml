@@ -61,6 +61,10 @@ path = "src/m4a_probe.rs"
 name = "forgeframe-m4b-probe"
 path = "src/m4b_probe.rs"
 
+[[bin]]
+name = "forgeframe-toolkit-demo"
+path = "src/toolkit_demo.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

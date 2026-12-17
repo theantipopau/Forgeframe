@@ -296,16 +296,19 @@ pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
     feature = "m4a-desktop",
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
-    feature = "m4b-gate-test"
+    feature = "m4b-gate-test",
+    feature = "m4d-gate-test"
 ))]
 pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.elf");
 #[cfg(any(
-    feature = "m4a-desktop",
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
     feature = "m4b-gate-test"
 ))]
 pub static DEMO_ELF: &[u8] = include_bytes!("../../build/user/demo.elf");
+/// M4D toolkit demo, embedded for the desktop profile and the M4D gate.
+#[cfg(any(feature = "m4a-desktop", feature = "m4d-gate-test"))]
+pub static TOOLKIT_DEMO_ELF: &[u8] = include_bytes!("../../build/user/toolkit-demo.elf");
 /// M4A isolation/limit probe, embedded only in the M4A gate image.
 #[cfg(feature = "m4a-gate-test")]
 pub static M4A_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4a-probe.elf");

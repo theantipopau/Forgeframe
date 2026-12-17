@@ -11,8 +11,14 @@
 
 #[path = "sys.rs"]
 mod sys;
+#[path = "ui/mod.rs"]
+mod ui;
 
 use core::arch::global_asm;
+use ui::draw::{Canvas, Rect as UiRect};
+use ui::font::{self, Font};
+use ui::theme;
+use ui::widgets::TitleBar;
 
 global_asm!(
     r#"
@@ -46,16 +52,47 @@ const MAX_H: i64 = 384;
 const MAX_WINDOWS: usize = 8;
 const MAX_DAMAGE: usize = 32;
 const MAX_WORK: usize = 16;
+const TITLE_MASK_ROW_WORDS: usize = 8;
+const TITLE_MASK_ROWS: usize = 24;
+const TITLE_MASK_WORDS: usize = TITLE_MASK_ROW_WORDS * TITLE_MASK_ROWS;
+const TITLE_SCRATCH_W: usize = MAX_W as usize;
+const TITLE_SCRATCH_H: usize = TITLE_H as usize;
 
+static mut LOG_BUF: [u8; 512] = [0; 512];
+static mut LOG_LEN: usize = 0;
+
+/// Buffer one log line and write it with a single syscall so lines from the
+/// compositor and client processes never interleave mid-line on COM1.
 fn put(bytes: &[u8]) {
-    let mut offset = 0usize;
-    while offset < bytes.len() {
-        let end = (offset + 200).min(bytes.len());
-        let result = sys::write(1, &bytes[offset..end]);
-        if result <= 0 {
-            return;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        // SAFETY: single-threaded user process.
+        unsafe {
+            let len = *core::ptr::addr_of!(LOG_LEN);
+            if len < 512 {
+                let buf = &mut *core::ptr::addr_of_mut!(LOG_BUF);
+                buf[len] = byte;
+                *core::ptr::addr_of_mut!(LOG_LEN) = len + 1;
+            }
         }
-        offset += result as usize;
+        if byte == b'\n' {
+            // SAFETY: single-threaded user process.
+            unsafe {
+                let len = *core::ptr::addr_of!(LOG_LEN);
+                let buf = &*core::ptr::addr_of!(LOG_BUF);
+                let mut written = 0usize;
+                while written < len {
+                    let result = sys::write(1, &buf[written..len]);
+                    if result <= 0 {
+                        break;
+                    }
+                    written += result as usize;
+                }
+                *core::ptr::addr_of_mut!(LOG_LEN) = 0;
+            }
+        }
+        index += 1;
     }
 }
 
@@ -171,6 +208,7 @@ struct Window {
     buffer_handle: u64,
     buffer_ptr: u64,
     buffer_size: u64,
+    pointer_events: bool,
 }
 
 impl Window {
@@ -186,6 +224,7 @@ impl Window {
         buffer_handle: 0,
         buffer_ptr: 0,
         buffer_size: 0,
+        pointer_events: false,
     };
 
     fn outer_w(&self) -> i64 {
@@ -217,6 +256,14 @@ static mut DAMAGE_COUNT: usize = 0;
 static mut FRAME_COUNT: u64 = 0;
 static mut TOTAL_PIXELS: u64 = 0;
 static mut IDLE_LOGGED: bool = false;
+static mut FONT: Font<'static> = Font::fallback("uninit");
+static mut TITLE_SCRATCH: [u32; TITLE_SCRATCH_W * TITLE_SCRATCH_H] =
+    [0; TITLE_SCRATCH_W * TITLE_SCRATCH_H];
+static mut TITLES: [[u8; 32]; MAX_WINDOWS] = [[0; 32]; MAX_WINDOWS];
+static mut TITLE_LENS: [usize; MAX_WINDOWS] = [0; MAX_WINDOWS];
+static mut TITLE_MASKS: [[u64; TITLE_MASK_WORDS]; MAX_WINDOWS] =
+    [[0; TITLE_MASK_WORDS]; MAX_WINDOWS];
+static mut TITLE_TEMP_MASK: [u64; TITLE_MASK_WORDS] = [0; TITLE_MASK_WORDS];
 
 struct UiState {
     focused_valid: bool,
@@ -245,6 +292,12 @@ struct UiState {
     win_shortcut: bool,
     win_code: u32,
     win_down_mods: u32,
+    pointer_valid: bool,
+    pointer_owner: u64,
+    pointer_id: u64,
+    pointer_capture_valid: bool,
+    pointer_capture_owner: u64,
+    pointer_capture_id: u64,
 }
 
 impl UiState {
@@ -275,6 +328,12 @@ impl UiState {
         win_shortcut: false,
         win_code: 0,
         win_down_mods: 0,
+        pointer_valid: false,
+        pointer_owner: 0,
+        pointer_id: 0,
+        pointer_capture_valid: false,
+        pointer_capture_owner: 0,
+        pointer_capture_id: 0,
     };
 }
 
@@ -283,6 +342,111 @@ static mut UI: UiState = UiState::EMPTY;
 fn ui() -> &'static mut UiState {
     // SAFETY: single-threaded user process.
     unsafe { &mut *core::ptr::addr_of_mut!(UI) }
+}
+
+fn font() -> &'static Font<'static> {
+    // SAFETY: single-threaded user process; FONT is initialised once in user_main.
+    unsafe { &*core::ptr::addr_of!(FONT) }
+}
+
+fn font_mut() -> &'static mut Font<'static> {
+    // SAFETY: single-threaded user process; written once in user_main.
+    unsafe { &mut *core::ptr::addr_of_mut!(FONT) }
+}
+
+fn title_scratch() -> &'static mut [u32; TITLE_SCRATCH_W * TITLE_SCRATCH_H] {
+    // SAFETY: single-threaded user process; used only while rebuilding one title.
+    unsafe { &mut *core::ptr::addr_of_mut!(TITLE_SCRATCH) }
+}
+
+/// Render a window title with the shared toolkit `TitleBar` widget into a
+/// bounded scratch canvas, then keep only a 1-bit text mask per window. This
+/// keeps the compositor image small while still drawing titles with the toolkit.
+fn clear_title(index: usize) {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let mut byte = 0usize;
+        while byte < 32 {
+            TITLES[index][byte] = 0;
+            byte += 1;
+        }
+        TITLE_LENS[index] = 0;
+        let mut word = 0usize;
+        while word < TITLE_MASK_WORDS {
+            TITLE_MASKS[index][word] = 0;
+            word += 1;
+        }
+    }
+}
+
+fn move_title(from: usize, to: usize) {
+    if from == to {
+        return;
+    }
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let mut byte = 0usize;
+        while byte < 32 {
+            TITLES[to][byte] = TITLES[from][byte];
+            byte += 1;
+        }
+        TITLE_LENS[to] = TITLE_LENS[from];
+        let mut word = 0usize;
+        while word < TITLE_MASK_WORDS {
+            TITLE_MASKS[to][word] = TITLE_MASKS[from][word];
+            word += 1;
+        }
+    }
+}
+
+fn rebuild_title_mask(index: usize) {
+    let area_w = windows()[index].w.clamp(1, MAX_W);
+    let mut title = [0u8; 32];
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let mut byte = 0usize;
+        while byte < 32 {
+            title[byte] = TITLES[index][byte];
+            byte += 1;
+        }
+    }
+    let title_len = unsafe { TITLE_LENS[index].min(32) };
+    let scratch = title_scratch();
+    let mut clear = 0usize;
+    while clear < scratch.len() {
+        scratch[clear] = 0;
+        clear += 1;
+    }
+    let mut canvas = Canvas::new(&mut scratch[..], TITLE_SCRATCH_W as i64, TITLE_SCRATCH_H as i64);
+    let rect = UiRect::new(0, 0, area_w, TITLE_H);
+    TitleBar::draw(
+        &mut canvas,
+        font(),
+        &theme::DARK,
+        rect,
+        &title[..title_len],
+    );
+    let text_color = theme::DARK.color_title_text;
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let mut word = 0usize;
+        while word < TITLE_MASK_WORDS {
+            TITLE_MASKS[index][word] = 0;
+            word += 1;
+        }
+        let mut row = 0usize;
+        while row < TITLE_MASK_ROWS {
+            let mut col = 0usize;
+            while col < area_w as usize && col < TITLE_MASK_ROW_WORDS * 64 {
+                if scratch[row * TITLE_SCRATCH_W + col] == text_color {
+                    TITLE_MASKS[index][row * TITLE_MASK_ROW_WORDS + col / 64] |=
+                        1u64 << (col % 64);
+                }
+                col += 1;
+            }
+            row += 1;
+        }
+    }
 }
 
 fn display() -> &'static Display {
@@ -469,7 +633,7 @@ fn is_focused(window: &Window) -> bool {
     state.focused_valid && state.focused_owner == window.owner && state.focused_id == window.id
 }
 
-fn window_pixel(window: &Window, px: i64, py: i64) -> u32 {
+fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
     let screen = display();
     let lx = px - window.x;
     let ly = py - window.y;
@@ -490,6 +654,19 @@ fn window_pixel(window: &Window, px: i64, py: i64) -> u32 {
         return pack_color(screen, border_color);
     }
     if ly < BORDER + TITLE_H {
+        let tx = lx - BORDER;
+        let ty = ly - BORDER;
+        if tx >= 0 && ty >= 0 && tx < window.w && ty < TITLE_H {
+            let col = tx as usize;
+            let row = ty as usize;
+            if col < TITLE_MASK_ROW_WORDS * 64 {
+                // SAFETY: single-threaded user process.
+                let word = unsafe { TITLE_MASKS[index][row * TITLE_MASK_ROW_WORDS + col / 64] };
+                if word & (1u64 << (col % 64)) != 0 {
+                    return pack_color(screen, theme::DARK.color_title_text);
+                }
+            }
+        }
         return pack_color(screen, TITLE_COLOR);
     }
     let cx = lx - BORDER;
@@ -547,7 +724,7 @@ fn compose_base_pixel(px: i64, py: i64) -> u32 {
                 && px < window.x + window.outer_w()
                 && py < window.y + window.outer_h()
             {
-                return window_pixel(&window, px, py);
+                return window_pixel(index, &window, px, py);
             }
         }
     }
@@ -622,9 +799,11 @@ fn remove_window(index: usize) {
     let mut current = index;
     while current + 1 < count {
         windows()[current] = windows()[current + 1];
+        move_title(current + 1, current);
         current += 1;
     }
     windows()[count - 1] = Window::EMPTY;
+    clear_title(count - 1);
     *window_count() = count - 1;
 }
 
@@ -634,12 +813,39 @@ fn raise_window(index: usize) {
         return;
     }
     let window = windows()[index];
-    let mut current = index;
-    while current + 1 < count {
-        windows()[current] = windows()[current + 1];
-        current += 1;
+    let mut temp_title = [0u8; 32];
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let mut byte = 0usize;
+        while byte < 32 {
+            temp_title[byte] = TITLES[index][byte];
+            byte += 1;
+        }
+        let temp_len = TITLE_LENS[index];
+        let mut word = 0usize;
+        while word < TITLE_MASK_WORDS {
+            TITLE_TEMP_MASK[word] = TITLE_MASKS[index][word];
+            word += 1;
+        }
+        let mut current = index;
+        while current + 1 < count {
+            windows()[current] = windows()[current + 1];
+            move_title(current + 1, current);
+            current += 1;
+        }
+        windows()[count - 1] = window;
+        byte = 0;
+        while byte < 32 {
+            TITLES[count - 1][byte] = temp_title[byte];
+            byte += 1;
+        }
+        TITLE_LENS[count - 1] = temp_len;
+        word = 0;
+        while word < TITLE_MASK_WORDS {
+            TITLE_MASKS[count - 1][word] = TITLE_TEMP_MASK[word];
+            word += 1;
+        }
     }
-    windows()[count - 1] = window;
 }
 
 fn clamp_position(x: i64, y: i64, outer_w: i64, outer_h: i64) -> (i64, i64) {
@@ -722,7 +928,9 @@ fn handle_create(message: &sys::Message) {
         buffer_handle: handle,
         buffer_ptr: buffer_ptr as u64,
         buffer_size: size as u64,
+        pointer_events: message.flags & sys::MSG_FLAG_POINTER_EVENTS != 0,
     };
+    clear_title(index);
     *window_count() = index + 1;
     add_damage(cx, cy, outer_w, outer_h);
     present();
@@ -837,6 +1045,7 @@ fn handle_resize(message: &sys::Message) {
     window.w = w;
     window.h = h;
     windows()[index] = window;
+    rebuild_title_mask(index);
     add_damage(nx, ny, outer_w, outer_h);
     present();
     put(b"FORGEFRAME: m4a compositor window-resize owner=");
@@ -897,6 +1106,59 @@ fn handle_show(message: &sys::Message) {
         put_u64(if visible { 1 } else { 0 });
         put(b"\r\n");
     }
+    send_ack(owner, id, 0);
+}
+
+fn handle_set_title(message: &sys::Message) {
+    let owner = message.sender_pid;
+    let id = message.arg0;
+    let Some(index) = find_window(owner, id) else {
+        send_ack(owner, id, -1);
+        return;
+    };
+    let words = [message.arg1, message.arg2, message.arg3, message.arg4];
+    let mut title = [0u8; 32];
+    let mut len = 0usize;
+    let mut word = 0usize;
+    while word < 4 {
+        let bytes = words[word].to_le_bytes();
+        let mut byte = 0usize;
+        while byte < 8 {
+            if bytes[byte] == 0 {
+                break;
+            }
+            let position = word * 8 + byte;
+            title[position] = bytes[byte];
+            len = position + 1;
+            byte += 1;
+        }
+        if len < word * 8 + 8 {
+            break;
+        }
+        word += 1;
+    }
+    let window = windows()[index];
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let mut byte = 0usize;
+        while byte < 32 {
+            TITLES[index][byte] = title[byte];
+            byte += 1;
+        }
+        TITLE_LENS[index] = len;
+    }
+    rebuild_title_mask(index);
+    add_damage(window.x + BORDER, window.y + BORDER, window.w, TITLE_H);
+    present();
+    put(b"FORGEFRAME: m4d compositor title-set owner=");
+    put_u64(owner);
+    put(b" id=");
+    put_u64(id);
+    put(b" len=");
+    put_u64(len as u64);
+    put(b" title=");
+    put(&title[..len]);
+    put(b"\r\n");
     send_ack(owner, id, 0);
 }
 
@@ -1695,15 +1957,204 @@ fn handle_key(event: &sys::InputEvent) {
     route_key_to_focus(event);
 }
 
+fn find_pointer_target(x: i64, y: i64) -> Option<usize> {
+    if ui().desktop_shown {
+        return None;
+    }
+    let count = *window_count();
+    let mut index = count;
+    while index != 0 {
+        index -= 1;
+        let window = windows()[index];
+        if window.used
+            && window.visible
+            && window.pointer_events
+            && x >= window.x
+            && y >= window.y
+            && x < window.x + window.outer_w()
+            && y < window.y + window.outer_h()
+        {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn pointer_local(window: &Window, x: i64, y: i64) -> (i64, i64) {
+    (
+        x - (window.x + BORDER),
+        y - (window.y + BORDER + TITLE_H),
+    )
+}
+
+fn send_pointer_event(
+    owner: u64,
+    id: u64,
+    kind: u32,
+    code: u32,
+    value: i32,
+    dx: i64,
+    dy: i64,
+) {
+    let event = sys::InputEvent {
+        kind,
+        mods: 0,
+        code,
+        value,
+        dx: dx as i32,
+        dy: dy as i32,
+        reserved: 0,
+    };
+    let _ = send_input_to_client(owner, id, &event);
+}
+
+fn route_pointer_move(x: i64, y: i64) {
+    let new_index = find_pointer_target(x, y);
+    let (old_valid, old_owner, old_id) = {
+        let state = ui();
+        (state.pointer_valid, state.pointer_owner, state.pointer_id)
+    };
+    let new_target = new_index.map(|index| {
+        let window = windows()[index];
+        (window.owner, window.id)
+    });
+    if old_valid && new_target != Some((old_owner, old_id)) {
+        if let Some(index) = find_window(old_owner, old_id) {
+            let window = windows()[index];
+            let (lx, ly) = pointer_local(&window, x, y);
+            send_pointer_event(
+                old_owner,
+                old_id,
+                sys::INPUT_MOUSE_MOVE,
+                0,
+                0,
+                lx,
+                ly,
+            );
+        }
+    }
+    if let Some(index) = new_index {
+        let window = windows()[index];
+        let (lx, ly) = pointer_local(&window, x, y);
+        send_pointer_event(
+            window.owner,
+            window.id,
+            sys::INPUT_MOUSE_MOVE,
+            0,
+            0,
+            lx,
+            ly,
+        );
+        let state = ui();
+        state.pointer_valid = true;
+        state.pointer_owner = window.owner;
+        state.pointer_id = window.id;
+    } else {
+        let state = ui();
+        state.pointer_valid = false;
+        state.pointer_owner = 0;
+        state.pointer_id = 0;
+    }
+}
+
+fn route_pointer_down(x: i64, y: i64, button: u32) {
+    let Some(index) = find_pointer_target(x, y) else {
+        let state = ui();
+        state.pointer_capture_valid = false;
+        state.pointer_capture_owner = 0;
+        state.pointer_capture_id = 0;
+        return;
+    };
+    let window = windows()[index];
+    let (lx, ly) = pointer_local(&window, x, y);
+    send_pointer_event(
+        window.owner,
+        window.id,
+        sys::INPUT_MOUSE_DOWN,
+        button,
+        0,
+        lx,
+        ly,
+    );
+    let state = ui();
+    state.pointer_capture_valid = true;
+    state.pointer_capture_owner = window.owner;
+    state.pointer_capture_id = window.id;
+}
+
+fn route_pointer_up(x: i64, y: i64, button: u32) {
+    let (valid, owner, id) = {
+        let state = ui();
+        (
+            state.pointer_capture_valid,
+            state.pointer_capture_owner,
+            state.pointer_capture_id,
+        )
+    };
+    if !valid {
+        return;
+    }
+    if let Some(index) = find_window(owner, id) {
+        let window = windows()[index];
+        let (lx, ly) = pointer_local(&window, x, y);
+        send_pointer_event(owner, id, sys::INPUT_MOUSE_UP, button, 0, lx, ly);
+    }
+    let state = ui();
+    state.pointer_capture_valid = false;
+    state.pointer_capture_owner = 0;
+    state.pointer_capture_id = 0;
+}
+
+fn route_pointer_wheel(x: i64, y: i64, value: i32) {
+    if ui().desktop_shown {
+        return;
+    }
+    let mut target = find_pointer_target(x, y);
+    if target.is_none() {
+        let (valid, owner, id) = {
+            let state = ui();
+            (state.focused_valid, state.focused_owner, state.focused_id)
+        };
+        if valid {
+            if let Some(index) = find_window(owner, id) {
+                if windows()[index].pointer_events {
+                    target = Some(index);
+                }
+            }
+        }
+    }
+    if let Some(index) = target {
+        let window = windows()[index];
+        let (lx, ly) = pointer_local(&window, x, y);
+        send_pointer_event(
+            window.owner,
+            window.id,
+            sys::INPUT_MOUSE_WHEEL,
+            0,
+            value,
+            lx,
+            ly,
+        );
+    }
+}
+
 fn handle_input_event(event: &sys::InputEvent) {
     match event.kind {
-        sys::INPUT_MOUSE_MOVE => handle_mouse_move(event.dx as i64, event.dy as i64),
+        sys::INPUT_MOUSE_MOVE => {
+            handle_mouse_move(event.dx as i64, event.dy as i64);
+            let (x, y) = {
+                let state = ui();
+                (state.cursor_x, state.cursor_y)
+            };
+            route_pointer_move(x, y);
+        }
         sys::INPUT_MOUSE_DOWN => {
             if event.code == 0 {
                 let state = ui();
                 let x = state.cursor_x;
                 let y = state.cursor_y;
                 handle_click(x, y, true);
+                route_pointer_down(x, y, event.code);
             }
         }
         sys::INPUT_MOUSE_UP => {
@@ -1712,12 +2163,18 @@ fn handle_input_event(event: &sys::InputEvent) {
                 let x = state.cursor_x;
                 let y = state.cursor_y;
                 handle_click(x, y, false);
+                route_pointer_up(x, y, event.code);
             }
         }
         sys::INPUT_MOUSE_WHEEL => {
             put(b"FORGEFRAME: m4b compositor wheel value=");
             put_i64(event.value as i64);
             put(b"\r\n");
+            let (x, y) = {
+                let state = ui();
+                (state.cursor_x, state.cursor_y)
+            };
+            route_pointer_wheel(x, y, event.value);
         }
         sys::INPUT_KEY_DOWN | sys::INPUT_KEY_UP => handle_key(event),
         _ => {
@@ -1737,6 +2194,7 @@ fn handle_message(message: &sys::Message) {
         sys::MSG_WINDOW_RAISE => handle_raise(message),
         sys::MSG_WINDOW_SHOW => handle_show(message),
         sys::MSG_BUFFER_UPDATE => handle_update(message),
+        sys::MSG_WINDOW_SET_TITLE => handle_set_title(message),
         sys::MSG_PEER_GONE => handle_peer_gone(message),
         sys::MSG_NOOP => {}
         _ => {
@@ -1831,6 +2289,13 @@ pub extern "C" fn user_main(case: u64) -> ! {
     put_i64(CURSOR_W);
     put(b" h=");
     put_i64(CURSOR_H);
+    put(b"\r\n");
+
+    *font_mut() = font::embedded_font();
+    put(b"FORGEFRAME: m4d compositor font valid=");
+    put(if font().is_valid() { b"yes" } else { b"no" });
+    put(b" reason=");
+    put(font().reason().as_bytes());
     put(b"\r\n");
 
     add_damage(0, 0, info.width as i64, info.height as i64);

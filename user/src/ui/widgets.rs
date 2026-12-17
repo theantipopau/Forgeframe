@@ -1,0 +1,502 @@
+//! Toolkit widgets: label, button, single-line text field, list and title bar.
+//!
+//! Widgets draw through the bounds-checked [`Canvas`] and never allocate.
+//! Focus, hover and pressed state are passed in by the app so the same widget
+//! code works for every Forgeframe app.
+
+use super::draw::{Canvas, Color, Rect};
+use super::font::{self, Font};
+use super::theme::Theme;
+
+pub const MAX_TEXT: usize = 64;
+pub const MAX_FIELD_CHARS: usize = 32;
+pub const MAX_BUTTON_LABEL: usize = 24;
+pub const MAX_LIST_ITEMS: usize = 8;
+
+#[derive(Clone, Copy)]
+pub struct TextBuffer {
+    bytes: [u8; MAX_TEXT],
+    len: usize,
+}
+
+impl TextBuffer {
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; MAX_TEXT],
+            len: 0,
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub fn set(&mut self, text: &[u8]) {
+        self.len = 0;
+        let mut index = 0usize;
+        while index < text.len() && self.len < MAX_TEXT {
+            self.bytes[self.len] = text[index];
+            self.len += 1;
+            index += 1;
+        }
+    }
+
+    pub fn push(&mut self, byte: u8) -> bool {
+        if self.len >= MAX_TEXT {
+            return false;
+        }
+        self.bytes[self.len] = byte;
+        self.len += 1;
+        true
+    }
+
+    pub fn pop(&mut self) -> bool {
+        if self.len == 0 {
+            return false;
+        }
+        self.len -= 1;
+        true
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonState {
+    Normal,
+    Hover,
+    Pressed,
+    Disabled,
+}
+
+#[derive(Clone, Copy)]
+pub struct Label {
+    pub rect: Rect,
+}
+
+impl Label {
+    pub const fn new(rect: Rect) -> Self {
+        Self { rect }
+    }
+
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        theme: &Theme,
+        text: &[u8],
+        scale: i64,
+        color: Color,
+    ) {
+        canvas.fill_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            theme.color_surface,
+        );
+        let old = canvas.clip();
+        canvas.set_clip(self.rect);
+        font::draw_text(canvas, font, self.rect.x, self.rect.y, text, scale, color);
+        canvas.set_clip(old);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Button {
+    pub rect: Rect,
+    label_bytes: [u8; MAX_BUTTON_LABEL],
+    label_len: usize,
+    pub enabled: bool,
+}
+
+impl Button {
+    pub fn new(rect: Rect, label: &[u8], enabled: bool) -> Self {
+        let mut label_bytes = [0u8; MAX_BUTTON_LABEL];
+        let mut label_len = 0usize;
+        while label_len < label.len() && label_len < MAX_BUTTON_LABEL {
+            label_bytes[label_len] = label[label_len];
+            label_len += 1;
+        }
+        Self {
+            rect,
+            label_bytes,
+            label_len,
+            enabled,
+        }
+    }
+
+    pub fn label(&self) -> &[u8] {
+        &self.label_bytes[..self.label_len]
+    }
+
+    pub fn contains(&self, x: i64, y: i64) -> bool {
+        self.rect.contains(x, y)
+    }
+
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        theme: &Theme,
+        state: ButtonState,
+        focused: bool,
+    ) {
+        let effective = if self.enabled {
+            state
+        } else {
+            ButtonState::Disabled
+        };
+        let fill = match effective {
+            ButtonState::Normal => theme.color_button,
+            ButtonState::Hover => theme.color_hover,
+            ButtonState::Pressed => theme.color_pressed,
+            ButtonState::Disabled => theme.color_disabled,
+        };
+        let text_color = if effective == ButtonState::Disabled {
+            theme.color_text_muted
+        } else {
+            theme.color_button_text
+        };
+        let border = if focused {
+            theme.color_focus
+        } else {
+            theme.color_border
+        };
+        canvas.fill_rounded_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            theme.radius_md,
+            fill,
+        );
+        canvas.stroke_rounded_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            theme.radius_md,
+            border,
+        );
+        let scale = theme.font_scale_body;
+        let text_w = font::text_width(font, self.label(), scale);
+        let tx = self.rect.x + (self.rect.w - text_w) / 2;
+        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let old = canvas.clip();
+        canvas.set_clip(self.rect);
+        font::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
+        canvas.set_clip(old);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TextField {
+    pub rect: Rect,
+    pub text: TextBuffer,
+    pub placeholder: &'static [u8],
+}
+
+impl TextField {
+    pub const fn new(rect: Rect, placeholder: &'static [u8]) -> Self {
+        Self {
+            rect,
+            text: TextBuffer::new(),
+            placeholder,
+        }
+    }
+
+    pub fn contains(&self, x: i64, y: i64) -> bool {
+        self.rect.contains(x, y)
+    }
+
+    pub fn push_char(&mut self, byte: u8) -> bool {
+        if self.text.len() >= MAX_FIELD_CHARS || byte < 0x20 || byte >= 0x7F {
+            return false;
+        }
+        self.text.push(byte)
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        self.text.pop()
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, font: &Font, theme: &Theme, focused: bool) {
+        let border = if focused {
+            theme.color_focus
+        } else {
+            theme.color_border
+        };
+        canvas.fill_rounded_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            theme.radius_sm,
+            theme.color_field_bg,
+        );
+        canvas.stroke_rounded_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            theme.radius_sm,
+            border,
+        );
+        let scale = theme.font_scale_body;
+        let tx = self.rect.x + theme.space_sm;
+        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let old = canvas.clip();
+        canvas.set_clip(self.rect);
+        if self.text.len() == 0 {
+            font::draw_text(
+                canvas,
+                font,
+                tx,
+                ty,
+                self.placeholder,
+                scale,
+                theme.color_text_muted,
+            );
+        } else {
+            font::draw_text(
+                canvas,
+                font,
+                tx,
+                ty,
+                self.text.as_bytes(),
+                scale,
+                theme.color_text,
+            );
+        }
+        if focused {
+            let cursor_x = tx + (self.text.len() as i64) * font::CELL_WIDTH * scale;
+            canvas.fill_rect(cursor_x, ty, 2, font::CELL_HEIGHT * scale, theme.color_cursor);
+        }
+        canvas.set_clip(old);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct List {
+    pub rect: Rect,
+    items: [&'static [u8]; MAX_LIST_ITEMS],
+    item_count: usize,
+    pub selected: Option<usize>,
+    pub scroll: usize,
+    pub row_height: i64,
+    pub padding: i64,
+}
+
+impl List {
+    pub fn new(rect: Rect, items: &[&'static [u8]]) -> Self {
+        let mut stored: [&'static [u8]; MAX_LIST_ITEMS] = [&[]; MAX_LIST_ITEMS];
+        let mut count = 0usize;
+        while count < items.len() && count < MAX_LIST_ITEMS {
+            stored[count] = items[count];
+            count += 1;
+        }
+        Self {
+            rect,
+            items: stored,
+            item_count: count,
+            selected: None,
+            scroll: 0,
+            row_height: 32,
+            padding: 4,
+        }
+    }
+
+    pub fn item_count(&self) -> usize {
+        self.item_count
+    }
+
+    pub fn item(&self, index: usize) -> Option<&'static [u8]> {
+        if index < self.item_count {
+            Some(self.items[index])
+        } else {
+            None
+        }
+    }
+
+    pub fn visible_rows(&self) -> usize {
+        let row_height = self.row_height.max(1);
+        let padding = self.padding.max(0);
+        let inner_h = (self.rect.h - 2 * padding).max(row_height);
+        ((inner_h / row_height).max(1)) as usize
+    }
+
+    pub fn max_scroll(&self) -> usize {
+        self.item_count.saturating_sub(self.visible_rows())
+    }
+
+    pub fn set_scroll(&mut self, scroll: usize) -> bool {
+        let clamped = scroll.min(self.max_scroll());
+        if clamped == self.scroll {
+            return false;
+        }
+        self.scroll = clamped;
+        true
+    }
+
+    pub fn scroll_by(&mut self, delta: i64) -> bool {
+        let next = (self.scroll as i64 + delta).clamp(0, self.max_scroll() as i64) as usize;
+        if next == self.scroll {
+            return false;
+        }
+        self.scroll = next;
+        true
+    }
+
+    pub fn row_at(&self, x: i64, y: i64) -> Option<usize> {
+        if !self.rect.contains(x, y) {
+            return None;
+        }
+        let row_height = self.row_height.max(1);
+        let padding = self.padding.max(0);
+        let inner_y = y - self.rect.y - padding;
+        if inner_y < 0 {
+            return None;
+        }
+        let row = (inner_y / row_height) as usize;
+        if row >= self.visible_rows() {
+            return None;
+        }
+        let index = self.scroll + row;
+        if index < self.item_count {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        theme: &Theme,
+        focused: bool,
+        hovered_row: Option<usize>,
+    ) {
+        let border = if focused {
+            theme.color_focus
+        } else {
+            theme.color_border
+        };
+        canvas.fill_rounded_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            theme.radius_sm,
+            theme.color_list_bg,
+        );
+        canvas.stroke_rounded_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            theme.radius_sm,
+            border,
+        );
+        let old = canvas.clip();
+        canvas.set_clip(self.rect);
+        let scale = theme.font_scale_body;
+        let row_height = self.row_height.max(1);
+        let padding = self.padding.max(0);
+        let row_x = self.rect.x + padding;
+        let row_w = (self.rect.w - 2 * padding - 8).max(1);
+        let visible = self.visible_rows();
+        let mut row = 0usize;
+        while row < visible {
+            let index = self.scroll + row;
+            if index >= self.item_count {
+                break;
+            }
+            let row_y = self.rect.y + padding + (row as i64) * row_height;
+            let selected = self.selected == Some(index);
+            if selected {
+                canvas.fill_rect(row_x, row_y, row_w, row_height, theme.color_selection);
+            } else if hovered_row == Some(index) {
+                canvas.fill_rect(row_x, row_y, row_w, row_height, theme.color_hover);
+            }
+            let text_color = if selected {
+                theme.color_accent_text
+            } else {
+                theme.color_text
+            };
+            let text_y = row_y + (row_height - font::CELL_HEIGHT * scale) / 2;
+            font::draw_text(
+                canvas,
+                font,
+                row_x + theme.space_sm,
+                text_y,
+                self.items[index],
+                scale,
+                text_color,
+            );
+            row += 1;
+        }
+        let max_scroll = self.max_scroll();
+        if max_scroll > 0 {
+            let track_x = self.rect.x + self.rect.w - 8;
+            let track_y = self.rect.y + padding;
+            let track_h = (self.rect.h - 2 * padding).max(1);
+            canvas.fill_rect(track_x, track_y, 4, track_h, theme.color_border);
+            let thumb_h = ((track_h as usize * visible) / self.item_count).max(8) as i64;
+            let thumb_h = thumb_h.min(track_h);
+            let travel = (track_h - thumb_h).max(0);
+            let thumb_y = track_y + (travel * self.scroll as i64) / (max_scroll as i64);
+            canvas.fill_rect(track_x, thumb_y, 4, thumb_h, theme.color_accent);
+        }
+        canvas.set_clip(old);
+    }
+}
+
+pub struct TitleBar;
+
+impl TitleBar {
+    /// Draw a title bar with the title right-aligned so it never collides with
+    /// the left-side title-bar hit area used by the compositor.
+    pub fn draw(
+        canvas: &mut Canvas,
+        font: &Font,
+        theme: &Theme,
+        rect: Rect,
+        title: &[u8],
+    ) {
+        canvas.fill_rect(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            theme.color_title_bg,
+        );
+        if title.is_empty() {
+            return;
+        }
+        let scale = theme.font_scale_body;
+        let text_w = font::text_width(font, title, scale);
+        let max_x = rect.x + rect.w - theme.space_sm - text_w;
+        let tx = max_x.max(rect.x + theme.space_sm);
+        let ty = rect.y + (rect.h - font::CELL_HEIGHT * scale) / 2;
+        let old = canvas.clip();
+        canvas.set_clip(rect);
+        font::draw_text(
+            canvas,
+            font,
+            tx,
+            ty,
+            title,
+            scale,
+            theme.color_title_text,
+        );
+        canvas.set_clip(old);
+    }
+}

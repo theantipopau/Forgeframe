@@ -1530,3 +1530,37 @@ echo ""
 echo "M4B GATE: PASS (256 MiB and 512 MiB)"
 echo ""
 echo "M4B: PASS (IRQ12 mouse, compositor input/focus/cursor/drag, client isolation, 1920x1080 SHM, no leaks)"
+
+# ---------------------------------------------------------------------------
+# M4D-core: shared UI toolkit, bitmap text, widgets, damage and idle blocking.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4D-core toolkit gate: build the dedicated image =="
+if ! ./scripts/build.sh --m4d-gate; then
+    echo "M4D GATE: FAIL (gate image build)"
+    exit 1
+fi
+
+M4D_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M4D-core gate: $size (toolkit pixels, QMP typing/Tab/Enter/list, idle, font fallback, no leaks) =="
+    python scripts/m4d_test.py \
+        --image build/forgeframe-test-m4d-gate.img \
+        --memory "$size" \
+        --log-prefix "build/logs/m4d-gate-$size" \
+        --png "build/screenshots/m4d-gate-$size.png" \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        M4D_FAIL=1
+    fi
+done
+if [[ $M4D_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M4D GATE: FAIL (see build/logs/m4d-gate-*.log and build/screenshots/m4d-gate-*.png)"
+    exit 1
+fi
+echo ""
+echo "M4D GATE: PASS (256 MiB and 512 MiB)"
+echo ""
+echo "M4D: PASS (shared toolkit, bitmap text, widgets, damage, idle blocking, font fallback, no leaks)"
