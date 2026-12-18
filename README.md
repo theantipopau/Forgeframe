@@ -25,13 +25,13 @@ tests and how to send changes.
 
 ![Forgeframe shell session](imgs/shell-session.png)
 
-*Real QEMU capture of the built-in shell after `dir /disk/bin` and `args alpha beta exit=7`, mirrored to the framebuffer terminal with Forgeframe Console 16x32 glyphs at 2x (`scripts/screenshot.py --disk <scratch.img> --send "dir /disk/bin" --send "args alpha beta exit=7"`).*
+*Real QEMU capture of the built-in shell on a clean FAT32 disk with no test fixtures, after `dir /disk` and `type /disk/hello.txt`, mirrored to the framebuffer terminal with Forgeframe Console 16x32 glyphs at 2x (`scripts/screenshot.py --disk <clean.img> --send "dir /disk" --send "type /disk/hello.txt"`).*
 
 | 800x600 boot screen | 800x600 shell session |
 | --- | --- |
 | ![Forgeframe boot screen at 800x600](imgs/boot-screen-800x600.png) | ![Forgeframe shell session at 800x600](imgs/shell-session-800x600.png) |
 
-*Real QEMU captures at 800x600 from `scripts/screenshot.py --resolution 800x600`: the boot screen uses the integer downscale (divisor 2) and the shell uses Forgeframe Console 8x16 glyphs at 1x. Both shell captures attach a fresh FAT32 scratch disk with `--disk` and run the `/disk/bin` program shown above.*
+*Real QEMU captures at 800x600 from `scripts/screenshot.py --resolution 800x600`: the boot screen uses the integer downscale (divisor 2) and the shell uses Forgeframe Console 8x16 glyphs at 1x. Both shell captures attach a fresh clean FAT32 disk with `--disk` and run the same `dir /disk` and `type /disk/hello.txt` commands.*
 
 ![Forgeframe Console font specimen](fonts/console/specimen.png)
 
@@ -171,8 +171,11 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   and disallowed paths are refused cleanly; a crashing disk program kills only
   itself and the shell survives.
 - **Desktop compositor and windows:** a ring-3 compositor draws the desktop,
-  rounded window borders, title bars and a software cursor with damage-tracked
-  redraw. The M4A gate checks real QEMU pixels at 256 and 512 MiB, window
+  rounded window borders, title bars with left-aligned app icons and
+  minimise/maximise/close buttons, focus borders and a software cursor with
+  damage-tracked redraw. An original SVG wallpaper has light and dark sources
+  and is rendered once per screen size into a compact RLE cache. The M4A gate
+  checks real QEMU pixels at 256 and 512 MiB, window
   create/move/resize/raise/hide/show/destroy damage, zero copies on an idle
   desktop, a crashed client losing only its own window, and the kernel console
   restored when the compositor dies.
@@ -191,7 +194,8 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   activation, list selection, wheel scrolling, malformed-font fallback and no
   leaks.
 - **Files app:** the M4E gate checks navigation of `/disk` and read-only
-  `/ram`, copy with progress and cancel cleanup, disk-full refusal and cleanup,
+  `/ram`, human-readable sizes (B, KB, MB, GB with one decimal), copy with
+  progress and cancel cleanup, disk-full refusal and cleanup,
   rename, new folder, FAT32 name validation, delete confirm/cancel, running
   `/disk/bin/files` in a second window and Alt+Tab focus. Host FAT32 and 7-Zip
   checks confirm the volume stays consistent, and a 60-window cap probe proves
@@ -207,21 +211,21 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
 ## Desktop screenshots
 
 Real QEMU screendumps (QMP `screendump`) from a normal `scripts/build.sh
---desktop` boot with a FAT32 scratch disk, 256 MiB, QEMU TCG. No mock-ups. The
-200% image uses `forgeframe.scale=200` at 1600x1200 so the scaled layout is not
-clipped.
+--desktop` boot with a clean FAT32 disk (no test fixtures), 256 MiB, QEMU TCG.
+No mock-ups. The desktop starts with no demo window. The 200% image uses
+`forgeframe.scale=200` at 1600x1200 so the scaled layout is not clipped.
 
 | Desktop with taskbar | Start menu open |
 | --- | --- |
-| ![Forgeframe desktop with taskbar](imgs/desktop.png)<br>*Desktop and taskbar at 1280x800: the Forgeframe Toolkit window on the `#1b2430` desktop, with the centred taskbar (Start, Search, pinned and running apps, tray, clock).* | ![Forgeframe Start menu open](imgs/desktop-start.png)<br>*Start menu opened from the taskbar Start button: search field, six pinned apps and the Recommended area.* |
+| ![Forgeframe desktop with taskbar](imgs/desktop.png)<br>*Default desktop at 1280x800: the original dark Forgeframe wallpaper, with the centred taskbar (Start, Search, pinned apps, tray, clock) and no auto-launched demo window.* | ![Forgeframe Start menu open](imgs/desktop-start.png)<br>*Start menu opened from the taskbar Start button: search field, six pinned apps and the Recommended area.* |
 | Quick Settings | Notifications |
 | ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from a failed Terminal launch (Terminal is not installed yet).* |
 | Files showing /disk | Files copy in progress |
-| ![Forgeframe Files app showing /disk](imgs/files-disk.png)<br>*Files at `/disk`: a real FAT32 scratch volume listed with Name, Type and Size, with `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `release.bin` copying to `release copy.bin` in 4 KiB chunks with a progress bar and Cancel.* |
+| ![Forgeframe Files app showing /disk](imgs/files-disk.png)<br>*Files at `/disk`: a clean FAT32 disk listed with Name, Type and human-readable Size (B, KB, MB, GB), a left-aligned title with the Files icon and minimise, maximise and close buttons, and `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `release.bin` copying to `release copy.bin` in 4 KiB chunks with a human-readable progress line, progress bar and Cancel.* |
 
 ![Forgeframe desktop at 200% display scale](imgs/desktop-200.png)
 
-*200% display scale at 1600x1200 (`forgeframe.scale=200`): scaled taskbar, icons and Files window with no clipped controls.*
+*200% display scale at 1600x1200 (`forgeframe.scale=200`): scaled wallpaper, taskbar, icons, window chrome and Files window with no clipped controls.*
 
 ### Detailed evidence
 
@@ -501,11 +505,11 @@ python scripts/screenshot.py --image build/forgeframe.img --png imgs/boot-screen
 # Re-render every brand asset from assets/brand/src (PNGs, ICO, site WebPs, boot logo input, sheets)
 python scripts/brand_asset.py         # --check renders to a temp dir and compares with the committed files
 
-# Create a fresh /disk scratch image after a build (use a new one for each run)
-python -c "import sys; sys.path.insert(0, 'scripts'); import m3e_test; m3e_test.generate_scratch('build/logs/capture-scratch.img')"
+# Create a fresh clean /disk image after a build (use a new one for each run; no test fixtures)
+python scripts/fat32_image.py --minimal --out build/logs/capture-clean.img --add-dir <clean-staging-dir>
 
-# Capture the shell after dir /disk/bin and a /disk/bin program run (real QEMU screendump)
-python scripts/screenshot.py --image build/forgeframe.img --png imgs/shell-session.png --disk build/logs/capture-scratch.img --send "dir /disk/bin" --send "args alpha beta exit=7"
+# Capture the shell after a clean-disk listing and file read (real QEMU screendump)
+python scripts/screenshot.py --image build/forgeframe.img --png imgs/shell-session.png --disk build/logs/capture-clean.img --send "dir /disk" --send "type /disk/hello.txt"
 ```
 
 `scripts/build.sh` writes `build/forgeframe.img`. The test image uses
@@ -631,9 +635,9 @@ the ICO, the site WebPs, the boot logo input and the review sheet from them
 | `imgs/forgeframe.ico` | 16-256 | Windows icon bundle rendered from the app icon source |
 | `imgs/boot-screen.png` | 1280x800 | Real QEMU boot screenshot (real-logo screen, Forgeframe Console status block) |
 | `imgs/boot-screen-800x600.png` | 800x600 | Real QEMU boot screenshot at 800x600 (downscale 2) |
-| `imgs/shell-session.png` | 1280x800 | Real QEMU shell capture after `dir /disk/bin` and `/disk/bin` program `args alpha beta exit=7` (Forgeframe Console 16x32 at 2x) |
-| `imgs/shell-session-800x600.png` | 800x600 | Real QEMU shell capture at 800x600 after the same `/disk/bin` listing and program run (Forgeframe Console 8x16 at 1x) |
-| `imgs/desktop.png` | 1280x800 | Real QEMU desktop capture: toolkit window, desktop and taskbar |
+| `imgs/shell-session.png` | 1280x800 | Real QEMU shell capture on a clean FAT32 disk after `dir /disk` and `type /disk/hello.txt` (Forgeframe Console 16x32 at 2x) |
+| `imgs/shell-session-800x600.png` | 800x600 | Real QEMU shell capture at 800x600 on a clean FAT32 disk after the same `dir /disk` and `type /disk/hello.txt` commands (Forgeframe Console 8x16 at 1x) |
+| `imgs/desktop.png` | 1280x800 | Real QEMU desktop capture: dark SVG wallpaper, taskbar and no demo window |
 | `imgs/desktop-start.png` | 1280x800 | Real QEMU desktop capture with the Start menu open |
 | `imgs/desktop-quick-settings.png` | 1280x800 | Real QEMU desktop capture with Quick Settings open |
 | `imgs/desktop-notification.png` | 1280x800 | Real QEMU desktop capture with one notification in the Notifications flyout |

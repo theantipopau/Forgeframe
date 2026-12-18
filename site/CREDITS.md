@@ -71,7 +71,7 @@ SOFTWARE.
 | --- | --- | --- |
 | `assets/hero-banner.webp` | `imgs/hero_banner_ondark.png` | Forgeframe banner, 1672x501, lossless WebP (rendered from `assets/brand/src/hero_banner.svg`). |
 | `assets/boot-screen.webp` | `imgs/boot-screen.png` | Real QEMU boot capture, 1280x800, lossless WebP. |
-| `assets/shell-session.webp` | `imgs/shell-session.png` | Real QEMU shell capture, 1280x800, lossless WebP. |
+| `assets/shell-session.webp` | `imgs/shell-session.png` | Real QEMU shell capture on a clean FAT32 disk, 1280x800, lossless WebP. |
 | `assets/font-specimen.webp` | `fonts/console/specimen.png` | Forgeframe Console specimen, 720x870, lossless WebP. |
 | `assets/mark.webp` | `assets/brand/src/mark_dark.svg` | Dark-background Forgeframe mark, 128x128, lossless WebP. |
 | `assets/wordmark.webp` | `assets/brand/src/wordmark.svg` | "Forgeframe OS" wordmark, 1064x163, lossless WebP. |
@@ -89,15 +89,16 @@ All brand images are rendered from the SVG sources in `assets/brand/src/` by
 brand ink `#1b2430` / white and brand orange `#ff8a3d`, and the wordmark is
 the hand-drawn "Forgeframe OS" lettering (white or brand ink "Forgeframe",
 interface blue `#4c9aff` "OS"). The desktop screenshots are real QEMU
-screendumps (QMP `screendump`) from a normal desktop-profile boot; the site
-gallery shows the same files as the README and no mock-ups are used.
+screendumps (QMP `screendump`) from a normal desktop-profile boot on a clean
+FAT32 disk with no test fixtures; the site gallery shows the same files as the
+README and no mock-ups are used.
 
 ## First-load budget
 
-The first-load transfer is **57,558 bytes** (`index.html`, `styles.css`,
+The first-load transfer is **57,614 bytes** (`index.html`, `styles.css`,
 `site.js`, `favicon.png`, `mark.webp`, `wordmark.webp` and the hero
-`desktop.webp`) - about 11% of the 500 KB budget. All 10 gallery images use
-`loading="lazy"` and add 61,654 bytes when scrolled (about 119 KB for the
+`desktop.webp`) - about 11.5% of the 500 KB budget. All 10 gallery images use
+`loading="lazy"` and add 65,748 bytes when scrolled (123,362 bytes for the
 whole page).
 
 The Forgeframe brand assets belong to the Forgeframe project. Code in the
