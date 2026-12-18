@@ -238,6 +238,7 @@ pub fn run_gate() -> ! {
     phase("files-focus", 300);
     phase("files-minimize", 300);
     phase("files-restore", 300);
+    phase("files-chrome", 3600);
     phase("start-escape", 300);
     phase("start-outside", 300);
     phase("win-toggle", 350);
@@ -250,6 +251,7 @@ pub fn run_gate() -> ! {
     phase("taskbar-action", 350);
     phase("files-quit", 500);
     phase("final-shot", 300);
+    phase("chrome-close", 500);
 
     sched::run_until_all_blocked();
     require(sched::live_count() == 6, "live-six-after-files-exit", &mut passed, &mut total);

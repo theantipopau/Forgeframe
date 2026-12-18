@@ -887,6 +887,13 @@ fn log_entry(idx: usize) {
     put(if entry.is_dir { b"dir" } else { b"file" });
     put(b" size=");
     put_u64(entry.size);
+    if !entry.is_dir && entry.state == 3 {
+        let mut human = [0u8; 32];
+        let human_len = entry_size_text(&entry, &mut human);
+        put(b" human=\"");
+        put(&human[..human_len]);
+        put(b"\"");
+    }
     if entry.state == 4 {
         put(b" stat=error");
     }
@@ -2549,10 +2556,37 @@ fn entry_size_text(entry: &Entry, out: &mut [u8; 32]) -> usize {
         out[0] = b'-';
         return 1;
     }
-    let len = write_u64_dec(out, entry.size);
-    out[len] = b' ';
-    out[len + 1] = b'B';
-    len + 2
+    size_text(entry.size, out)
+}
+
+/// Human-readable size: B under 1 KiB, then KB/MB/GB with one decimal.
+fn size_text(size: u64, out: &mut [u8]) -> usize {
+    if size < 1024 {
+        let len = write_u64_dec(out, size);
+        out[len] = b' ';
+        out[len + 1] = b'B';
+        return len + 2;
+    }
+    let (unit, suffix): (u64, &[u8]) = if size < 1024 * 1024 {
+        (1024, b"KB")
+    } else if size < 1024 * 1024 * 1024 {
+        (1024 * 1024, b"MB")
+    } else {
+        (1024 * 1024 * 1024, b"GB")
+    };
+    let tenths = size.saturating_mul(10).saturating_add(unit / 2) / unit;
+    let whole = tenths / 10;
+    let frac = (tenths % 10) as u8;
+    let len = write_u64_dec(out, whole);
+    out[len] = b'.';
+    out[len + 1] = b'0' + frac;
+    out[len + 2] = b' ';
+    let mut index = 0usize;
+    while index < suffix.len() {
+        out[len + 3 + index] = suffix[index];
+        index += 1;
+    }
+    len + 3 + suffix.len()
 }
 
 fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
@@ -2756,7 +2790,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             canvas.fill_rect(p(98), p(182), filled, p(12), theme.color_accent);
         }
         let mut info = [0u8; 64];
-        let mut len = write_u64_dec(&mut info, state.copy_bytes);
+        let mut len = size_text(state.copy_bytes, &mut info);
         if state.copy_total > 0 {
             for &byte in b" of " {
                 if len < info.len() {
@@ -2764,14 +2798,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
                     len += 1;
                 }
             }
-            let extra = write_u64_dec(&mut info[len..], state.copy_total);
-            len += extra;
-        }
-        for &byte in b" B" {
-            if len < info.len() {
-                info[len] = byte;
-                len += 1;
-            }
+            len += size_text(state.copy_total, &mut info[len..]);
         }
         font::draw_text(canvas, font, p(96), p(202), &info[..len], body_scale, theme.color_text);
         draw_button(

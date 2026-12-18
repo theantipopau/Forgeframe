@@ -47,12 +47,12 @@ FILL_RESERVE = 1024
 TOO_BIG_DATA = b"too-big\n" * 262144
 README_DATA = b"Not a program\n"
 
-# Files window geometry: outer window at (80,48), title bar 26 px including
-# border, so the 512x384 client content origin is (82,74).
+# Files window geometry: outer window at (80,48), 32 px title bar plus the
+# 2 px border, so the 512x384 client content origin is (82,82).
 WIN_X, WIN_Y = 80, 48
 WIN_W, WIN_H = 512, 384
 BORDER = 2
-TITLE_H = 24
+TITLE_H = 32
 OX, OY = WIN_X + BORDER, WIN_Y + BORDER + TITLE_H
 
 BACK = (OX + 22, OY + 21)
@@ -395,8 +395,15 @@ def check_log(
     copy_ok = 'FORGEFRAME: m4e files copy-result dest="/disk/docs/copy-me copy.txt" bytes=8 fsync=0 result=ok'
     checks.ok(copy_src in log and copy_ok in log, "copy of copy-me.txt completed with fsync=0")
     checks.ok(
-        'entry path="/disk/docs/copy-me copy.txt" kind=file size=8' in log,
-        "listing refresh logged copy-me copy.txt as an 8-byte file",
+        'entry path="/disk/docs/copy-me copy.txt" kind=file size=8 human="8 B"' in log,
+        "listing refresh logged copy-me copy.txt as an 8-byte file with a readable size",
+    )
+    checks.ok(
+        'size=1048576 human="1.0 MB"' in log
+        and 'size=2097152 human="2.0 MB"' in log
+        and 'size=0 human="0 B"' in log
+        and 'size=272 human="272 B"' in log,
+        "Files logs human-readable B and MB sizes with one decimal",
     )
     checks.ok(
         'FORGEFRAME: m4e files copy-error dest="/disk/docs/copy-me copy.txt" reason=exists' in log
@@ -1556,9 +1563,9 @@ def main() -> int:
         time.sleep(0.15)
         _, _, _, px = driver.capture("desktop-final", args.image, w, h)
         checks.ok(
-            m4a.pixel_at(px, w, OX + 100, OY + 100) == m4a.DESKTOP
-            and m4a.pixel_at(px, w, OX + 300, OY + 300) == m4a.DESKTOP,
-            "final screenshot shows desktop background where the Files window was",
+            m4a.pixel_at(px, w, OX + 100, OY + 100) == m4a.wallpaper_colour(OY + 100, h)
+            and m4a.pixel_at(px, w, OX + 300, OY + 300) == m4a.wallpaper_colour(OY + 300, h),
+            "final screenshot shows the wallpaper where the Files window was",
         )
         exit_code = guest.wait_exit(timeout=45.0)
         checks.ok(

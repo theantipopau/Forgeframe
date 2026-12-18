@@ -15,10 +15,10 @@ mod sys;
 mod ui;
 
 use core::arch::global_asm;
-use ui::draw::{Canvas, Rect as UiRect};
+use ui::draw::Canvas;
 use ui::font::{self, Font};
+use ui::scale;
 use ui::theme;
-use ui::widgets::TitleBar;
 
 global_asm!(
     r#"
@@ -35,15 +35,17 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 const DESKTOP_COLOR: u32 = 0x001b_2430;
-const BORDER_COLOR: u32 = 0x00ff_8a3d;
-const FOCUS_BORDER_COLOR: u32 = 0x00ff_ffff;
-const TITLE_COLOR: u32 = 0x002b_3a4d;
 const CURSOR_W: i64 = 12;
 const CURSOR_H: i64 = 18;
 
 const BORDER: i64 = 2;
-const TITLE_H: i64 = 24;
+const TITLE_H: i64 = 32;
 const RADIUS: i64 = 8;
+const BUTTON_W: i64 = 32;
+const ICON_SIZE: i64 = 16;
+const TITLE_LEFT_PAD: i64 = 32;
+const WALLPAPER_MAX_W: usize = 1600;
+const WALLPAPER_MAX_H: usize = 1200;
 const MIN_W: i64 = 32;
 const MIN_H: i64 = 24;
 const MAX_W: i64 = 1024;
@@ -56,11 +58,20 @@ const MAX_META: usize = 8;
 const MAX_WINDOWS: usize = 64;
 const MAX_DAMAGE: usize = 32;
 const MAX_WORK: usize = 16;
-const TITLE_MASK_ROW_WORDS: usize = 8;
-const TITLE_MASK_ROWS: usize = 24;
+const TITLE_MASK_COLS: usize = 512;
+const TITLE_MASK_ROW_WORDS: usize = TITLE_MASK_COLS / 64;
+const TITLE_MASK_ROWS: usize = 32;
 const TITLE_MASK_WORDS: usize = TITLE_MASK_ROW_WORDS * TITLE_MASK_ROWS;
-const TITLE_SCRATCH_W: usize = TITLE_MASK_ROW_WORDS * 64;
-const TITLE_SCRATCH_H: usize = TITLE_H as usize;
+const TITLE_SLOT_COUNT: usize = 8;
+const TITLE_SLOT_NONE: u8 = 0xFF;
+const TITLE_SCRATCH_W: usize = 32;
+const TITLE_SCRATCH_H: usize = 32;
+const ICON_MASK_WORDS: usize = 16;
+const WALLPAPER_MAX_RUNS: usize = 10240;
+const WALLPAPER_ROW_W: usize = 1600;
+
+#[path = "wallpaper_data.rs"]
+mod wallpaper_data;
 
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
@@ -216,6 +227,9 @@ struct Window {
     shell: bool,
     flyout: bool,
     minimized: bool,
+    maximized: bool,
+    restore_x: i64,
+    restore_y: i64,
 }
 
 impl Window {
@@ -235,23 +249,54 @@ impl Window {
         shell: false,
         flyout: false,
         minimized: false,
+        maximized: false,
+        restore_x: 0,
+        restore_y: 0,
     };
 
     fn outer_w(&self) -> i64 {
         if self.shell {
             self.w
+        } else if self.maximized {
+            display().width
         } else {
-            self.w + 2 * BORDER
+            self.w + 2 * border_px()
         }
     }
 
     fn outer_h(&self) -> i64 {
         if self.shell {
             self.h
+        } else if self.maximized {
+            (display().height - scale::px(48)).max(self.h)
         } else {
-            self.h + TITLE_H + 2 * BORDER
+            self.h + title_h_px() + 2 * border_px()
         }
     }
+}
+
+fn border_px() -> i64 {
+    scale::px(BORDER)
+}
+
+fn title_h_px() -> i64 {
+    scale::px(TITLE_H)
+}
+
+fn radius_px() -> i64 {
+    scale::px(RADIUS)
+}
+
+fn button_w_px() -> i64 {
+    scale::px(BUTTON_W)
+}
+
+fn icon_size_px() -> i64 {
+    scale::px(ICON_SIZE)
+}
+
+fn title_text_x() -> i64 {
+    border_px() + scale::px(TITLE_LEFT_PAD)
 }
 
 #[derive(Clone, Copy)]
@@ -279,12 +324,21 @@ static mut TITLE_SCRATCH: [u32; TITLE_SCRATCH_W * TITLE_SCRATCH_H] =
     [0; TITLE_SCRATCH_W * TITLE_SCRATCH_H];
 static mut TITLES: [[u8; 32]; MAX_WINDOWS] = [[0; 32]; MAX_WINDOWS];
 static mut TITLE_LENS: [usize; MAX_WINDOWS] = [0; MAX_WINDOWS];
-static mut TITLE_MASKS: [[u64; TITLE_MASK_WORDS]; MAX_WINDOWS] =
-    [[0; TITLE_MASK_WORDS]; MAX_WINDOWS];
-static mut TITLE_TEMP_MASK: [u64; TITLE_MASK_WORDS] = [0; TITLE_MASK_WORDS];
-/// X offset of the 512 px title mask inside a wider window title bar (0 at
-/// 100 percent). The mask always covers the right-aligned title text.
-static mut TITLE_MASK_OFFSET: [i64; MAX_WINDOWS] = [0; MAX_WINDOWS];
+static mut TITLE_MASKS: [[u64; TITLE_MASK_WORDS]; TITLE_SLOT_COUNT] =
+    [[0; TITLE_MASK_WORDS]; TITLE_SLOT_COUNT];
+static mut TITLE_SLOTS: [u8; MAX_WINDOWS] = [TITLE_SLOT_NONE; MAX_WINDOWS];
+static mut ICON_MASKS: [[u64; ICON_MASK_WORDS]; MAX_WINDOWS] =
+    [[0; ICON_MASK_WORDS]; MAX_WINDOWS];
+static mut WALLPAPER_R: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
+static mut WALLPAPER_G: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
+static mut WALLPAPER_B: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
+static mut WALLPAPER_LENGTHS: [u16; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
+static mut WALLPAPER_ROW_START: [u16; WALLPAPER_MAX_H] = [0; WALLPAPER_MAX_H];
+static mut WALLPAPER_ROW_END: [u16; WALLPAPER_MAX_H] = [0; WALLPAPER_MAX_H];
+static mut WALLPAPER_ROW_BUF: [u32; WALLPAPER_ROW_W] = [0; WALLPAPER_ROW_W];
+static mut WALLPAPER_W: i64 = 0;
+static mut WALLPAPER_H: i64 = 0;
+static mut WALLPAPER_RUNS: usize = 0;
 
 struct UiState {
     focused_valid: bool,
@@ -319,6 +373,15 @@ struct UiState {
     pointer_capture_valid: bool,
     pointer_capture_owner: u64,
     pointer_capture_id: u64,
+    hover_btn: u8,
+    hover_btn_owner: u64,
+    hover_btn_id: u64,
+    pressed_btn: u8,
+    pressed_btn_owner: u64,
+    pressed_btn_id: u64,
+    last_title_ticks: u64,
+    last_title_owner: u64,
+    last_title_id: u64,
 }
 
 impl UiState {
@@ -355,6 +418,15 @@ impl UiState {
         pointer_capture_valid: false,
         pointer_capture_owner: 0,
         pointer_capture_id: 0,
+        hover_btn: 0,
+        hover_btn_owner: 0,
+        hover_btn_id: 0,
+        pressed_btn: 0,
+        pressed_btn_owner: 0,
+        pressed_btn_id: 0,
+        last_title_ticks: 0,
+        last_title_owner: 0,
+        last_title_id: 0,
     };
 }
 
@@ -496,9 +568,10 @@ fn title_scratch() -> &'static mut [u32; TITLE_SCRATCH_W * TITLE_SCRATCH_H] {
     unsafe { &mut *core::ptr::addr_of_mut!(TITLE_SCRATCH) }
 }
 
-/// Render a window title with the shared toolkit `TitleBar` widget into a
-/// bounded scratch canvas, then keep only a 1-bit text mask per window. This
-/// keeps the compositor image small while still drawing titles with the toolkit.
+/// Render a window title into a bounded scratch canvas, then keep only a
+/// compact 1-bit text mask from a small shared pool. The compositor draws
+/// the frame, icon and control buttons; the toolkit supplies the typeface and
+/// app icons.
 fn clear_title(index: usize) {
     // SAFETY: single-threaded user process.
     unsafe {
@@ -508,12 +581,9 @@ fn clear_title(index: usize) {
             byte += 1;
         }
         TITLE_LENS[index] = 0;
-        let mut word = 0usize;
-        while word < TITLE_MASK_WORDS {
-            TITLE_MASKS[index][word] = 0;
-            word += 1;
-        }
+        TITLE_SLOTS[index] = TITLE_SLOT_NONE;
     }
+    rebuild_window_masks(index);
 }
 
 fn move_title(from: usize, to: usize) {
@@ -528,63 +598,198 @@ fn move_title(from: usize, to: usize) {
             byte += 1;
         }
         TITLE_LENS[to] = TITLE_LENS[from];
-        TITLE_MASK_OFFSET[to] = TITLE_MASK_OFFSET[from];
+        TITLE_SLOTS[to] = TITLE_SLOTS[from];
         let mut word = 0usize;
-        while word < TITLE_MASK_WORDS {
-            TITLE_MASKS[to][word] = TITLE_MASKS[from][word];
+        while word < ICON_MASK_WORDS {
+            ICON_MASKS[to][word] = ICON_MASKS[from][word];
             word += 1;
         }
     }
 }
 
-fn rebuild_title_mask(index: usize) {
-    let window_w = windows()[index].w;
-    let area_w = window_w.clamp(1, TITLE_SCRATCH_W as i64);
-    let mask_offset = (window_w - area_w).max(0);
+fn rebuild_window_masks(index: usize) {
+    rebuild_title_mask(index);
+    rebuild_icon_mask(index);
+}
+
+fn icon_id_for_title(title: &[u8]) -> usize {
+    let starts = |prefix: &[u8]| -> bool {
+        title.len() >= prefix.len() && &title[..prefix.len()] == prefix
+    };
+    if starts(b"Files") {
+        1
+    } else if starts(b"Terminal") {
+        2
+    } else {
+        9
+    }
+}
+
+fn alloc_title_slot(index: usize) -> Option<usize> {
     // SAFETY: single-threaded user process.
     unsafe {
-        TITLE_MASK_OFFSET[index] = mask_offset;
+        let existing = TITLE_SLOTS[index];
+        if existing != TITLE_SLOT_NONE && (existing as usize) < TITLE_SLOT_COUNT {
+            return Some(existing as usize);
+        }
+        let mut slot = 0usize;
+        while slot < TITLE_SLOT_COUNT {
+            let mut used = false;
+            let mut other = 0usize;
+            while other < MAX_WINDOWS {
+                if TITLE_SLOTS[other] == slot as u8 {
+                    used = true;
+                    break;
+                }
+                other += 1;
+            }
+            if !used {
+                TITLE_SLOTS[index] = slot as u8;
+                return Some(slot);
+            }
+            slot += 1;
+        }
     }
+    None
+}
+
+fn rebuild_title_mask(index: usize) {
     let mut title = [0u8; 32];
     // SAFETY: single-threaded user process.
-    unsafe {
+    let title_len = unsafe {
         let mut byte = 0usize;
         while byte < 32 {
             title[byte] = TITLES[index][byte];
             byte += 1;
         }
+        TITLE_LENS[index].min(32)
+    };
+    if title_len == 0 {
+        // SAFETY: single-threaded user process.
+        unsafe {
+            TITLE_SLOTS[index] = TITLE_SLOT_NONE;
+        }
+        return;
     }
-    let title_len = unsafe { TITLE_LENS[index].min(32) };
-    let scratch = title_scratch();
-    let mut clear = 0usize;
-    while clear < scratch.len() {
-        scratch[clear] = 0;
-        clear += 1;
-    }
-    let mut canvas = Canvas::new(&mut scratch[..], TITLE_SCRATCH_W as i64, TITLE_SCRATCH_H as i64);
-    let rect = UiRect::new(0, 0, area_w, TITLE_H);
-    TitleBar::draw(
-        &mut canvas,
-        font(),
-        &theme::DARK,
-        rect,
-        &title[..title_len],
-    );
-    let text_color = theme::DARK.color_title_text;
+    let Some(slot) = alloc_title_slot(index) else {
+        return;
+    };
     // SAFETY: single-threaded user process.
     unsafe {
         let mut word = 0usize;
         while word < TITLE_MASK_WORDS {
-            TITLE_MASKS[index][word] = 0;
+            TITLE_MASKS[slot][word] = 0;
+            word += 1;
+        }
+    }
+    let scratch = title_scratch();
+    let body_scale = scale::font_scale_at(1, scale::percent());
+    let advance = 8 * body_scale;
+    let mut char_index = 0usize;
+    while char_index < title_len {
+        let mut clear = 0usize;
+        while clear < TITLE_SCRATCH_W * TITLE_SCRATCH_H {
+            scratch[clear] = 0;
+            clear += 1;
+        }
+        let mut canvas =
+            Canvas::new(&mut scratch[..], TITLE_SCRATCH_W as i64, TITLE_SCRATCH_H as i64);
+        let glyph = &title[char_index..char_index + 1];
+        font::draw_text(&mut canvas, font(), 0, 0, glyph, body_scale, 0x00ff_ffff);
+        let base_col = char_index as i64 * advance;
+        let mut gy = 0i64;
+        while gy < TITLE_MASK_ROWS as i64 {
+            let mut gx = 0i64;
+            while gx < 16 && (gy / body_scale) < font::CELL_HEIGHT {
+                let col = base_col + gx;
+                if gx < advance
+                    && col >= 0
+                    && col < TITLE_MASK_COLS as i64
+                    && scratch[(gy * TITLE_SCRATCH_W as i64 + gx) as usize] == 0x00ff_ffff
+                {
+                    // SAFETY: single-threaded user process; indices are in bounds.
+                    unsafe {
+                        let row = gy as usize;
+                        let c = col as usize;
+                        TITLE_MASKS[slot][row * TITLE_MASK_ROW_WORDS + c / 64] |=
+                            1u64 << (c % 64);
+                    }
+                }
+                gx += 1;
+            }
+            gy += 1;
+        }
+        char_index += 1;
+    }
+}
+
+fn rebuild_icon_mask(index: usize) {
+    let mut title = [0u8; 32];
+    // SAFETY: single-threaded user process.
+    let title_len = unsafe {
+        let mut byte = 0usize;
+        while byte < 32 {
+            title[byte] = TITLES[index][byte];
+            byte += 1;
+        }
+        TITLE_LENS[index].min(32)
+    };
+    let icon_id = icon_id_for_title(&title[..title_len]);
+    let box_px = icon_size_px().clamp(1, 32) as usize;
+    let scratch = title_scratch();
+    let mut clear = 0usize;
+    while clear < TITLE_SCRATCH_W * TITLE_SCRATCH_H {
+        scratch[clear] = 0;
+        clear += 1;
+    }
+    let mut canvas = Canvas::new(&mut scratch[..], TITLE_SCRATCH_W as i64, TITLE_SCRATCH_H as i64);
+    let scaled_theme = theme::DARK.scaled(scale::percent());
+    let drawn = ui::icons::embedded().draw_box(
+        &mut canvas,
+        0,
+        0,
+        ICON_SIZE,
+        scale::percent(),
+        icon_id,
+        &scaled_theme,
+        0x00ff_ffff,
+    );
+    if !drawn {
+        // Fallback placeholder: a simple window outline.
+        let stroke = (box_px / 8).max(1);
+        let mut y = 1usize;
+        while y + 1 < box_px {
+            let mut x = 1usize;
+            while x + 1 < box_px {
+                let edge = x < 1 + stroke
+                    || x + 1 + stroke >= box_px
+                    || y < 1 + stroke
+                    || y + 1 + stroke >= box_px
+                    || y == box_px / 3;
+                if edge {
+                    scratch[y * TITLE_SCRATCH_W + x] = 0x00ff_ffff;
+                }
+                x += 1;
+            }
+            y += 1;
+        }
+    }
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let mut word = 0usize;
+        while word < ICON_MASK_WORDS {
+            ICON_MASKS[index][word] = 0;
             word += 1;
         }
         let mut row = 0usize;
-        while row < TITLE_MASK_ROWS {
+        while row < box_px {
             let mut col = 0usize;
-            while col < area_w as usize && col < TITLE_MASK_ROW_WORDS * 64 {
-                if scratch[row * TITLE_SCRATCH_W + col] == text_color {
-                    TITLE_MASKS[index][row * TITLE_MASK_ROW_WORDS + col / 64] |=
-                        1u64 << (col % 64);
+            while col < box_px {
+                if row < TITLE_SCRATCH_H && col < TITLE_SCRATCH_W
+                    && scratch[row * TITLE_SCRATCH_W + col] == 0x00ff_ffff
+                {
+                    let bit = row * 32 + col;
+                    ICON_MASKS[index][bit / 64] |= 1u64 << (bit % 64);
                 }
                 col += 1;
             }
@@ -744,7 +949,7 @@ fn add_damage(x: i64, y: i64, w: i64, h: i64) {
 }
 
 fn in_rounded(lx: i64, ly: i64, w: i64, h: i64) -> bool {
-    in_rounded_r(lx, ly, w, h, RADIUS)
+    in_rounded_r(lx, ly, w, h, radius_px())
 }
 
 fn in_rounded_r(lx: i64, ly: i64, w: i64, h: i64, radius: i64) -> bool {
@@ -781,6 +986,342 @@ fn is_focused(window: &Window) -> bool {
     state.focused_valid && state.focused_owner == window.owner && state.focused_id == window.id
 }
 
+fn blend_channel(fg: u32, bg: u32, alpha: u32) -> u32 {
+    (fg * alpha + bg * (255 - alpha) + 127) / 255
+}
+
+fn blend_rgb(fg: u32, bg: u32, alpha: u8) -> u32 {
+    let a = alpha as u32;
+    let r = blend_channel((fg >> 16) & 0xff, (bg >> 16) & 0xff, a);
+    let g = blend_channel((fg >> 8) & 0xff, (bg >> 8) & 0xff, a);
+    let b = blend_channel(fg & 0xff, bg & 0xff, a);
+    (r << 16) | (g << 8) | b
+}
+
+fn wallpaper_lerp(a: u8, b: u8, t: i64) -> u8 {
+    let value = a as i64 + ((b as i64 - a as i64) * t) / 255;
+    value.clamp(0, 255) as u8
+}
+
+#[derive(Clone, Copy)]
+struct MappedShape {
+    x0: i64,
+    y0: i64,
+    rw: i64,
+    rh: i64,
+    r: i64,
+    sw: i64,
+    color: u32,
+    alpha: u8,
+}
+
+fn wallpaper_init() {
+    let screen = display();
+    let cw = screen.width.clamp(1, WALLPAPER_MAX_W as i64);
+    let ch = screen.height.clamp(1, WALLPAPER_MAX_H as i64);
+    let data = &wallpaper_data::DARK;
+    let top_r = ((data.bg_top >> 16) & 0xff) as u8;
+    let top_g = ((data.bg_top >> 8) & 0xff) as u8;
+    let top_b = (data.bg_top & 0xff) as u8;
+    let bot_r = ((data.bg_bottom >> 16) & 0xff) as u8;
+    let bot_g = ((data.bg_bottom >> 8) & 0xff) as u8;
+    let bot_b = (data.bg_bottom & 0xff) as u8;
+    let mut mapped = [MappedShape {
+        x0: 0,
+        y0: 0,
+        rw: 0,
+        rh: 0,
+        r: 0,
+        sw: 0,
+        color: 0,
+        alpha: 0,
+    }; 16];
+    let mut shape_count = 0usize;
+    let mut index = 0usize;
+    while index < data.shapes.len() && shape_count < mapped.len() {
+        let shape = data.shapes[index];
+        let x0 = shape.x * cw / wallpaper_data::VIEW_W;
+        let y0 = shape.y * ch / wallpaper_data::VIEW_H;
+        let x1 = (shape.x + shape.w) * cw / wallpaper_data::VIEW_W;
+        let y1 = (shape.y + shape.h) * ch / wallpaper_data::VIEW_H;
+        let rw = x1 - x0;
+        let rh = y1 - y0;
+        if rw > 0 && rh > 0 {
+            let mut r = 0i64;
+            if shape.rx > 0 {
+                r = shape.rx * cw / wallpaper_data::VIEW_W;
+                let max_r = rw.min(rh) / 2;
+                if r > max_r {
+                    r = max_r;
+                }
+            }
+            let sw = if shape.stroke > 0 {
+                ((shape.stroke * cw + wallpaper_data::VIEW_W / 2) / wallpaper_data::VIEW_W).max(1)
+            } else {
+                0
+            };
+            mapped[shape_count] = MappedShape {
+                x0,
+                y0,
+                rw,
+                rh,
+                r,
+                sw,
+                color: shape.color,
+                alpha: shape.alpha,
+            };
+            shape_count += 1;
+        }
+        index += 1;
+    }
+    // Render every screen pixel once into a compact run-length cache: the
+    // gradient base plus the SVG shapes, coalesced into runs per row.
+    let mut total_runs = 0usize;
+    let mut y = 0i64;
+    while y < ch {
+        let t = if ch > 1 { (y * 255) / (ch - 1) } else { 0 };
+        let r = wallpaper_lerp(top_r, bot_r, t) as u32;
+        let g = wallpaper_lerp(top_g, bot_g, t) as u32;
+        let b = wallpaper_lerp(top_b, bot_b, t) as u32;
+        let base = (r << 16) | (g << 8) | b;
+        // SAFETY: single-threaded process; row buffer is private scratch.
+        let row = unsafe { &mut *core::ptr::addr_of_mut!(WALLPAPER_ROW_BUF) };
+        let mut x = 0i64;
+        while x < cw {
+            row[x as usize] = base;
+            x += 1;
+        }
+        let mut shape_index = 0usize;
+        while shape_index < shape_count {
+            let shape = mapped[shape_index];
+            if y < shape.y0 || y >= shape.y0 + shape.rh {
+                shape_index += 1;
+                continue;
+            }
+            let ly = y - shape.y0;
+            let start_x = shape.x0.max(0);
+            let end_x = (shape.x0 + shape.rw).min(cw);
+            let mut px = start_x;
+            while px < end_x {
+                let lx = px - shape.x0;
+                let inside = in_rounded_r(lx, ly, shape.rw, shape.rh, shape.r);
+                let ink = if shape.sw > 0 {
+                    if shape.rw <= 2 * shape.sw || shape.rh <= 2 * shape.sw {
+                        false
+                    } else if lx >= shape.sw
+                        && ly >= shape.sw
+                        && lx < shape.rw - shape.sw
+                        && ly < shape.rh - shape.sw
+                    {
+                        !in_rounded_r(
+                            lx - shape.sw,
+                            ly - shape.sw,
+                            shape.rw - 2 * shape.sw,
+                            shape.rh - 2 * shape.sw,
+                            (shape.r - shape.sw).max(0),
+                        )
+                    } else {
+                        inside
+                    }
+                } else {
+                    inside
+                };
+                if ink {
+                    row[px as usize] = blend_rgb(shape.color, row[px as usize], shape.alpha);
+                }
+                px += 1;
+            }
+            shape_index += 1;
+        }
+        let row_start = total_runs;
+        x = 0;
+        while x < cw && total_runs < WALLPAPER_MAX_RUNS {
+            let color = row[x as usize];
+            let run_start = x;
+            x += 1;
+            while x < cw && row[x as usize] == color && (x - run_start) < 65535 {
+                x += 1;
+            }
+            // SAFETY: single-threaded process; total_runs is bounded above.
+            unsafe {
+                let reds = &mut *core::ptr::addr_of_mut!(WALLPAPER_R);
+                let greens = &mut *core::ptr::addr_of_mut!(WALLPAPER_G);
+                let blues = &mut *core::ptr::addr_of_mut!(WALLPAPER_B);
+                let lengths = &mut *core::ptr::addr_of_mut!(WALLPAPER_LENGTHS);
+                reds[total_runs] = ((color >> 16) & 0xff) as u8;
+                greens[total_runs] = ((color >> 8) & 0xff) as u8;
+                blues[total_runs] = (color & 0xff) as u8;
+                lengths[total_runs] = (x - run_start) as u16;
+            }
+            total_runs += 1;
+        }
+        // SAFETY: single-threaded process; row indices are in bounds.
+        unsafe {
+            let starts = &mut *core::ptr::addr_of_mut!(WALLPAPER_ROW_START);
+            let ends = &mut *core::ptr::addr_of_mut!(WALLPAPER_ROW_END);
+            starts[y as usize] = row_start as u16;
+            ends[y as usize] = total_runs as u16;
+        }
+        y += 1;
+    }
+    // SAFETY: single-threaded process; read once before use.
+    unsafe {
+        *core::ptr::addr_of_mut!(WALLPAPER_W) = cw;
+        *core::ptr::addr_of_mut!(WALLPAPER_H) = ch;
+        *core::ptr::addr_of_mut!(WALLPAPER_RUNS) = total_runs;
+    }
+    put(b"FORGEFRAME: m4g compositor wallpaper source=svg theme=dark size=");
+    put_i64(cw);
+    put(b"x");
+    put_i64(ch);
+    put(b" cached=yes runs=");
+    put_u64(total_runs as u64);
+    put(b"\r\n");
+}
+
+fn wallpaper_pixel(screen: &Display, px: i64, py: i64) -> u32 {
+    // SAFETY: single-threaded process; read-only after wallpaper_init.
+    let (cw, ch) = unsafe {
+        (
+            *core::ptr::addr_of!(WALLPAPER_W),
+            *core::ptr::addr_of!(WALLPAPER_H),
+        )
+    };
+    if px >= 0 && py >= 0 && px < cw && py < ch {
+        // SAFETY: bounds checked above; cache arrays are read-only here.
+        let found = unsafe {
+            let starts = &*core::ptr::addr_of!(WALLPAPER_ROW_START);
+            let ends = &*core::ptr::addr_of!(WALLPAPER_ROW_END);
+            let reds = &*core::ptr::addr_of!(WALLPAPER_R);
+            let greens = &*core::ptr::addr_of!(WALLPAPER_G);
+            let blues = &*core::ptr::addr_of!(WALLPAPER_B);
+            let lengths = &*core::ptr::addr_of!(WALLPAPER_LENGTHS);
+            let start = starts[py as usize] as usize;
+            let end = (ends[py as usize] as usize).min(WALLPAPER_MAX_RUNS);
+            let mut pos = 0i64;
+            let mut found = None;
+            let mut idx = start;
+            while idx < end {
+                let len = lengths[idx] as i64;
+                if px < pos + len {
+                    found = Some(
+                        ((reds[idx] as u32) << 16)
+                            | ((greens[idx] as u32) << 8)
+                            | (blues[idx] as u32),
+                    );
+                    break;
+                }
+                pos += len;
+                idx += 1;
+            }
+            found
+        };
+        if let Some(rgb) = found {
+            return pack_color(screen, rgb);
+        }
+    }
+    pack_color(screen, DESKTOP_COLOR)
+}
+
+fn button_at(window: &Window, x: i64, y: i64) -> u8 {
+    if window.shell || !window.visible {
+        return 0;
+    }
+    let lx = x - window.x;
+    let ly = y - window.y;
+    let b = border_px();
+    let th = title_h_px();
+    let ow = window.outer_w();
+    if ly < b || ly >= b + th {
+        return 0;
+    }
+    let bw = button_w_px();
+    let start = ow - b - 3 * bw;
+    if lx < start || lx >= ow - b {
+        return 0;
+    }
+    let slot = ((lx - start) / bw).clamp(0, 2);
+    match slot {
+        0 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+
+fn button_rect_local(window: &Window, btn: u8) -> (i64, i64, i64, i64) {
+    let slot = match btn {
+        1 => 0i64,
+        2 => 1,
+        _ => 2,
+    };
+    let bw = button_w_px();
+    let b = border_px();
+    let x = window.outer_w() - b - 3 * bw + slot * bw;
+    (x, b, bw, title_h_px())
+}
+
+fn button_state(window: &Window, btn: u8) -> (bool, bool) {
+    let state = ui();
+    let hovered = state.hover_btn == btn
+        && state.hover_btn_owner == window.owner
+        && state.hover_btn_id == window.id;
+    let pressed = state.pressed_btn == btn
+        && state.pressed_btn_owner == window.owner
+        && state.pressed_btn_id == window.id;
+    (hovered, pressed)
+}
+
+fn button_glyph(btn: u8, ux: i64, uy: i64) -> bool {
+    let g = scale::px(16);
+    if ux < 0 || uy < 0 || ux >= g || uy >= g {
+        return false;
+    }
+    let stroke = scale::px(2).max(1);
+    match btn {
+        1 => {
+            let w = scale::px(10);
+            let h = stroke;
+            let x0 = (g - w) / 2;
+            let y0 = (g - h) / 2;
+            ux >= x0 && ux < x0 + w && uy >= y0 && uy < y0 + h
+        }
+        2 => {
+            let side = scale::px(10);
+            let x0 = (g - side) / 2;
+            let y0 = (g - side) / 2;
+            if ux < x0 || uy < y0 || ux >= x0 + side || uy >= y0 + side {
+                return false;
+            }
+            let dx = ux - x0;
+            let dy = uy - y0;
+            dx < stroke || dy < stroke || dx >= side - stroke || dy >= side - stroke
+        }
+        3 => {
+            let limit = stroke - 1;
+            let d1 = (ux - uy).abs();
+            let d2 = (ux + uy - (g - 1)).abs();
+            d1 <= limit || d2 <= limit
+        }
+        _ => {
+            let side = scale::px(8);
+            let off = scale::px(3);
+            let back = (g - side - off) / 2;
+            let inner = |ox: i64, oy: i64| -> bool {
+                ux >= ox && uy >= oy && ux < ox + side && uy < oy + side
+            };
+            let ring = |ox: i64, oy: i64| -> bool {
+                if !inner(ox, oy) {
+                    return false;
+                }
+                let dx = ux - ox;
+                let dy = uy - oy;
+                dx < stroke || dy < stroke || dx >= side - stroke || dy >= side - stroke
+            };
+            ring(back + off, back + off) || ring(back, back)
+        }
+    }
+}
+
 fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
     let screen = display();
     let lx = px - window.x;
@@ -788,11 +1329,11 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
     let outer_w = window.outer_w();
     let outer_h = window.outer_h();
     if lx < 0 || ly < 0 || lx >= outer_w || ly >= outer_h {
-        return pack_color(screen, DESKTOP_COLOR);
+        return wallpaper_pixel(screen, px, py);
     }
     if window.shell {
         if window.flyout && !in_rounded_r(lx, ly, window.w, window.h, FLYOUT_RADIUS) {
-            return pack_color(screen, DESKTOP_COLOR);
+            return wallpaper_pixel(screen, px, py);
         }
         let offset = ((ly as u64) * (window.w as u64) + lx as u64) * 4;
         if offset + 4 <= window.buffer_size {
@@ -806,39 +1347,108 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
             let b = (value & 0xff) as u8;
             return screen.pack(r, g, b);
         }
-        return pack_color(screen, DESKTOP_COLOR);
+        return wallpaper_pixel(screen, px, py);
     }
-    if !in_rounded(lx, ly, outer_w, outer_h) {
-        return pack_color(screen, DESKTOP_COLOR);
+    let radius = radius_px();
+    if !in_rounded_r(lx, ly, outer_w, outer_h, radius) {
+        return wallpaper_pixel(screen, px, py);
     }
-    let border_color = if is_focused(window) {
-        FOCUS_BORDER_COLOR
+    let b = border_px();
+    let th = title_h_px();
+    let focused = is_focused(window);
+    let border_color = if focused {
+        theme::DARK.color_accent
     } else {
-        BORDER_COLOR
+        theme::DARK.color_border
     };
-    if lx < BORDER || lx >= outer_w - BORDER || ly < BORDER || ly >= outer_h - BORDER {
+    if lx < b || lx >= outer_w - b || ly < b || ly >= outer_h - b {
         return pack_color(screen, border_color);
     }
-    if ly < BORDER + TITLE_H {
-        let tx = lx - BORDER;
-        let ty = ly - BORDER;
-        let mask_x = unsafe { TITLE_MASK_OFFSET[index] };
-        let mx = tx - mask_x;
-        if mx >= 0 && ty >= 0 && mx < (TITLE_MASK_ROW_WORDS * 64) as i64 && ty < TITLE_H {
-            let col = mx as usize;
-            let row = ty as usize;
-            if col < TITLE_MASK_ROW_WORDS * 64 {
+    if ly < b + th {
+        let bw = button_w_px();
+        let buttons_start = outer_w - b - 3 * bw;
+        if lx >= buttons_start {
+            let slot = ((lx - buttons_start) / bw).clamp(0, 2);
+            let btn = match slot {
+                0 => 1,
+                1 => 2,
+                _ => 3,
+            };
+            let (bx, by, bw, bh) = button_rect_local(window, btn);
+            let (hovered, pressed) = button_state(window, btn);
+            let fill = if pressed {
+                theme::DARK.color_pressed
+            } else if hovered {
+                theme::DARK.color_hover
+            } else {
+                theme::DARK.color_title_bg
+            };
+            let ux = lx - bx;
+            let uy = ly - by;
+            let g = scale::px(16);
+            let gx = (bw - g) / 2;
+            let gy = (bh - g) / 2;
+            if ux >= gx && ux < gx + g && uy >= gy && uy < gy + g && button_glyph(btn, ux - gx, uy - gy) {
+                let ink = if focused || hovered || pressed {
+                    theme::DARK.color_title_text
+                } else {
+                    theme::DARK.color_text_muted
+                };
+                return pack_color(screen, ink);
+            }
+            return pack_color(screen, fill);
+        }
+        let ink = if focused {
+            theme::DARK.color_title_text
+        } else {
+            theme::DARK.color_text_muted
+        };
+        let icon_box = icon_size_px();
+        let ix = b + scale::px(8);
+        let iy = b + (th - icon_box) / 2;
+        if lx >= ix && lx < ix + icon_box && ly >= iy && ly < iy + icon_box {
+            let col = (lx - ix) as usize;
+            let row = (ly - iy) as usize;
+            if col < 32 && row < 32 {
+                let bit = row * 32 + col;
                 // SAFETY: single-threaded user process.
-                let word = unsafe { TITLE_MASKS[index][row * TITLE_MASK_ROW_WORDS + col / 64] };
-                if word & (1u64 << (col % 64)) != 0 {
-                    return pack_color(screen, theme::DARK.color_title_text);
+                let word = unsafe { ICON_MASKS[index][bit / 64] };
+                if word & (1u64 << (bit % 64)) != 0 {
+                    return pack_color(screen, ink);
                 }
             }
         }
-        return pack_color(screen, TITLE_COLOR);
+        let tx0 = title_text_x();
+        let text_limit = buttons_start - scale::px(4);
+        if lx >= tx0 && lx < text_limit {
+            let mx = lx - tx0;
+            let body_scale = scale::font_scale_at(1, scale::percent());
+            let ty = (th - font::CELL_HEIGHT * body_scale) / 2;
+            let my = ly - b - ty;
+            // SAFETY: single-threaded user process.
+            let slot = unsafe { TITLE_SLOTS[index] };
+            if slot != TITLE_SLOT_NONE
+                && (slot as usize) < TITLE_SLOT_COUNT
+                && mx >= 0
+                && mx < TITLE_MASK_COLS as i64
+                && my >= 0
+                && my < TITLE_MASK_ROWS as i64
+            {
+                let col = mx as usize;
+                let row = my as usize;
+                // SAFETY: single-threaded user process.
+                let word = unsafe {
+                    TITLE_MASKS[slot as usize][row * TITLE_MASK_ROW_WORDS + col / 64]
+                };
+                if word & (1u64 << (col % 64)) != 0 {
+                    return pack_color(screen, ink);
+                }
+            }
+        }
+        return pack_color(screen, theme::DARK.color_title_bg);
     }
-    let cx = lx - BORDER;
-    let cy = ly - BORDER - TITLE_H;
+    let cx = lx - b;
+    let cy = ly - b - th;
     if cx >= 0 && cy >= 0 && cx < window.w && cy < window.h {
         let offset = ((cy as u64) * (window.w as u64) + cx as u64) * 4;
         if offset + 4 <= window.buffer_size {
@@ -852,6 +1462,9 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
             let b = (value & 0xff) as u8;
             return screen.pack(r, g, b);
         }
+    }
+    if window.maximized {
+        return pack_color(screen, theme::DARK.color_surface);
     }
     pack_color(screen, border_color)
 }
@@ -879,8 +1492,8 @@ fn cursor_pixel_at(lx: i64, ly: i64) -> Option<u32> {
 fn compose_base_pixel(px: i64, py: i64) -> u32 {
     let screen = display();
     let count = *window_count();
-    // Base layer: topmost app window, or the desktop when Win+D is active.
-    let mut base = pack_color(screen, DESKTOP_COLOR);
+    // Base layer: topmost app window, or the cached wallpaper when Win+D is active.
+    let mut base = wallpaper_pixel(screen, px, py);
     if !ui().desktop_shown {
         let mut index = count;
         while index != 0 {
@@ -1020,9 +1633,11 @@ fn raise_window(index: usize) {
             byte += 1;
         }
         let temp_len = TITLE_LENS[index];
+        let temp_slot = TITLE_SLOTS[index];
+        let mut temp_icon = [0u64; ICON_MASK_WORDS];
         let mut word = 0usize;
-        while word < TITLE_MASK_WORDS {
-            TITLE_TEMP_MASK[word] = TITLE_MASKS[index][word];
+        while word < ICON_MASK_WORDS {
+            temp_icon[word] = ICON_MASKS[index][word];
             word += 1;
         }
         let mut current = index;
@@ -1038,9 +1653,10 @@ fn raise_window(index: usize) {
             byte += 1;
         }
         TITLE_LENS[count - 1] = temp_len;
+        TITLE_SLOTS[count - 1] = temp_slot;
         word = 0;
-        while word < TITLE_MASK_WORDS {
-            TITLE_MASKS[count - 1][word] = TITLE_TEMP_MASK[word];
+        while word < ICON_MASK_WORDS {
+            ICON_MASKS[count - 1][word] = temp_icon[word];
             word += 1;
         }
     }
@@ -1154,8 +1770,8 @@ fn handle_create(message: &sys::Message) {
             return;
         }
     }
-    let outer_w = if shell { w } else { w + 2 * BORDER };
-    let outer_h = if shell { h } else { h + TITLE_H + 2 * BORDER };
+    let outer_w = if shell { w } else { w + 2 * border_px() };
+    let outer_h = if shell { h } else { h + title_h_px() + 2 * border_px() };
     if outer_w > screen.width || outer_h > screen.height {
         refuse_create(owner, id, handle, -1, b"screen-bounds", 0, true);
         return;
@@ -1190,6 +1806,9 @@ fn handle_create(message: &sys::Message) {
         shell,
         flyout,
         minimized: false,
+        maximized: false,
+        restore_x: 0,
+        restore_y: 0,
     };
     clear_title(index);
     *window_count() = index + 1;
@@ -1222,13 +1841,7 @@ fn handle_create(message: &sys::Message) {
     send_ack(owner, id, 0);
 }
 
-fn handle_destroy(message: &sys::Message) {
-    let owner = message.sender_pid;
-    let id = message.arg0;
-    let Some(index) = find_window(owner, id) else {
-        send_ack(owner, id, -1);
-        return;
-    };
+fn destroy_window_at(index: usize) -> Window {
     let window = windows()[index];
     add_damage(window.x, window.y, window.outer_w(), window.outer_h());
     let _ = sys::shm_unmap(window.buffer_ptr);
@@ -1240,10 +1853,21 @@ fn handle_destroy(message: &sys::Message) {
     remove_window(index);
     present();
     put(b"FORGEFRAME: m4a compositor window-destroy owner=");
-    put_u64(owner);
+    put_u64(window.owner);
     put(b" id=");
-    put_u64(id);
+    put_u64(window.id);
     put(b"\r\n");
+    window
+}
+
+fn handle_destroy(message: &sys::Message) {
+    let owner = message.sender_pid;
+    let id = message.arg0;
+    let Some(index) = find_window(owner, id) else {
+        send_ack(owner, id, -1);
+        return;
+    };
+    destroy_window_at(index);
     send_ack(owner, id, 0);
 }
 
@@ -1300,8 +1924,8 @@ fn handle_resize(message: &sys::Message) {
         send_ack(owner, id, -1);
         return;
     }
-    let outer_w = w + 2 * BORDER;
-    let outer_h = h + TITLE_H + 2 * BORDER;
+    let outer_w = w + 2 * border_px();
+    let outer_h = h + title_h_px() + 2 * border_px();
     let screen = display();
     if outer_w > screen.width || outer_h > screen.height {
         send_ack(owner, id, -1);
@@ -1314,7 +1938,6 @@ fn handle_resize(message: &sys::Message) {
     window.w = w;
     window.h = h;
     windows()[index] = window;
-    rebuild_title_mask(index);
     add_damage(nx, ny, outer_w, outer_h);
     present();
     put(b"FORGEFRAME: m4a compositor window-resize owner=");
@@ -1430,8 +2053,13 @@ fn handle_set_title(message: &sys::Message) {
         }
         TITLE_LENS[index] = len;
     }
-    rebuild_title_mask(index);
-    add_damage(window.x + BORDER, window.y + BORDER, window.w, TITLE_H);
+    rebuild_window_masks(index);
+    add_damage(
+        window.x + border_px(),
+        window.y + border_px(),
+        (window.outer_w() - 2 * border_px()).max(0),
+        title_h_px(),
+    );
     present();
     mark_state_dirty();
     put(b"FORGEFRAME: m4d compositor title-set owner=");
@@ -1470,11 +2098,11 @@ fn handle_update(message: &sys::Message) {
         send_ack(owner, id, -1);
         return;
     }
-    let content_x = if window.shell { window.x } else { window.x + BORDER };
+    let content_x = if window.shell { window.x } else { window.x + border_px() };
     let content_y = if window.shell {
         window.y
     } else {
-        window.y + BORDER + TITLE_H
+        window.y + border_px() + title_h_px()
     };
     add_damage(content_x + dx, content_y + dy, dw, dh);
     present();
@@ -1556,6 +2184,21 @@ fn forget_window_state(owner: u64, id: u64) {
     if state.drag_active && state.drag_owner == owner && state.drag_id == id {
         state.drag_active = false;
     }
+    if state.hover_btn != 0 && state.hover_btn_owner == owner && state.hover_btn_id == id {
+        state.hover_btn = 0;
+        state.hover_btn_owner = 0;
+        state.hover_btn_id = 0;
+    }
+    if state.pressed_btn != 0 && state.pressed_btn_owner == owner && state.pressed_btn_id == id {
+        state.pressed_btn = 0;
+        state.pressed_btn_owner = 0;
+        state.pressed_btn_id = 0;
+    }
+    if state.last_title_owner == owner && state.last_title_id == id {
+        state.last_title_owner = 0;
+        state.last_title_id = 0;
+        state.last_title_ticks = 0;
+    }
 }
 
 fn hit_test(x: i64, y: i64) -> Option<(usize, bool)> {
@@ -1580,22 +2223,216 @@ fn hit_test(x: i64, y: i64) -> Option<(usize, bool)> {
             && ly < outer_h
             && in_rounded(lx, ly, outer_w, outer_h)
         {
-            let in_title = lx >= BORDER
-                && lx < outer_w - BORDER
-                && ly >= BORDER
-                && ly < BORDER + TITLE_H;
+            let b = border_px();
+            let in_title = lx >= b
+                && lx < outer_w - b
+                && ly >= b
+                && ly < b + title_h_px();
             return Some((index, in_title));
         }
     }
     None
 }
 
+fn update_hover(x: i64, y: i64) {
+    let mut new_btn = 0u8;
+    let mut new_owner = 0u64;
+    let mut new_id = 0u64;
+    if !ui().desktop_shown && visible_flyout().is_none() && find_shell_target(x, y).is_none() {
+        if let Some((index, _in_title)) = hit_test(x, y) {
+            let window = windows()[index];
+            let btn = button_at(&window, x, y);
+            if btn != 0 {
+                new_btn = btn;
+                new_owner = window.owner;
+                new_id = window.id;
+            }
+        }
+    }
+    let (old_btn, old_owner, old_id, changed) = {
+        let state = ui();
+        let changed = state.hover_btn != new_btn
+            || state.hover_btn_owner != new_owner
+            || state.hover_btn_id != new_id;
+        let old = (state.hover_btn, state.hover_btn_owner, state.hover_btn_id);
+        if changed {
+            state.hover_btn = new_btn;
+            state.hover_btn_owner = new_owner;
+            state.hover_btn_id = new_id;
+        }
+        (old.0, old.1, old.2, changed)
+    };
+    if !changed {
+        return;
+    }
+    if old_btn != 0 {
+        if let Some(i) = find_window(old_owner, old_id) {
+            let w = windows()[i];
+            add_damage(w.x, w.y, w.outer_w(), title_h_px() + 2 * border_px());
+        }
+    }
+    if new_btn != 0 {
+        if let Some(i) = find_window(new_owner, new_id) {
+            let w = windows()[i];
+            add_damage(w.x, w.y, w.outer_w(), title_h_px() + 2 * border_px());
+        }
+    }
+}
+
+fn minimize_window(index: usize, source: &[u8]) {
+    let mut window = windows()[index];
+    if window.shell || !window.visible {
+        return;
+    }
+    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    window.visible = false;
+    window.minimized = true;
+    windows()[index] = window;
+    let (focus_valid, focus_owner, focus_id) = {
+        let state = ui();
+        (state.focused_valid, state.focused_owner, state.focused_id)
+    };
+    if focus_valid && focus_owner == window.owner && focus_id == window.id {
+        clear_focus();
+    }
+    let (cx, cy) = {
+        let state = ui();
+        (state.cursor_x, state.cursor_y)
+    };
+    update_hover(cx, cy);
+    present();
+    mark_state_dirty();
+    put(b"FORGEFRAME: m4g compositor window-action action=minimize source=");
+    put(source);
+    put(b" owner=");
+    put_u64(window.owner);
+    put(b" id=");
+    put_u64(window.id);
+    put(b"\r\n");
+}
+
+fn toggle_maximize(index: usize, source: &[u8]) {
+    let mut window = windows()[index];
+    if window.shell {
+        return;
+    }
+    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    let action: &[u8];
+    if window.maximized {
+        window.maximized = false;
+        let (nx, ny) = clamp_position(
+            window.restore_x,
+            window.restore_y,
+            window.outer_w(),
+            window.outer_h(),
+        );
+        window.x = nx;
+        window.y = ny;
+        action = b"restore";
+    } else {
+        window.restore_x = window.x;
+        window.restore_y = window.y;
+        window.maximized = true;
+        window.x = 0;
+        window.y = 0;
+        action = b"maximize";
+    }
+    windows()[index] = window;
+    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    let (cx, cy) = {
+        let state = ui();
+        (state.cursor_x, state.cursor_y)
+    };
+    update_hover(cx, cy);
+    present();
+    mark_state_dirty();
+    put(b"FORGEFRAME: m4g compositor window-action action=");
+    put(action);
+    put(b" source=");
+    put(source);
+    put(b" owner=");
+    put_u64(window.owner);
+    put(b" id=");
+    put_u64(window.id);
+    put(b" x=");
+    put_i64(window.x);
+    put(b" y=");
+    put_i64(window.y);
+    put(b" outer=");
+    put_i64(window.outer_w());
+    put(b"x");
+    put_i64(window.outer_h());
+    put(b"\r\n");
+}
+
+fn close_window(index: usize) {
+    let window = windows()[index];
+    if window.shell {
+        return;
+    }
+    // No close-request message exists in the current IPC protocol; this is
+    // requested from the kernel owner. Until it lands, close uses the existing
+    // destroy path (also logged by destroy_window_at).
+    put(b"FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending owner=");
+    put_u64(window.owner);
+    put(b" id=");
+    put_u64(window.id);
+    put(b"\r\n");
+    destroy_window_at(index);
+}
+
 fn handle_click(x: i64, y: i64, down: bool) -> bool {
     if !down {
-        let state = ui();
-        if state.drag_active {
-            let owner = state.drag_owner;
-            let id = state.drag_id;
+        let (pressed, po, pid) = {
+            let state = ui();
+            (state.pressed_btn, state.pressed_btn_owner, state.pressed_btn_id)
+        };
+        if pressed != 0 {
+            {
+                let state = ui();
+                state.pressed_btn = 0;
+                state.pressed_btn_owner = 0;
+                state.pressed_btn_id = 0;
+            }
+            let Some(index) = find_window(po, pid) else {
+                present();
+                return true;
+            };
+            let window = windows()[index];
+            let same_window = hit_test(x, y)
+                .map(|(hi, _)| {
+                    let w = windows()[hi];
+                    w.owner == po && w.id == pid
+                })
+                .unwrap_or(false);
+            let over = same_window && button_at(&window, x, y) == pressed;
+            add_damage(window.x, window.y, window.outer_w(), title_h_px() + 2 * border_px());
+            if over {
+                match pressed {
+                    1 => {
+                        minimize_window(index, b"button");
+                        return true;
+                    }
+                    2 => {
+                        toggle_maximize(index, b"button");
+                        return true;
+                    }
+                    3 => {
+                        close_window(index);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            present();
+            return true;
+        }
+        let (drag_active, owner, id) = {
+            let state = ui();
+            (state.drag_active, state.drag_owner, state.drag_id)
+        };
+        if drag_active {
+            let state = ui();
             state.drag_active = false;
             put(b"FORGEFRAME: m4b compositor drag-end owner=");
             put_u64(owner);
@@ -1669,12 +2506,61 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
         add_damage(window.x, window.y, window.outer_w(), window.outer_h());
         mark_state_dirty();
     }
+    let btn = button_at(&window, x, y);
+    if btn != 0 {
+        let state = ui();
+        state.drag_active = false;
+        state.pressed_btn = btn;
+        state.pressed_btn_owner = window.owner;
+        state.pressed_btn_id = window.id;
+        add_damage(window.x, window.y, window.outer_w(), title_h_px() + 2 * border_px());
+        present();
+        put(b"FORGEFRAME: m4g compositor button-press button=");
+        put_u64(btn as u64);
+        put(b" owner=");
+        put_u64(window.owner);
+        put(b" id=");
+        put_u64(window.id);
+        put(b"\r\n");
+        return true;
+    }
+    let now = current_ticks();
+    let double = {
+        let state = ui();
+        let double = in_title
+            && state.last_title_owner == window.owner
+            && state.last_title_id == window.id
+            && now.saturating_sub(state.last_title_ticks) <= 40;
+        if double {
+            state.last_title_owner = 0;
+            state.last_title_id = 0;
+            state.last_title_ticks = 0;
+        } else if in_title {
+            state.last_title_owner = window.owner;
+            state.last_title_id = window.id;
+            state.last_title_ticks = now;
+        }
+        double
+    };
+    if double {
+        {
+            let state = ui();
+            state.drag_active = false;
+        }
+        toggle_maximize(top_index, b"title-double-click");
+        return true;
+    }
+    let state = ui();
     if in_title {
-        state.drag_active = true;
-        state.drag_owner = window.owner;
-        state.drag_id = window.id;
-        state.drag_dx = x - window.x;
-        state.drag_dy = y - window.y;
+        if window.maximized {
+            state.drag_active = false;
+        } else {
+            state.drag_active = true;
+            state.drag_owner = window.owner;
+            state.drag_id = window.id;
+            state.drag_dx = x - window.x;
+            state.drag_dy = y - window.y;
+        }
     } else {
         state.drag_active = false;
     }
@@ -1717,29 +2603,36 @@ fn handle_mouse_move(dx: i64, dy: i64) {
     if drag_active {
         if let Some(index) = find_window(drag_owner, drag_id) {
             let mut window = windows()[index];
-            let (wx, wy) = clamp_position(
-                nx - drag_dx,
-                ny - drag_dy,
-                window.outer_w(),
-                window.outer_h(),
-            );
-            if wx != window.x || wy != window.y {
-                add_damage(window.x, window.y, window.outer_w(), window.outer_h());
-                window.x = wx;
-                window.y = wy;
-                windows()[index] = window;
-                add_damage(wx, wy, window.outer_w(), window.outer_h());
-                put(b"FORGEFRAME: m4b compositor window-drag owner=");
-                put_u64(drag_owner);
-                put(b" id=");
-                put_u64(drag_id);
-                put(b" x=");
-                put_i64(wx);
-                put(b" y=");
-                put_i64(wy);
-                put(b"\r\n");
+            if !window.maximized {
+                let (wx, wy) = clamp_position(
+                    nx - drag_dx,
+                    ny - drag_dy,
+                    window.outer_w(),
+                    window.outer_h(),
+                );
+                if wx != window.x || wy != window.y {
+                    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+                    window.x = wx;
+                    window.y = wy;
+                    windows()[index] = window;
+                    add_damage(wx, wy, window.outer_w(), window.outer_h());
+                    put(b"FORGEFRAME: m4b compositor window-drag owner=");
+                    put_u64(drag_owner);
+                    put(b" id=");
+                    put_u64(drag_id);
+                    put(b" x=");
+                    put_i64(wx);
+                    put(b" y=");
+                    put_i64(wy);
+                    put(b"\r\n");
+                }
             }
         }
+    }
+    if drag_active {
+        update_hover(-1, -1);
+    } else {
+        update_hover(nx, ny);
     }
     present();
     put(b"FORGEFRAME: m4b compositor cursor x=");
@@ -2351,8 +3244,8 @@ fn pointer_local(window: &Window, x: i64, y: i64) -> (i64, i64) {
         (x - window.x, y - window.y)
     } else {
         (
-            x - (window.x + BORDER),
-            y - (window.y + BORDER + TITLE_H),
+            x - (window.x + border_px()),
+            y - (window.y + border_px() + title_h_px()),
         )
     }
 }
@@ -2870,26 +3763,11 @@ fn handle_minimize(message: &sys::Message) {
         send_ack(sender, target_id, -1);
         return;
     };
-    let mut window = windows()[index];
-    if window.shell {
+    if windows()[index].shell {
         send_ack(sender, target_id, -1);
         return;
     }
-    if window.visible {
-        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
-    }
-    window.visible = false;
-    window.minimized = true;
-    windows()[index] = window;
-    let (focus_valid, focus_owner, focus_id) = {
-        let state = ui();
-        (state.focused_valid, state.focused_owner, state.focused_id)
-    };
-    if focus_valid && focus_owner == window.owner && focus_id == window.id {
-        clear_focus();
-    }
-    present();
-    mark_state_dirty();
+    minimize_window(index, b"taskbar");
     send_ack(sender, target_id, 0);
 }
 
@@ -3025,6 +3903,7 @@ pub extern "C" fn user_main(case: u64) -> ! {
     put(font().reason().as_bytes());
     put(b"\r\n");
 
+    wallpaper_init();
     add_damage(0, 0, info.width as i64, info.height as i64);
     present();
 
@@ -3043,6 +3922,7 @@ pub extern "C" fn user_main(case: u64) -> ! {
         let input = sys::input_read(&mut event);
         if input == 0 {
             handle_input_event(&event);
+            maybe_send_state();
         } else if input == 1 {
             let mut message = sys::Message::EMPTY;
             let received = sys::channel_recv(&mut message);

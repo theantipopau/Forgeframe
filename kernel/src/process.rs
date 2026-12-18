@@ -314,8 +314,8 @@ pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.e
     feature = "m4b-gate-test"
 ))]
 pub static DEMO_ELF: &[u8] = include_bytes!("../../build/user/demo.elf");
-/// M4D toolkit demo, embedded for the desktop profile and the M4D/M4C gates.
-#[cfg(any(feature = "m4a-desktop", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4f-gate-test"))]
+/// M4D toolkit demo, embedded only for the M4D/M4C/M4F gates.
+#[cfg(any(feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4f-gate-test"))]
 pub static TOOLKIT_DEMO_ELF: &[u8] = include_bytes!("../../build/user/toolkit-demo.elf");
 /// M4C desktop shell and test client, embedded for desktop and the M4C gate.
 #[cfg(any(feature = "m4a-desktop", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]

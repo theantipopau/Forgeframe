@@ -43,17 +43,26 @@ THEME_BORDER = (0x3A, 0x4A, 0x5E)
 LIST_BG = (0x1E, 0x29, 0x37)
 
 CONTENT_X = 122
-CONTENT_Y = 126
+CONTENT_Y = 134
 
 # Screen coordinates of known widget points (content origin + layout).
-APPLY_CENTER = (198, 280)
-FIELD_CENTER = (200, 230)
-LIST_ROW2 = (162, 398)
-LIST_CENTER = (262, 384)
+APPLY_CENTER = (198, 288)
+FIELD_CENTER = (200, 238)
+LIST_ROW2 = (162, 406)
+LIST_CENTER = (262, 392)
 
 
 def content(cx: int, cy: int) -> tuple[int, int]:
     return CONTENT_X + cx, CONTENT_Y + cy
+
+
+def count_region(pixels: bytes, width: int, x: int, y: int, w: int, h: int, color: tuple[int, int, int]) -> int:
+    total = 0
+    for py in range(y, y + h):
+        for px in range(x, x + w):
+            if m4a.pixel_at(pixels, width, px, py) == color:
+                total += 1
+    return total
 
 
 def check_initial_pixels(checks: m4a.Checks, width: int, height: int, pixels: bytes) -> None:
@@ -61,21 +70,24 @@ def check_initial_pixels(checks: m4a.Checks, width: int, height: int, pixels: by
     if width != 1280 or height != 800:
         return
     points = [
-        ("desktop background (10,10)", 10, 10, DESKTOP),
-        ("window left border (121,110)", 121, 110, BORDER),
-        ("window title bar background (140,110)", 140, 110, TITLE),
-        ("window title text pixel (451,109)", 451, 109, TEXT),
-        ("window content surface (130,134)", 130, 134, SURFACE),
-        ("heading text pixel (140,148)", 140, 148, TEXT),
-        ("sub-label text pixel (139,185)", 139, 185, MUTED),
-        ("text field background (142,218)", 142, 218, FIELD_BG),
-        ("Apply button normal fill (142,266)", 142, 266, BUTTON),
-        ("Disabled button fill (278,266)", 278, 266, DISABLED),
-        ("list background (142,322)", 142, 322, LIST_BG),
+        ("wallpaper background (10,10)", 10, 10, m4a.wallpaper_colour(10, height)),
+        ("window left border (121,120)", 121, 120, BORDER),
+        ("window title bar background (200,110)", 200, 110, TITLE),
+        ("window content surface (130,142)", 130, 142, SURFACE),
+        ("heading text pixel (140,156)", 140, 156, TEXT),
+        ("sub-label text pixel (139,193)", 139, 193, MUTED),
+        ("text field background (142,226)", 142, 226, FIELD_BG),
+        ("Apply button normal fill (142,274)", 142, 274, BUTTON),
+        ("Disabled button fill (278,274)", 278, 274, DISABLED),
+        ("list background (142,330)", 142, 330, LIST_BG),
     ]
     for label, x, y, expected in points:
         actual = m4a.pixel_at(pixels, width, x, y)
         checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
+    title_text = m4a.count_colour(pixels, width, height, TEXT)
+    checks.ok(title_text > 200, f"title, heading and status text drawn in text colour ({title_text} pixels)")
+    title_pixels = count_region(pixels, width, 154, 108, 160, 20, MUTED)
+    checks.ok(title_pixels > 20, f"title text left-aligned after the app icon ({title_pixels} pixels)")
     muted = m4a.count_colour(pixels, width, height, MUTED)
     checks.ok(muted > 40, f"sub-label and disabled text drawn in muted colour ({muted} pixels)")
     text_pixels = m4a.count_colour(pixels, width, height, TEXT)
@@ -85,26 +97,26 @@ def check_initial_pixels(checks: m4a.Checks, width: int, height: int, pixels: by
 def check_hover_pixels(checks: m4a.Checks, width: int, height: int, pixels: bytes) -> None:
     if width != 1280 or height != 800:
         return
-    actual = m4a.pixel_at(pixels, width, 142, 266)
-    checks.ok(actual == HOVER, f"Apply button hover fill (142,266) = {HOVER} (got {actual})")
+    actual = m4a.pixel_at(pixels, width, 142, 274)
+    checks.ok(actual == HOVER, f"Apply button hover fill (142,274) = {HOVER} (got {actual})")
 
 
 def check_pressed_pixels(checks: m4a.Checks, width: int, height: int, pixels: bytes) -> None:
     if width != 1280 or height != 800:
         return
-    actual = m4a.pixel_at(pixels, width, 142, 266)
-    checks.ok(actual == PRESSED, f"Apply button pressed fill (142,266) = {PRESSED} (got {actual})")
+    actual = m4a.pixel_at(pixels, width, 142, 274)
+    checks.ok(actual == PRESSED, f"Apply button pressed fill (142,274) = {PRESSED} (got {actual})")
 
 
 def check_focused_pixels(checks: m4a.Checks, width: int, height: int, pixels: bytes) -> None:
     if width != 1280 or height != 800:
         return
-    actual = m4a.pixel_at(pixels, width, 142, 262)
-    checks.ok(actual == FOCUS, f"Apply button focused border (142,262) = {FOCUS} (got {actual})")
-    field_border = m4a.pixel_at(pixels, width, 142, 214)
+    actual = m4a.pixel_at(pixels, width, 142, 270)
+    checks.ok(actual == FOCUS, f"Apply button focused border (142,270) = {FOCUS} (got {actual})")
+    field_border = m4a.pixel_at(pixels, width, 142, 222)
     checks.ok(
         field_border == THEME_BORDER,
-        f"text field unfocused border (142,214) = {THEME_BORDER} (got {field_border})",
+        f"text field unfocused border (142,222) = {THEME_BORDER} (got {field_border})",
     )
 
 
@@ -112,17 +124,20 @@ def check_final_pixels(checks: m4a.Checks, width: int, height: int, pixels: byte
     checks.ok(width == 1280 and height == 800, f"final screenshot is 1280x800 (got {width}x{height})")
     if width != 1280 or height != 800:
         return
+    checks.ok(
+        count_region(pixels, width, 154, 108, 160, 20, TEXT) > 20,
+        "window title text is left-aligned after the app icon",
+    )
     points = [
-        ("desktop background (10,10)", 10, 10, DESKTOP),
-        ("window title text pixel (451,109)", 451, 109, TEXT),
-        ("heading text pixel (140,148)", 140, 148, TEXT),
-        ("typed text pixel 'a' (148,228)", 148, 228, TEXT),
-        ("Apply button normal fill after focus moved (142,266)", 142, 266, BUTTON),
-        ("Disabled button fill (278,266)", 278, 266, DISABLED),
-        ("selected list row fill (146,354)", 146, 354, SELECTION),
-        ("selected list item text pixel 'C' (153,361)", 153, 361, ACCENT_TEXT),
-        ("focused list border (142,314)", 142, 314, FOCUS),
-        ("status text pixel (436,241)", 436, 241, TEXT),
+        ("wallpaper background (10,10)", 10, 10, m4a.wallpaper_colour(10, height)),
+        ("heading text pixel (140,156)", 140, 156, TEXT),
+        ("typed text pixel 'a' (148,236)", 148, 236, TEXT),
+        ("Apply button normal fill after focus moved (142,274)", 142, 274, BUTTON),
+        ("Disabled button fill (278,274)", 278, 274, DISABLED),
+        ("selected list row fill (146,362)", 146, 362, SELECTION),
+        ("selected list item text pixel 'C' (153,369)", 153, 369, ACCENT_TEXT),
+        ("focused list border (142,322)", 142, 322, FOCUS),
+        ("status text pixel (436,249)", 436, 249, TEXT),
     ]
     for label, x, y, expected in points:
         actual = m4a.pixel_at(pixels, width, x, y)
