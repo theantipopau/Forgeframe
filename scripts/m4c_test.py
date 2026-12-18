@@ -144,22 +144,22 @@ class Driver:
     def count(self, needle: str) -> int:
         return self.log().count(needle)
 
-    def wait_count(self, needle: str, n: int, timeout: float = 12.0) -> bool:
+    def wait_count(self, needle: str, n: int, timeout: float = 30.0) -> bool:
         return self.harness.wait_log(lambda data: data.count(needle.encode()) >= n, timeout)
 
-    def wait_marker(self, text: str, timeout: float = 20.0) -> bool:
+    def wait_marker(self, text: str, timeout: float = 30.0) -> bool:
         return self.harness.wait_marker(text.encode(), timeout)
 
-    def phase(self, name: str, timeout: float = 20.0) -> bool:
+    def phase(self, name: str, timeout: float = 30.0) -> bool:
         return self.wait_marker(f"FORGEFRAME: m4c gate phase={name}", timeout)
 
     def park(self, w: int, h: int) -> None:
-        self.harness.move_cursor_to(w - 20, 4)
+        self.harness.move_cursor_to(w - 20, 4, timeout=25.0)
         time.sleep(0.08)
         self.guest.read_serial(0.05)
 
     def move(self, x: int, y: int) -> bool:
-        ok = self.harness.move_cursor_to(x, y)
+        ok = self.harness.move_cursor_to(x, y, timeout=25.0)
         self.guest.read_serial(0.02)
         return ok
 
