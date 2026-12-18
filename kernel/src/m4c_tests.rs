@@ -254,7 +254,9 @@ pub fn run_gate() -> ! {
     phase("chrome-close", 500);
 
     sched::run_until_all_blocked();
-    require(sched::live_count() == 6, "live-six-after-files-exit", &mut passed, &mut total);
+    // Files exited and the chrome-close phase closed one toolkit demo window,
+    // so the compositor, shell and three demo processes remain live.
+    require(sched::live_count() == 5, "live-five-after-files-exit", &mut passed, &mut total);
     require(sched::zombie_count() == 0, "no-zombies-after-reap", &mut passed, &mut total);
     require(ipc::compositor_alive(), "compositor-alive-final", &mut passed, &mut total);
     require(input::dropped_count() == 0, "input-ring-no-drops", &mut passed, &mut total);

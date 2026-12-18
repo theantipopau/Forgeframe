@@ -839,9 +839,7 @@ fn run_demo() -> ! {
             put(b"FORGEFRAME: m4h demo window-destroy ret=");
             put_i64(ret);
             put(b"\r\n");
-            // Stay alive after closing so the M4C gate's live-process count
-            // is unchanged; the process now waits for channel messages / exit.
-            continue;
+            sys::exit(0);
         }
         if message.kind != sys::MSG_INPUT {
             continue;

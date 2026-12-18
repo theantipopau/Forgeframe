@@ -1,9 +1,11 @@
 # Terminal app specification
 
-Status: **Specification** for M4H. Terminal is a toolkit app staged as
-`/disk/bin/terminal` and pinned in the Start menu and taskbar. It replaces the
-"Not installed yet" failure for the pinned Terminal shortcut on desktop disks
-that include the binary.
+Status: **Specification** for M4H. Terminal is a toolkit window that runs the
+built-in shell commands. It is not a full terminal yet: output from programs
+launched from `/disk/bin` still goes to the kernel console until stdout
+routing exists. Terminal is staged as `/disk/bin/terminal` and pinned in the
+Start menu and taskbar. It replaces the "Not installed yet" failure for the
+pinned Terminal shortcut on desktop disks that include the binary.
 
 ## Window and typography
 

@@ -57,7 +57,7 @@ tests and how to send changes.
 | M4E | Files app | **Done** | File manager on the rustyfiles design basis; open folders, switch windows and copy files |
 | M4F | Tickless idle and display scaling | **Done** | One-shot idle timer with periodic fallback; 100/125/150/200 percent scaling |
 | M4G | Desktop polish | **Done** | Window chrome, wallpaper, icons and Start/taskbar polish |
-| M4H | Close protocol and Terminal | **Done** | `MSG_WINDOW_CLOSE` client close flow; toolkit Terminal hosting the shared shell with scrollback and copy/paste |
+| M4H | Close protocol and Terminal | **Done** | `MSG_WINDOW_CLOSE` client close flow; Terminal window runs the shell's built-in commands with scrollback and copy/paste. It is not a full terminal yet: output from programs launched from `/disk/bin` still goes to the kernel console until stdout routing exists |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
@@ -221,13 +221,13 @@ No mock-ups. The desktop starts with no demo window. The 200% image uses
 | --- | --- |
 | ![Forgeframe desktop with taskbar](imgs/desktop.png)<br>*Default desktop at 1280x800: the original dark Forgeframe wallpaper, with the centred taskbar (Start, Search, pinned apps, tray, clock) and no auto-launched demo window.* | ![Forgeframe Start menu open](imgs/desktop-start.png)<br>*Start menu opened from the taskbar Start button: search field, six pinned apps and the Recommended area.* |
 | Quick Settings | Notifications |
-| ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from a failed Terminal launch (Terminal is not installed yet).* |
+| ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from an earlier failed Terminal launch, before the Terminal app was added to clean disks.* |
 | Files showing /disk | Files copy in progress |
 | ![Forgeframe Files app showing /disk](imgs/files-disk.png)<br>*Files at `/disk`: a clean FAT32 disk listed with Name, Type and human-readable Size (B, KB, MB, GB), a left-aligned title with the Files icon and minimise, maximise and close buttons, and `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `release.bin` copying to `release copy.bin` in 4 KiB chunks with a human-readable progress line, progress bar and Cancel.* |
 
 ![Forgeframe Terminal running dir and args](imgs/terminal-dir-args.png)
 
-*Terminal pinned in Start and the taskbar: the shell hosted in a toolkit window using Forgeframe Console, after `dir /disk` and `args alpha beta`.*
+*Terminal pinned in Start and the taskbar: a toolkit window that runs the shell's built-in commands with Forgeframe Console and scrollback, after `dir /disk` and `args alpha beta`. It is not a full terminal yet: output from programs launched from `/disk/bin` still goes to the kernel console until stdout routing exists.*
 
 ![Forgeframe desktop at 200% display scale](imgs/desktop-200.png)
 
@@ -649,7 +649,7 @@ the ICO, the site WebPs, the boot logo input and the review sheet from them
 | `imgs/desktop-notification.png` | 1280x800 | Real QEMU desktop capture with one notification in the Notifications flyout |
 | `imgs/files-disk.png` | 1280x800 | Real QEMU desktop capture of Files showing `/disk` |
 | `imgs/files-copy.png` | 1280x800 | Real QEMU desktop capture of one Files copy in progress |
-| `imgs/terminal-dir-args.png` | 1280x800 | Real QEMU desktop capture of Terminal running `dir /disk` and `args alpha beta` in a toolkit window with Forgeframe Console |
+| `imgs/terminal-dir-args.png` | 1280x800 | Real QEMU desktop capture of the Terminal window running the built-in shell commands `dir /disk` and `args alpha beta` with Forgeframe Console (disk program output still goes to the kernel console) |
 | `imgs/desktop-200.png` | 1600x1200 | Real QEMU desktop capture at 200% display scale (`forgeframe.scale=200`) |
 
 ## Licence

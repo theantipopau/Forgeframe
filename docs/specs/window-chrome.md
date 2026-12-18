@@ -61,12 +61,11 @@ high for a `w x h` client buffer. Client content starts at outer
   `MSG_WINDOW_CLOSE` (kind `0x800C`, flags `0`, sender_pid `0`, arg0 = window
   id, arg1..arg4 = `0`, handle `0`) through `channel_send` and logs
   `window-action action=close close-request=sent`. The client owns the close:
-  the toolkit client and Files destroy their own window with
-  `MSG_WINDOW_DESTROY` and the compositor logs `window-destroy`. Tests and
-  non-interactive apps stay alive after destroying a closed window. Files
-  asks for confirmation first only when a copy is running: Cancel resumes the
-  copy; Close stops it, deletes the partial copy, destroys the window and
-  exits. The Terminal app destroys its window and exits. If the close request
+  the toolkit client, Files and Terminal destroy their own window with
+  `MSG_WINDOW_DESTROY`, the compositor logs `window-destroy`, and the client
+  exits. Files asks for confirmation first only when a copy is running:
+  Cancel resumes the copy; Close stops it, deletes the partial copy, destroys
+  the window and exits. If the close request
   cannot be queued, the compositor logs `close-request=failed ret=<code>` and
   falls back to the existing destroy path (unmap buffer, forget focus, remove
   window, tell the shell).
