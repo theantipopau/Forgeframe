@@ -584,42 +584,58 @@ def check_chrome_pixels(checks: m4a.Checks, w: int, h: int, px: bytes, tag: str)
         expect("restored Files window uses accent border", 80, 250, ACCENT)
         expect("restored Files title bar background", 282, 60, TITLE)
     elif tag == "maximized":
-        expect("maximised window top border uses accent", 640, 0, ACCENT)
-        expect("maximised window left border uses accent", 0, 400, ACCENT)
-        expect("maximised window bottom border sits above taskbar", 640, 751, ACCENT)
-        expect("taskbar top border still visible below maximised window", 640, 752, THEME_BORDER)
-        expect("maximised title bar spans the screen", 600, 16, TITLE)
+        expect("maximised window top border uses accent", w // 2, 0, ACCENT)
+        expect("maximised window left border uses accent", 0, h // 2, ACCENT)
+        expect("maximised window bottom border sits above taskbar", w // 2, h - 48 - 1, ACCENT)
+        expect("taskbar top border still visible below maximised window", w // 2, h - 48, THEME_BORDER)
+        expect("maximised title bar spans the screen", w // 2 - 40, 16, TITLE)
         expect(
             "maximised content keeps the 2 px border and 32 px title offsets",
             2 + 2,
             34 + 2,
             DESKTOP,
         )
-        expect("uncovered area right of client content uses color_surface", 1000, 400, SURFACE)
+        expect(
+            "uncovered area right of client content uses color_surface",
+            w // 2 + 200,
+            h // 2,
+            SURFACE,
+        )
         checks.ok(
             count_region(px, w, (34, 10, 64, 16), TEXT) > 10,
             "maximised Files title text stays at the left of the title bar",
         )
         checks.ok(
-            count_region(px, w, (1262 - 8, 10, 16, 16), TEXT) > 5,
+            count_region(px, w, (w - 26, 10, 16, 16), TEXT) > 5,
             "maximised close glyph moved to the right edge",
         )
-        expect("taskbar still visible below maximised window", 20, 776, SURFACE)
+        expect("taskbar still visible below maximised window", 20, h - 24, SURFACE)
     elif tag == "restored-button":
         expect("restored Files left border uses accent", 80, 250, ACCENT)
         expect("restored Files right border uses accent", 595, 250, ACCENT)
         expect("restored Files title bar background", 282, 60, TITLE)
         expect("wallpaper visible right of restored window", 650, 60, m4a.wallpaper_colour(60, h))
     elif tag == "double-max":
-        expect("double-click maximised top border uses accent", 640, 0, ACCENT)
-        expect("uncovered area after double-click maximise uses color_surface", 1000, 400, SURFACE)
+        expect("double-click maximised top border uses accent", w // 2, 0, ACCENT)
+        expect(
+            "uncovered area after double-click maximise uses color_surface",
+            w // 2 + 200,
+            h // 2,
+            SURFACE,
+        )
     elif tag == "double-restore":
         expect("double-click restored Files left border uses accent", 80, 250, ACCENT)
         expect("double-click restored title bar background", 282, 60, TITLE)
         expect("wallpaper visible after double-click restore", 650, 60, m4a.wallpaper_colour(60, h))
     elif tag == "closed":
+        g = taskbar_geom(w, h, 4)
         expect("remaining demo window is unfocused with neutral border", 120, 250, BORDER)
-        expect("old run3 taskbar slot is surface after close shrinks the group", 840, 776, SURFACE)
+        expect(
+            "old run3 taskbar slot is surface after close shrinks the group",
+            g["run3"][0] + 32,
+            h - 24,
+            SURFACE,
+        )
 
 
 def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
@@ -698,9 +714,8 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
     )
     checks.ok("FORGEFRAME: m4e files exit reason=q" in log, "real Files app exited on q key")
     checks.ok(
-        "FORGEFRAME: m4g compositor wallpaper source=svg theme=dark size=1280x800 cached=yes"
-        in log,
-        "compositor cached the SVG wallpaper for 1280x800",
+        f"FORGEFRAME: m4g compositor wallpaper source=svg theme=dark size={w}x{h} cached=yes" in log,
+        f"compositor cached the SVG wallpaper for {w}x{h}",
     )
     checks.ok(
         re.search(
