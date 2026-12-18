@@ -104,7 +104,8 @@ reviewed as false positives (reasons below).
   32-program-header limit, program-header table bounds, refusal of `PT_INTERP`
   and `PT_DYNAMIC`, exact `PT_LOAD` flags (R, RX or RW), non-zero `p_memsz`,
   `p_filesz <= p_memsz`, file bounds, `p_vaddr + p_memsz` overflow and user-half
-  limit, power-of-two alignment and congruence, the 64-page total limit, the
+  limit, power-of-two alignment and congruence, the total-page limit (64 in
+  this check; raised to 128 by M4G with the matching kernel constant), the
   reserved user argument/stack window, segment page overlap, the 8-segment
   limit, and the entry point being inside an executable segment.
   `check_static_user_elf` calls `load_elf`, so it rejects the same files.

@@ -1355,11 +1355,12 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
 /// PML4 index reserved for the per-process kernel stack. The kernel root must
 /// leave it absent; every process maps its private guarded kernel stack there.
 pub const PROCESS_STACK_PML4_INDEX: u64 = 510;
-/// Upper bound on page-table frames a process may allocate. An M2B image maps
-/// at most 64 ELF pages, plus the user stack and the guarded kernel stack; even
-/// if every leaf needed its own PDPT, PD and PT, 199 table frames is the worst
-/// case. 208 leaves room and keeps the per-process table list bounded.
-pub const MAX_PROCESS_TABLES: usize = 208;
+/// Upper bound on page-table frames a process may allocate. An image maps
+/// at most 128 ELF pages (M4G raise, see `elf::MAX_LOAD_PAGES`), plus the
+/// user stack, argument page and guarded kernel stack; even if every leaf
+/// needed its own PDPT, PD and PT, 391 table frames is the worst case. 400
+/// leaves room and keeps the per-process table list bounded.
+pub const MAX_PROCESS_TABLES: usize = 400;
 
 /// One process address space.
 ///

@@ -41,7 +41,7 @@ kernel. No external crates were added to the kernel. The old
 | `kernel/src/elf.rs` | new: untrusted ELF64 validator and loader; `checked_bytes` bounds-checked raw reads, stable reason codes, limits, zero-before-map frame allocation, PT_LOAD mapping and copy |
 | `kernel/src/process.rs` | embedded `hello.elf` and `user.elf`; validates the whole image before allocating frames; maps ELF segments plus the M2A user stack, guard and guarded kernel stack; logs `m2b load` and `m2b segment`; teardown unchanged in accounting and frees without zeroing |
 | `kernel/src/m2b_tests.rs` | new: M2B gate (malformed pack, all M2A cases from ELF, data/BSS/stack, W^X isolation, zeroing fill/scan, no-leak check) |
-| `kernel/src/arch/x86_64/paging.rs` | `MAX_PROCESS_TABLES = 208` documented worst-case bound; zero-before-map / teardown-no-zero policy documented |
+| `kernel/src/arch/x86_64/paging.rs` | `MAX_PROCESS_TABLES = 400` documented worst-case bound (raised with the 128-page ELF cap in M4G; was 208); zero-before-map / teardown-no-zero policy documented |
 | `kernel/src/main.rs`, `kernel/Cargo.toml`, `kernel/src/arch/x86_64/mod.rs`, `kernel/src/timer.rs`, `kernel/src/m2a_tests.rs` | M2B feature and gate/exit wiring (`QEMU_M2B_EXIT_CODE = 0x1C`, QEMU status 57), tick visibility, and test literal after removing flat-base constant |
 | `scripts/elf_check.py` | new: independent host ELF64 parser and checker for kernel-logged entry, file size, page count, segment range, sizes, flags and permissions; CLI for negative controls |
 | `scripts/m2b_test.py` | new: gate harness and all assertions; checks embedded pack, host ELF parse, M2A cases from ELF, malformed table, host negative controls, zeroing and no-leak |
@@ -109,7 +109,7 @@ is refused with one of these stable reason codes:
 | invalid `p_align` (not a power of two, or `p_vaddr % p_align != p_offset % p_align`) | `segment-bad-alignment` |
 | segment pages overlap another segment's pages | `segment-overlap` |
 | segment pages overlap the user guard/stack window | `overlaps-user-stack` |
-| total mapped pages over 64 (256 KiB) | `too-many-total-bytes` |
+| total mapped pages over 128 (512 KiB) | `too-many-total-bytes` |
 | entry outside every `PT_LOAD` (`p_vaddr <= e_entry < p_vaddr + p_memsz`) | `entry-outside-segments` |
 | entry inside a `PT_LOAD`, but none containing it is executable | `entry-not-executable` |
 
@@ -124,9 +124,9 @@ Documented limits:
 | --- | --- |
 | program headers per image | 32 (`MAX_PROGRAM_HEADERS`) |
 | `PT_LOAD` segments per image | 8 (`MAX_LOAD_SEGMENTS`) |
-| mapped ELF pages per image | 64 = 256 KiB (`MAX_LOAD_PAGES`, `MAX_LOAD_BYTES`) |
-| user frames per process | 65 (`MAX_USER_FRAMES` = 64 ELF pages + 1 stack page) |
-| process page-table frames tracked | 208 (`MAX_PROCESS_TABLES`, worst-case bound with headroom) |
+| mapped ELF pages per image | 128 = 512 KiB (`MAX_LOAD_PAGES`, `MAX_LOAD_BYTES`; raised from 64 pages in M4G for the compositor's static caches, see `docs/process-model.md`) |
+| user frames per process | 130 (`MAX_USER_FRAMES` = 128 ELF pages + 1 stack page + 1 argument page) |
+| process page-table frames tracked | 400 (`MAX_PROCESS_TABLES`, worst-case bound with headroom) |
 
 ## Mapping and zeroing policy
 
@@ -135,7 +135,7 @@ existing M2A layout:
 
 | range | mapping |
 | --- | --- |
-| ELF `PT_LOAD` page ranges (`<= 256 KiB`) | per segment R, R+X or R+W; user |
+| ELF `PT_LOAD` page ranges (`<= 512 KiB`) | per segment R, R+X or R+W; user |
 | `0x00000000007ff000..0x0000000000800000` | 1-page user stack, RW NX, user |
 | `0x00000000007fe000..0x00000000007ff000` | user stack guard, unmapped |
 | `0xffffff0000000000..0xffffff0000001000` | process kernel stack guard, unmapped |

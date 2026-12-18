@@ -203,8 +203,9 @@ M1 is split so each part can be proven before the next one depends on it.
   header table bounds and checked arithmetic; `PT_LOAD` file range, address
   overflow/user-half exit, `p_filesz <= p_memsz`, alignment, page overlap;
   W^X; `PT_INTERP`/`PT_DYNAMIC`; entry inside an executable `PT_LOAD`; and
-  documented limits (32 program headers, 8 `PT_LOAD` segments, 64 mapped pages
-  / 256 KiB). Every refusal has a stable reason code.
+  documented limits (32 program headers, 8 `PT_LOAD` segments, 128 mapped
+  pages / 512 KiB; raised from 64 pages in M4G, see `docs/process-model.md`).
+  Every refusal has a stable reason code.
 - Only the loader reads raw file bytes, and only after a per-read bounds check.
   Each `PT_LOAD` page maps as R, R+X or R+W; `p_filesz` bytes are copied and
   the rest of `p_memsz` and any partial page are zero. Every user, page-table,

@@ -426,6 +426,11 @@ pub extern "C" fn forgeframe_irq_dispatch(frame: *mut crate::arch::x86_64::idt::
         // and FPU state and switches only after TIME_SLICE_TICKS. It allocates
         // and prints nothing, and leaves interrupt context itself if it switches.
         crate::sched::on_timer_tick(frame);
+    } else if crate::sched::take_irq_wake() {
+        // M4F/M5A: an input or disk IRQ readied a process. Reschedule at once
+        // instead of returning to the interrupted process; the hook leaves
+        // interrupt context itself when it switches.
+        crate::sched::reschedule_from_irq(frame);
     }
     crate::heap::leave_interrupt_context();
 }
@@ -507,6 +512,18 @@ fn apic_dispatch(vector: u64) {
             feature = "m4f-gate-test"
         ))]
         crate::virtio_blk::handle_irq();
+        #[cfg(any(
+            not(feature = "qemu-test-exit"),
+            feature = "m3c-gate-test",
+            feature = "m3d-gate-test",
+            feature = "m3e-gate-test",
+            feature = "m4c-gate-test",
+            feature = "m4e-gate-test",
+            feature = "m4f-gate-test"
+        ))]
+        if crate::sched::wake_disk_waiters_from_irq() {
+            crate::sched::note_irq_wake();
+        }
         lapic::eoi();
     } else if (32..=47).contains(&vector) {
         // A masked 8259 line got through. Count it and acknowledge so the

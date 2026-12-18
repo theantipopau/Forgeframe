@@ -144,22 +144,22 @@ class Driver:
     def count(self, needle: str) -> int:
         return self.log().count(needle)
 
-    def wait_count(self, needle: str, n: int, timeout: float = 30.0) -> bool:
+    def wait_count(self, needle: str, n: int, timeout: float = 5.0) -> bool:
         return self.harness.wait_log(lambda data: data.count(needle.encode()) >= n, timeout)
 
-    def wait_marker(self, text: str, timeout: float = 30.0) -> bool:
+    def wait_marker(self, text: str, timeout: float = 10.0) -> bool:
         return self.harness.wait_marker(text.encode(), timeout)
 
-    def phase(self, name: str, timeout: float = 30.0) -> bool:
+    def phase(self, name: str, timeout: float = 25.0) -> bool:
         return self.wait_marker(f"FORGEFRAME: m4c gate phase={name}", timeout)
 
     def park(self, w: int, h: int) -> None:
-        self.harness.move_cursor_to(w - 20, 4, timeout=25.0)
+        self.harness.move_cursor_to(w - 20, 4, timeout=4.0)
         time.sleep(0.08)
         self.guest.read_serial(0.05)
 
     def move(self, x: int, y: int) -> bool:
-        ok = self.harness.move_cursor_to(x, y, timeout=25.0)
+        ok = self.harness.move_cursor_to(x, y, timeout=4.0)
         self.guest.read_serial(0.02)
         return ok
 
@@ -966,6 +966,7 @@ def main() -> int:
 
         # Phase launch.
         checks.ok(driver.phase("launch"), "phase launch")
+        full_before = driver.count("pixels-copied=196608")
         driver.key("ret")
         checks.ok(
             driver.wait_count("FORGEFRAME: m4c shell start-close reason=launch", 1),
@@ -980,8 +981,9 @@ def main() -> int:
             "Files window created and ready",
         )
         checks.ok(
-            driver.wait_count("FORGEFRAME: m4c shell taskbar-run state=running name=Files", 1),
-            "Files window added a running taskbar entry",
+            driver.wait_count("FORGEFRAME: m4c shell taskbar-run state=running name=Files", 1)
+            and driver.wait_count("pixels-copied=196608", full_before + 1),
+            "Files window added a running taskbar entry and presented its first frame",
         )
         driver.park(w, h)
         time.sleep(0.1)

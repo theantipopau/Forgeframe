@@ -357,6 +357,7 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8, include_mouse:
 
 /// Program one PCI interrupt line through the cached IOAPIC route table.
 /// Returns true only when the redirection entry was written and read back.
+#[allow(dead_code)] // used by virtio_blk INTx routing in disk-capable builds
 pub fn program_irq(irq: u8, vector: u8) -> bool {
     if !IOAPIC_CACHED_READY.load(Ordering::SeqCst) {
         kprintln!("FORGEFRAME: m5a ioapic irq-program irq={} vector={} ok=no reason=not-ready", irq, vector);
@@ -415,6 +416,7 @@ pub fn program_irq(irq: u8, vector: u8) -> bool {
 }
 
 /// Mask one cached PCI interrupt route (used when leaving INTx completion).
+#[allow(dead_code)] // used by virtio_blk INTx routing in disk-capable builds
 pub fn mask_irq(irq: u8) -> bool {
     if !IOAPIC_CACHED_READY.load(Ordering::SeqCst) {
         return false;

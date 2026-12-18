@@ -618,8 +618,23 @@ pub fn block_current_on_disk(irq_generation: u64) -> bool {
     feature = "m4f-gate-test"
 ))]
 fn complete_disk_waits() {
-    let now = crate::timer::ticks();
+    let _ = complete_disk_waits_at(crate::timer::ticks());
+}
+
+/// Wake disk waiters whose completion generation changed or whose bounded
+/// timeout elapsed. Returns true when a completion IRQ readied a waiter.
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
+fn complete_disk_waits_at(now: u64) -> bool {
     let generation = crate::virtio_blk::irq_generation();
+    let mut irq_woke = false;
     for slot in 0..MAX_PROCESSES {
         let (blocked, wait_gen, deadline) = {
             let pcb = pcb_ref(slot);
@@ -642,10 +657,28 @@ fn complete_disk_waits() {
         pcb.disk_timed_out = expired && !irq;
         if irq {
             DISK_IRQ_WAKEUPS.fetch_add(1, Ordering::Relaxed);
+            irq_woke = true;
         } else {
             DISK_TIMEOUT_WAKEUPS.fetch_add(1, Ordering::Relaxed);
         }
     }
+    irq_woke
+}
+
+/// M5A: complete disk waiters from the completion IRQ path so a waiter becomes
+/// runnable as soon as its interrupt arrives. Returns true when an IRQ readied
+/// a process. No allocation, lock or printing runs here.
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
+pub fn wake_disk_waiters_from_irq() -> bool {
+    complete_disk_waits_at(crate::timer::ticks())
 }
 
 pub fn disk_block_count() -> u64 {
@@ -1433,9 +1466,9 @@ pub fn syscall_input_current(frame: &SyscallFrame) -> u64 {
         );
         return E_BAD_POINTER;
     }
-    if crate::ipc::compositor_has_work() {
-        return 1;
-    }
+    // M4G: drain queued input events before channel work so a client flooding
+    // buffer updates during a disk listing cannot starve pointer and keyboard
+    // input; once the ring is empty the next call reports channel work.
     if let Some(event) = crate::input::pop_event() {
         let bytes = event.to_bytes();
         if let Err(reason) = process::copy_to_user_in_root(root, pointer, &bytes) {
@@ -1449,6 +1482,9 @@ pub fn syscall_input_current(frame: &SyscallFrame) -> u64 {
         }
         return 0;
     }
+    if crate::ipc::compositor_has_work() {
+        return 1;
+    }
     save_current_syscall_context(frame, 0);
     let pcb = pcb_mut(slot);
     pcb.state = ProcessState::BlockedInput;
@@ -1458,29 +1494,79 @@ pub fn syscall_input_current(frame: &SyscallFrame) -> u64 {
 }
 
 /// Wake the compositor blocked in input_read. Called with IF=0: only
-/// scheduler state changes, no allocation, lock or printing.
-fn wake_compositor_in_input() {
+/// scheduler state changes, no allocation, lock or printing. Returns true
+/// when a blocked compositor became ready.
+fn wake_compositor_in_input() -> bool {
     let mut slot = 0usize;
     while slot < MAX_PROCESSES {
         let pcb = pcb_mut(slot);
         if pcb.state == ProcessState::BlockedInput && pcb.is_compositor {
             pcb.state = ProcessState::Ready;
             pcb.input_pending = true;
-            return;
+            return true;
         }
         slot += 1;
     }
+    false
+}
+
+/// Set when a device IRQ readied a process. The IRQ exit path then reschedules
+/// at once instead of returning to a running process or waiting for a tick.
+static IRQ_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Note that an IRQ readied a process; consumed by the IRQ exit path.
+pub fn note_irq_wake() {
+    IRQ_WAKE_PENDING.store(true, Ordering::Relaxed);
+}
+
+/// True once after an IRQ readied a process.
+pub fn take_irq_wake() -> bool {
+    IRQ_WAKE_PENDING.swap(false, Ordering::Relaxed)
 }
 
 /// Wake the compositor blocked in input_read from the input IRQ path.
 pub fn wake_input_reader_from_irq() {
-    wake_compositor_in_input();
+    if wake_compositor_in_input() {
+        note_irq_wake();
+    }
 }
 
 /// Wake the compositor blocked in input_read when channel work arrives or a
 /// client dies.
 pub fn wake_compositor_for_channel() {
-    wake_compositor_in_input();
+    let _ = wake_compositor_in_input();
+}
+
+/// Reschedule from a non-timer IRQ exit when the IRQ readied a process. If the
+/// interrupt hit a running ring-3 process, save its context and enter the
+/// scheduler immediately, exactly like a timer preemption. When it hit the
+/// scheduler idle halt (no current process), returning to the loop already
+/// reschedules at once. Called with IF=0 inside interrupt context.
+pub fn reschedule_from_irq(frame: *mut TrapFrame) {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES || pcb_ref(slot).state != ProcessState::Running {
+        return;
+    }
+    if frame.is_null() {
+        return;
+    }
+    // SAFETY: the IRQ stub passes the live 176-byte trap frame on the stack.
+    let trap = unsafe { &*frame };
+    if trap.cs & 3 != 3 {
+        return;
+    }
+    if pick_ready().is_none() {
+        return;
+    }
+    let pcb = pcb_mut(slot);
+    pcb.saved = *trap;
+    // SAFETY: this process's own 16-byte-aligned FPU area, IF=0, CPL0.
+    unsafe { pcb.fpu.save() };
+    pcb.state = ProcessState::Ready;
+    pcb.slice_used = 0;
+    pcb.preemptions += 1;
+    heap::leave_interrupt_context();
+    enter_scheduler();
 }
 
 /// Wake a process sleeping with the wake-on-channel flag when a channel
@@ -1520,13 +1606,6 @@ fn complete_input_reads() {
             let pcb = pcb_ref(slot);
             (pcb.root, pcb.input_ptr)
         };
-        if crate::ipc::compositor_has_work() {
-            let pcb = pcb_mut(slot);
-            pcb.input_pending = false;
-            pcb.input_ptr = 0;
-            pcb.saved.rax = 1;
-            continue;
-        }
         if let Some(event) = crate::input::pop_event() {
             let bytes = event.to_bytes();
             let result = match process::copy_to_user_in_root(root, pointer, &bytes) {
@@ -1537,6 +1616,13 @@ fn complete_input_reads() {
             pcb.input_pending = false;
             pcb.input_ptr = 0;
             pcb.saved.rax = result;
+            continue;
+        }
+        if crate::ipc::compositor_has_work() {
+            let pcb = pcb_mut(slot);
+            pcb.input_pending = false;
+            pcb.input_ptr = 0;
+            pcb.saved.rax = 1;
             continue;
         }
         let pcb = pcb_mut(slot);
@@ -2551,10 +2637,10 @@ fn idle_halt_once() {
     }
     IDLE_HALTS.fetch_add(1, Ordering::Relaxed);
     // SAFETY: all IDT gates and timer sources are ready; the scheduler loop
-    // has no half-updated state while halted. STI takes effect after HLT.
+    // has no half-updated state while halted. `sti; hlt` is one instruction
+    // pair so a pending IRQ wakes the halt instead of landing between them.
     unsafe {
-        cpu::enable_interrupts();
-        cpu::hlt();
+        cpu::wait_for_interrupt();
     }
     cpu::disable_interrupts();
 }

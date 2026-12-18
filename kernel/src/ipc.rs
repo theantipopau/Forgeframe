@@ -91,6 +91,14 @@ pub const MSG_NOOP: u32 = 8;
 pub const MSG_ACK: u32 = 0x8001;
 /// Kernel -> compositor: a client channel closed because its process died.
 pub const MSG_PEER_GONE: u32 = 0x8002;
+/// Compositor -> client: close request for one window. `arg0` is the window
+/// id; `arg1`..`arg4`, `flags` and `handle` are 0, and `sender_pid` is the
+/// compositor pid. The client destroys the window with `MSG_WINDOW_DESTROY`.
+/// If the window still exists `WINDOW_CLOSE_TIMEOUT_TICKS` after the request
+/// is queued, the compositor destroys it itself.
+pub const MSG_WINDOW_CLOSE: u32 = 0x800C;
+/// Documented window close timeout in 100 Hz scheduler ticks (500 ticks = 5 s).
+pub const WINDOW_CLOSE_TIMEOUT_TICKS: u64 = 500;
 
 /// Fixed 64-byte message layout shared by kernel and user space.
 #[repr(C)]

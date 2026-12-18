@@ -31,7 +31,11 @@ pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_IO_BYTES: usize = 4096;
 const READ_AHEAD_BYTES: usize = 32768;
 const WRITE_BACK_BYTES: usize = 65536;
-const MAX_BATCH_BYTES: usize = crate::virtio_blk::MAX_REQUEST_BYTES;
+// Mirrors virtio_blk::MAX_REQUEST_BYTES (8 data frames * 8 sectors * 512
+// bytes = 32768); duplicated so gate images that compile fat32 without
+// virtio_blk (M2B, M3A, M3B, M4A, M4B, M4D) still build. The const assert in
+// virtio_blk.rs keeps the two values equal.
+const MAX_BATCH_BYTES: usize = 32 * 1024;
 pub const MAX_DIR_DEPTH: usize = 16;
 pub const MAX_NEW_CLUSTERS: usize = 16;
 pub const MAX_LFN_ENTRIES: usize = 5;
@@ -3477,10 +3481,15 @@ pub fn read_at_runtime(
             }
             cursor.epoch = current_write_epoch();
         } else if cursor.epoch != current_write_epoch() {
-            let (first_cluster, size) =
-                read_dirent_chain_size(volume, &mut io, dir_cluster, short_slot)?;
-            cursor.first_cluster = first_cluster;
-            cursor.size = size;
+            // The spawn path passes the sentinel (u32::MAX, u32::MAX) with a
+            // cursor already filled from its resolved directory entry; it has
+            // no directory slot to re-read.
+            if dir_cluster != u32::MAX || short_slot != u32::MAX {
+                let (first_cluster, size) =
+                    read_dirent_chain_size(volume, &mut io, dir_cluster, short_slot)?;
+                cursor.first_cluster = first_cluster;
+                cursor.size = size;
+            }
             cursor.epoch = current_write_epoch();
         }
         if offset >= cursor.size as u64 {

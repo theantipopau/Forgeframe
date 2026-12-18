@@ -24,9 +24,16 @@ use crate::memory::frames;
 pub const MAX_PROGRAM_HEADERS: usize = 32;
 /// Documented maximum loadable (`PT_LOAD`) segments.
 pub const MAX_LOAD_SEGMENTS: usize = 8;
-/// Documented maximum user pages mapped by one ELF image (256 KiB).
-pub const MAX_LOAD_PAGES: usize = 64;
-/// Maximum bytes of mapped user pages (64 * 4 KiB).
+/// Documented maximum user pages mapped by one ELF image (512 KiB).
+///
+/// Raised from 64 to 128 pages for M4G: the desktop compositor's bounded
+/// static caches (wallpaper run-length cache, window title/icon masks) place
+/// its image at 63 of 64 pages. 128 pages leave 65 pages (260 KiB) headroom
+/// while MAX_USER_FRAMES (130) and MAX_PROCESS_TABLES (400) keep per-process
+/// frames and page tables bounded. The spawn-from-disk file-size cap
+/// (`MAX_SPAWN_FILE_BYTES`, 256 KiB) is separate and unchanged.
+pub const MAX_LOAD_PAGES: usize = 128;
+/// Maximum bytes of mapped user pages (128 * 4 KiB).
 pub const MAX_LOAD_BYTES: u64 = MAX_LOAD_PAGES as u64 * 4096;
 
 const PAGE_SIZE: u64 = 4096;

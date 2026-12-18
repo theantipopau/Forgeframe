@@ -57,11 +57,13 @@ high for a `w x h` client buffer. Client content starts at outer
   `color_surface`. A maximised window cannot be dragged.
 - **Title double-click:** toggles maximise and restore, same as the
   maximise/restore button.
-- **Close:** the compositor sends the client a close request. No close-request
-  message exists in the current IPC protocol, so this is requested from the
-  kernel owner; until it lands, close uses the existing window destroy path
-  (unmap buffer, forget focus, remove window, tell the shell). The compositor
-  logs `window-action action=close close-request=pending`.
+- **Close:** the compositor sends the client `MSG_WINDOW_CLOSE = 0x800C`
+  (`arg0` = window id; all other fields 0). The client destroys the window
+  with `MSG_WINDOW_DESTROY`. If the window still exists 500 ticks (5 s at
+  100 Hz) after the request is queued, the compositor destroys it itself
+  (unmap buffer, forget focus, remove window, tell the shell). If the request
+  cannot be queued (for example a dead or full channel), the compositor uses
+  the destroy path at once.
 - Clicking a control button raises and focuses its window first, like a click
   on the title bar.
 

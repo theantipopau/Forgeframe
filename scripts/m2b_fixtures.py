@@ -284,7 +284,7 @@ def build_fixtures(base: bytes) -> list[tuple[str, str, bytes]]:
     add("segment-empty", "segment-empty", b)
 
     b = empty()
-    set_ph(b, first, "memsz", 0x41_000)
+    set_ph(b, first, "memsz", 0x81_000)
     add("too-many-total-bytes", "too-many-total-bytes", b)
 
     # --- Static-only program header types -----------------------------------

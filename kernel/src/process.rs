@@ -11,7 +11,7 @@
 //!
 //! | virtual range | bytes | mapping |
 //! | --- | --- | --- |
-//! | ELF `PT_LOAD` pages | <= 256 KiB | per segment: R, RX, or RW; user |
+//! | ELF `PT_LOAD` pages | <= 512 KiB | per segment: R, RX, or RW; user |
 //! | `0x0000_0000_007f_f000..0x0000_0000_0080_0000` | 4 KiB user stack | RW NX, user |
 //! | `0x0000_0000_007f_e000..0x0000_0000_007f_f000` | 4 KiB user stack guard | never mapped |
 //! | `0xffff_ff00_0000_0000..0xffff_ff00_0000_1000` | 4 KiB process stack guard | never mapped |
@@ -357,7 +357,7 @@ const _: () = {
     assert!(((STAR_VALUE >> 48) & 0xffff) + 8 == gdt::USER_DATA_SELECTOR as u64);
     assert!(((STAR_VALUE >> 32) & 0xffff) == gdt::KERNEL_CODE_SELECTOR as u64);
     assert!(FMASK_VALUE == 0x0004_0700);
-    assert!(MAX_USER_FRAMES <= 66);
+    assert!(MAX_USER_FRAMES <= 130);
 };
 
 /// Per-process syscall state addressed through GS after `swapgs` on SYSCALL.

@@ -22,7 +22,14 @@ in `docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md`,
 - User pages are never writable and executable at the same time. M2B maps each
   static ELF64 `ET_EXEC` `PT_LOAD` segment as R, R+X or R+W, rejects dynamic or
   interpreted images, and enforces documented limits: 32 program headers, 8
-  `PT_LOAD` segments and 64 mapped pages (256 KiB) per image. The user linker
+  `PT_LOAD` segments and 128 mapped pages (512 KiB) per image. The cap was
+  raised from 64 to 128 pages when M4G merged: the desktop compositor's
+  bounded static caches (wallpaper run-length cache and window title/icon
+  masks) put its image at 63 pages, one page below the old cap. The larger
+  cap leaves 65 pages (260 KiB) of headroom for the desktop UI; per-process
+  frames and page tables stay bounded (`MAX_USER_FRAMES = 130`,
+  `MAX_PROCESS_TABLES = 400`), and the 256 KiB spawn-from-disk file-size cap
+  is unchanged. The user linker
   keeps the compiler-builtin `.got` in the read-only `PT_LOAD` segment so calls
   to linked helpers such as `memcpy`, `memset` and `memcmp` resolve; there are
   no runtime relocations.
@@ -374,7 +381,7 @@ the test range. All other numbers are reserved and return `-1`
 | 25 | assigned (M4A) | `fb_map(info_ptr, len)` | `rdi` 96-byte `FbInfo` destination, `rsi` length; only the first process started as compositor may map the framebuffer; maps uncached (PCD+PWT), NX, read/write user pages and suspends the kernel text console; returns `0`, `-1` short buffer, `-2` bad pointer, `-3` not compositor, `-5` no framebuffer, `-11` table/frame limit, `-12` more than 4096 pages |
 | 26 | assigned (M4A) | `shm_size(handle)` | `rdi` handle; returns the object size in bytes or `-1` bad handle |
 | 27 | assigned (M4A, M4C wakeable) | `sleep(ticks)` | `rdi` tick count; blocks in `BlockedSleep` until the tick deadline and returns `0`; zero ticks returns immediately. Bit 63 (M4C) requests wake-on-channel: a queued compositor message wakes the sleeper early with return `1` and a pending message returns `1` before blocking |
-| 28 | assigned (M4B) | `input_read(event_ptr, len)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32); compositor only. Returns `0` when one event is copied, `1` when channel work is pending and no event was copied, `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard or channel work wakes the compositor |
+| 28 | assigned (M4B, M4G ordering) | `input_read(event_ptr, len)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32); compositor only. Copies one queued input event and returns `0` first; when the input ring is empty and channel work is pending, returns `1` without copying. `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard or channel work wakes the compositor |
 | 29 | assigned (M4C) | `getpid()` | no arguments; returns the calling process pid |
 | 30 | assigned (M4C) | `wait_nohang(pid, status_ptr)` | `rdi` child pid, `rsi` status pointer; returns `0` after reaping an exited child into `status_ptr` (reap reason `wait-nohang`), `1` when the child is still live, `-2` bad status pointer, `-3` not this process's child |
 | 31..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
@@ -483,11 +490,14 @@ and print nothing; the input ring is 64 events of 32 bytes.
   are screen coordinates (positive right/down; raw PS/2 Y is negated in the
   kernel); button value is `1` for left.
 - **Compositor-only delivery**: `input_read` returns `-3` to every process that
-  is not the compositor. The compositor blocks in `ProcessState::BlockedInput`
-  when no event or channel message is pending; an IRQ push or a channel send
-  marks the compositor ready again. The M4A channel receive path is unchanged
-  for clients. When the compositor exits or dies, desktop input mode is
-  disabled and the ring is cleared.
+  is not the compositor. Queued input events are copied before pending channel
+  work is reported, so a client flooding buffer updates (for example Files
+  reading a large file during a directory listing) cannot starve pointer and
+  keyboard input. The compositor blocks in `ProcessState::BlockedInput` when no
+  event or channel message is pending; an IRQ push or a channel send marks the
+  compositor ready again. The M4A channel receive path is unchanged for
+  clients. When the compositor exits or dies, desktop input mode is disabled
+  and the ring is cleared.
 - **Compositor behaviour**: a 12x18 software cursor is drawn and clamped to the
   screen with damage tracking of only the old and new cursor rectangles.
   Left click focuses and raises the window under the cursor; dragging the
@@ -561,6 +571,12 @@ and system over-limit refusals and no leaks.
   (16 MiB) is unchanged and still bounds total shared memory per process.
   M4A/M4B gate expectations and docs record the 72-object limit. The real
   Files app (M4E) replaces the M4C placeholder.
+- **Window close (`MSG_WINDOW_CLOSE = 0x800C`):** compositor to client.
+  `arg0` is the window id; `arg1`..`arg4`, `flags` and `handle` are 0, and
+  `sender_pid` is the compositor pid. The client destroys the window with
+  `MSG_WINDOW_DESTROY`. If the window still exists 500 ticks (5 s at the
+  100 Hz tick, `WINDOW_CLOSE_TIMEOUT_TICKS`) after the close request is queued,
+  the compositor destroys the window itself.
 - **Shell messages (user-space protocol, kinds 10..14 and 0x8005..0x800B):**
   `MSG_WINDOW_ACTIVATE` (10), `MSG_WINDOW_MINIMIZE` (11), `MSG_SHELL_HELLO`
   (12), `MSG_TEST_NOTIFY` (13), `MSG_SHELL_READY` (14, shell to compositor);
@@ -611,6 +627,13 @@ and system over-limit refusals and no leaks.
   chained), so the CPU executes `hlt` once per gap instead of waking every 10 ms.
   With no deadline it loads the maximum count; the next hardware interrupt or
   far-future expiry converts elapsed counts into ticks and rearms.
+- **Interrupt wake:** when a keyboard, mouse, COM1 or virtio-blk completion IRQ
+  readies a process, the IRQ exit path reschedules at once. A running ring-3
+  process is saved and preempted into the scheduler like a timer tick; a wake
+  during the scheduler idle halt returns to the loop, which runs the readied
+  process before halting again. No process waits for the next periodic tick.
+  The idle halt uses one `sti; hlt` instruction pair so a pending IRQ wakes the
+  CPU instead of being delivered before the halt.
 - **Display scale:** `display::init(width, height)` chooses 100, 125, 150 or 200
   from the framebuffer width with the rule in [`specs/tokens.md`](specs/tokens.md)
   and accepts the boot option `forgeframe.scale=100|125|150|200`; invalid values
@@ -666,8 +689,10 @@ and system over-limit refusals and no leaks.
   (read/chdir/readdir/spawn under the filesystem lock) blocks the process in
   `BlockedDisk`, saves its kernel continuation (`rip`, `rsp`, `rbx`, `rbp`,
   `r12`..`r15`) and returns to the scheduler, which halts the CPU until the
-  next interrupt or the 200-tick disk deadline. The completion IRQ or the
-  deadline wakes the waiter via `complete_disk_waits()`; the resume path
+  next interrupt or the 200-tick disk deadline. The completion IRQ readies
+  the waiter directly in the IRQ path
+  (`wake_disk_waiters_from_irq`) so it runs at once; the scheduler's deadline
+  path still wakes it via `complete_disk_waits()`; the resume path
   restores the kernel GS state (`IA32_GS_BASE = syscall_state`,
   `IA32_KERNEL_GS_BASE = 0`) and the saved continuation. A timeout falls back
   to polling that request so a lost interrupt cannot hang the process, and

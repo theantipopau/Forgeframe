@@ -26,6 +26,7 @@ pub const MAX_QUEUE_SIZE: u16 = 16;
 pub const DATA_FRAMES: usize = 8;
 pub const MAX_REQUEST_SECTORS: usize = DATA_FRAMES * 8;
 pub const MAX_REQUEST_BYTES: usize = MAX_REQUEST_SECTORS * 512;
+const _: () = assert!(MAX_REQUEST_BYTES == 32 * 1024); // fat32::MAX_BATCH_BYTES mirror
 const SECTOR_BYTES: usize = 512;
 const DMA_FRAME_COUNT: usize = 4 + DATA_FRAMES;
 const FRAME_DESC: usize = 0;
