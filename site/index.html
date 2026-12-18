@@ -54,24 +54,34 @@
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap">
-        <figure class="hero__banner">
-          <img src="assets/hero-banner.webp" width="1672" height="501" alt="Forgeframe OS banner: the white frame-corner mark with an orange ember diamond beside the Forgeframe OS wordmark, on a dark background with subtle diagonal stripes." fetchpriority="high" decoding="async">
-        </figure>
-        <p class="eyebrow">Lightweight operating system · Rust kernel</p>
-        <h1 class="hero__title" id="hero-title">Familiar on the surface.<br> <span class="hero__title-accent">Built differently underneath.</span></h1>
-        <p class="hero__status">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span><strong>Status:</strong> Early development. Boots in QEMU. Not usable as a daily operating system or server yet.</span>
-        </p>
-        <div class="hero__actions">
-          <a class="btn btn--primary" href="https://github.com/theantipopau/Forgeframe">View on GitHub</a>
-          <a class="btn btn--secondary" href="#roadmap">Read the roadmap</a>
+        <div class="hero__intro">
+          <p class="eyebrow">Lightweight operating system · Rust kernel</p>
+          <h1 class="hero__title" id="hero-title">Familiar on the surface.<br> <span class="hero__title-accent">Built differently underneath.</span></h1>
+          <p class="hero__status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span><strong>Status:</strong> Early development. Boots in QEMU only. Not usable as a daily operating system or server yet.</span>
+          </p>
+          <div class="hero__actions">
+            <a class="btn btn--primary" href="https://github.com/theantipopau/Forgeframe">View on GitHub</a>
+            <a class="btn btn--secondary" href="#roadmap">Read the roadmap</a>
+          </div>
+          <ul class="hero__facts" aria-label="Project facts">
+            <li>Rust kernel</li>
+            <li>x86_64 / UEFI / Limine</li>
+            <li>QEMU TCG</li>
+            <li>M4 desktop slice done</li>
+          </ul>
         </div>
-        <ul class="hero__facts" aria-label="Project facts">
-          <li>Rust kernel</li>
-          <li>x86_64 / UEFI / Limine</li>
-          <li>QEMU TCG</li>
-        </ul>
+        <figure class="hero__showcase">
+          <div class="hero__brand">
+            <img class="hero__mark" src="assets/mark.webp" width="128" height="128" alt="Forgeframe mark: a white frame corner with an orange ember diamond on a dark tile." fetchpriority="high" decoding="async">
+            <img class="hero__wordmark" src="assets/wordmark.webp" width="1064" height="163" alt="Forgeframe OS" decoding="async">
+            <p class="hero__brand-caption"><span class="mono-label">Desktop</span>Real QEMU capture, 1280x800</p>
+          </div>
+          <div class="hero__desktop">
+            <img src="assets/desktop.webp" width="1280" height="800" fetchpriority="high" decoding="async" alt="Real QEMU screenshot of the Forgeframe desktop at 1280x800: the Forgeframe Toolkit window on the dark desktop, with the centred taskbar showing Start, Search, pinned and running apps, tray icons and the clock.">
+          </div>
+        </figure>
       </div>
     </section>
 
@@ -139,6 +149,36 @@
             <h3>Programs from disk</h3>
             <p><code>SYS_SPAWN</code> loads an ELF64 from <code>/disk</code> with a read-only argument page. The shell runs <code>/disk/bin</code> programs, waits for them and prints <code>exit status N</code> or <code>killed: &lt;reason&gt;</code>.</p>
           </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">10</span>
+            <h3>Desktop compositor and windows</h3>
+            <p>A ring-3 compositor draws the desktop, rounded window borders, title bars and a software cursor with damage-tracked redraw. A crashed app loses only its own window, and the kernel console is restored if the compositor dies.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">11</span>
+            <h3>Mouse, keyboard and focus</h3>
+            <p>PS/2 mouse and keyboard input route through the compositor: click focus, title-bar drag, pointer clamping, wheel, Alt+Tab and Win+D, with focused-only keyboard routing.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">12</span>
+            <h3>Taskbar, Start, Quick Settings</h3>
+            <p>Centred taskbar, Start menu with search and pinned apps, Quick Settings with a working Do Not Disturb toggle, and a Notifications flyout with one in-memory queue. The clock comes from kernel ticks; there is no RTC driver yet.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">13</span>
+            <h3>Shared toolkit and theme</h3>
+            <p>One Rust UI toolkit and theme for every base app: labels, buttons, text field, list and title bar, dark, light and high-contrast tokens, and keyboard focus order.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">14</span>
+            <h3>Files app</h3>
+            <p>Browse <code>/disk</code> and read-only <code>/ram</code>, copy files with a progress bar and cancel cleanup, rename, create folders and delete. Disk-full and bad FAT32 names are refused cleanly, and host checks confirm the volume stays consistent.</p>
+          </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">15</span>
+            <h3>Tickless idle and display scaling</h3>
+            <p>An idle desktop arms the APIC timer for the next deadline only (1 timer interrupt over 10 seconds instead of 1000). Scaling at 100, 125, 150 and 200 percent follows the framebuffer width or <code>forgeframe.scale=</code>, with scaled layouts and console font.</p>
+          </li>
         </ol>
       </div>
     </section>
@@ -148,17 +188,53 @@
         <div class="section-head">
           <p class="eyebrow">03 — Real screenshots</p>
           <h2 id="screenshots-title">From a real QEMU run</h2>
-          <p class="lead">No mock-ups. The boot and shell images are real QEMU captures recorded with <code>scripts/screenshot.py</code>; the specimen is rendered from the font source.</p>
+          <p class="lead">No mock-ups. Every desktop, boot and shell image is a real QEMU screendump; the Forgeframe Console specimen is rendered from the font source. Gallery images load lazily.</p>
         </div>
         <div class="shots">
-          <figure class="shot">
-            <img src="assets/boot-screen.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Forgeframe boot screen: the white frame-corner mark with an orange ember diamond above the Forgeframe OS wordmark on a dark background, with four Forgeframe Console status lines below.">
-            <figcaption><strong>Boot screen.</strong> Real QEMU capture at 1280x800: the Forgeframe mark and wordmark on <code>#0c0f14</code>, with the Forgeframe Console status block below.</figcaption>
-          </figure>
           <div class="shots__row">
+            <figure class="shot">
+              <img src="assets/desktop.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe desktop at 1280x800: the Forgeframe Toolkit window on the dark desktop, with the centred taskbar showing Start, Search, pinned and running apps, tray icons and the clock.">
+              <figcaption><strong>Desktop and taskbar.</strong> Real QEMU capture at 1280x800: the Forgeframe Toolkit window on the <code>#1b2430</code> desktop and the centred taskbar with Start, Search, pinned and running apps, tray and clock.</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="assets/desktop-start.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe Start menu open over the desktop: a search field, six pinned app icons and the Recommended area.">
+              <figcaption><strong>Start menu.</strong> Opened from the taskbar Start button: search field, six pinned apps and the Recommended area.</figcaption>
+            </figure>
+          </div>
+          <div class="shots__row">
+            <figure class="shot">
+              <img src="assets/desktop-quick-settings.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe Quick Settings flyout: Network, Sound and Power tiles marked Unavailable and a focused Do Not Disturb tile set to Off.">
+              <figcaption><strong>Quick Settings.</strong> Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="assets/desktop-notification.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe Notifications flyout: the clock and December 2026 calendar above one notification from a failed Terminal launch.">
+              <figcaption><strong>Notifications.</strong> Clock and December 2026 calendar above one notification from a failed Terminal launch (Terminal is not installed yet).</figcaption>
+            </figure>
+          </div>
+          <div class="shots__row">
+            <figure class="shot">
+              <img src="assets/files-disk.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe Files app showing the /disk FAT32 volume with folders, files and sizes.">
+              <figcaption><strong>Files at <code>/disk</code>.</strong> A real FAT32 scratch volume listed with Name, Type and Size, with <code>/disk</code> and read-only <code>/ram</code> in the sidebar.</figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="assets/files-copy.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe Files app with a Copying dialog showing a progress bar and Cancel button while release.bin copies to release copy.bin.">
+              <figcaption><strong>Files copy in progress.</strong> <code>release.bin</code> copying to <code>release copy.bin</code> in 4 KiB chunks with a progress bar and Cancel.</figcaption>
+            </figure>
+          </div>
+          <div class="shots__row">
+            <figure class="shot">
+              <img src="assets/desktop-200.webp" width="1600" height="1200" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe desktop at 200% display scale and 1600x1200, with the scaled taskbar, icons and Files window showing /disk.">
+              <figcaption><strong>200% display scale.</strong> Real QEMU capture at 1600x1200 with <code>forgeframe.scale=200</code>: scaled taskbar, icons and Files window with no clipped controls.</figcaption>
+            </figure>
             <figure class="shot">
               <img src="assets/shell-session.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Forgeframe shell session showing the output of dir /disk/bin and a run of the args program with exit status 7.">
               <figcaption><strong>Shell session.</strong> Real QEMU capture after <code>dir /disk/bin</code> and <code>args alpha beta exit=7</code>, rendered with Forgeframe Console 16x32 glyphs at 2x.</figcaption>
+            </figure>
+          </div>
+          <div class="shots__row">
+            <figure class="shot">
+              <img src="assets/boot-screen.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Forgeframe boot screen: the white frame-corner mark with an orange ember diamond above the Forgeframe OS wordmark on a dark background, with four Forgeframe Console status lines below.">
+              <figcaption><strong>Boot screen.</strong> Real QEMU capture at 1280x800: the Forgeframe mark and wordmark on <code>#0c0f14</code>, with the Forgeframe Console status block below.</figcaption>
             </figure>
             <figure class="shot">
               <img src="assets/font-specimen.webp" width="720" height="870" loading="lazy" decoding="async" alt="Forgeframe Console font specimen: heading, hand-drawn 16x32 ASCII sheet, every glyph in ASCII, Latin-1, box drawing, block elements and the replacement glyph, plus a sample shell session.">
@@ -174,12 +250,12 @@
         <div class="roadmap__aside">
           <p class="eyebrow">04 — Roadmap</p>
           <h2 id="roadmap-title">M0 to M8</h2>
-          <p class="lead">M0 to M3 are done. M4 to M8 are planned. A Done claim needs a passing gate in this repository.</p>
+          <p class="lead">M0 to M4 are done. M5 to M8 are planned. A Done claim needs a passing gate in this repository.</p>
           <ul class="legend" aria-label="Status legend">
             <li><span class="legend__dot legend__dot--done" aria-hidden="true"></span>Done</li>
             <li><span class="legend__dot" aria-hidden="true"></span>Planned</li>
           </ul>
-          <p class="roadmap__next"><span class="mono-label">Next</span>M4A — framebuffer compositor and window model.</p>
+          <p class="roadmap__next"><span class="mono-label">Next</span>M5 — networking and storage.</p>
           <p class="section-link"><a class="text-link" href="https://github.com/theantipopau/Forgeframe/blob/main/docs/roadmap.md">Read the full roadmap</a></p>
         </div>
         <ol class="timeline" data-roadmap>
@@ -231,16 +307,16 @@
               <p>Read-only RAM filesystem, interrupt routing, console input, shell, PCI and virtio-blk, FAT32 and exec from disk.</p>
             </div>
           </li>
-          <li class="milestone">
+          <li class="milestone milestone--done">
             <span class="milestone__node" aria-hidden="true"></span>
             <svg class="milestone__leg" viewBox="0 0 2 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
               <path class="milestone__leg-ghost" d="M1 0 V100"/>
               <path class="milestone__leg-progress" d="M1 0 V100" pathLength="1"/>
             </svg>
             <div class="milestone__body">
-              <div class="milestone__meta"><span class="milestone__id">M4</span><span class="badge">Planned</span></div>
+              <div class="milestone__meta"><span class="milestone__id">M4</span><span class="badge badge--done">Done</span></div>
               <h3>Desktop slice</h3>
-              <p>Compositor and window model, input, taskbar, Start menu, shared toolkit and theme, Files app.</p>
+              <p>Compositor and window model, mouse and keyboard input, taskbar, Start menu, Quick Settings and notifications, shared toolkit and theme, Files app, tickless idle and display scaling at 100 to 200 percent.</p>
             </div>
           </li>
           <li class="milestone">

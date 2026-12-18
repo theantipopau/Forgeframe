@@ -11,8 +11,8 @@ and network services, ship free open-source Rust apps as the default, use few
 resources and boot quickly. The same kernel also aims to run as a lightweight,
 headless server edition.
 
-**Status:** Early development. Boots in QEMU. Not usable as a daily operating
-system or server yet.
+**Status:** Early development. Boots in QEMU only. Not usable as a daily
+operating system or server yet.
 
 Project website: <https://theantipopau.github.io/Forgeframe/>
 
@@ -170,12 +170,58 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   non-zero exit or `killed: <reason>` for a killed child. Malformed, oversize
   and disallowed paths are refused cleanly; a crashing disk program kills only
   itself and the shell survives.
+- **Desktop compositor and windows:** a ring-3 compositor draws the desktop,
+  rounded window borders, title bars and a software cursor with damage-tracked
+  redraw. The M4A gate checks real QEMU pixels at 256 and 512 MiB, window
+  create/move/resize/raise/hide/show/destroy damage, zero copies on an idle
+  desktop, a crashed client losing only its own window, and the kernel console
+  restored when the compositor dies.
+- **Mouse, keyboard and focus:** PS/2 mouse on IRQ12 and keyboard input route
+  through the compositor. The M4B gate drives real QMP mouse and key events for
+  click focus, title-bar drag, pointer clamping, wheel, Alt+Tab and Win+D,
+  checks focused-only keyboard routing, 1920x1080 shared buffers and no leaks.
+- **Taskbar, Start menu, Quick Settings and notifications:** the M4C gate
+  checks the centred taskbar, Start search and pinned grid, launching Files
+  from Start, Quick Settings with a working Do Not Disturb toggle, the
+  notification flyout with dismiss and Clear all, the tick-based clock (no RTC
+  yet), idle halting and no leaks at 1280x800 and 800x600 (256 and 512 MiB).
+- **Shared toolkit and theme:** the M4D gate checks one Rust UI toolkit - label,
+  buttons, text field, list and title bar with dark, light and high-contrast
+  tokens - using real typed input, Tab/Shift+Tab focus, Enter/Space
+  activation, list selection, wheel scrolling, malformed-font fallback and no
+  leaks.
+- **Files app:** the M4E gate checks navigation of `/disk` and read-only
+  `/ram`, copy with progress and cancel cleanup, disk-full refusal and cleanup,
+  rename, new folder, FAT32 name validation, delete confirm/cancel, running
+  `/disk/bin/files` in a second window and Alt+Tab focus. Host FAT32 and 7-Zip
+  checks confirm the volume stays consistent, and a 60-window cap probe proves
+  refused windows leave no handles, mappings or objects behind.
 - **Tickless idle and display scaling:** when no process is ready, the local
   APIC timer is armed for the next deadline only (one-shot, with periodic
-  fallback); a 10-second idle desktop uses 1 timer interrupt instead of 1000.
-  Display scale follows the framebuffer width at 100/125/150/200 percent with
-  the `forgeframe.scale=` boot override, scaled toolkit/shell/Files layouts and
-  the 8x16 or 16x32 console font.
+  fallback); the M4F gate measures 1 timer interrupt over a 10-second idle
+  desktop against 1000 periodic ticks, checks the 1-second sleep probe and the
+  clock wake, and proves display scale at 100/125/150/200 percent (resolution
+  rule and `forgeframe.scale=` boot override), unclipped scaled
+  toolkit/shell/Files layouts and the 8x16 or 16x32 console font.
+
+## Desktop screenshots
+
+Real QEMU screendumps (QMP `screendump`) from a normal `scripts/build.sh
+--desktop` boot with a FAT32 scratch disk, 256 MiB, QEMU TCG. No mock-ups. The
+200% image uses `forgeframe.scale=200` at 1600x1200 so the scaled layout is not
+clipped.
+
+| Desktop with taskbar | Start menu open |
+| --- | --- |
+| ![Forgeframe desktop with taskbar](imgs/desktop.png)<br>*Desktop and taskbar at 1280x800: the Forgeframe Toolkit window on the `#1b2430` desktop, with the centred taskbar (Start, Search, pinned and running apps, tray, clock).* | ![Forgeframe Start menu open](imgs/desktop-start.png)<br>*Start menu opened from the taskbar Start button: search field, six pinned apps and the Recommended area.* |
+| Quick Settings | Notifications |
+| ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from a failed Terminal launch (Terminal is not installed yet).* |
+| Files showing /disk | Files copy in progress |
+| ![Forgeframe Files app showing /disk](imgs/files-disk.png)<br>*Files at `/disk`: a real FAT32 scratch volume listed with Name, Type and Size, with `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `release.bin` copying to `release copy.bin` in 4 KiB chunks with a progress bar and Cancel.* |
+
+![Forgeframe desktop at 200% display scale](imgs/desktop-200.png)
+
+*200% display scale at 1600x1200 (`forgeframe.scale=200`): scaled taskbar, icons and Files window with no clipped controls.*
 
 ### Detailed evidence
 
@@ -473,7 +519,7 @@ README.md
 CONTRIBUTING.md
 LICENSE-MIT, LICENSE-APACHE
 .github/                issue templates and pull request template
-imgs/                   brand assets and real QEMU screenshots
+imgs/                   brand assets and real QEMU screenshots (boot, shell, desktop and Files)
 fonts/                  OFL-1.1 Forgeframe font licence, console font source and specimen
 kernel/                 freestanding no_std Rust kernel crate
   src/main.rs           boot sequence and gate wiring
@@ -587,6 +633,13 @@ the ICO, the site WebPs, the boot logo input and the review sheet from them
 | `imgs/boot-screen-800x600.png` | 800x600 | Real QEMU boot screenshot at 800x600 (downscale 2) |
 | `imgs/shell-session.png` | 1280x800 | Real QEMU shell capture after `dir /disk/bin` and `/disk/bin` program `args alpha beta exit=7` (Forgeframe Console 16x32 at 2x) |
 | `imgs/shell-session-800x600.png` | 800x600 | Real QEMU shell capture at 800x600 after the same `/disk/bin` listing and program run (Forgeframe Console 8x16 at 1x) |
+| `imgs/desktop.png` | 1280x800 | Real QEMU desktop capture: toolkit window, desktop and taskbar |
+| `imgs/desktop-start.png` | 1280x800 | Real QEMU desktop capture with the Start menu open |
+| `imgs/desktop-quick-settings.png` | 1280x800 | Real QEMU desktop capture with Quick Settings open |
+| `imgs/desktop-notification.png` | 1280x800 | Real QEMU desktop capture with one notification in the Notifications flyout |
+| `imgs/files-disk.png` | 1280x800 | Real QEMU desktop capture of Files showing `/disk` |
+| `imgs/files-copy.png` | 1280x800 | Real QEMU desktop capture of one Files copy in progress |
+| `imgs/desktop-200.png` | 1600x1200 | Real QEMU desktop capture at 200% display scale (`forgeframe.scale=200`) |
 
 ## Licence
 

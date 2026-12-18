@@ -73,14 +73,32 @@ SOFTWARE.
 | `assets/boot-screen.webp` | `imgs/boot-screen.png` | Real QEMU boot capture, 1280x800, lossless WebP. |
 | `assets/shell-session.webp` | `imgs/shell-session.png` | Real QEMU shell capture, 1280x800, lossless WebP. |
 | `assets/font-specimen.webp` | `fonts/console/specimen.png` | Forgeframe Console specimen, 720x870, lossless WebP. |
-| `assets/mark.webp` | `assets/brand/src/mark_dark.svg` | Dark-background Forgeframe mark, 64x64, lossless WebP. |
+| `assets/mark.webp` | `assets/brand/src/mark_dark.svg` | Dark-background Forgeframe mark, 128x128, lossless WebP. |
+| `assets/wordmark.webp` | `assets/brand/src/wordmark.svg` | "Forgeframe OS" wordmark, 1064x163, lossless WebP. |
 | `assets/favicon.png` | `assets/brand/src/app_icon_512.svg` | Forgeframe application icon, 64x64 PNG. |
+| `assets/desktop.webp` | `imgs/desktop.png` | Real QEMU desktop capture, 1280x800, lossless WebP. |
+| `assets/desktop-start.webp` | `imgs/desktop-start.png` | Real QEMU capture with Start open, 1280x800, lossless WebP. |
+| `assets/desktop-quick-settings.webp` | `imgs/desktop-quick-settings.png` | Real QEMU capture with Quick Settings open, 1280x800, lossless WebP. |
+| `assets/desktop-notification.webp` | `imgs/desktop-notification.png` | Real QEMU capture with one notification, 1280x800, lossless WebP. |
+| `assets/files-disk.webp` | `imgs/files-disk.png` | Real QEMU capture of Files showing `/disk`, 1280x800, lossless WebP. |
+| `assets/files-copy.webp` | `imgs/files-copy.png` | Real QEMU capture of a Files copy in progress, 1280x800, lossless WebP. |
+| `assets/desktop-200.webp` | `imgs/desktop-200.png` | Real QEMU capture at 200% scale, 1600x1200, lossless WebP. |
 
 All brand images are rendered from the SVG sources in `assets/brand/src/` by
 `scripts/brand_asset.py`; the mark is the frame-corner-and-ember design with
 brand ink `#1b2430` / white and brand orange `#ff8a3d`, and the wordmark is
 the hand-drawn "Forgeframe OS" lettering (white or brand ink "Forgeframe",
-interface blue `#4c9aff` "OS").
+interface blue `#4c9aff` "OS"). The desktop screenshots are real QEMU
+screendumps (QMP `screendump`) from a normal desktop-profile boot; the site
+gallery shows the same files as the README and no mock-ups are used.
+
+## First-load budget
+
+The first-load transfer is **57,558 bytes** (`index.html`, `styles.css`,
+`site.js`, `favicon.png`, `mark.webp`, `wordmark.webp` and the hero
+`desktop.webp`) - about 11% of the 500 KB budget. All 10 gallery images use
+`loading="lazy"` and add 61,654 bytes when scrolled (about 119 KB for the
+whole page).
 
 The Forgeframe brand assets belong to the Forgeframe project. Code in the
 repository is dual-licensed under **MIT OR Apache-2.0**. Fonts and font
