@@ -153,8 +153,9 @@ Site assets rendered from the same sources:
 | File | Size | Shows |
 | --- | --- | --- |
 | `site/assets/favicon.png` | 64x64 | App icon PNG |
-| `site/assets/mark.webp` | 64x64 | Dark-background mark on a dark tile, lossless WebP |
-| `site/assets/hero-banner.webp` | 1672x501 | Hero banner, lossless WebP |
+| `site/assets/mark.webp` | 128x128 | Dark-background mark on a dark tile, lossless WebP |
+| `site/assets/wordmark.webp` | 1064x163 | "Forgeframe OS" wordmark from `wordmark.svg`, lossless WebP |
+| `site/assets/hero-banner.webp` | 1672x501 | Brand banner, lossless WebP |
 | `site/assets/boot-screen.webp` | 1280x800 | Lossless WebP of `imgs/boot-screen.png` |
 
 The kernel boot logo (`build/generated/boot_logo.bin`) is built at build time
@@ -167,6 +168,10 @@ by `scripts/logo_asset.py` from the rendered white mark
 These files do not change: `imgs/shell-session.png` and
 `imgs/shell-session-800x600.png` (terminal captures),
 `site/assets/shell-session.webp` and `site/assets/font-specimen.webp`.
+The M4 desktop screenshots (`imgs/desktop.png`, `desktop-start.png`,
+`desktop-quick-settings.png`, `desktop-notification.png`, `files-disk.png`,
+`files-copy.png`, `desktop-200.png`) are real QEMU screendumps; their
+`site/assets/*.webp` copies are lossless WebP encodings, not brand renders.
 `assets/brand/reference/old-boot-screen.png` and
 `assets/brand/reference/old-wordmark.png` keep the pre-v2 1280x800 QEMU
 capture and the old raster wordmark only for the old-versus-new comparisons

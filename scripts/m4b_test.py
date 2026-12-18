@@ -30,7 +30,8 @@ MARKER_A = m4a.MARKER_A
 MARKER_B = m4a.MARKER_B
 FRAME7_A = m4a.FRAME7_A
 FRAME7_B = m4a.FRAME7_B
-FOCUS_BORDER = (0xFF, 0xFF, 0xFF)
+FOCUS_BORDER = m4a.FOCUS_ACCENT
+CURSOR_WHITE = (0xFF, 0xFF, 0xFF)
 
 CURSOR_RE = re.compile(rb"FORGEFRAME: m4b compositor cursor x=(-?\d+) y=(-?\d+)")
 CURSOR_INIT_RE = re.compile(rb"FORGEFRAME: m4b compositor cursor-init x=(-?\d+) y=(-?\d+)")
@@ -231,28 +232,30 @@ def check_pixels(checks: m4a.Checks, width: int, height: int, pixels: bytes) -> 
     if width != 1280 or height != 800:
         return
     # Window A was dragged by its title bar from (120,100) to (360,560) and is
-    # focused, so it has the distinct white focus border. Window B stays put
-    # and unfocused with the original orange border.
+    # focused, so it has the accent border. Window B stays put and unfocused
+    # with the neutral border token.
     points = [
-        ("desktop background (10,10)", 10, 10, DESKTOP),
-        ("old window A area is desktop (121,110)", 121, 110, DESKTOP),
-        ("old window A area is desktop (138,142)", 138, 142, DESKTOP),
+        ("wallpaper top-left (10,10)", 10, 10, m4a.wallpaper_colour(10, height)),
+        ("old window A area is wallpaper (121,110)", 121, 110, m4a.wallpaper_colour(110, height)),
+        ("old window A area is wallpaper (138,142)", 138, 142, m4a.wallpaper_colour(142, height)),
         ("focused window A left border (361,570)", 361, 570, FOCUS_BORDER),
-        ("focused window A title bar (382,572)", 382, 572, TITLE),
-        ("focused window A marker (378,602)", 378, 602, MARKER_A),
-        ("focused window A frame-7 content (462,686)", 462, 686, FRAME7_A),
-        ("focused window A bottom border (490,747)", 490, 747, FOCUS_BORDER),
+        ("focused window A title bar (490,572)", 490, 572, TITLE),
+        ("focused window A marker (378,610)", 378, 610, MARKER_A),
+        ("focused window A frame-7 content (462,694)", 462, 694, FRAME7_A),
+        ("focused window A bottom border (490,755)", 490, 755, FOCUS_BORDER),
         ("window B still at old left border (561,310)", 561, 310, BORDER),
-        ("window B marker (578,342)", 578, 342, MARKER_B),
-        ("window B frame-7 content (662,426)", 662, 426, FRAME7_B),
-        ("software cursor white pixel (493,578)", 493, 578, FOCUS_BORDER),
-        ("desktop between old A and B (400,400)", 400, 400, DESKTOP),
+        ("window B marker (578,350)", 578, 350, MARKER_B),
+        ("window B frame-7 content (662,434)", 662, 434, FRAME7_B),
+        ("software cursor white pixel (493,578)", 493, 578, CURSOR_WHITE),
+        ("wallpaper between old A and B (400,400)", 400, 400, m4a.wallpaper_colour(400, height)),
     ]
     for label, x, y, expected in points:
         actual = m4a.pixel_at(pixels, width, x, y)
         checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
     focus_pixels = m4a.count_colour(pixels, width, height, FOCUS_BORDER)
-    checks.ok(focus_pixels > 100, f"focused border and cursor drawn in white ({focus_pixels} pixels)")
+    checks.ok(focus_pixels > 100, f"focused accent border drawn in accent ({focus_pixels} pixels)")
+    cursor_pixels = m4a.count_colour(pixels, width, height, CURSOR_WHITE)
+    checks.ok(cursor_pixels > 10, f"software cursor drawn in white ({cursor_pixels} pixels)")
 
 
 def check_logs(checks: m4a.Checks, log: str, wheel_sent: bool) -> None:

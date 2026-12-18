@@ -95,6 +95,7 @@ COMMITTED_OUTPUTS = (
     "imgs/forgeframe.ico",
     "site/assets/mark.webp",
     "site/assets/favicon.png",
+    "site/assets/wordmark.webp",
     "site/assets/hero-banner.webp",
     "site/assets/boot-screen.webp",
     "assets/brand/brand_sheet.png",
@@ -1211,9 +1212,13 @@ def build(out_root: str, repo_root: str, include_sheet: bool = True, quiet: bool
     hero = render_svg(_source_path("hero_banner.svg"), 1672, 501, image_cache)
     emit_raster("imgs/hero_banner_ondark.png", hero)
 
-    # Site assets: mark (dark tile, 64 px), hero banner, boot screen.
-    site_mark = render_svg(_source_path("mark_dark.svg"), 64, 64, image_cache)
-    emit("site/assets/mark.webp", webp_lossless.encode_webp_lossless(64, 64, site_mark.rgba_list()))
+    # Site assets: mark (dark tile, 128 px), wordmark, hero banner, boot screen.
+    site_mark = render_svg(_source_path("mark_dark.svg"), 128, 128, image_cache)
+    emit("site/assets/mark.webp", webp_lossless.encode_webp_lossless(128, 128, site_mark.rgba_list()))
+    emit(
+        "site/assets/wordmark.webp",
+        webp_lossless.encode_webp_lossless(1064, 163, wordmark.rgba_list()),
+    )
     emit(
         "site/assets/hero-banner.webp",
         webp_lossless.encode_webp_lossless(1672, 501, hero.rgba_list()),

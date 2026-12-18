@@ -40,8 +40,13 @@ CRASH_EXIT = 75  # (0x25 << 1) | 1
 PROMPT = b"forgeframe> "
 
 DESKTOP = (0x1B, 0x24, 0x30)
-BORDER = (0xFF, 0x8A, 0x3D)
+WALLPAPER_TOP = (0x1B, 0x24, 0x30)
+WALLPAPER_BOTTOM = (0x10, 0x18, 0x22)
+BORDER = (0x3A, 0x4A, 0x5E)
+FOCUS_ACCENT = (0x4C, 0x9A, 0xFF)
 TITLE = (0x2B, 0x3A, 0x4D)
+HOVER = (0x34, 0x46, 0x5C)
+PRESSED = (0x1F, 0x5F, 0xA8)
 MARKER_A = (0xFF, 0xD2, 0x3D)
 MARKER_B = (0x3D, 0xD6, 0xFF)
 FRAME7_A = (0x3F, 0xA0, 0xE0)
@@ -101,6 +106,14 @@ def parse_ppm(path: str) -> tuple[int, int, bytes]:
 def pixel_at(pixels: bytes, width: int, x: int, y: int) -> tuple[int, int, int]:
     offset = (y * width + x) * 3
     return pixels[offset], pixels[offset + 1], pixels[offset + 2]
+
+
+def wallpaper_colour(y: int, height: int) -> tuple[int, int, int]:
+    """Match the compositor's integer gradient at row y of a dark wallpaper."""
+    t = (y * 255) // (height - 1) if height > 1 else 0
+    return tuple(
+        a + int((b - a) * t / 255) for a, b in zip(WALLPAPER_TOP, WALLPAPER_BOTTOM)
+    )
 
 
 def count_colour(pixels: bytes, width: int, height: int, colour: tuple[int, int, int]) -> int:
@@ -268,40 +281,33 @@ def check_desktop_pixels(checks: Checks, width: int, height: int, pixels: bytes)
     if width != 1280 or height != 800:
         return
     points = [
-        ("desktop background (10,10)", 10, 10, DESKTOP),
+        ("wallpaper top-left (10,10)", 10, 10, wallpaper_colour(10, height)),
         ("window A border (121,110)", 121, 110, BORDER),
-        ("window A title bar (140,110)", 140, 110, TITLE),
-        ("window A marker (138,142)", 138, 142, MARKER_A),
-        ("window A frame-7 content (222,226)", 222, 226, FRAME7_A),
-        ("window A bottom border (250,287)", 250, 287, BORDER),
-        ("desktop right of A (385,110)", 385, 110, DESKTOP),
+        ("window A title bar (200,110)", 200, 110, TITLE),
+        ("window A marker (138,150)", 138, 150, MARKER_A),
+        ("window A frame-7 content (222,234)", 222, 234, FRAME7_A),
+        ("window A bottom border (250,295)", 250, 295, BORDER),
+        ("wallpaper right of A (385,110)", 385, 110, wallpaper_colour(110, height)),
         ("window B border (561,310)", 561, 310, BORDER),
-        ("window B title bar (580,310)", 580, 310, TITLE),
-        ("window B marker (578,342)", 578, 342, MARKER_B),
-        ("window B frame-7 content (662,426)", 662, 426, FRAME7_B),
-        ("desktop between windows (400,400)", 400, 400, DESKTOP),
+        ("window B title bar (640,310)", 640, 310, TITLE),
+        ("window B marker (578,350)", 578, 350, MARKER_B),
+        ("window B frame-7 content (662,434)", 662, 434, FRAME7_B),
+        ("wallpaper between windows (400,400)", 400, 400, wallpaper_colour(400, height)),
     ]
     for label, x, y, expected in points:
         actual = pixel_at(pixels, width, x, y)
         checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
 
 
-def check_toolkit_desktop_pixels(checks: Checks, width: int, height: int, pixels: bytes) -> None:
+def check_desktop_profile_pixels(checks: Checks, width: int, height: int, pixels: bytes) -> None:
     checks.ok(width == 1280 and height == 800, f"screenshot is 1280x800 (got {width}x{height})")
     if width != 1280 or height != 800:
         return
     points = [
-        ("desktop background (10,10)", 10, 10, DESKTOP),
-        ("toolkit window border (121,110)", 121, 110, BORDER),
-        ("toolkit window title bar (140,110)", 140, 110, TITLE),
-        ("toolkit window title text (451,109)", 451, 109, TEXT),
-        ("toolkit window content surface (130,134)", 130, 134, SURFACE),
-        ("toolkit heading text (140,148)", 140, 148, TEXT),
-        ("toolkit text field background (142,218)", 142, 218, FIELD_BG),
-        ("toolkit Apply button fill (142,266)", 142, 266, BUTTON),
-        ("toolkit Disabled button fill (278,266)", 278, 266, DISABLED),
-        ("toolkit list background (142,322)", 142, 322, LIST_BG),
-        ("desktop right of window (700,200)", 700, 200, DESKTOP),
+        ("wallpaper top-left (10,10)", 10, 10, wallpaper_colour(10, height)),
+        ("wallpaper centre with no demo window (700,300)", 700, 300, wallpaper_colour(300, height)),
+        ("taskbar top border (640,752)", 640, 752, BORDER),
+        ("taskbar surface (300,776)", 300, 776, SURFACE),
     ]
     for label, x, y, expected in points:
         actual = pixel_at(pixels, width, x, y)
@@ -331,11 +337,11 @@ def check_gate_log(checks: Checks, log: str) -> None:
     )
     checks.ok(
         "FORGEFRAME: m4a compositor window-create" in log
-        and "x=120 y=100 w=256 h=160 outer=260x188 z=0" in log,
+        and "x=120 y=100 w=256 h=160 outer=260x196 z=0" in log,
         "window A created at 120,100 256x160 z=0",
     )
     checks.ok(
-        "x=560 y=300 w=256 h=160 outer=260x188 z=1" in log,
+        "x=560 y=300 w=256 h=160 outer=260x196 z=1" in log,
         "window B created at 560,300 256x160 z=1",
     )
     checks.ok(
@@ -504,21 +510,33 @@ def check_crash_pixels(checks: Checks, width: int, height: int, pixels: bytes) -
 
 def check_desktop_log(checks: Checks, log: str) -> None:
     checks.ok("FORGEFRAME: boot profile=desktop" in log, "boot profile is desktop")
-    checks.ok("FORGEFRAME: m4a desktop start profile=desktop" in log, "supervisor started desktop before shell")
-    checks.ok("FORGEFRAME: m4a compositor ready" in log, "compositor ready")
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m4a desktop start profile=desktop compositor-pid=\d+ shell-pid=\d+ live=\d+",
+            log,
+        )
+        is not None,
+        "supervisor started compositor and shell only on the desktop profile",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a compositor ready" in log
+        and "FORGEFRAME: m4c shell ready" in log,
+        "compositor and shell ready",
+    )
     checks.ok("FORGEFRAME: m4a fb mapped" in log, "compositor mapped framebuffer")
     checks.ok("FORGEFRAME: m3b shell ready" in log, "shell started with desktop")
     checks.ok(
-        "FORGEFRAME: m4d demo ready window=1 w=480 h=360 title=Forgeframe Toolkit" in log,
-        "toolkit demo created its window and title",
+        "FORGEFRAME: m4c shell taskbar shown w=1280 h=48" in log,
+        "shell drew the taskbar without a demo window",
     )
     checks.ok(
-        "FORGEFRAME: m4d demo idle action=channel-recv-block" in log,
-        "toolkit demo blocked in channel_recv when idle",
+        "FORGEFRAME: m4g compositor wallpaper source=svg theme=dark size=1280x800 cached=yes"
+        in log,
+        "compositor rendered the SVG wallpaper once for the screen",
     )
     checks.ok(
-        "FORGEFRAME: m4d compositor title-set" in log and "len=18" in log,
-        "compositor drew the toolkit window title",
+        "FORGEFRAME: m4d demo" not in log and "toolkit-demo" not in log,
+        "desktop profile did not auto-launch the toolkit demo",
     )
     checks.ok(
         "FORGEFRAME: m4a compositor idle" in log and "action=input-read-block" in log,
@@ -573,10 +591,11 @@ def main() -> int:
             log = guest.serial_bytes.decode("utf-8", errors="replace")
             check_crash_log(checks, log)
         else:
-            ready = guest.wait_for(b"FORGEFRAME: m4d demo ready window=1 w=480 h=360 title=Forgeframe Toolkit")
-            checks.ok(ready, "desktop reached toolkit demo ready state")
+            ready = guest.wait_for(b"FORGEFRAME: m4c shell taskbar shown w=1280 h=48")
+            checks.ok(ready, "desktop reached taskbar shown state with no demo window")
+            time.sleep(0.3)
             width, height, pixels = guest.capture(png_path)
-            check_toolkit_desktop_pixels(checks, width, height, pixels)
+            check_desktop_profile_pixels(checks, width, height, pixels)
             prompt_ok = guest.wait_for(PROMPT, timeout=30.0)
             checks.ok(prompt_ok, "shell prompt appeared over COM1")
             if prompt_ok:

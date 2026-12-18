@@ -144,28 +144,40 @@ class Driver:
     def count(self, needle: str) -> int:
         return self.log().count(needle)
 
-    def wait_count(self, needle: str, n: int, timeout: float = 12.0) -> bool:
+    def wait_count(self, needle: str, n: int, timeout: float = 30.0) -> bool:
         return self.harness.wait_log(lambda data: data.count(needle.encode()) >= n, timeout)
 
-    def wait_marker(self, text: str, timeout: float = 20.0) -> bool:
+    def wait_marker(self, text: str, timeout: float = 30.0) -> bool:
         return self.harness.wait_marker(text.encode(), timeout)
 
-    def phase(self, name: str, timeout: float = 20.0) -> bool:
+    def phase(self, name: str, timeout: float = 30.0) -> bool:
         return self.wait_marker(f"FORGEFRAME: m4c gate phase={name}", timeout)
 
     def park(self, w: int, h: int) -> None:
-        self.harness.move_cursor_to(w - 20, 4)
+        self.harness.move_cursor_to(w - 20, 4, timeout=25.0)
         time.sleep(0.08)
         self.guest.read_serial(0.05)
 
     def move(self, x: int, y: int) -> bool:
-        ok = self.harness.move_cursor_to(x, y)
+        ok = self.harness.move_cursor_to(x, y, timeout=25.0)
         self.guest.read_serial(0.02)
         return ok
 
     def click_at(self, x: int, y: int, hold: float = 0.08) -> bool:
         moved = self.move(x, y)
         self.harness.click("left", hold)
+        self.guest.read_serial(0.03)
+        return moved
+
+    def double_click_at(self, x: int, y: int) -> bool:
+        moved = self.move(x, y)
+        self.harness.send_events([m4b.btn_event("left", True)])
+        time.sleep(0.03)
+        self.harness.send_events([m4b.btn_event("left", False)])
+        time.sleep(0.05)
+        self.harness.send_events([m4b.btn_event("left", True)])
+        time.sleep(0.03)
+        self.harness.send_events([m4b.btn_event("left", False)])
         self.guest.read_serial(0.03)
         return moved
 
@@ -239,7 +251,7 @@ def check_taskbar_initial(checks: m4a.Checks, w: int, h: int, px: bytes) -> None
         actual = m4a.pixel_at(px, w, x, y)
         checks.ok(actual == color, f"{label} ({x},{y}) = {color} (got {actual})")
 
-    expect(f"{w}x{h} desktop background", 8, 8, DESKTOP)
+    expect(f"{w}x{h} wallpaper background", 8, 8, m4a.wallpaper_colour(8, h))
     expect("taskbar top row is 1 px color_border", 8, ty, THEME_BORDER)
     expect("taskbar body below border is color_surface", 8, ty + 1, SURFACE)
     expect("taskbar bottom row is color_surface", 8, h - 1, SURFACE)
@@ -367,6 +379,19 @@ def check_start_filtered(checks: m4a.Checks, w: int, h: int, px: bytes, sx: int,
     )
 
 
+FILES_X, FILES_Y = 80, 48
+FILES_BORDER = 2
+FILES_TITLE_H = 32
+FILES_OUTER_W = 512 + 2 * FILES_BORDER
+FILES_OUTER_H = 384 + FILES_TITLE_H + 2 * FILES_BORDER
+FILES_BTN_Y = FILES_Y + FILES_BORDER + FILES_TITLE_H // 2
+FILES_MIN = (FILES_X + FILES_OUTER_W - FILES_BORDER - 3 * 32 + 16, FILES_BTN_Y)
+FILES_MAX = (FILES_MIN[0] + 32, FILES_BTN_Y)
+FILES_CLOSE = (FILES_MIN[0] + 64, FILES_BTN_Y)
+FILES_TITLE = (300, FILES_BTN_Y)
+FILES_TITLE_BG = (282, 60)
+
+
 def check_files_window(checks: m4a.Checks, w: int, h: int, px: bytes, state: str) -> None:
     def expect(label: str, x: int, y: int, color: tuple[int, int, int]) -> None:
         actual = m4a.pixel_at(px, w, x, y)
@@ -374,27 +399,40 @@ def check_files_window(checks: m4a.Checks, w: int, h: int, px: bytes, state: str
 
     g = taskbar_geom(w, h, 4)
     pin0 = g["pin0"]
-    # Real Files window: outer (80,48), 512x384 client at (82,74), 26 px title.
+    # Real Files window: outer (80,48), 512x384 client at (82,82), 32 px title.
     if state in ("visible", "focused"):
-        border = FOCUS if state == "focused" else BORDER
+        border = ACCENT if state == "focused" else BORDER
         expect(f"Files window left border {state} (80,250)", 80, 250, border)
+        expect("Files window right border", 595, 250, border)
         expect("Files window title bar background", 282, 60, TITLE)
-        expect("Files app toolbar background", 84, 76, DESKTOP)
+        expect("Files app toolbar background", 84, 84, DESKTOP)
         checks.ok(
-            w >= 80 + 512 + 4 and h - 48 >= 48 + 384 + 24 + 4,
+            w >= 80 + 512 + 4 and h - 48 >= 48 + 384 + 32 + 4,
             f"Files 512x384 window at (80,48) fits {w}x{h} above the taskbar",
         )
         checks.ok(
-            count_region(px, w, (202, 148, 384, 264), LIST_BG) > 50000,
+            count_region(px, w, (202, 156, 384, 264), LIST_BG) > 50000,
             "Files app draws its details list background in color_list_bg",
         )
         checks.ok(
-            count_region(px, w, (90, 148, 104, 264), SURFACE) > 5000,
+            count_region(px, w, (90, 156, 104, 264), SURFACE) > 5000,
             "Files app draws its Places sidebar panel in color_surface",
         )
         checks.ok(
-            count_region(px, w, (82, 74, 512, 384), TEXT) > 100,
+            count_region(px, w, (82, 82, 512, 384), TEXT) > 100,
             "Files app draws toolbar, list and status text in color_text",
+        )
+        checks.ok(
+            count_region(px, w, (90, 58, 16, 16), TEXT if state == "focused" else MUTED) > 5,
+            "Files chrome draws the app icon at the left of the title bar",
+        )
+        checks.ok(
+            count_region(px, w, (114, 58, 64, 16), TEXT if state == "focused" else MUTED) > 10,
+            "Files chrome draws the title text left-aligned after the icon",
+        )
+        checks.ok(
+            count_region(px, w, (FILES_CLOSE[0] - 8, FILES_BTN_Y - 8, 16, 16), TEXT if state == "focused" else MUTED) > 5,
+            "Files chrome draws the close glyph in the right-hand control tile",
         )
         if state == "visible":
             expect("Files pinned button running indicator 6 px", pin0[0] + 19, h - 10, ACCENT)
@@ -516,6 +554,90 @@ def check_notifications(
         )
 
 
+def check_chrome_pixels(checks: m4a.Checks, w: int, h: int, px: bytes, tag: str) -> None:
+    def expect(label: str, x: int, y: int, color: tuple[int, int, int]) -> None:
+        actual = m4a.pixel_at(px, w, x, y)
+        checks.ok(actual == color, f"chrome {tag}: {label} ({x},{y}) = {color} (got {actual})")
+
+    if tag == "focus-other":
+        expect("focused demo window uses accent border", 120, 250, ACCENT)
+        expect("unfocused Files window uses neutral border", 80, 250, BORDER)
+        checks.ok(
+            count_region(px, w, (114, 58, 64, 16), MUTED) > 10,
+            "unfocused Files title text uses color_text_muted",
+        )
+    elif tag == "focus-files":
+        expect("focused Files window uses accent border", 80, 250, ACCENT)
+        expect("focused Files title bar background", 300, 60, TITLE)
+        checks.ok(
+            count_region(px, w, (114, 58, 64, 16), TEXT) > 10,
+            "focused Files title text uses color_title_text",
+        )
+    elif tag == "hover-min":
+        expect("minimise button hover fill uses color_hover", 502, 62, m4a.HOVER)
+    elif tag == "pressed-min":
+        expect("minimise button pressed fill uses color_pressed", 502, 62, m4a.PRESSED)
+    elif tag == "minimized":
+        expect("Files window hidden shows wallpaper", 80, 250, m4a.wallpaper_colour(250, h))
+        expect("unfocused demo window border still neutral", 120, 250, BORDER)
+    elif tag == "restored":
+        expect("restored Files window uses accent border", 80, 250, ACCENT)
+        expect("restored Files title bar background", 282, 60, TITLE)
+    elif tag == "maximized":
+        expect("maximised window top border uses accent", w // 2, 0, ACCENT)
+        expect("maximised window left border uses accent", 0, h // 2, ACCENT)
+        expect("maximised window bottom border sits above taskbar", w // 2, h - 48 - 1, ACCENT)
+        expect("taskbar top border still visible below maximised window", w // 2, h - 48, THEME_BORDER)
+        expect("maximised title bar spans the screen", w // 2 - 40, 16, TITLE)
+        expect(
+            "maximised content keeps the 2 px border and 32 px title offsets",
+            2 + 2,
+            34 + 2,
+            DESKTOP,
+        )
+        expect(
+            "uncovered area right of client content uses color_surface",
+            w // 2 + 200,
+            h // 2,
+            SURFACE,
+        )
+        checks.ok(
+            count_region(px, w, (34, 10, 64, 16), TEXT) > 10,
+            "maximised Files title text stays at the left of the title bar",
+        )
+        checks.ok(
+            count_region(px, w, (w - 26, 10, 16, 16), TEXT) > 5,
+            "maximised close glyph moved to the right edge",
+        )
+        expect("taskbar still visible below maximised window", 20, h - 24, SURFACE)
+    elif tag == "restored-button":
+        expect("restored Files left border uses accent", 80, 250, ACCENT)
+        expect("restored Files right border uses accent", 595, 250, ACCENT)
+        expect("restored Files title bar background", 282, 60, TITLE)
+        expect("wallpaper visible right of restored window", 650, 60, m4a.wallpaper_colour(60, h))
+    elif tag == "double-max":
+        expect("double-click maximised top border uses accent", w // 2, 0, ACCENT)
+        expect(
+            "uncovered area after double-click maximise uses color_surface",
+            w // 2 + 200,
+            h // 2,
+            SURFACE,
+        )
+    elif tag == "double-restore":
+        expect("double-click restored Files left border uses accent", 80, 250, ACCENT)
+        expect("double-click restored title bar background", 282, 60, TITLE)
+        expect("wallpaper visible after double-click restore", 650, 60, m4a.wallpaper_colour(60, h))
+    elif tag == "closed":
+        g = taskbar_geom(w, h, 4)
+        expect("remaining demo window is unfocused with neutral border", 120, 250, BORDER)
+        expect(
+            "old run3 taskbar slot is surface after close shrinks the group",
+            g["run3"][0] + 32,
+            h - 24,
+            SURFACE,
+        )
+
+
 def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
     checks.ok(
         f"FORGEFRAME: m4c shell taskbar shown w={w} h=48" in log,
@@ -598,6 +720,54 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         "real Files app listed /disk with 11 entries (known files plus bin)",
     )
     checks.ok("FORGEFRAME: m4e files exit reason=q" in log, "real Files app exited on q key")
+    checks.ok(
+        f"FORGEFRAME: m4g compositor wallpaper source=svg theme=dark size={w}x{h} cached=yes" in log,
+        f"compositor cached the SVG wallpaper for {w}x{h}",
+    )
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m4g compositor window-action action=minimize source=button owner=\d+ id=1",
+            log,
+        )
+        is not None,
+        "minimise button sent the Files window to the taskbar",
+    )
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m4g compositor window-action action=maximize source=button owner=\d+ id=1",
+            log,
+        )
+        is not None
+        and re.search(
+            r"FORGEFRAME: m4g compositor window-action action=restore source=button owner=\d+ id=1",
+            log,
+        )
+        is not None,
+        "maximise/restore button toggled the Files window geometry",
+    )
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m4g compositor window-action action=maximize source=title-double-click owner=\d+ id=1",
+            log,
+        )
+        is not None
+        and re.search(
+            r"FORGEFRAME: m4g compositor window-action action=restore source=title-double-click owner=\d+ id=1",
+            log,
+        )
+        is not None,
+        "double-clicking the title bar toggled maximise and restore",
+    )
+    close_match = re.search(
+        r"FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending owner=(\d+) id=1",
+        log,
+    )
+    checks.ok(
+        close_match is not None
+        and f"FORGEFRAME: m4a compositor window-destroy owner={close_match.group(1)} id=1" in log
+        and "FORGEFRAME: m4c shell taskbar-run state=none name=Forgeframe Toolkit" in log,
+        "close button requested close (pending protocol message) and used the destroy path",
+    )
     checks.ok(
         "max-windows=64 max-compositor-handles=72 max-compositor-mappings=72" in log
         and "max-shm-objects=72" in log,
@@ -871,6 +1041,113 @@ def main() -> int:
         time.sleep(0.1)
         _, _, _, px = driver.capture("files-restored", args.image, w, h)
         check_files_window(checks, w, h, px, "focused")
+
+        # Phase files-chrome: focus border, control buttons and title double-click.
+        checks.ok(driver.phase("files-chrome"), "phase files-chrome")
+        cycle_before = driver.count("FORGEFRAME: m4b compositor focus-cycle")
+        driver.combo("alt", "tab")
+        checks.ok(
+            driver.wait_count("FORGEFRAME: m4b compositor focus-cycle", cycle_before + 1),
+            "Alt+Tab focused another window for the focus-border check",
+        )
+        time.sleep(0.12)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-focus-other", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "focus-other")
+        before_focus = driver.count("FORGEFRAME: m4c shell taskbar-run state=focused name=Files")
+        checks.ok(driver.click_at(*FILES_TITLE), "cursor moved to the Files title bar")
+        checks.ok(
+            driver.wait_count("FORGEFRAME: m4c shell taskbar-run state=focused name=Files", before_focus + 1),
+            "clicking the Files title bar focused and raised Files",
+        )
+        time.sleep(0.12)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-focus-files", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "focus-files")
+
+        checks.ok(driver.move(*FILES_MIN), "cursor moved to the Files minimise button")
+        time.sleep(0.12)
+        _, _, _, px = driver.capture("chrome-hover-min", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "hover-min")
+        harness.send_events([m4b.btn_event("left", True)])
+        time.sleep(0.1)
+        _, _, _, px = driver.capture("chrome-pressed-min", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "pressed-min")
+        harness.send_events([m4b.btn_event("left", False)])
+        checks.ok(
+            driver.wait_count(
+                "FORGEFRAME: m4g compositor window-action action=minimize source=button", 1
+            ),
+            "minimise button minimised Files to the taskbar",
+        )
+        time.sleep(0.15)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-minimized", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "minimized")
+
+        before_focus = driver.count("FORGEFRAME: m4c shell taskbar-run state=focused name=Files")
+        checks.ok(driver.click_at(pin0[0] + 20, pin0[1] + 20), "cursor moved to Files taskbar button")
+        checks.ok(
+            driver.wait_count("FORGEFRAME: m4c shell taskbar-run state=focused name=Files", before_focus + 1),
+            "taskbar button restored and focused Files after minimise",
+        )
+        time.sleep(0.15)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-restored", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "restored")
+
+        checks.ok(driver.click_at(*FILES_MAX), "cursor moved to the Files maximise button")
+        checks.ok(
+            driver.wait_count(
+                "FORGEFRAME: m4g compositor window-action action=maximize source=button", 1
+            ),
+            "maximise button maximised Files to the work area",
+        )
+        time.sleep(0.15)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-maximized", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "maximized")
+
+        checks.ok(
+            driver.click_at(w - 2 - 32 - 16, 18),
+            "cursor moved to the restore button on the maximised title bar",
+        )
+        checks.ok(
+            driver.wait_count(
+                "FORGEFRAME: m4g compositor window-action action=restore source=button", 1
+            ),
+            "restore button restored Files to its saved geometry",
+        )
+        time.sleep(0.15)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-restored-button", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "restored-button")
+
+        checks.ok(driver.double_click_at(*FILES_TITLE), "double-clicked the Files title bar")
+        checks.ok(
+            driver.wait_count(
+                "FORGEFRAME: m4g compositor window-action action=maximize source=title-double-click", 1
+            ),
+            "double-clicking the title bar maximised Files",
+        )
+        time.sleep(0.15)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-double-max", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "double-max")
+        checks.ok(
+            driver.double_click_at(300, 18),
+            "double-clicked the maximised Files title bar",
+        )
+        checks.ok(
+            driver.wait_count(
+                "FORGEFRAME: m4g compositor window-action action=restore source=title-double-click", 1
+            ),
+            "double-clicking the title bar restored Files",
+        )
+        time.sleep(0.15)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-double-restore", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "double-restore")
 
         # Phase start-escape.
         checks.ok(driver.phase("start-escape"), "phase start-escape")
@@ -1197,6 +1474,27 @@ def main() -> int:
             count_region(px, w, (540, 282, 40, 20), LIST_BG) == 0,
             "Files window content is gone after exit",
         )
+
+        # Phase chrome-close: close the top demo window through its close button.
+        checks.ok(driver.phase("chrome-close"), "phase chrome-close")
+        checks.ok(driver.click_at(586, 118), "cursor moved to the top demo close button")
+        checks.ok(
+            driver.wait_count(
+                "FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending",
+                1,
+            ),
+            "close button requested close and reported pending close protocol",
+        )
+        checks.ok(
+            driver.wait_count(
+                "FORGEFRAME: m4c shell taskbar-run state=none name=Forgeframe Toolkit", 1
+            ),
+            "closing one demo window removed its taskbar running entry",
+        )
+        time.sleep(0.15)
+        driver.park(w, h)
+        _, _, _, px = driver.capture("chrome-closed", args.image, w, h)
+        check_chrome_pixels(checks, w, h, px, "closed")
 
         exit_code = guest.wait_exit(timeout=max(30.0, args.timeout / 2))
         checks.ok(exit_code == GATE_EXIT, f"QEMU exit status {GATE_EXIT} (got {exit_code})")

@@ -1,0 +1,73 @@
+# Window chrome specification
+
+Status: **Specification** for M4G desktop polish. It follows
+[`design-language.md`](../design-language.md) and
+[`tokens.md`](tokens.md). The compositor draws every app window frame; the
+shared toolkit and apps draw only the client content inside it.
+
+All dimensions are logical pixels at 100% display scale. At 125, 150 and 200
+percent every metric, hit target and glyph scales with `ui::scale::px`
+(round half up, minimum 1 px).
+
+## Frame metrics
+
+| Metric | Value |
+| --- | --- |
+| Border | 2 px, inside the outer rounded rectangle |
+| Corner radius | 8 px (`radius_md`) |
+| Title bar height | 32 px, inside the border |
+| Title bar icon | 16x16 logical box, left at border + 8 px, vertically centred |
+| Title text | `font_scale_body`, left aligned at border + 8 + 16 + 8 px |
+| Window control button | 32x32 logical, full title bar height |
+| Control order (left to right) | minimise, maximise/restore, close, flush right |
+| Control glyph box | 16x16 logical, centred in the button |
+| Minimum hit target | 32x32 logical per control button |
+
+The outer window is `w + 2 * border` wide and `h + border + title bar + border`
+high for a `w x h` client buffer. Client content starts at outer
+`(border, border + title bar)`.
+
+## Colours and states
+
+- The focused window border is `color_accent` (`#4c9aff` in the default
+  themes). Unfocused windows use the neutral `color_border` token (`#3a4a5e`
+  in dark). Only the focused window uses the accent border.
+- The title bar fill is `color_title_bg`. The title text and icon use
+  `color_title_text` when the window is focused and `color_text_muted` when it
+  is unfocused.
+- A control button is transparent over the title bar at rest, fills with
+  `color_hover` on hover and `color_pressed` while the pointer is held on it.
+  Its glyph uses `color_title_text` when focused, hovered or pressed and
+  `color_text_muted` otherwise.
+- The close glyph is an X, the maximise glyph is a square outline and the
+  restore glyph is two overlapping square outlines. The minimise glyph is a
+  short horizontal line.
+- State is never carried by colour alone: the title text brightness, the
+  accent border and the distinct button glyphs carry the state too.
+
+## Actions
+
+- **Minimise:** hides the window, clears focus when it owned focus, and leaves
+  a running button on the taskbar. Clicking the taskbar button restores and
+  focuses the window.
+- **Maximise / restore:** maximises the window to the work area (the screen
+  above the taskbar, `screen height - taskbar height`) and remembers its
+  previous position. Restore returns it to that position. The client buffer
+  and content size do not change; uncovered content area uses
+  `color_surface`. A maximised window cannot be dragged.
+- **Title double-click:** toggles maximise and restore, same as the
+  maximise/restore button.
+- **Close:** the compositor sends the client a close request. No close-request
+  message exists in the current IPC protocol, so this is requested from the
+  kernel owner; until it lands, close uses the existing window destroy path
+  (unmap buffer, forget focus, remove window, tell the shell). The compositor
+  logs `window-action action=close close-request=pending`.
+- Clicking a control button raises and focuses its window first, like a click
+  on the title bar.
+
+## Log lines
+
+The compositor logs:
+- `FORGEFRAME: m4g compositor window-action action=minimize|maximize|restore|close source=button|title-double-click owner=<pid> id=<id> ...`
+- `FORGEFRAME: m4a compositor window-destroy owner=<pid> id=<id>` for the
+  existing destroy path.

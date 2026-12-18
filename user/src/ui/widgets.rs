@@ -488,8 +488,8 @@ impl List {
 pub struct TitleBar;
 
 impl TitleBar {
-    /// Draw a title bar with the title right-aligned so it never collides with
-    /// the left-side title-bar hit area used by the compositor.
+    /// Draw a title bar with the title left-aligned after the app icon slot,
+    /// matching the window chrome in `docs/specs/window-chrome.md`.
     pub fn draw(
         canvas: &mut Canvas,
         font: &Font,
@@ -508,9 +508,7 @@ impl TitleBar {
             return;
         }
         let scale = theme.font_scale_body;
-        let text_w = font::text_width(font, title, scale);
-        let max_x = rect.x + rect.w - theme.space_sm - text_w;
-        let tx = max_x.max(rect.x + theme.space_sm);
+        let tx = rect.x + scale::px(32);
         let ty = rect.y + (rect.h - font::CELL_HEIGHT * scale) / 2;
         let old = canvas.clip();
         canvas.set_clip(rect);

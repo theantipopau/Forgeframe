@@ -432,6 +432,10 @@ def check_logs(checks: m4a.Checks, cfg: dict, log: str) -> None:
         f"{name}: toolkit demo ready log reports scaled window size",
     )
     checks.ok(
+        f"FORGEFRAME: m4g compositor wallpaper source=svg theme=dark size={w}x{h} cached=yes" in log,
+        f"{name}: compositor cached the SVG wallpaper for {w}x{h}",
+    )
+    checks.ok(
         "FORGEFRAME: FATAL" not in log and "FORGEFRAME: M4F PASS" in log,
         f"{name}: kernel gate passed with no FATAL line",
     )
@@ -493,10 +497,18 @@ def run_config(
         _, _, _, px = driver.capture("desktop", image, w, h)
         g = taskbar_geom(w, h, scale, 0)
         ty = g["ty"][1]
-        expect_pixel(checks, f"{name} desktop above taskbar", px, w, 20, ty - 2, DESKTOP)
+        expect_pixel(
+            checks,
+            f"{name} wallpaper above taskbar",
+            px,
+            w,
+            20,
+            ty - 2,
+            m4a.wallpaper_colour(ty - 2, h),
+        )
         expect_pixel(checks, f"{name} taskbar top border", px, w, 20, ty, BORDER)
         expect_pixel(checks, f"{name} taskbar surface mid", px, w, 20, h - p(24, scale), SURFACE)
-        fox, foy = p(80, scale) + 2, p(48, scale) + 2 + 24
+        fox, foy = p(80, scale) + p(2, scale), p(48, scale) + p(2, scale) + p(32, scale)
         expect_pixel(checks, f"{name} Files toolbar bg", px, w, fox + p(4, scale), foy + p(10, scale), DESKTOP)
         expect_pixel(
             checks,
@@ -659,7 +671,16 @@ def run_config(
         )
         time.sleep(0.12)
         _, _, _, px = driver.capture("toolkit", image, w, h)
-        tox, toy = p(120, scale) + 2, p(100, scale) + 2 + 24
+        tox, toy = p(120, scale) + p(2, scale), p(100, scale) + p(2, scale) + p(32, scale)
+        expect_pixel(
+            checks,
+            f"{name} toolkit title bar background",
+            px,
+            w,
+            p(120, scale) + p(250, scale),
+            p(100, scale) + p(2, scale) + p(16, scale),
+            m4a.TITLE,
+        )
         expect_pixel(
             checks,
             f"{name} toolkit window surface",

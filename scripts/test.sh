@@ -1348,6 +1348,22 @@ fi
 echo "BRAND ASSETS: PASS (marks, lockup, banner, app icon, ICO, site WebPs, boot logo, wordmark and brand sheet match a fresh SVG render)"
 
 # ---------------------------------------------------------------------------
+# Wallpaper asset: the compositor embeds a compact generated description of
+# the original SVG wallpaper sources in assets/wallpaper/. --check regenerates
+# it and compares byte for byte with the committed Rust data.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== wallpaper asset: regenerate from SVG sources and compare with committed data =="
+if ! python scripts/wallpaper_asset.py --check \
+    > build/logs/wallpaper-check.out 2> build/logs/wallpaper-check.err; then
+    echo "WALLPAPER ASSETS: FAIL (generated data differs from assets/wallpaper SVG sources)"
+    cat build/logs/wallpaper-check.out
+    cat build/logs/wallpaper-check.err
+    exit 1
+fi
+echo "WALLPAPER ASSETS: PASS (user/src/wallpaper_data.rs matches a fresh SVG source render)"
+
+# ---------------------------------------------------------------------------
 # M3C test-only syscall check on the normal build. The normal image has no
 # m3c-gate-test feature: its kernel must not contain the gate-only block
 # syscall handler, and calling the old number 9 or the reserved test-range
@@ -1713,7 +1729,7 @@ for size in 256M 512M; do
     for res in 1280x800 800x600; do
         echo ""
         echo "== M4C gate: $size $res (taskbar, Start, Files launch, Quick Settings, notifications, idle, no leaks) =="
-        python scripts/m4c_test.py             --image build/forgeframe-test-m4c-gate.img             --memory "$size"             --resolution "$res"             --log-prefix "build/logs/m4c-gate-$size-$res"             --png-prefix "build/screenshots/m4c-gate-$size-$res"             --timeout 180
+        python scripts/m4c_test.py             --image build/forgeframe-test-m4c-gate.img             --memory "$size"             --resolution "$res"             --log-prefix "build/logs/m4c-gate-$size-$res"             --png-prefix "build/screenshots/m4c-gate-$size-$res"             --timeout 240
         if [[ $? -ne 0 ]]; then
             M4C_FAIL=1
         fi
