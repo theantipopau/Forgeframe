@@ -15,7 +15,7 @@ if [[ ! -f build/generated/console_font.bin ]]; then
         --out build/generated/console_font.bin \
         --manifest build/generated/console_font.txt
 fi
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/terminal.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -41,6 +41,7 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m4c-files build/user
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4c-test-client build/user/m4c-test-client.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4e-cap-probe build/user/m4e-cap-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4f-probe build/user/m4f-probe.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-terminal build/user/terminal.elf
 python scripts/ramfs_image.py \
     --source-dir user/ramfs \
     --out build/user/ramfs.img \

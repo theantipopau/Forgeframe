@@ -57,11 +57,19 @@ high for a `w x h` client buffer. Client content starts at outer
   `color_surface`. A maximised window cannot be dragged.
 - **Title double-click:** toggles maximise and restore, same as the
   maximise/restore button.
-- **Close:** the compositor sends the client a close request. No close-request
-  message exists in the current IPC protocol, so this is requested from the
-  kernel owner; until it lands, close uses the existing window destroy path
-  (unmap buffer, forget focus, remove window, tell the shell). The compositor
-  logs `window-action action=close close-request=pending`.
+- **Close:** the compositor sends the window owner a fixed 64-byte
+  `MSG_WINDOW_CLOSE` (kind `0x800C`, flags `0`, sender_pid `0`, arg0 = window
+  id, arg1..arg4 = `0`, handle `0`) through `channel_send` and logs
+  `window-action action=close close-request=sent`. The client owns the close:
+  the toolkit client and Files destroy their own window with
+  `MSG_WINDOW_DESTROY` and the compositor logs `window-destroy`. Tests and
+  non-interactive apps stay alive after destroying a closed window. Files
+  asks for confirmation first only when a copy is running: Cancel resumes the
+  copy; Close stops it, deletes the partial copy, destroys the window and
+  exits. The Terminal app destroys its window and exits. If the close request
+  cannot be queued, the compositor logs `close-request=failed ret=<code>` and
+  falls back to the existing destroy path (unmap buffer, forget focus, remove
+  window, tell the shell).
 - Clicking a control button raises and focuses its window first, like a click
   on the title bar.
 
@@ -69,5 +77,7 @@ high for a `w x h` client buffer. Client content starts at outer
 
 The compositor logs:
 - `FORGEFRAME: m4g compositor window-action action=minimize|maximize|restore|close source=button|title-double-click owner=<pid> id=<id> ...`
-- `FORGEFRAME: m4a compositor window-destroy owner=<pid> id=<id>` for the
-  existing destroy path.
+- `FORGEFRAME: m4a compositor window-destroy owner=<pid> id=<id>` when the
+  window is destroyed.
+- `FORGEFRAME: m4c shell taskbar-run state=none name=<app>` when the shell
+  removes the taskbar running entry after the client destroys its window.

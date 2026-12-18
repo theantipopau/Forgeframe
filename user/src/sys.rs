@@ -97,6 +97,8 @@ pub const MSG_SHELL_SCREEN: u32 = 0x8007;
 pub const MSG_SHELL_NOTIFY: u32 = 0x8008;
 pub const MSG_SHELL_REAP: u32 = 0x8009;
 pub const MSG_SHELL_STATE_ACK: u32 = 0x800B;
+/// M4H compositor -> client window close request: arg0 = window id.
+pub const MSG_WINDOW_CLOSE: u32 = 0x800C;
 /// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
 /// exists only in the M3C gate kernel image.
 pub const SYS_BLOCK: u64 = 0x7F00;

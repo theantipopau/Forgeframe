@@ -2370,10 +2370,32 @@ fn close_window(index: usize) {
     if window.shell {
         return;
     }
-    // No close-request message exists in the current IPC protocol; this is
-    // requested from the kernel owner. Until it lands, close uses the existing
-    // destroy path (also logged by destroy_window_at).
-    put(b"FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending owner=");
+    // M4H close protocol: ask the owner to close with MSG_WINDOW_CLOSE. The
+    // client destroys its own window (after any confirmation). If the request
+    // cannot be queued, fall back to the existing compositor destroy path.
+    let request = sys::Message {
+        kind: sys::MSG_WINDOW_CLOSE,
+        flags: 0,
+        sender_pid: 0,
+        arg0: window.id,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let sent = sys::channel_send(window.owner, &request);
+    if sent == 0 {
+        put(b"FORGEFRAME: m4g compositor window-action action=close source=button close-request=sent owner=");
+        put_u64(window.owner);
+        put(b" id=");
+        put_u64(window.id);
+        put(b"\r\n");
+        return;
+    }
+    put(b"FORGEFRAME: m4g compositor window-action action=close source=button close-request=failed ret=");
+    put_i64(sent);
+    put(b" owner=");
     put_u64(window.owner);
     put(b" id=");
     put_u64(window.id);
