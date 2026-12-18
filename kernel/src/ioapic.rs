@@ -3,8 +3,10 @@
 //! Every IOAPIC address comes from the MADT, is mapped as its own 4 KiB page in
 //! the higher-half MMIO window with uncached NX permissions, and is checked by
 //! a page-table walk. Redirection entries for ISA IRQ1 (keyboard) and IRQ4
-//! (COM1) are programmed with source overrides applied; every other entry is
-//! masked.
+//! (COM1), plus IRQ12 when the desktop profile needs it, are programmed with
+//! source overrides applied; every other entry starts masked. M5A caches the
+//! mapped bases and MADT routes so virtio-blk can program its PCI INTx line at
+//! runtime and mask it again on teardown.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -35,6 +37,11 @@ static IOAPIC_FIRST_ID: AtomicU64 = AtomicU64::new(0);
 static IOAPIC_MASKED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static IOAPIC_UNMASKED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static IOAPIC_VERIFIED: AtomicBool = AtomicBool::new(false);
+static IOAPIC_CACHED_READY: AtomicBool = AtomicBool::new(false);
+static mut CACHED_MADT: Madt = Madt::EMPTY;
+static mut CACHED_VIRT: [u64; acpi::MAX_IOAPICS] = [0; acpi::MAX_IOAPICS];
+static mut CACHED_ENTRIES: [u32; acpi::MAX_IOAPICS] = [0; acpi::MAX_IOAPICS];
+static mut CACHED_BOOT_APIC: u8 = 0;
 
 fn yes_no(value: bool) -> &'static str {
     if value {
@@ -311,6 +318,17 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8, include_mouse:
     IOAPIC_MASKED_TOTAL.store(masked_total, Ordering::Relaxed);
     IOAPIC_UNMASKED_TOTAL.store(unmasked_total, Ordering::Relaxed);
     IOAPIC_VERIFIED.store(all_ok, Ordering::SeqCst);
+    if all_ok {
+        // SAFETY: boot runs on a single core with interrupts disabled; later
+        // virtio-blk setup reads the cached MADT routes and mapped IOAPIC pages.
+        unsafe {
+            *core::ptr::addr_of_mut!(CACHED_MADT) = *madt;
+            *core::ptr::addr_of_mut!(CACHED_VIRT) = virt_bases;
+            *core::ptr::addr_of_mut!(CACHED_ENTRIES) = entries;
+            *core::ptr::addr_of_mut!(CACHED_BOOT_APIC) = boot_apic_id;
+        }
+        IOAPIC_CACHED_READY.store(true, Ordering::SeqCst);
+    }
     if include_mouse {
         kprintln!(
             "FORGEFRAME: m4b ioapic mask ioapics={} total-entries={} masked={} unmasked={} entries-verified={} walker-verified={} dest-apic={} mouse-irq=12 mouse-vector=67",
@@ -335,6 +353,95 @@ pub fn init_and_program(madt: &Madt, hhdm: u64, boot_apic_id: u8, include_mouse:
         );
     }
     all_ok
+}
+
+/// Program one PCI interrupt line through the cached IOAPIC route table.
+/// Returns true only when the redirection entry was written and read back.
+pub fn program_irq(irq: u8, vector: u8) -> bool {
+    if !IOAPIC_CACHED_READY.load(Ordering::SeqCst) {
+        kprintln!("FORGEFRAME: m5a ioapic irq-program irq={} vector={} ok=no reason=not-ready", irq, vector);
+        return false;
+    }
+    // SAFETY: cached values were frozen during boot with interrupts disabled;
+    // this runs before the first user process or from scheduler setup.
+    let (madt, virt_bases, entries, boot_apic) = unsafe {
+        (
+            *core::ptr::addr_of!(CACHED_MADT),
+            *core::ptr::addr_of!(CACHED_VIRT),
+            *core::ptr::addr_of!(CACHED_ENTRIES),
+            *core::ptr::addr_of!(CACHED_BOOT_APIC),
+        )
+    };
+    let route = match acpi::effective_route(&madt, irq) {
+        Ok(route) => route,
+        Err(reason) => {
+            kprintln!("FORGEFRAME: m5a ioapic irq-program irq={} vector={} ok=no reason={}", irq, vector, reason);
+            return false;
+        }
+    };
+    let Some((index, entry)) = find_ioapic(&madt, route.gsi, &entries) else {
+        kprintln!("FORGEFRAME: m5a ioapic irq-program irq={} gsi={} vector={} ok=no reason=missing-ioapic", irq, route.gsi, vector);
+        return false;
+    };
+    let virt = virt_bases[index];
+    let low_reg = REG_REDIR_BASE + entry as u32 * 2;
+    let high_reg = low_reg + 1;
+    let low = redirection_low_word(&route, vector, false);
+    let high = (boot_apic as u32) << 24;
+    // SAFETY: index/entry are from the cached, boot-verified MADT and IOAPIC
+    // entry counts; the page is mapped uncached.
+    unsafe {
+        write_reg(virt, low_reg, low | MASKED_BIT);
+        write_reg(virt, high_reg, high);
+        write_reg(virt, low_reg, low);
+    }
+    // SAFETY: read back the entry just written.
+    let (read_low, read_high) = unsafe { (read_reg(virt, low_reg), read_reg(virt, high_reg)) };
+    let ok = (read_low & LOW_VERIFY_MASK) == (low & LOW_VERIFY_MASK)
+        && (read_high & HIGH_DEST_MASK) == (high & HIGH_DEST_MASK);
+    kprintln!(
+        "FORGEFRAME: m5a ioapic irq-program irq={} gsi={} vector={} ioapic-index={} entry={} polarity={} trigger={} dest-apic={} readback={}",
+        irq,
+        route.gsi,
+        vector,
+        index,
+        entry,
+        if route.active_low { "active-low" } else { "active-high" },
+        if route.level { "level" } else { "edge" },
+        boot_apic,
+        yes_no(ok)
+    );
+    ok
+}
+
+/// Mask one cached PCI interrupt route (used when leaving INTx completion).
+pub fn mask_irq(irq: u8) -> bool {
+    if !IOAPIC_CACHED_READY.load(Ordering::SeqCst) {
+        return false;
+    }
+    // SAFETY: as in `program_irq`.
+    let (madt, virt_bases, entries) = unsafe {
+        (
+            *core::ptr::addr_of!(CACHED_MADT),
+            *core::ptr::addr_of!(CACHED_VIRT),
+            *core::ptr::addr_of!(CACHED_ENTRIES),
+        )
+    };
+    let Ok(route) = acpi::effective_route(&madt, irq) else {
+        return false;
+    };
+    let Some((index, entry)) = find_ioapic(&madt, route.gsi, &entries) else {
+        return false;
+    };
+    let virt = virt_bases[index];
+    let low_reg = REG_REDIR_BASE + entry as u32 * 2;
+    // SAFETY: cached mapped IOAPIC entry.
+    unsafe {
+        let low = read_reg(virt, low_reg);
+        write_reg(virt, low_reg, low | MASKED_BIT);
+        let readback = read_reg(virt, low_reg);
+        readback & MASKED_BIT != 0
+    }
 }
 
 #[cfg(feature = "m3b-gate-test")]

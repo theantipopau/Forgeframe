@@ -56,9 +56,10 @@ in `docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md`,
   unchanged. There is no heap allocation in interrupt context; the heap stays at
   its baseline because process management uses static PCBs and static buffers.
 - Each PCB holds pid, state (`Ready`, `Running`, `Blocked`, `BlockedConsole`,
-  `Zombie`), parent pid, page-table root, guarded kernel stack, saved register
-  frame (`TrapFrame`), saved FPU/SSE state, per-process syscall state, exit
-  status and accounting counters.
+  `BlockedFsLock`, `BlockedChannel`, `BlockedSleep`, `BlockedInput`,
+  `BlockedDisk`, `Zombie`), parent pid, page-table root, guarded kernel stack,
+  saved register frame (`TrapFrame`), saved kernel continuation, saved FPU/SSE
+  state, per-process syscall state, exit status and accounting counters.
 - Pids are allocated monotonically and skip any pid still present in the table,
   including zombies, so a pid is not reused while a zombie exists.
 - `TIME_SLICE_TICKS = 2` on the APIC vector-64 timer (nominal 100 Hz, about
@@ -353,7 +354,7 @@ the test range. All other numbers are reserved and return `-1`
 | 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags: `1` read, `2` write, `4` create, `8` truncate, `16` append, `32` directory (`0` means read-only); M3A read-only RAM files, M3D adds VFS paths and `/disk` read/write/create |
 | 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; bad/closed fd returns `-1` |
 | 7 | assigned | `readdir(index, buf, len)` | `rdi` index, `rsi` buffer, `rdx` length; M3B legacy `/ram` root listing, kept for M3B gates |
-| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 112-byte read-only `SysInfo` (M3B's 13 fields plus M4F `display_scale_percent` as the 14th `u64`) |
+| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 144-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, and M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`; 18 8-byte fields, no padding) |
 | 9 | planned | `map(size, prot)` | reserved for the later memory slice; returns `-1` today |
 | 10 | assigned (M3D) | `unlink(path, len, 0)` | `rdi` path, `rsi` length; remove a file and free its chain; directories return `-9` |
 | 11 | assigned (M3D) | `mkdir(path, len, 0)` | `rdi` path, `rsi` length; create a directory with `.`/`..`; existing `-7`, missing parent `-5`, read-only `-3` |
@@ -577,14 +578,6 @@ and system over-limit refusals and no leaks.
 - **Layering:** the compositor draws base app/desktop pixels first, then
   non-flyout shell surfaces (taskbar), then flyout surfaces with rounded clip
   checks, so Start, Quick Settings and Notifications sit above app windows.
-- **Clock:** the shell reads `SYS_SYSINFO.ticks` and `tick_hz` and renders a
-  fixed epoch start `2026-12-17 00:00:00 UTC` (epoch day 20804, Thursday),
-  logging `clock source=none`. It sleeps with the wake-on-channel `SYS_SLEEP`
-  flag until the next minute boundary, logs `clock-update time=HH:MM`, redraws
-  only the taskbar clock rectangle, and at midnight redraws the date and the
-  calendar when Notifications is open. This overrides the spec `--:--` fallback
-  until an RTC exists.
-
 ### M4F tickless idle and display scale
 
 - **Timer modes:** the local APIC timer starts periodic at boot so all earlier
@@ -640,6 +633,64 @@ and system over-limit refusals and no leaks.
   baseline against the same 10-second tickless desktop idle window, clock wake
   at tick 6000 with the next deadline 12000, a 1-second (100-tick) sleep probe
   with a +2-tick tolerance, and uptime against elapsed time.
+
+### M5A clock and disk interrupts
+
+- **CMOS RTC clock.** At boot the kernel reads the CMOS RTC with NMI masked:
+  it waits for the update-in-progress flag to clear (bounded), takes two
+  snapshots until they match, decodes BCD or binary hours and 12/24-hour mode,
+  applies the century register, and validates the result as untrusted input
+  (range 1970..2199, month/day bounds, leap years). Any timeout, unstable read,
+  malformed value or impossible date is rejected and replaced by the fixed
+  start time `2026-12-17T00:00:00Z` (epoch 20804 days); the boot log records
+  `source=rtc valid=yes` or `source=fixed valid=no reason=<reason>`.
+- **Wall time and fixed time zone.** Wall time is the RTC epoch plus elapsed
+  ticks, exposed through `SYS_SYSINFO` as `wall_time_seconds`,
+  `wall_time_fraction_ticks`, `timezone_offset_minutes` and
+  `wall_time_rtc_valid` (144-byte struct, 18 `u64` fields, no padding). The
+  boot option `forgeframe.timezone=UTC|+HH:MM|-HH:MM` selects a fixed offset
+  in -12:00..+14:00 (default UTC); malformed or out-of-range values are logged
+  as `invalid-cmdline-ignored` and leave UTC in force. The shell logs
+  `clock source=rtc time=<HH:MM> date=<YYYY-MM-DD> tz=<+HH:MM>` (or
+  `clock source=none` on the kernel fallback), sleeps with the wake-on-channel
+  `SYS_SLEEP` flag until the next local minute boundary, logs
+  `clock-update time=HH:MM`, and redraws the taskbar, date and calendar.
+- **virtio-blk interrupt completion.** Driver init prefers MSI-X (one table
+  entry for queue 0 on vector 68), otherwise routes the legacy PCI INTx line
+  through the cached MADT/IOAPIC route to vector 68, otherwise keeps polling.
+  The boot option `forgeframe.blk=poll` forces polling for the comparison gate.
+  The IRQ handler only touches atomics and the device ISR/IRQ acknowledge; it
+  allocates nothing, takes no lock and prints nothing. Teardown disables the
+  interrupt and masks the INTx line.
+- **Blocking disk waits and idle halts.** A syscall that waits on disk I/O
+  (read/chdir/readdir/spawn under the filesystem lock) blocks the process in
+  `BlockedDisk`, saves its kernel continuation (`rip`, `rsp`, `rbx`, `rbp`,
+  `r12`..`r15`) and returns to the scheduler, which halts the CPU until the
+  next interrupt or the 200-tick disk deadline. The completion IRQ or the
+  deadline wakes the waiter via `complete_disk_waits()`; the resume path
+  restores the kernel GS state (`IA32_GS_BASE = syscall_state`,
+  `IA32_KERNEL_GS_BASE = 0`) and the saved continuation. A timeout falls back
+  to polling that request so a lost interrupt cannot hang the process, and
+  logs the fallback counter. `m5a blk stats label=<...>` records IRQ counts,
+  completion generation, blocked waits, IRQ/timeout wakeups, idle halts,
+  polled ops, fallback polls, requests and sectors.
+- **Bounded data caches and batch requests.** The runtime FAT32 layer keeps a
+  single 32 KiB read-ahead cache and a single 64 KiB write-behind cache, both
+  static (96 KiB total, no heap). The block driver chains up to eight 4 KiB
+  data frames in one request (12 owned DMA frames total, 64 sectors / 32768
+  bytes max), and `fsync`/clean unmount flush the data cache before metadata
+  and FSInfo. Cache hits and buffered writes avoid per-4 KiB blocking waits,
+  so interrupt throughput matches polling while `BlockedDisk` and idle halts
+  still occur on cache refills and flushes. Namespace changes and failed
+  flushes discard the caches; the M3C gate-only `SYS_BLOCK` syscall keeps its
+  1..8-sector limit.
+- **Files copy gate.** `scripts/m4e_test.py` streams a large copy in Files,
+  checks that `idle-wait-halts` and `blocked-waits` increase while I/O is in
+  flight and that progress reaches 65536 bytes, then cancels and checks clean
+  teardown. With `--compare-poll` it builds a second image with
+  `forgeframe.blk=poll` and re-runs the full M4E flow, requiring the
+  interrupt run's 65536-byte milestone tick to be no worse than polling (one
+  tick of jitter allowed).
 
 ## Fault containment proof
 

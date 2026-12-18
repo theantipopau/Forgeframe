@@ -146,6 +146,11 @@ pub struct SysInfo {
     pub max_shell_restarts: u64,
     pub console_pushed: u64,
     pub display_scale_percent: u64,
+    /// M5A wall clock from the kernel RTC and tick count.
+    pub wall_time_seconds: u64,
+    pub wall_time_fraction_ticks: u64,
+    pub timezone_offset_minutes: i64,
+    pub wall_time_rtc_valid: u64,
 }
 
 /// Fixed 32-byte M4B input event; layout matches kernel/src/input.rs.
@@ -253,6 +258,10 @@ impl SysInfo {
         max_shell_restarts: 0,
         console_pushed: 0,
         display_scale_percent: 100,
+        wall_time_seconds: 0,
+        wall_time_fraction_ticks: 0,
+        timezone_offset_minutes: 0,
+        wall_time_rtc_valid: 0,
     };
 }
 

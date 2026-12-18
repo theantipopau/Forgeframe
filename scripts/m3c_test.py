@@ -345,7 +345,8 @@ def check_driver_lifecycle(text: str, checks: Checks, label: str) -> None:
         r"device-features=0x([0-9a-f]{16}) guest-features=0x([0-9a-f]{16}) "
         r"feature-version-1=yes queue=0 queue-size=([0-9]+) desc=0x([0-9a-f]+) "
         r"avail=0x([0-9a-f]+) used=0x([0-9a-f]+) control=0x([0-9a-f]+) data=0x([0-9a-f]+) "
-        r"capacity-sectors=([0-9]+) completion=polled polled=yes dma-frames=([0-9]+) owned=yes",
+        r"capacity-sectors=([0-9]+) completion=(msix|intx|polled) polled=(yes|no) "
+        r"dma-frames=([0-9]+) owned=yes",
         text,
     )
     checks.ok(init_match is not None, f"{label}: virtio-blk init logged with negotiated features and queue")
@@ -373,8 +374,16 @@ def check_driver_lifecycle(text: str, checks: Checks, label: str) -> None:
             f"{label}: device capacity {init_match.group(10)} sectors equals scratch disk {SCRATCH_SECTORS}",
         )
         checks.ok(
-            int(init_match.group(11)) == 5,
-            f"{label}: driver records ownership of 5 DMA frames",
+            (init_match.group(11) == "polled") == (init_match.group(12) == "yes"),
+            f"{label}: completion mode and polled flag agree",
+        )
+        checks.ok(
+            init_match.group(11) in ("msix", "intx") and init_match.group(12) == "no",
+            f"{label}: virtio-blk completes through MSI-X or INTx interrupts",
+        )
+        checks.ok(
+            int(init_match.group(13)) == 12,
+            f"{label}: driver records ownership of 12 DMA frames",
         )
     teardown = re.search(
         r"FORGEFRAME: m3c virtio-blk teardown address=[0-9a-f:.]{12} reset=yes "
@@ -382,8 +391,8 @@ def check_driver_lifecycle(text: str, checks: Checks, label: str) -> None:
         text,
     )
     checks.ok(
-        teardown is not None and int(teardown.group(1)) == 5,
-        f"{label}: teardown resets the device and frees all 5 owned DMA frames",
+        teardown is not None and int(teardown.group(1)) == 12,
+        f"{label}: teardown resets the device and frees all 12 owned DMA frames",
     )
     errors = re.search(
         r"FORGEFRAME: m3c gate errors zero-length=yes past-end=yes misaligned=yes pass=yes",
@@ -420,7 +429,7 @@ def check_noleak_and_summary(
     summary = re.search(
         r"FORGEFRAME: M3C PASS checks=([0-9]+)/([0-9]+) mcfg-fixtures=13/13 "
         r"pci-source=(ecam|legacy) pci-devices=([0-9]+) virtio-blk=(bound|absent) "
-        r"driver=([a-z0-9-]+) queue-size=([0-9]+) completion=polled polled=(yes|no) "
+        r"driver=([a-z0-9-]+) queue-size=([0-9]+) completion=(?:polled|msix|intx) polled=(yes|no) "
         r"dma-frames=([0-9]+) capacity-sectors=([0-9]+) errors=([a-z-]+) "
         r"persistence=([a-z-]+) no-leaks=yes baseline-free-frames=([0-9]+) "
         r"free-frames=([0-9]+) baseline-allocated=([0-9]+) allocated=([0-9]+) "
@@ -446,12 +455,12 @@ def check_noleak_and_summary(
                 and summary.group(6) == "virtio-blk"
                 and int(summary.group(7)) == 16
                 and summary.group(8) == "yes"
-                and int(summary.group(9)) == 5
+                and int(summary.group(9)) == 12
                 and int(summary.group(10)) == SCRATCH_SECTORS
                 and summary.group(11) == "yes"
                 and summary.group(12) == "user-tested",
                 f"{label}: summary reports bound virtio-blk, queue 16, polled completion, "
-                f"5 DMA frames, errors=yes, persistence=user-tested",
+                f"12 DMA frames, errors=yes, persistence=user-tested",
             )
         else:
             checks.ok(

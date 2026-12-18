@@ -232,9 +232,15 @@ pub struct SysInfo {
     pub max_shell_restarts: u64,
     pub console_pushed: u64,
     pub display_scale_percent: u64,
+    /// M5A wall clock: UTC Unix epoch seconds, fractional ticks, signed fixed
+    /// time zone offset in minutes, and 1 when the RTC result is valid.
+    pub wall_time_seconds: u64,
+    pub wall_time_fraction_ticks: u64,
+    pub timezone_offset_minutes: i64,
+    pub wall_time_rtc_valid: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<SysInfo>() == 112);
+const _: () = assert!(core::mem::size_of::<SysInfo>() == 144);
 
 /// Crash statuses stored by `wait` are above this base; normal exit passes the
 /// user status through unchanged. The low bits are a documented kill reason.
@@ -590,6 +596,18 @@ pub fn set_user_gs_state(state_pointer: u64) {
     }
 }
 
+/// Program the GS bases for resuming a kernel-mode syscall continuation.
+/// The SYSCALL stub already executed `swapgs` before blocking, so GS must
+/// address this process's `SyscallState` and the kernel slot must be zero;
+/// the syscall exit stub reads `%gs:0` and then executes `swapgs` + `sysretq`.
+pub fn set_kernel_gs_state(state_pointer: u64) {
+    // SAFETY: same MSR ownership as `set_user_gs_state`.
+    unsafe {
+        cpu::write_msr(cpu::IA32_GS_BASE, state_pointer);
+        cpu::write_msr(cpu::IA32_KERNEL_GS_BASE, 0);
+    }
+}
+
 fn resume_kernel(value: u64) -> ! {
     // SAFETY: the caller is in the user exit/fault path on the process kernel
     // stack; the saved main-kernel RSP is valid and maps in the active root.
@@ -882,7 +900,7 @@ fn syscall_write(fd: u64, pointer: u64, length: u64) -> u64 {
 
 #[cfg(feature = "m3c-gate-test")]
 #[repr(align(512))]
-struct BlockBuffer([u8; crate::virtio_blk::MAX_REQUEST_BYTES]);
+struct BlockBuffer([u8; 8 * 512]);
 
 #[cfg(feature = "m3c-gate-test")]
 fn blk_error_code(error: crate::virtio_blk::BlkError) -> u64 {
@@ -910,7 +928,9 @@ fn syscall_block(frame: &SyscallFrame) -> u64 {
     if count == 0 {
         return blk_error_code(crate::virtio_blk::BlkError::ZeroLength);
     }
-    if count > crate::virtio_blk::MAX_REQUEST_SECTORS as u64 {
+    // The M3C gate syscall keeps its documented 8-sector cap; the block layer
+    // itself accepts larger scatter-gather requests for filesystem I/O.
+    if count > 8 {
         return blk_error_code(crate::virtio_blk::BlkError::TooLarge);
     }
     if pointer % 512 != 0 {
@@ -920,7 +940,7 @@ fn syscall_block(frame: &SyscallFrame) -> u64 {
     if pointer.checked_add(length as u64).is_none() {
         return E_BAD_POINTER;
     }
-    let mut buffer = BlockBuffer([0u8; crate::virtio_blk::MAX_REQUEST_BYTES]);
+    let mut buffer = BlockBuffer([0u8; 8 * 512]);
     let slice = &mut buffer.0[..length];
     let result = if operation == 0 {
         let out = match crate::virtio_blk::read_sectors(lba, slice) {

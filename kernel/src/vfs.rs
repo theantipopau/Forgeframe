@@ -32,6 +32,9 @@ pub const MAX_IO_BYTES: usize = 4096;
 pub const MAX_NAME_UNITS: usize = fat32::MAX_NAME_UNITS;
 pub const MAX_FILE_BYTES: u64 = fat32::MAX_FILE_BYTES;
 
+#[repr(align(512))]
+struct IoBuffer([u8; MAX_IO_BYTES]);
+
 // open flags (rdx of SYS_OPEN).
 pub const O_READ: u64 = 1;
 pub const O_WRITE: u64 = 2;
@@ -511,8 +514,9 @@ pub fn read_spawn_file(
                 size: entry.size,
                 hint_index: 0,
                 hint_cluster: 0,
+                epoch: 0,
             };
-            match fat32::read_at_runtime(&mut cursor, 0, &mut out[..size as usize]) {
+            match fat32::read_at_runtime(u32::MAX, u32::MAX, &mut cursor, 0, &mut out[..size as usize]) {
                 Ok(count) if count == size as usize => Ok((count, norm_len)),
                 Ok(_) => {
                     kprintln!(
@@ -798,6 +802,7 @@ fn open_op(
                             size: entry.size,
                             hint_index: 0,
                             hint_cluster: 0,
+                            epoch: 0,
                         };
                         kprintln!(
                             "FORGEFRAME: m3d fs create-file pid={} path=\"{}\" dir-cluster={} short-slot={} first-cluster={} result=ok",
@@ -931,6 +936,7 @@ fn open_op(
                 size: entry.size,
                 hint_index: 0,
                 hint_cluster: 0,
+                epoch: 0,
             };
             if trunc {
                 if let Err(reason) = fat32::truncate_entry(
@@ -971,6 +977,7 @@ fn open_op(
     }
 }
 
+#[inline(never)]
 fn read_op(
     root: u64,
     pid: u64,
@@ -1035,7 +1042,7 @@ fn read_op(
         );
         return E_BAD_POINTER as u64;
     }
-    let mut buffer = [0u8; MAX_IO_BYTES];
+    let mut buffer = IoBuffer([0u8; MAX_IO_BYTES]);
     let count = match fds[index].kind {
         FdKind::RamFile { file_index, offset } => {
             let Some(file) = ramfs::file(file_index as usize) else {
@@ -1043,7 +1050,7 @@ fn read_op(
             };
             let available = file.data.len().saturating_sub(offset as usize);
             let take = (length as usize).min(available);
-            buffer[..take].copy_from_slice(&file.data[offset as usize..offset as usize + take]);
+            buffer.0[..take].copy_from_slice(&file.data[offset as usize..offset as usize + take]);
             if let FdKind::RamFile { file_index, .. } = fds[index].kind {
                 fds[index].kind = FdKind::RamFile {
                     file_index,
@@ -1053,13 +1060,19 @@ fn read_op(
             take
         }
         FdKind::DiskFile {
-            dir_cluster: _,
-            short_slot: _,
+            dir_cluster,
+            short_slot,
             mut cursor,
             offset,
             append,
         } => {
-            let result = fat32::read_at_runtime(&mut cursor, offset as u64, &mut buffer[..length as usize]);
+            let result = fat32::read_at_runtime(
+                dir_cluster,
+                short_slot,
+                &mut cursor,
+                offset as u64,
+                &mut buffer.0[..length as usize],
+            );
             let take = match result {
                 Ok(count) => count,
                 Err(reason) => {
@@ -1115,7 +1128,7 @@ fn read_op(
         _ => return E_INVALID_ARGUMENT as u64,
     };
     if count != 0 {
-        if let Err(code) = copy_out(root, pointer, &buffer[..count]) {
+        if let Err(code) = copy_out(root, pointer, &buffer.0[..count]) {
             kprintln!(
                 "FORGEFRAME: m3d fs read refused pid={} reason=bad-pointer ptr=0x{:016x} len={} ret={}",
                 pid,
@@ -1129,6 +1142,7 @@ fn read_op(
     count as u64
 }
 
+#[inline(never)]
 fn write_op(
     root: u64,
     pid: u64,
@@ -1195,8 +1209,8 @@ fn write_op(
     if length == 0 {
         return 0;
     }
-    let mut buffer = [0u8; MAX_IO_BYTES];
-    if let Err(reason) = process::copy_from_user_in_root(root, &mut buffer[..length as usize], pointer)
+    let mut buffer = IoBuffer([0u8; MAX_IO_BYTES]);
+    if let Err(reason) = process::copy_from_user_in_root(root, &mut buffer.0[..length as usize], pointer)
     {
         kprintln!(
             "FORGEFRAME: m3d fs write refused pid={} reason=bad-pointer detail={} ptr=0x{:016x} len={} ret=-2",
@@ -1222,7 +1236,7 @@ fn write_op(
         dir_cluster,
         short_slot,
         offset as u64,
-        &buffer[..length as usize],
+        &buffer.0[..length as usize],
         append,
     ) {
         Ok(written) => {
@@ -1287,6 +1301,7 @@ fn close_op(pid: u64, fds: &mut [FdEntry; MAX_FDS], fd: u64) -> u64 {
     0
 }
 
+#[inline(never)]
 fn readdir_fd_op(
     root: u64,
     pid: u64,

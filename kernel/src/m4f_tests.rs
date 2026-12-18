@@ -257,7 +257,10 @@ pub fn run_gate() -> ! {
     );
 
     // Move the clock near minute 1 so the shell's minute sleep deadline is a
-    // short 150 ticks, then spawn the desktop.
+    // short 150 ticks, then spawn the desktop. Pin the wall-clock anchor to
+    // 2026-12-17 00:00 UTC at tick 0, so tick 6000 is 00:01 UTC plus the
+    // boot-configured fixed time-zone offset.
+    crate::rtc::set_baseline_for_gate(crate::rtc::FIXED_EPOCH_SECONDS);
     timer::set_ticks_for_gate(5850);
     let comp_pid = spawn_or_fail(
         "compositor",

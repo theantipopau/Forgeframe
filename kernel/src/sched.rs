@@ -107,7 +107,37 @@ pub enum ProcessState {
     BlockedChannel,
     BlockedSleep,
     BlockedInput,
+    BlockedDisk,
     Zombie,
+}
+
+/// Saved kernel-mode continuation for a process blocked inside a syscall
+/// (M5A disk wait). The field order is the assembly ABI used by
+/// `forgeframe_save_continuation` and `forgeframe_resume_kernel_continuation`.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct KernelContinuation {
+    rip: u64,
+    rsp: u64,
+    rbx: u64,
+    rbp: u64,
+    r12: u64,
+    r13: u64,
+    r14: u64,
+    r15: u64,
+}
+
+impl KernelContinuation {
+    const EMPTY: Self = Self {
+        rip: 0,
+        rsp: 0,
+        rbx: 0,
+        rbp: 0,
+        r12: 0,
+        r13: 0,
+        r14: 0,
+        r15: 0,
+    };
 }
 
 #[repr(C, align(16))]
@@ -154,6 +184,11 @@ struct Pcb {
     sleep_wake_channel: bool,
     input_pending: bool,
     input_ptr: u64,
+    kernel_cont: KernelContinuation,
+    kernel_resume: bool,
+    disk_irq_gen: u64,
+    disk_deadline: u64,
+    disk_timed_out: bool,
 }
 
 const EMPTY_CWD: [u8; vfs::MAX_PATH_BYTES] = {
@@ -208,6 +243,11 @@ impl Pcb {
         sleep_wake_channel: false,
         input_pending: false,
         input_ptr: 0,
+        kernel_cont: KernelContinuation::EMPTY,
+        kernel_resume: false,
+        disk_irq_gen: 0,
+        disk_deadline: 0,
+        disk_timed_out: false,
     };
 }
 
@@ -272,6 +312,11 @@ static FS_LOCK_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_WAITERS: AtomicU64 = AtomicU64::new(0);
 static SLEEP_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static SLEEP_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
+static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
+static DISK_TIMEOUT_WAKEUPS: AtomicU64 = AtomicU64::new(0);
+static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
+const DISK_WAIT_TIMEOUT_TICKS: u64 = 200;
 static mut FS_LOCK_HELD: bool = false;
 
 core::arch::global_asm!(
@@ -321,6 +366,50 @@ forgeframe_run_scheduled_context:
     add rsp, 16
     iretq
 
+    /* M5A: save a kernel-mode continuation. rdi points to KernelContinuation.
+     * Layout: rip, rsp, rbx, rbp, r12, r13, r14, r15. Returns 0 on the save
+     * path; the resume path below jumps back here with rax = 1. */
+    .global forgeframe_save_continuation
+forgeframe_save_continuation:
+    mov rax, [rsp]
+    mov [rdi], rax
+    lea rax, [rsp + 8]
+    mov [rdi + 8], rax
+    mov [rdi + 16], rbx
+    mov [rdi + 24], rbp
+    mov [rdi + 32], r12
+    mov [rdi + 40], r13
+    mov [rdi + 48], r14
+    mov [rdi + 56], r15
+    xor eax, eax
+    ret
+
+    /* M5A: resume a kernel-mode continuation from the scheduler main stack.
+     * rdi = continuation pointer, rsi = process CR3 root. The scheduler's
+     * callee-saved registers and stack are saved in the same layout as
+     * forgeframe_run_scheduled_context so enter_scheduler returns to the loop. */
+    .global forgeframe_resume_kernel_continuation
+forgeframe_resume_kernel_continuation:
+    cli
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + FORGEFRAME_SCHED_RSP], rsp
+    mov cr3, rsi
+    mov rcx, [rdi]
+    mov rbx, [rdi + 16]
+    mov rbp, [rdi + 24]
+    mov r12, [rdi + 32]
+    mov r13, [rdi + 40]
+    mov r14, [rdi + 48]
+    mov r15, [rdi + 56]
+    mov rsp, [rdi + 8]
+    mov rax, 1
+    jmp rcx
+
     /* Leave the current process's kernel stack (after its context was saved)
      * and return to the scheduler loop on the main kernel stack. The main
      * stack is mapped in every process root; CR3 then switches to the kernel
@@ -346,6 +435,11 @@ extern "C" {
         frame: *const TrapFrame,
         root: u64,
         kernel_stack_top: u64,
+    );
+    fn forgeframe_save_continuation(continuation: *mut KernelContinuation) -> u64;
+    fn forgeframe_resume_kernel_continuation(
+        continuation: *const KernelContinuation,
+        root: u64,
     );
     fn forgeframe_enter_scheduler() -> !;
 }
@@ -443,6 +537,142 @@ pub fn current_root() -> Option<u64> {
     }
 }
 
+/// True when the current execution context can block in the scheduler on a
+/// disk completion. Boot/fs-mount code, interrupts and the scheduler idle task
+/// cannot block and therefore use the documented polling fallback.
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
+pub fn can_block_on_disk() -> bool {
+    if heap::in_interrupt_context() {
+        return false;
+    }
+    let slot = current_slot();
+    slot < MAX_PROCESSES && pcb_ref(slot).state == ProcessState::Running
+}
+
+/// Block the current process inside a kernel-mode disk wait until the virtio
+/// completion generation changes or the bounded timeout expires. Returns true
+/// when the wait timed out and the caller must fall back to polling.
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
+#[inline(never)]
+pub fn block_current_on_disk(irq_generation: u64) -> bool {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES
+        || pcb_ref(slot).state != ProcessState::Running
+        || heap::in_interrupt_context()
+    {
+        return true;
+    }
+    let cont_pointer = unsafe {
+        let pcb = pcb_mut(slot);
+        // SAFETY: this process's own 16-byte aligned FPU area, IF=0, CPL0.
+        pcb.fpu.save();
+        core::ptr::addr_of_mut!(pcb.kernel_cont)
+    };
+    // SAFETY: assembly saves this kernel continuation on the process kernel
+    // stack; it returns here only when the scheduler resumes the continuation.
+    let resumed = unsafe { forgeframe_save_continuation(cont_pointer) };
+    if resumed == 0 {
+        let pcb = pcb_mut(slot);
+        pcb.kernel_resume = true;
+        pcb.disk_irq_gen = irq_generation;
+        pcb.disk_deadline = crate::timer::ticks().saturating_add(DISK_WAIT_TIMEOUT_TICKS);
+        pcb.disk_timed_out = false;
+        pcb.state = ProcessState::BlockedDisk;
+        DISK_BLOCKS.fetch_add(1, Ordering::Relaxed);
+        enter_scheduler()
+    }
+    let slot = current_slot();
+    if slot < MAX_PROCESSES {
+        pcb_ref(slot).disk_timed_out
+    } else {
+        true
+    }
+}
+
+/// Wake disk waiters whose completion generation changed or whose bounded
+/// timeout elapsed. Runs in the scheduler loop outside interrupt context; the
+/// interrupt handler itself only advances atomics.
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
+fn complete_disk_waits() {
+    let now = crate::timer::ticks();
+    let generation = crate::virtio_blk::irq_generation();
+    for slot in 0..MAX_PROCESSES {
+        let (blocked, wait_gen, deadline) = {
+            let pcb = pcb_ref(slot);
+            (
+                pcb.state == ProcessState::BlockedDisk,
+                pcb.disk_irq_gen,
+                pcb.disk_deadline,
+            )
+        };
+        if !blocked {
+            continue;
+        }
+        let irq = generation != wait_gen;
+        let expired = now >= deadline;
+        if !irq && !expired {
+            continue;
+        }
+        let pcb = pcb_mut(slot);
+        pcb.state = ProcessState::Ready;
+        pcb.disk_timed_out = expired && !irq;
+        if irq {
+            DISK_IRQ_WAKEUPS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            DISK_TIMEOUT_WAKEUPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn disk_block_count() -> u64 {
+    DISK_BLOCKS.load(Ordering::Relaxed)
+}
+
+pub fn disk_irq_wakeup_count() -> u64 {
+    DISK_IRQ_WAKEUPS.load(Ordering::Relaxed)
+}
+
+pub fn disk_timeout_wakeup_count() -> u64 {
+    DISK_TIMEOUT_WAKEUPS.load(Ordering::Relaxed)
+}
+
+pub fn disk_idle_halt_count() -> u64 {
+    DISK_WAIT_HALTS.load(Ordering::Relaxed)
+}
+
+fn has_blocked_disk() -> bool {
+    for slot in 0..MAX_PROCESSES {
+        if pcb_ref(slot).state == ProcessState::BlockedDisk {
+            return true;
+        }
+    }
+    false
+}
+
 fn current_slot() -> usize {
     unsafe { *core::ptr::addr_of!(CURRENT_SLOT) }
 }
@@ -463,7 +693,8 @@ pub fn live_count() -> u64 {
             | ProcessState::BlockedFsLock
             | ProcessState::BlockedChannel
             | ProcessState::BlockedSleep
-            | ProcessState::BlockedInput => count += 1,
+            | ProcessState::BlockedInput
+            | ProcessState::BlockedDisk => count += 1,
             _ => {}
         }
     }
@@ -802,11 +1033,38 @@ pub fn syscall_spawn_current(frame: &SyscallFrame) -> u64 {
     if slot >= MAX_PROCESSES {
         fatal("spawn without a running process");
     }
+    let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10];
+    if !fs_lock_try_acquire() {
+        let pid = pcb_ref(slot).pid;
+        save_current_syscall_context(frame, 0);
+        let pcb = pcb_mut(slot);
+        pcb.state = ProcessState::BlockedFsLock;
+        pcb.fs_pending = true;
+        pcb.fs_nr = process::SYS_SPAWN;
+        pcb.fs_args = args;
+        FS_LOCK_BLOCKS.fetch_add(1, Ordering::Relaxed);
+        FS_LOCK_WAITERS.fetch_add(1, Ordering::Relaxed);
+        kprintln!(
+            "FORGEFRAME: m3d fs-lock blocked pid={} nr={} state=blocked-fs-lock lock-held=yes wait=yes",
+            pid,
+            process::SYS_SPAWN
+        );
+        enter_scheduler()
+    }
     let pid = pcb_ref(slot).pid;
-    let path_pointer = frame.rdi;
-    let path_length = frame.rsi;
-    let argv_pointer = frame.rdx;
-    let argc = frame.r10;
+    let result = spawn_from_args(slot, pid, args);
+    fs_lock_release();
+    result
+}
+
+/// Spawn body shared by the direct syscall and `complete_fs_waits`. The caller
+/// holds the filesystem lock for the full ELF read and process creation, and
+/// the lock remains held if the read blocks on disk I/O.
+fn spawn_from_args(slot: usize, pid: u64, args: [u64; 4]) -> u64 {
+    let path_pointer = args[0];
+    let path_length = args[1];
+    let argv_pointer = args[2];
+    let argc = args[3];
     if argc > process::MAX_SPAWN_ARGC as u64 {
         kprintln!(
             "FORGEFRAME: m3e spawn refused pid={} path=\"?\" argc={} reason=argc-too-large max={} ret=-12",
@@ -1314,12 +1572,15 @@ fn fs_syscall_needs_lock(number: u64) -> bool {
     matches!(
         number,
         vfs::SYS_OPEN
+            | vfs::SYS_READ
             | vfs::SYS_WRITE
             | vfs::SYS_UNLINK
             | vfs::SYS_MKDIR
             | vfs::SYS_RMDIR
             | vfs::SYS_RENAME
             | vfs::SYS_FSYNC
+            | vfs::SYS_CHDIR
+            | vfs::SYS_READDIR_FD
     )
 }
 
@@ -1396,7 +1657,9 @@ fn complete_fs_waits() {
             let pcb = pcb_ref(slot);
             (pcb.fs_nr, pcb.fs_args, pcb.root, pcb.pid)
         };
-        let result = {
+        let result = if number == process::SYS_SPAWN {
+            spawn_from_args(slot, pid, args)
+        } else {
             let pcb = pcb_mut(slot);
             vfs::dispatch(
                 number,
@@ -1722,6 +1985,7 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
     }
     let frame_stats = crate::memory::frames::stats();
     let heap_stats = crate::heap::stats();
+    let (wall_seconds, wall_fraction, timezone_minutes, rtc_valid) = crate::rtc::wall_time();
     let info = process::SysInfo {
         free_frames: frame_stats.map(|stats| stats.free).unwrap_or(0),
         total_frames: frame_stats.map(|stats| stats.total).unwrap_or(0),
@@ -1737,9 +2001,13 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
         max_shell_restarts: crate::supervisor::max_restarts(),
         console_pushed: crate::console::pushed_count(),
         display_scale_percent: crate::display::scale_percent(),
+        wall_time_seconds: wall_seconds,
+        wall_time_fraction_ticks: wall_fraction,
+        timezone_offset_minutes: timezone_minutes,
+        wall_time_rtc_valid: if rtc_valid { 1 } else { 0 },
     };
-    // SAFETY: SysInfo is repr(C) with 14 plain u64 fields (112 bytes) and no
-    // padding; the pointer is valid for the duration of this copy.
+    // SAFETY: SysInfo is repr(C) with 18 plain 8-byte fields (144 bytes) and
+    // no padding; the pointer is valid for the duration of this copy.
     let bytes = unsafe {
         core::slice::from_raw_parts(&info as *const process::SysInfo as *const u8, size as usize)
     };
@@ -1939,6 +2207,10 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.sleep_wake_channel = false;
         pcb.input_pending = false;
         pcb.input_ptr = 0;
+        pcb.kernel_resume = false;
+        pcb.disk_irq_gen = 0;
+        pcb.disk_deadline = 0;
+        pcb.disk_timed_out = false;
         if pcb.fs_pending {
             FS_LOCK_WAITERS.fetch_sub(1, Ordering::Relaxed);
         }
@@ -2171,6 +2443,7 @@ fn parent_alive(parent_pid: u64) -> bool {
                 | ProcessState::BlockedChannel
                 | ProcessState::BlockedSleep
                 | ProcessState::BlockedInput
+                | ProcessState::BlockedDisk
         ),
         None => false,
     }
@@ -2222,9 +2495,12 @@ fn launch_slot(slot: usize) {
     pcb.state = ProcessState::Running;
     pcb.slice_used = 0;
     pcb.slices += 1;
+    let resume_kernel = pcb.kernel_resume;
+    pcb.kernel_resume = false;
     let kernel_stack_top = pcb.kernel_stack_top;
     let root = pcb.root;
     let frame_pointer = core::ptr::addr_of!(pcb.saved);
+    let cont_pointer = core::ptr::addr_of!(pcb.kernel_cont);
     let syscall_state_pointer = core::ptr::addr_of!(pcb.syscall_state) as u64;
     let fpu_pointer = core::ptr::addr_of!(pcb.fpu);
     // Keep the per-process kernel stack top current for the SYSCALL stub even
@@ -2244,20 +2520,35 @@ fn launch_slot(slot: usize) {
     if gdt::rsp0() != kernel_stack_top {
         fatal("TSS rsp0 did not match the selected kernel stack");
     }
-    process::set_user_gs_state(syscall_state_pointer);
+    if resume_kernel {
+        // Resuming inside the SYSCALL path after its entry `swapgs`.
+        process::set_kernel_gs_state(syscall_state_pointer);
+    } else {
+        process::set_user_gs_state(syscall_state_pointer);
+    }
     // SAFETY: this process's own FXSAVE area, IF=0, CPL0, kernel does not use
     // SSE between this restore and the iretq into ring 3.
     unsafe { (*fpu_pointer).restore() };
-    // SAFETY: the saved frame is in the shared kernel half, the selected root
-    // maps the shared kernel code/data and its own kernel stack, and IF=0.
-    unsafe {
-        forgeframe_run_scheduled_context(frame_pointer, root, kernel_stack_top)
-    };
+    if resume_kernel {
+        // SAFETY: the continuation was saved on this process's kernel stack,
+        // its CR3 root is selected, and IF=0. The assembly restores the
+        // scheduler frame so enter_scheduler returns to this loop.
+        unsafe { forgeframe_resume_kernel_continuation(cont_pointer, root) };
+    } else {
+        // SAFETY: the saved frame is in the shared kernel half, the selected root
+        // maps the shared kernel code/data and its own kernel stack, and IF=0.
+        unsafe {
+            forgeframe_run_scheduled_context(frame_pointer, root, kernel_stack_top)
+        };
+    }
     // On return, forgeframe_enter_scheduler restored the kernel root and the
     // scheduler stack. CURRENT_SLOT is NO_SLOT until the next launch.
 }
 
 fn idle_halt_once() {
+    if has_blocked_disk() {
+        DISK_WAIT_HALTS.fetch_add(1, Ordering::Relaxed);
+    }
     IDLE_HALTS.fetch_add(1, Ordering::Relaxed);
     // SAFETY: all IDT gates and timer sources are ready; the scheduler loop
     // has no half-updated state while halted. STI takes effect after HLT.
@@ -2285,6 +2576,21 @@ fn next_sleep_deadline() -> Option<u64> {
     earliest
 }
 
+/// Earliest bounded timeout among processes blocked on disk I/O.
+fn next_disk_deadline() -> Option<u64> {
+    let mut earliest: Option<u64> = None;
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::BlockedDisk && pcb.disk_deadline != 0 {
+            earliest = Some(match earliest {
+                Some(current) => current.min(pcb.disk_deadline),
+                None => pcb.disk_deadline,
+            });
+        }
+    }
+    earliest
+}
+
 fn combine_deadline(first: Option<u64>, second: Option<u64>) -> Option<u64> {
     match (first, second) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -2300,7 +2606,10 @@ fn combine_deadline(first: Option<u64>, second: Option<u64>) -> Option<u64> {
 /// runs at its far-future maximum count and any interrupt converts elapsed
 /// counts into ticks before the loop resumes.
 fn idle_wait(loop_deadline: Option<u64>) {
-    let deadline = combine_deadline(loop_deadline, next_sleep_deadline());
+    let deadline = combine_deadline(
+        combine_deadline(loop_deadline, next_sleep_deadline()),
+        next_disk_deadline(),
+    );
     let _ = crate::timer::arm_idle_until(deadline);
     idle_halt_once();
 }
@@ -2346,6 +2655,16 @@ fn scheduler_loop(
         complete_channel_waits();
         complete_sleeps();
         complete_input_reads();
+        #[cfg(any(
+            not(feature = "qemu-test-exit"),
+            feature = "m3c-gate-test",
+            feature = "m3d-gate-test",
+            feature = "m3e-gate-test",
+            feature = "m4c-gate-test",
+            feature = "m4e-gate-test",
+            feature = "m4f-gate-test"
+        ))]
+        complete_disk_waits();
         if let Some(pid) = stop_pid {
             if slot_for_pid(pid).is_none() {
                 return;

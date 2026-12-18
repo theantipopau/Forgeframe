@@ -251,6 +251,7 @@ struct State {
     copy_total: u64,
     copy_bytes: u64,
     copy_chunks: u32,
+    copy_start_tick: u64,
     copy_dest_name: [u8; MAX_NAME],
     copy_dest_name_len: usize,
     copy_dest_path: [u8; PATH_MAX],
@@ -291,6 +292,7 @@ impl State {
             copy_total: 0,
             copy_bytes: 0,
             copy_chunks: 0,
+            copy_start_tick: 0,
             copy_dest_name: [0; MAX_NAME],
             copy_dest_name_len: 0,
             copy_dest_path: [0; PATH_MAX],
@@ -1532,6 +1534,7 @@ fn start_copy(source_name: &[u8], dest_name: &[u8], dest_path: &[u8], total: u64
     s.copy_total = total;
     s.copy_bytes = 0;
     s.copy_chunks = 0;
+    s.copy_start_tick = current_ticks();
     s.copy_active = true;
     s.hover_btn = BTN_NONE;
     s.last_click_index = None;
@@ -1543,6 +1546,8 @@ fn start_copy(source_name: &[u8], dest_name: &[u8], dest_path: &[u8], total: u64
     put_quoted(dest_path);
     put(b" size=");
     put_u64(total);
+    put(b" tick=");
+    put_u64(s.copy_start_tick);
     put(b"\r\n");
 }
 
@@ -1557,12 +1562,17 @@ fn close_copy_handles(s: &mut State) {
     }
 }
 
-fn log_copy_progress(dest: &[u8], bytes: u64) {
+fn log_copy_progress(dest: &[u8], bytes: u64, start_tick: u64) {
     log_begin();
     put(b"copy-progress dest=");
     put_quoted(dest);
     put(b" bytes=");
     put_u64(bytes);
+    put(b" tick=");
+    let now = current_ticks();
+    put_u64(now);
+    put(b" elapsed-ticks=");
+    put_u64(now.saturating_sub(start_tick));
     put(b"\r\n");
 }
 
@@ -1579,6 +1589,7 @@ fn cancel_copy_ui() -> u8 {
         return 0;
     }
     let bytes = s.copy_bytes;
+    let start_tick = s.copy_start_tick;
     let dest_len = s.copy_dest_path_len;
     let mut dest = [0u8; PATH_MAX];
     dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
@@ -1590,7 +1601,12 @@ fn cancel_copy_ui() -> u8 {
     put_quoted(&dest[..dest_len]);
     put(b" bytes=");
     put_u64(bytes);
-    put(b" result=cancelled\r\n");
+    put(b" result=cancelled tick=");
+    let now = current_ticks();
+    put_u64(now);
+    put(b" elapsed-ticks=");
+    put_u64(now.saturating_sub(start_tick));
+    put(b"\r\n");
     let removed = sys::unlink(&dest[..dest_len]);
     log_begin();
     put(b"copy-cleanup dest=");
@@ -1611,6 +1627,7 @@ fn cancel_copy_ui() -> u8 {
 fn fail_copy(reason: &[u8], code: i64, status: &[u8]) -> u8 {
     let s = st();
     let bytes = s.copy_bytes;
+    let start_tick = s.copy_start_tick;
     let dest_len = s.copy_dest_path_len;
     let mut dest = [0u8; PATH_MAX];
     dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
@@ -1622,7 +1639,12 @@ fn fail_copy(reason: &[u8], code: i64, status: &[u8]) -> u8 {
     put_quoted(&dest[..dest_len]);
     put(b" bytes=");
     put_u64(bytes);
-    put(b" result=error\r\n");
+    put(b" result=error tick=");
+    let now = current_ticks();
+    put_u64(now);
+    put(b" elapsed-ticks=");
+    put_u64(now.saturating_sub(start_tick));
+    put(b"\r\n");
     log_copy_error(&dest[..dest_len], reason, code, status);
     let removed = sys::unlink(&dest[..dest_len]);
     log_begin();
@@ -1652,6 +1674,7 @@ fn copy_step() -> u8 {
     let n = sys::read(src_fd, &mut buf[..COPY_CHUNK]);
     if n == 0 {
         let bytes = s.copy_bytes;
+        let start_tick = s.copy_start_tick;
         let sync = sys::fsync(dst_fd);
         if sync != 0 {
             return fail_copy(b"fsync", sync, b"Write error");
@@ -1672,7 +1695,12 @@ fn copy_step() -> u8 {
         put_u64(bytes);
         put(b" fsync=");
         put_i64(sync);
-        put(b" result=ok\r\n");
+        put(b" result=ok tick=");
+        let now = current_ticks();
+        put_u64(now);
+        put(b" elapsed-ticks=");
+        put_u64(now.saturating_sub(start_tick));
+        put(b"\r\n");
         refresh_after_copy(b"Copy complete");
         return D_FULL;
     }
@@ -1701,9 +1729,10 @@ fn copy_step() -> u8 {
     if s.copy_chunks % 4 == 0 || done {
         let dest_len = s.copy_dest_path_len;
         let bytes = s.copy_bytes;
+        let start_tick = s.copy_start_tick;
         let mut dest = [0u8; PATH_MAX];
         dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
-        log_copy_progress(&dest[..dest_len], bytes);
+        log_copy_progress(&dest[..dest_len], bytes, start_tick);
     }
     D_MODAL
 }

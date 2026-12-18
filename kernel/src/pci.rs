@@ -81,12 +81,13 @@ enum Access {
 }
 
 /// PCI configuration-space access backend.
+#[derive(Clone, Copy)]
 pub struct PciConfig {
     access: Access,
 }
 
 impl PciConfig {
-    pub fn legacy() -> Self {
+    pub const fn legacy() -> Self {
         Self {
             access: Access::Legacy,
         }

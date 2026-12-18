@@ -522,7 +522,14 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         f"shell logged taskbar shown w={w} h=48",
     )
     checks.ok("FORGEFRAME: m4c shell ready pid=" in log, "shell logged ready pid")
-    checks.ok("FORGEFRAME: m4c shell clock source=none" in log, "shell logged clock source=none")
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m4c shell clock source=rtc time=\d\d:\d\d date=\d{4}-\d\d-\d\d tz=[+-]\d\d:\d\d",
+            log,
+        )
+        is not None,
+        "shell logged clock source=rtc with local time, date and timezone",
+    )
     checks.ok(
         "FORGEFRAME: m4c shell clock-update time=00:01" in log,
         "shell advanced the clock to 00:01 from kernel ticks",
@@ -746,8 +753,8 @@ def main() -> int:
             "gate booted compositor, shell and four demo apps",
         )
         checks.ok(
-            harness.wait_marker(b"FORGEFRAME: m4c shell clock source=none", timeout=30.0),
-            "shell started with fixed tick clock and logged source=none",
+            harness.wait_marker(b"FORGEFRAME: m4c shell clock source=rtc", timeout=30.0),
+            "shell started with the RTC wall clock and logged source=rtc",
         )
         checks.ok(
             harness.wait_marker(b"FORGEFRAME: m4c test-client posted", timeout=30.0),

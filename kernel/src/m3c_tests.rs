@@ -467,7 +467,7 @@ pub fn run_gate() -> ! {
         yes_no(clean)
     );
     kprintln!(
-        "FORGEFRAME: M3C PASS checks={}/{} mcfg-fixtures={}/{} pci-source={} pci-devices={} virtio-blk=bound driver=virtio-blk queue-size={} completion=polled polled=yes dma-frames=5 capacity-sectors={} errors=yes persistence=user-tested no-leaks={} baseline-free-frames={} free-frames={} baseline-allocated={} allocated={} baseline-heap={} heap={} live={} zombies={} occupied={}",
+        "FORGEFRAME: M3C PASS checks={}/{} mcfg-fixtures={}/{} pci-source={} pci-devices={} virtio-blk=bound driver=virtio-blk queue-size={} completion={} polled={} dma-frames=12 capacity-sectors={} errors=yes persistence=user-tested no-leaks={} baseline-free-frames={} free-frames={} baseline-allocated={} allocated={} baseline-heap={} heap={} live={} zombies={} occupied={}",
         passed,
         total,
         fixture_passed,
@@ -475,6 +475,8 @@ pub fn run_gate() -> ! {
         pci::source_name(),
         pci::device_count(),
         virtio_blk::queue_size(),
+        virtio_blk::completion_name(),
+        yes_no(virtio_blk::polled_mode()),
         capacity,
         yes_no(clean),
         baseline.free,

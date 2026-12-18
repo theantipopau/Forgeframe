@@ -106,7 +106,7 @@ pub struct Madt {
 }
 
 impl Madt {
-    const EMPTY: Self = Self {
+    pub const EMPTY: Self = Self {
         flags: 0,
         lapic_count: 0,
         lapics: [LocalApic::EMPTY; MAX_LAPICS],

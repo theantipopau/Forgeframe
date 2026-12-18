@@ -1744,13 +1744,18 @@ for size in 256M 512M; do
     for res in 1280x800 800x600; do
         echo ""
         echo "== M4E gate: $size $res (window cap, Files QMP flow, disk full, non-ELF, host FAT32 + 7-Zip, no leaks) =="
+        M4E_EXTRA=()
+        if [[ "$size" == "256M" && "$res" == "1280x800" ]]; then
+            M4E_EXTRA=(--compare-poll)
+        fi
         python -u scripts/m4e_test.py \
             --image build/forgeframe-test-m4e-gate.img \
             --memory "$size" \
             --resolution "$res" \
             --log-prefix "build/logs/m4e-gate-$size-$res" \
             --png-prefix "build/screenshots/m4e-gate-$size-$res" \
-            --timeout 240
+            --timeout 240 \
+            "${M4E_EXTRA[@]}"
         if [[ $? -ne 0 ]]; then
             M4E_FAIL=1
         fi

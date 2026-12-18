@@ -128,13 +128,17 @@ implementation may pick names, but the gate must prove the behaviour.
      toggles Start. Win+A toggles Quick Settings and Win+N toggles the
      notification flyout. Win+D closes any open flyout. Win+E, Win+arrows,
      Win+X and Win+L keep their existing behaviour.
-6. **Wall-clock source.** The taskbar clock and calendar need UTC wall time.
-   The kernel exposes it to user space (for example an extension of
-   `SYS_SYSINFO` or a small syscall) backed by the CMOS RTC, plus the existing
-   tick counter. At startup the shell logs `clock source=rtc time=<HH:MM>
-   date=<YYYY-MM-DD>` when the source is valid, or `clock source=none` when it
-   is missing or invalid. With no source the shell shows `--:--`,
-   `Date unavailable` and `Calendar unavailable`; it never shows a fake time.
+6. **Wall-clock source.** The taskbar clock and calendar need local wall time.
+   The kernel exposes wall time through `SYS_SYSINFO` (M5A: `wall_time_seconds`,
+   `wall_time_fraction_ticks`, `timezone_offset_minutes`,
+   `wall_time_rtc_valid`), backed by the CMOS RTC plus the tick counter. The
+   time zone is a documented fixed offset from the boot option
+   `forgeframe.timezone=UTC|+HH:MM|-HH:MM` (range -12:00 to +14:00, default
+   UTC). At startup the shell logs
+   `clock source=rtc time=<HH:MM> date=<YYYY-MM-DD> tz=<+HH:MM>` when the RTC
+   result is valid. When the kernel rejected the RTC it logs
+   `clock source=none` on the kernel fallback line (`source=fixed valid=no`)
+   and uses the fixed start time 2026-12-17 00:00:00 UTC plus elapsed ticks.
 
 ## State machine and close reasons
 
@@ -220,7 +224,7 @@ use these formats and do not redefine them.
 - `notification-add count=<n>`
 - `notification-dismiss count=<n>`
 - `notifications-clear count=0`
-- `clock source=rtc time=<HH:MM> date=<YYYY-MM-DD>` or `clock source=none`
+- `clock source=rtc time=<HH:MM> date=<YYYY-MM-DD> tz=<+HH:MM>` or `clock source=none`
   at startup
 - `idle action=input-read` once on entering the idle block
 

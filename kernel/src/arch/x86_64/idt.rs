@@ -287,6 +287,8 @@ global_asm!(
     irq_stub 66
     /* M4B: PS/2 mouse on IOAPIC IRQ12. */
     irq_stub 67
+    /* M5A: virtio-blk completion (MSI-X or IOAPIC INTx). */
+    irq_stub 68
 
     irq_common:
         cld
@@ -363,6 +365,12 @@ global_asm!(
     .global ioapic_vector_table
     ioapic_vector_table:
         .quad irq_65, irq_66, irq_67
+
+    .section .rodata._disk_table, "a"
+    .p2align 3
+    .global disk_vector_table
+    disk_vector_table:
+        .quad irq_68
     "#
 );
 
@@ -377,6 +385,8 @@ extern "C" {
     static apic_vector_table: [u64; 2];
     /// Three IOAPIC handler addresses: 65 (keyboard), 66 (COM1), 67 (mouse).
     static ioapic_vector_table: [u64; 3];
+    /// One virtio-blk completion handler at vector 68.
+    static disk_vector_table: [u64; 1];
 }
 
 /// Vector of the M1E periodic tick.
@@ -391,6 +401,8 @@ pub const IOAPIC_KEYBOARD_VECTOR: usize = 65;
 pub const IOAPIC_COM1_VECTOR: usize = 66;
 /// Documented M4B vector for IOAPIC IRQ12 (PS/2 mouse auxiliary port).
 pub const IOAPIC_MOUSE_VECTOR: usize = 67;
+/// Documented M5A vector for virtio-blk completion (MSI-X or IOAPIC INTx).
+pub const DISK_VECTOR: usize = 68;
 
 /// First byte of the kernel IDT.
 pub fn idt_base() -> u64 {
@@ -640,4 +652,36 @@ pub unsafe fn install_ioapic_gates(include_mouse: bool) -> bool {
         );
     }
     ok
+}
+
+/// Install the M5A virtio-blk completion gate at vector 68. It is present for
+/// every M3B+ boot so MSI-X or IOAPIC INTx can be enabled before the timer.
+///
+/// # Safety
+/// Must run once at CPL0 with interrupts disabled, after [`init`], before the
+/// device interrupt is enabled or `sti` executes.
+pub unsafe fn install_disk_gate() -> bool {
+    // SAFETY: single-threaded boot code owns the static and interrupts are
+    // disabled while the gate is written.
+    unsafe {
+        let idt = core::ptr::addr_of_mut!(IDT);
+        let handler = disk_vector_table[0];
+        *(*idt).0.as_mut_ptr().add(DISK_VECTOR) = IdtEntry::interrupt_gate(handler, 0);
+        let entry = &(*idt).0[DISK_VECTOR];
+        let entry_handler = entry.offset_low as u64
+            | ((entry.offset_mid as u64) << 16)
+            | ((entry.offset_high as u64) << 32);
+        let present = entry.type_attr & 0x80 != 0;
+        let matched = entry_handler == handler && entry.selector == KERNEL_CODE_SELECTOR;
+        let ok = present && matched && entry.ist == 0;
+        kprintln!(
+            "FORGEFRAME: m5a idt gate vector={} present={} handler-match={} selector=0x{:04x} ist=0 verified={}",
+            DISK_VECTOR,
+            if present { "yes" } else { "no" },
+            if matched { "yes" } else { "no" },
+            KERNEL_CODE_SELECTOR,
+            if ok { "yes" } else { "no" }
+        );
+        ok
+    }
 }

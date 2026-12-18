@@ -20,12 +20,14 @@ reasons and log formats are in [`shell.md`](shell.md); tokens are in
 
 ## Clock and date
 
-- Time `HH:MM` in UTC, `font_scale_heading` (16x32 cell, 80 px wide) at
+- Time `HH:MM` in local time (fixed boot-configured offset), `font_scale_heading` (16x32 cell, 80 px wide) at
   `(x + 16, y + 16)`, `color_text`.
 - Date below at `(x + 16, y + 56)`, body scale, `color_text_muted`, formatted
   `Thu 17 Dec 2026` (three-letter weekday, day, three-letter month, four-digit
   year).
-- With no wall-clock source: time `--:--` and date `Date unavailable`.
+- With a rejected RTC the kernel falls back to the fixed start time; the
+  notification header shows that fixed local time and date rather than a fake
+  clock.
 - 1 px `color_border` divider from `(x + 16, y + 80)` to `(x + 368, y + 80)`.
 
 ## Calendar
@@ -42,8 +44,8 @@ reasons and log formats are in [`shell.md`](shell.md); tokens are in
 - Today is marked with a `color_selection` 20x16 fill behind the number,
   centred in its column, with the number in `color_selection_text`. No other
   day is highlighted.
-- With no wall-clock source: skip the header, weekday row and grid, and show
-  `Calendar unavailable` at `(x + 16, y + 92)` in `color_text_muted`.
+- With a rejected RTC the kernel uses the fixed fallback start time, so the
+  header, weekday row and grid show that documented fixed local time and date.
 - 1 px `color_border` divider from `(x + 16, y + 252)` to
   `(x + 368, y + 252)`.
 

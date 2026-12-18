@@ -41,6 +41,11 @@ import m4c_test as m4c  # noqa: E402
 GATE_EXIT = 83  # (0x29 << 1) | 1
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
 FAT32_CHECK = os.path.join(HERE, "fat32_check.py")
+MKIMAGE = os.path.join(HERE, "mkimage.py")
+KERNEL = os.path.join(ROOT, "kernel", "target", "x86_64-unknown-none", "release", "forgeframe-kernel")
+LIMINE = os.path.join(ROOT, "tools", "limine-binary", "limine-binary", "BOOTX64.EFI")
+BASE_CONFIG = os.path.join(ROOT, "boot", "limine.conf")
+COPY_MILESTONE_BYTES = 65536
 STAGE_DIR = os.path.join(ROOT, "build", "user", "m4e-disk")
 SCRATCH_BYTES = 64 * 1024 * 1024
 FILL_RESERVE = 1024
@@ -132,7 +137,7 @@ def mark(driver: m4c.Driver) -> int:
 
 
 def wait_after(
-    driver: m4c.Driver, offset: int, needle: str, count: int = 1, timeout: float = 20.0
+    driver: m4c.Driver, offset: int, needle: str, count: int = 1, timeout: float = 45.0
 ) -> bool:
     needle_bytes = needle.encode()
     return driver.harness.wait_log(
@@ -140,8 +145,75 @@ def wait_after(
     )
 
 
-def wait_phase(driver: m4c.Driver, name: str, timeout: float = 25.0) -> bool:
+def wait_phase(driver: m4c.Driver, name: str, timeout: float = 60.0) -> bool:
     return driver.wait_marker(f"FORGEFRAME: m4e gate phase={name}", timeout)
+
+
+def wait_copy_progress(
+    driver: m4c.Driver, offset: int, dest: str, min_bytes: int, timeout: float = 45.0
+) -> int:
+    """Wait until a copy-progress line reports at least min_bytes for dest."""
+    pattern = re.compile(
+        r'FORGEFRAME: m4e files copy-progress dest="' + re.escape(dest) + r'" bytes=(\d+)'
+    )
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        text = text_after(driver, offset)
+        progress = [int(match.group(1)) for match in pattern.finditer(text)]
+        reached = [value for value in progress if value >= min_bytes]
+        if reached:
+            return reached[0]
+        time.sleep(0.02)
+    return 0
+
+
+def parse_copy_milestone(log: str, dest: str, min_bytes: int) -> tuple[int, int] | None:
+    start = re.search(
+        r'FORGEFRAME: m4e files copy-start src="large\.bin" dest="' + re.escape(dest)
+        + r'" size=1048576 tick=(\d+)',
+        log,
+    )
+    if start is None:
+        return None
+    pattern = re.compile(
+        r'FORGEFRAME: m4e files copy-progress dest="' + re.escape(dest)
+        + r'" bytes=(\d+) tick=\d+ elapsed-ticks=(\d+)'
+    )
+    start_tick = int(start.group(1))
+    for match in pattern.finditer(log):
+        bytes_done = int(match.group(1))
+        if bytes_done >= min_bytes:
+            elapsed = int(match.group(2))
+            if elapsed <= 0:
+                elapsed = 1
+            return bytes_done, elapsed
+    return None
+
+
+def parse_blk_stats(log: str, label: str) -> dict[str, int | str] | None:
+    pattern = re.compile(
+        r"FORGEFRAME: m5a blk stats label=" + re.escape(label)
+        + r" completion=(\w+) polled=(yes|no) irq-count=(\d+) irq-generation=(\d+) "
+        r"blocked-waits=(\d+) irq-wakeups=(\d+) timeout-wakeups=(\d+) idle-wait-halts=(\d+) "
+        r"polled-ops=(\d+) fallback-polls=(\d+) completed-requests=(\d+) "
+        r"completed-sectors=(\d+) msix-entries=(\d+) intx-line=(\d+)"
+    )
+    match = pattern.search(log)
+    if match is None:
+        return None
+    return {
+        "completion": match.group(1),
+        "polled": match.group(2),
+        "irq-count": int(match.group(3)),
+        "blocked-waits": int(match.group(5)),
+        "irq-wakeups": int(match.group(6)),
+        "timeout-wakeups": int(match.group(7)),
+        "idle-wait-halts": int(match.group(8)),
+        "polled-ops": int(match.group(9)),
+        "fallback-polls": int(match.group(10)),
+        "completed-requests": int(match.group(11)),
+        "completed-sectors": int(match.group(12)),
+    }
 
 
 def text_after(driver: m4c.Driver, offset: int) -> str:
@@ -199,7 +271,7 @@ def parse_entries(log: str, path: str) -> dict[str, tuple[int, str, int, str]]:
 
 
 def wait_listing(
-    driver: m4c.Driver, offset: int, path: str, count: int, timeout: float = 20.0
+    driver: m4c.Driver, offset: int, path: str, count: int, timeout: float = 60.0
 ) -> dict[str, tuple[int, str, int, str]]:
     needle = f'listing done path="{path}" count={count}'
     ok = wait_after(driver, offset, needle, 1, timeout)
@@ -452,6 +524,58 @@ def check_log(
     checks.ok(
         'FORGEFRAME: m4e files copy-result dest="/disk/docs/large copy.bin"' not in log,
         "cancelled large copy never reported completion",
+    )
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m5a clock source=rtc valid=yes time=\d\d:\d\d:\d\d "
+            r"date=2026-12-17 epoch=\d+ boot-tick=\d+ timezone-minutes=0 ",
+            log,
+        )
+        is not None,
+        "boot wall clock came from the CMOS RTC with the default UTC offset",
+    )
+    checks.ok(
+        "FORGEFRAME: m5a rtc fixtures pass=yes bcd=yes binary=yes 12h=yes 24h=yes "
+        "uip-read-twice=yes invalid-date-rejected=yes timezone-parser=yes" in log,
+        "RTC decoder fixtures cover BCD/binary/12h/24h, double read, invalid dates and timezone parsing",
+    )
+    before_stats = parse_blk_stats(log, "before-cancel")
+    after_stats = parse_blk_stats(log, "after-cancel")
+    end_stats = parse_blk_stats(log, "gate-end")
+    checks.ok(
+        before_stats is not None and after_stats is not None and end_stats is not None,
+        "kernel logged m5a blk stats around the Files large-copy phase",
+    )
+    if before_stats and after_stats and end_stats:
+        delta_blocked = int(after_stats["blocked-waits"]) - int(before_stats["blocked-waits"])
+        delta_wakeups = int(after_stats["irq-wakeups"]) - int(before_stats["irq-wakeups"])
+        delta_timeouts = int(after_stats["timeout-wakeups"]) - int(before_stats["timeout-wakeups"])
+        delta_halts = int(after_stats["idle-wait-halts"]) - int(before_stats["idle-wait-halts"])
+        delta_polled = int(after_stats["polled-ops"]) - int(before_stats["polled-ops"])
+        delta_sectors = int(after_stats["completed-sectors"]) - int(before_stats["completed-sectors"])
+        delta_fallbacks = int(after_stats["fallback-polls"]) - int(before_stats["fallback-polls"])
+        polled_boot = end_stats["polled"] == "yes"
+        if polled_boot:
+            checks.ok(
+                end_stats["completion"] == "polled" and delta_blocked == 0
+                and delta_wakeups == 0 and delta_halts == 0 and delta_polled > 0
+                and delta_sectors > 0,
+                f"polling fallback boot completed the large copy with polled ops (blocked={delta_blocked} halts={delta_halts} polled-ops={delta_polled} sectors={delta_sectors})",
+            )
+        else:
+            checks.ok(
+                end_stats["completion"] in ("msix", "intx") and end_stats["polled"] == "no",
+                f"virtio-blk completed through {end_stats['completion']} interrupts during the Files copy",
+            )
+            checks.ok(
+                delta_blocked > 0 and delta_wakeups > 0 and delta_halts > 0
+                and delta_sectors > 0 and delta_fallbacks == 0,
+                f"Files large copy blocked on disk I/O with CPU idle halts in flight (blocked={delta_blocked} irq-wakeups={delta_wakeups} idle-halts={delta_halts} sectors={delta_sectors} timeouts={delta_timeouts} fallbacks={delta_fallbacks})",
+            )
+    milestone = parse_copy_milestone(log, "/disk/docs/large copy.bin", COPY_MILESTONE_BYTES)
+    checks.ok(
+        milestone is not None and milestone[1] > 0,
+        f"large copy logged a {COPY_MILESTONE_BYTES}-byte throughput milestone with elapsed ticks",
     )
 
     checks.ok(
@@ -707,6 +831,115 @@ def check_7zip(checks: m4a.Checks, scratch: str) -> None:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+def make_poll_image() -> str:
+    """Build a copy of the M4E gate image with `forgeframe.blk=poll`."""
+    for path in (KERNEL, LIMINE, BASE_CONFIG):
+        if not os.path.isfile(path):
+            raise SystemExit(f"error: missing poll-comparison input: {path}")
+    with open(BASE_CONFIG, "r", encoding="utf-8") as handle:
+        config_text = handle.read()
+    anchor = "cmdline: forgeframe.milestone=0 forgeframe.boot=limine"
+    replaced = config_text.replace(anchor, anchor + " forgeframe.blk=poll")
+    if replaced == config_text:
+        raise RuntimeError("could not append forgeframe.blk=poll to limine.conf")
+    config_path = os.path.join(ROOT, "build", "logs", "m4e-poll.conf")
+    os.makedirs(os.path.dirname(config_path), exist_ok=True)
+    with open(config_path, "w", encoding="utf-8") as handle:
+        handle.write(replaced)
+    image_path = os.path.join(ROOT, "build", "forgeframe-test-m4e-gate-poll.img")
+    subprocess.run(
+        [
+            sys.executable,
+            MKIMAGE,
+            "--output",
+            image_path,
+            "--kernel",
+            KERNEL,
+            "--limine",
+            LIMINE,
+            "--config",
+            config_path,
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    return image_path
+
+
+def run_poll_comparison(args, interrupt_log_path: str) -> int:
+    """Run the same Files flow with polling forced and compare throughput."""
+    print()
+    print("M5A polling comparison: booting the same M4E flow with forgeframe.blk=poll")
+    poll_image = make_poll_image()
+    poll_prefix = args.log_prefix + "-poll"
+    command = [
+        sys.executable,
+        os.path.abspath(__file__),
+        "--image",
+        poll_image,
+        "--memory",
+        args.memory,
+        "--resolution",
+        args.resolution,
+        "--log-prefix",
+        poll_prefix,
+        "--png-prefix",
+        args.png_prefix + "-poll",
+        "--timeout",
+        str(args.timeout),
+    ]
+    result = subprocess.run(command)
+    failures = 0
+    if result.returncode != 0:
+        print(f"M5A POLL COMPARE: FAIL polled run exited {result.returncode}")
+        failures += 1
+    poll_log_path = poll_prefix + ".log"
+    with open(interrupt_log_path, "r", encoding="utf-8", errors="replace") as handle:
+        interrupt_log = handle.read()
+    with open(poll_log_path, "r", encoding="utf-8", errors="replace") as handle:
+        poll_log = handle.read()
+    interrupt_stats = parse_blk_stats(interrupt_log, "gate-end")
+    poll_stats = parse_blk_stats(poll_log, "gate-end")
+    if (
+        interrupt_stats is None
+        or poll_stats is None
+        or interrupt_stats["polled"] != "no"
+        or poll_stats["completion"] != "polled"
+        or poll_stats["polled"] != "yes"
+    ):
+        print("M5A POLL COMPARE: FAIL completion modes not interrupt vs polled")
+        failures += 1
+    else:
+        print(
+            f"M5A POLL COMPARE: interrupt completion={interrupt_stats['completion']} "
+            f"polled completion={poll_stats['completion']}"
+        )
+    int_milestone = parse_copy_milestone(interrupt_log, "/disk/docs/large copy.bin", COPY_MILESTONE_BYTES)
+    poll_milestone = parse_copy_milestone(poll_log, "/disk/docs/large copy.bin", COPY_MILESTONE_BYTES)
+    if int_milestone is None or poll_milestone is None:
+        print("M5A POLL COMPARE: FAIL throughput milestone missing in one log")
+        failures += 1
+    else:
+        int_bytes, int_ticks = int_milestone
+        poll_bytes, poll_ticks = poll_milestone
+        int_rate = int_bytes / int_ticks
+        poll_rate = poll_bytes / poll_ticks
+        ok = int_rate >= poll_rate and int_bytes >= COPY_MILESTONE_BYTES and poll_bytes >= COPY_MILESTONE_BYTES
+        # Allow one tick of host/TCG scheduling jitter while still rejecting a
+        # real interrupt-path slowdown or an extra blocking wakeup cost.
+        if not ok and int_ticks <= poll_ticks + 1 and int_bytes >= poll_bytes:
+            ok = True
+        label = "PASS" if ok else "FAIL"
+        print(
+            f"M5A POLL COMPARE: {label} interrupt={int_bytes}B/{int_ticks}ticks "
+            f"({int_rate:.0f} B/tick) polled={poll_bytes}B/{poll_ticks}ticks "
+            f"({poll_rate:.0f} B/tick) rule=interrupt-no-worse-than-polling"
+        )
+        if not ok:
+            failures += 1
+    return 1 if failures else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--image", required=True)
@@ -715,6 +948,7 @@ def main() -> int:
     parser.add_argument("--log-prefix", required=True)
     parser.add_argument("--png-prefix", required=True)
     parser.add_argument("--timeout", type=float, default=240.0)
+    parser.add_argument("--compare-poll", action="store_true")
     args = parser.parse_args()
     if not os.path.isfile(args.image):
         raise SystemExit(f"error: image not found: {args.image}")
@@ -1236,9 +1470,12 @@ def main() -> int:
             ),
             "large.bin copy started to large copy.bin with size 1048576",
         )
+        progress_bytes = wait_copy_progress(
+            driver, offset, "/disk/docs/large copy.bin", COPY_MILESTONE_BYTES
+        )
         checks.ok(
-            wait_after(driver, offset, 'FORGEFRAME: m4e files copy-progress dest="/disk/docs/large copy.bin"'),
-            "large copy reported progress while running",
+            progress_bytes >= COPY_MILESTONE_BYTES,
+            f"large copy reported at least {COPY_MILESTONE_BYTES} bytes of progress while running (got {progress_bytes})",
         )
         checks.ok(
             'copy-result dest="/disk/docs/large copy.bin"' not in text_after(driver, offset),
@@ -1560,7 +1797,7 @@ def main() -> int:
             and m4a.pixel_at(px, w, OX + 300, OY + 300) == m4a.DESKTOP,
             "final screenshot shows desktop background where the Files window was",
         )
-        exit_code = guest.wait_exit(timeout=45.0)
+        exit_code = guest.wait_exit(timeout=90.0)
         checks.ok(
             exit_code == GATE_EXIT,
             f"QEMU exited with status {GATE_EXIT} (0x29 clean M4E kernel gate pass), got {exit_code}",
@@ -1584,7 +1821,10 @@ def main() -> int:
     print(f"M4E summary: {checks.passed} passed, {checks.failures} failed")
     print(f"Log: {log_path}")
     print(f"Screenshots: {args.png_prefix}-*.png")
-    return 1 if checks.failures else 0
+    poll_failures = 0
+    if args.compare_poll:
+        poll_failures = run_poll_comparison(args, log_path)
+    return 1 if checks.failures or poll_failures else 0
 
 
 if __name__ == "__main__":

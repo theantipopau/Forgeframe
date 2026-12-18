@@ -495,6 +495,107 @@ pub fn desktop_profile_requested() -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TimezoneOption {
+    Absent,
+    Valid(i32),
+    Invalid,
+}
+
+/// Parse a fixed UTC offset token: `UTC`, `+HH:MM` or `-HH:MM`.
+/// The accepted range is -12:00 through +14:00 inclusive.
+pub fn parse_timezone_bytes(value: &[u8]) -> Result<i32, &'static str> {
+    if value == b"UTC" {
+        return Ok(0);
+    }
+    if value.len() != 6 {
+        return Err("bad-timezone-format");
+    }
+    let sign = match value[0] {
+        b'+' => 1i32,
+        b'-' => -1i32,
+        _ => return Err("bad-timezone-sign"),
+    };
+    if value[3] != b':' {
+        return Err("bad-timezone-format");
+    }
+    let digits = [value[1], value[2], value[4], value[5]];
+    for digit in digits {
+        if !digit.is_ascii_digit() {
+            return Err("bad-timezone-digits");
+        }
+    }
+    let hours = (value[1] - b'0') as i32 * 10 + (value[2] - b'0') as i32;
+    let minutes = (value[4] - b'0') as i32 * 10 + (value[5] - b'0') as i32;
+    if minutes >= 60 {
+        return Err("bad-timezone-minutes");
+    }
+    let total = sign * (hours * 60 + minutes);
+    if !(-720..=840).contains(&total) {
+        return Err("timezone-out-of-range");
+    }
+    Ok(total)
+}
+
+/// Find one token-bounded command line option value. Returns `None` when the
+/// option is absent and `Some(value)` (possibly empty) when present.
+fn cmdline_value(needle: &[u8]) -> Option<&'static [u8]> {
+    // SAFETY: single-threaded boot; the buffer is written once before use and
+    // only read here for the lifetime of the kernel.
+    unsafe {
+        let buffer = &*core::ptr::addr_of!(CMDLINE_BUFFER);
+        let length = *core::ptr::addr_of!(CMDLINE_LEN);
+        let mut start = 0usize;
+        while start < length {
+            let at_token_start =
+                start == 0 || buffer[start - 1] == b' ' || buffer[start - 1] == b'\t';
+            if at_token_start && start + needle.len() <= length {
+                let mut matched = true;
+                let mut index = 0usize;
+                while index < needle.len() {
+                    if buffer[start + index] != needle[index] {
+                        matched = false;
+                        break;
+                    }
+                    index += 1;
+                }
+                if matched {
+                    let value_start = start + needle.len();
+                    let mut cursor = value_start;
+                    while cursor < length
+                        && buffer[cursor] != b' '
+                        && buffer[cursor] != b'\t'
+                    {
+                        cursor += 1;
+                    }
+                    return Some(&buffer[value_start..cursor]);
+                }
+            }
+            start += 1;
+        }
+    }
+    None
+}
+
+/// `forgeframe.timezone=UTC` or `forgeframe.timezone=+HH:MM` / `-HH:MM`.
+#[allow(dead_code)]
+pub fn timezone_option() -> TimezoneOption {
+    match cmdline_value(b"forgeframe.timezone=") {
+        None => TimezoneOption::Absent,
+        Some(value) => match parse_timezone_bytes(value) {
+            Ok(minutes) => TimezoneOption::Valid(minutes),
+            Err(_) => TimezoneOption::Invalid,
+        },
+    }
+}
+
+/// `forgeframe.blk=poll` forces the documented polling fallback for comparison
+/// and debugging.
+#[allow(dead_code)]
+pub fn blk_poll_requested() -> bool {
+    matches!(cmdline_value(b"forgeframe.blk="), Some(b"poll"))
+}
+
 /// Parse `forgeframe.scale=<percent>` from the captured boot command line.
 /// Returns `Some(value)` for a token-bounded decimal number; the caller
 /// validates that it is one of 100, 125, 150 or 200.

@@ -66,7 +66,8 @@ M4F closes M4 by adding the two remaining desktop items:
   decision is logged as
   `FORGEFRAME: m4f display scale=N percent source=rule|cmdline|rule-invalid-cmdline-ignored resolution=WxH rule=width<1600:100,width<2240:125,width<2880:150,else:200 console-font=8x16|16x32`.
 - **Propagation.** The scale is published in `SYSINFO.display_scale_percent`
-  (SysInfo grows from 13 to 14 `u64` fields, 104 to 112 bytes) and in
+  (SysInfo grew from 13 to 14 `u64` fields, 104 to 112 bytes in M4F; M5A
+  extends it to 18 fields / 144 bytes with wall time and time zone) and in
   `FbInfo.reserved` for the compositor. The framebuffer console uses the 8x16
   font at 100/125/150 and the 16x32 font at 200.
 - **Toolkit (`user/src/ui/scale.rs`, `theme.rs`, `widgets.rs`).** `scale::px_at`
@@ -141,7 +142,7 @@ Measured over the same 10-second (1000-tick) guest interval at 100 Hz:
 | --- | --- | --- | --- |
 | 10 s guest window | 1000 ticks, 1000 timer IRQs | 1000 ticks, 1 timer IRQ | Ratio **1000:1**; idle IRQs ≤ 2 and ≤ 1% of baseline |
 | 1 s sleep probe | — | requested 100 ticks, elapsed 100 ticks | 100..102 ticks (±2 ticks = ±20 ms); pass in all six runs |
-| Clock minute | — | deadline tick 6000, shell logs `clock-update time=00:01`, next deadline 12000 | Wakes at the minute boundary; 2 timer IRQs in the 180-tick sample |
+| Clock minute | — | deadline tick 6000, shell logs `clock-update time=00:01`, next deadline 12000 (M5A also covers timezone offsets) | Wakes at the minute boundary; 2 timer IRQs in the 180-tick sample |
 | Uptime after 10 s idle | — | tick delta 1000 ticks (10.00 s guest) | Tick delta 1000..1002 (±2 ticks); host wall 10.05–10.08 s (512 MiB: 10.06 s) within ±1.0 s |
 
 The 20-tick idle gap before the clock used 1 timer IRQ instead of 20. The

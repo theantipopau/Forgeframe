@@ -34,25 +34,27 @@ AHCI, no NVMe, no USB and no SMP.
   `0xffffffffc0000000 + bar * 16 MiB` with 4 KiB uncached/NX supervisor pages
   verified by the page walker, and enables memory space plus bus mastering with
   read-back.
-- **Feature negotiation and one polled queue.** Only `VIRTIO_F_VERSION_1`
+- **Feature negotiation and one queue (polled in M3C).** Only `VIRTIO_F_VERSION_1`
   (bit 32) is accepted. Queue 0 is selected, sized to `min(device max, 16)` and
-  requires a power-of-two size >= 4. Completion is **polled** (no interrupts,
-  no MSI-X) with a bounded 5,000,000-spin timeout; the notify offset is checked
+  requires a power-of-two size >= 4. M3C completion was **polled** (no
+  interrupts, no MSI-X); M5A replaces this with MSI-X preference, INTx through
+  the IOAPIC, and polling only as fallback. The bounded 5,000,000-spin timeout
+  remains on the polling path; the notify offset is checked
   against the mapped notify capability length. A timeout, device status
   failure, bad used index/descriptor id, or wrong used length marks the driver
   faulted and logs a stable reason; all further requests return `NotReady`
   until teardown resets the device and frees its frames.
-- **DMA ownership and untrusted-device bounds checks.** Five frames per device
-  (descriptor table, avail ring, used ring, control/header/status, data buffer)
-  are allocated from M1B frames, recorded in the driver's `frames[]` and
+- **DMA ownership and untrusted-device bounds checks.** Twelve frames per device
+  (descriptor table, avail ring, used ring, control/header/status and eight data
+  frames) are allocated from M1B frames, recorded in the driver's `frames[]` and
   `owned_count`, zeroed, and only their physical addresses are given to the
-  device. Requests are at most 8 sectors / 4096 bytes; the avail and used ring
-  indices stay inside `queue_size`; the driver checks used index == target,
-  descriptor id == 0, used length == expected completion length (data + status
-  for reads, status only for writes) and block status == 0 before copying data.
-  Teardown
-  resets the device (status 0), disables the queue, frees all five frames and
-  logs `frames-freed=5 owned-remaining=0`.
+  device. A request chains the header, up to eight data descriptors and the
+  status descriptor, so it may carry up to 64 sectors / 32768 bytes; the
+  avail and used ring indices stay inside `queue_size`; the driver checks used
+  index == target, descriptor id == 0, used length == expected completion
+  length (data + status for reads, status only for writes) and block status ==
+  0 before copying data. Teardown resets the device (status 0), disables the
+  queue, frees all twelve frames and logs `frames-freed=12 owned-remaining=0`.
 - **Documented request errors.** `BlkError` refuses not-ready, zero length,
   misaligned buffer, too-large, past-end (including LBA overflow), device
   error/status failure, bad device response and timeout. The test-only syscall
@@ -67,7 +69,7 @@ AHCI, no NVMe, no USB and no SMP.
 | Device status failure or dishonest used entry | `DeviceError` / `BadDeviceResponse` | `-7` |
 | Completion timeout | `Timeout` | `-8` |
 | Driver not initialised or faulted | `NotReady` | `-9` |
-| More than 8 sectors / 4096 bytes | `TooLarge` | `-10` |
+| More than 8 sectors on `SYS_BLOCK`, or more than 64 sectors / 32768 bytes in the driver | `TooLarge` | `-10` |
 | User buffer outside the mapped user range | syscall copy check | `-2` |
 
 - **Gate-only sector syscall.** `SYS_BLOCK = 0x7F00` lives in the reserved
@@ -119,9 +121,11 @@ normal gate boots exercise the legacy fallback:
   `m3c mmio device=0000:00:04.0 bar=4 phys=0x8000000000 virt=0xffffffffc4000000 pages=4 pcd=yes pwt=yes nx=yes user=no uncached=yes verified=yes`,
   `m3c pci command ... memory=yes bus-master=yes readback=yes`,
   `device-features=0x0000010130006e54 guest-features=0x0000000100000000 feature-version-1=yes queue=0 queue-size=16`,
-  five DMA frames (`desc=0x134000 avail=0x135000 used=0x136000 control=0x137000 data=0x138000`),
-  `capacity-sectors=8192 completion=polled polled=yes dma-frames=5 owned=yes`.
-- Teardown: `reset=yes device-status=0 frames-freed=5 owned-remaining=0 pass=yes`.
+  twelve DMA frames (`desc=0x134000 avail=0x135000 used=0x136000 control=0x137000 data=0x138000`, followed by seven more data frames),
+  `capacity-sectors=8192 completion=polled polled=yes dma-frames=12 owned=yes`
+  (M5A logs additional `irq=`, `irq-vector=68`, `fallback-reason=` and
+  `msix-entries=` fields, and `completion=msix|intx` when an interrupt is bound).
+- Teardown: `reset=yes device-status=0 frames-freed=12 owned-remaining=0 pass=yes`.
 - No-leak: `free-frames-before=51018 free-frames-after=51018 free-frames-equal=yes ... heap-in-use-before=0 heap-in-use-after=0 heap-in-use-equal=yes table-occupied=0 live=0 zombies=0 pass=yes`
   (256 MiB; the corresponding 512 MiB values are equal to its own baseline).
 

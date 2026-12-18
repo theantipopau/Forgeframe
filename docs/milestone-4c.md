@@ -91,7 +91,7 @@ behaviour and kernel calls. The shell follows
 
 ## Spec deviations and documented limits
 
-- **Clock:** no RTC exists yet. The shell derives the time from
+- **Clock (M4C historical; superseded by M5A):** no RTC existed yet. The shell derives the time from
   `SYS_SYSINFO.ticks` and `tick_hz` with the documented fixed start
   `2026-12-17 00:00:00 UTC` (epoch day 20804, Thursday) and logs
   `clock source=none`. It sleeps with `SYS_SLEEP` until the next minute boundary
@@ -99,7 +99,9 @@ behaviour and kernel calls. The shell follows
   `clock-update time=HH:MM`, redraws only the taskbar clock rectangle and, at
   midnight, the date and calendar when Notifications is open. This overrides
   the spec `--:--` / `Date unavailable` fallback until an RTC exists. The
-  calendar and date are therefore shown.
+  calendar and date are therefore shown. M5A replaces this with the CMOS RTC
+  plus the fixed time-zone boot option and keeps the fixed start only as the
+  kernel's logged invalid-RTC fallback.
 - **Quick Settings capabilities:** M4C has no network stack, audio device or
   battery driver. Network, Sound and Power are visual/state-only `Unavailable`
   tiles; Do Not Disturb is functional and logs
@@ -224,7 +226,8 @@ gates passed on the first run; no timing-sensitive gate needed a rerun.
 | 512 MiB 1280x800 | 316 passed, 0 failed | `M4C PASS checks=21/21` | `80/100`, `0/20` | `7402/7422`, `7126/7146` | `pushed=370 dropped=0 ring-pending=0 mouse-packets=320 sync-errors=0 overflow-errors=0 wheel=yes` | `free-frames=114763 frames-allocated=57 heap-in-use=0 live=0 zombies=0 table-occupied=0` |
 | 512 MiB 800x600 | 316 passed, 0 failed | `M4C PASS checks=21/21` | `76/96`, `0/20` | `7397/7417`, `7034/7054` | `pushed=303 dropped=0 ring-pending=0 mouse-packets=253 sync-errors=0 overflow-errors=0 wheel=yes` | `free-frames=114812 frames-allocated=56 heap-in-use=0 live=0 zombies=0 table-occupied=0` |
 
-All four runs log `clock source=none`, `clock-update time=00:01`,
+All four runs log `clock source=none` and `clock-update time=00:01` in the
+original M4C builds (M5A changes the line to `clock source=rtc ... tz=...`).
 `ready-before=0 ready-after=0 input-pending=0 action=idle-halt` in the final
 idle window, and QEMU exit status 81. Both idle windows show zero compositor
 frames and zero pixels copied, 20 halts, and no runnable work. The final

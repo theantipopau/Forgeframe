@@ -190,7 +190,8 @@ FAIL or NOT RUN state.
   `scripts/build.sh` and `scripts/test.sh`.
 - `docs/roadmap.md` under M5 now says: "Files copy: adaptive chunk size with a
   frame-time budget instead of one 4 KiB chunk per tick; current speed is
-  about 400 KB/s."
+  about 400 KB/s." (M5A keeps adaptive chunk sizing as follow-on storage work
+  and adds the large-copy interrupt/idle-halt and polling comparison gate.)
 
 ### Builds checked (0 warnings)
 

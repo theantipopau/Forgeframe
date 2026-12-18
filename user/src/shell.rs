@@ -4,9 +4,9 @@
 //! flyout. It draws only into its own shared-memory buffers with the shared
 //! toolkit renderer, font and tokens, and all state is static and bounded.
 //!
-//! The taskbar clock uses the kernel tick count with the documented fixed
-//! start time 2026-12-17 00:00:00 UTC until a real-time clock exists. It logs
-//! `clock source=none` per the shell spec log form.
+//! The taskbar clock uses the kernel wall clock (CMOS RTC plus elapsed ticks)
+//! with the boot-configured fixed time-zone offset. It logs `clock source=rtc`
+//! when the kernel reports a valid RTC and `clock source=none` on fallback.
 
 #![no_std]
 #![no_main]
@@ -488,9 +488,42 @@ fn log_layout(screen_w: i64, screen_h: i64) {
     put(b"\r\n");
 }
 
-fn log_clock_none() {
+fn log_clock_source(clock: &Clock, valid: bool, offset_minutes: i64) {
     log_begin();
-    put(b"clock source=none\r\n");
+    if valid {
+        put(b"clock source=rtc time=");
+        let mut time = [0u8; 5];
+        fmt_time(clock, &mut time);
+        put(&time);
+        put(b" date=");
+        let mut date_text = [0u8; 10];
+        let mut len = 0usize;
+        push_u32(&mut date_text, &mut len, clock.year as u32, 4);
+        date_text[len] = b'-';
+        len += 1;
+        push_u32(&mut date_text, &mut len, clock.month, 2);
+        date_text[len] = b'-';
+        len += 1;
+        push_u32(&mut date_text, &mut len, clock.day, 2);
+        put(&date_text[..len]);
+        put(b" tz=");
+        if offset_minutes < 0 {
+            put(b"-");
+        } else {
+            put(b"+");
+        }
+        let abs_minutes = offset_minutes.unsigned_abs();
+        let mut tz = [0u8; 5];
+        let mut tz_len = 0usize;
+        push_u32(&mut tz, &mut tz_len, (abs_minutes / 60) as u32, 2);
+        tz[tz_len] = b':';
+        tz_len += 1;
+        push_u32(&mut tz, &mut tz_len, (abs_minutes % 60) as u32, 2);
+        put(&tz[..tz_len]);
+        put(b"\r\n");
+    } else {
+        put(b"clock source=none\r\n");
+    }
 }
 
 fn log_icons() {
@@ -635,27 +668,53 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
     )
 }
 
-fn clock_now() -> Clock {
-    let mut info = sys::SysInfo::ZERO;
-    let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
-    let ticks = if result == 0 { info.ticks } else { 0 };
-    let hz = if result == 0 && info.tick_hz > 0 {
-        info.tick_hz
-    } else {
-        100
-    };
-    let total_seconds = ticks / hz;
-    let days = (total_seconds / 86400) as i64;
-    let secs = total_seconds % 86400;
-    let z = EPOCH_DAYS_2026_12_17 + days;
-    let (year, month, day) = civil_from_days(z);
+fn clock_from_sysinfo(info: &sys::SysInfo) -> Clock {
+    let local = (info.wall_time_seconds as i64)
+        .saturating_add(info.timezone_offset_minutes.saturating_mul(60));
+    let days = local.div_euclid(86400);
+    let secs = local.rem_euclid(86400) as u64;
+    let (year, month, day) = civil_from_days(days);
     Clock {
         hour: (secs / 3600) as u32,
         minute: ((secs % 3600) / 60) as u32,
         year,
         month,
         day,
-        weekday: (z + 3).rem_euclid(7) as u32,
+        weekday: (days + 3).rem_euclid(7) as u32,
+    }
+}
+
+fn clock_now() -> Clock {
+    let mut info = sys::SysInfo::ZERO;
+    let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
+    if result == 0 {
+        return clock_from_sysinfo(&info);
+    }
+    let z = EPOCH_DAYS_2026_12_17;
+    let (year, month, day) = civil_from_days(z);
+    Clock {
+        hour: 0,
+        minute: 0,
+        year,
+        month,
+        day,
+        weekday: 3,
+    }
+}
+
+fn clock_is_valid() -> bool {
+    let mut info = sys::SysInfo::ZERO;
+    let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
+    result == 0 && info.wall_time_rtc_valid != 0
+}
+
+fn clock_offset_minutes() -> i64 {
+    let mut info = sys::SysInfo::ZERO;
+    let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
+    if result == 0 {
+        info.timezone_offset_minutes
+    } else {
+        0
     }
 }
 
@@ -683,9 +742,10 @@ fn ticks_until_next_minute() -> u64 {
         return 0;
     }
     let hz = info.tick_hz;
-    let rem = info.ticks % hz;
-    let secs = info.ticks / hz;
-    let sec_in_min = secs % 60;
+    let local = (info.wall_time_seconds as i64)
+        .saturating_add(info.timezone_offset_minutes.saturating_mul(60));
+    let sec_in_min = local.rem_euclid(60) as u64;
+    let rem = info.wall_time_fraction_ticks % hz;
     let wait = (60 - sec_in_min) * hz - rem;
     if wait == 0 {
         hz
@@ -3969,8 +4029,9 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     let pid = sys::getpid();
     log_ready(if pid > 0 { pid as u64 } else { 0 });
     log_taskbar_shown(screen_w);
-    log_clock_none();
-    st().clock_key = clock_key(&clock_now());
+    let clock = clock_now();
+    log_clock_source(&clock, clock_is_valid(), clock_offset_minutes());
+    st().clock_key = clock_key(&clock);
     loop {
         if let Some(message) = pop_pending() {
             handle_message(&message);

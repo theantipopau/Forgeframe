@@ -96,7 +96,9 @@ every theme).
 ### Clock button (64x40, tray right, right edge at `W - 8`)
 
 - Shows UTC time as `HH:MM` in `color_text`, body scale, at `(x + 12, y + 12)`.
-  No date on the taskbar. With no wall-clock source the text is `--:--`.
+  No date on the taskbar. The clock shows local time from the CMOS RTC plus the
+fixed boot-configured time-zone offset; if the RTC is rejected the kernel falls
+back to the fixed start time 2026-12-17 00:00:00 UTC and logs the fallback.
 - Opens or closes the notification flyout. While the notification flyout is
   open: `color_hover` fill plus the 12x2 accent bar.
 - The clock redraws at most once per minute, and only its own 64x40 area.

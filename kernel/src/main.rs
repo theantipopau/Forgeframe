@@ -132,6 +132,7 @@ mod panic_handler;
 mod process;
 mod fpu;
 mod ramfs;
+mod rtc;
 mod sched;
 mod serial;
 mod timer;
@@ -475,6 +476,9 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
         kprintln!("FORGEFRAME: FATAL: the timer did not start");
         halt_forever();
     }
+    // M5A: read the CMOS RTC once the tick source is anchored. Untrusted or
+    // invalid values fall back to the fixed start time with a log line.
+    rtc::init();
 
     match limine::framebuffer() {
         Some(fb) => {
@@ -676,6 +680,10 @@ fn m3b_init() -> Result<(), &'static str> {
     // SAFETY: IDT is installed and interrupts are disabled; this is boot.
     if !unsafe { idt::install_ioapic_gates(include_mouse) } {
         return Err("idt-gates");
+    }
+    // SAFETY: IDT is installed and interrupts are disabled; this is boot.
+    if !unsafe { idt::install_disk_gate() } {
+        return Err("idt-disk-gate");
     }
     let _ = console::init_devices();
     crate::input::init(include_mouse);

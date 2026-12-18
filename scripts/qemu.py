@@ -60,6 +60,7 @@ def guest_arguments(
     resolution: tuple[int, int] | None = None,
     virtio_blk_disk: str | None = None,
     machine: str | None = None,
+    rtc_base: str | None = "2026-12-17T00:00:00",
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -85,6 +86,8 @@ def guest_arguments(
         "-monitor", "none",
         "-no-reboot",
     ]
+    if rtc_base is not None:
+        arguments += ["-rtc", f"base={rtc_base},clock=vm"]
     arguments += ["-cpu", cpu or DEFAULT_CPU]
     if qmp_port is not None:
         arguments += ["-qmp", f"tcp:127.0.0.1:{qmp_port},server=on,wait=off"]

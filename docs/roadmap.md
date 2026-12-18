@@ -14,7 +14,8 @@ verified at 256 MiB and 512 MiB and committed as `e09a672` (see
 256 MiB and 512 MiB and committed with the M3 completion change (see
 `docs/milestone-3e.md`); **M3 is complete.** M4A to M4F are implemented,
 verified and committed (see `docs/milestone-4a.md` through
-`docs/milestone-4f.md`); **M4 is complete.** M5 to M8 are **planned**.
+`docs/milestone-4f.md`); **M4 is complete.** M5 is split into M5A to M5D,
+with M5A implemented and ready for verification; M6 to M8 are **planned**.
 
 ## M0 - First boot (done)
 
@@ -344,22 +345,60 @@ workflow end to end, not screen by screen.
   screenshots at each scale show scaled layouts with no clipped controls. See
   [`milestone-4f.md`](milestone-4f.md).
 
-## M5 - Networking and storage (planned)
+## M5 - Networking, storage and bare metal (M5A-M5D)
 
-- Files copy: adaptive chunk size with a frame-time budget instead of one 4 KiB chunk per tick; current speed is about 400 KB/s.
-- virtio-net and a TCP/IP stack.
-- virtio-blk interrupt completion (MSI-X or IOAPIC) to replace polling, so disk waits do not keep the CPU busy.
-- A persistent on-disk filesystem.
-- Hardware bring-up items: a separately approved test machine (candidate:
-  Ryzen 7 9800X3D, Radeon RX 9070 XT; a future compatibility target, not a
-  dependency), a device inventory with identity, bound driver, state and
-  failure reason, explicit driver targets, and repeatable benchmarks with
-  sample counts, medians and tail latencies reported separately from VM
-  results.
+### M5A - Clock and disk interrupts (implemented, awaiting verification)
+
+- **CMOS RTC wall clock.** Read the RTC at boot with BCD/binary and 12/24-hour
+  decoding, update-in-progress handling and two matching reads. Reject
+  impossible dates and fall back to the fixed start time with a log line.
+  Expose wall time (whole seconds plus fractional ticks), a fixed time-zone
+  offset and an RTC-valid flag through the 144-byte `SYS_SYSINFO`; the offset
+  boot option is `forgeframe.timezone=UTC|+HH:MM|-HH:MM` (range -12:00 to
+  +14:00), default UTC. The shell taskbar clock shows real local time.
+- **virtio-blk interrupt completion.** Prefer MSI-X, otherwise route the legacy
+  PCI INTx line through the IOAPIC, and keep polling as the documented fallback
+  (`forgeframe.blk=poll`, boot/contexts that cannot block, or interrupt
+  failure/timeout). A process waiting on disk I/O blocks in `BlockedDisk`; the
+  scheduler restores its kernel continuation when the completion interrupt or
+  bounded timeout arrives, and the CPU records idle halts while I/O is in
+  flight.
+- **Files copy and gate.** Instrument Files large-copy progress with tick
+  timing, prove idle halts and blocked waits during the large copy, and compare
+  interrupt throughput against the same flow booted with `forgeframe.blk=poll`
+  (interrupt throughput must be no worse than polling). Adaptive chunk sizing
+  with a frame-time budget and a persistent on-disk filesystem remain follow-on
+  storage work in this slice.
+- **Limits/errors:** `SysInfo` is 18 8-byte fields (144 bytes); an RTC timeout,
+  unstable read, malformed BCD or impossible date logs `source=fixed` with the
+  reason and falls back to 2026-12-17 00:00:00 UTC; an invalid timezone option
+  is ignored with `timezone-source=invalid-cmdline-ignored` and UTC is used; a
+  blocked disk wait has a bounded timeout and then falls back to polling. Disk
+  requests carry at most 64 sectors / 32 KiB in eight scatter-gather data
+  frames; runtime data caches are 32 KiB read-ahead and 64 KiB write-behind,
+  and `SYS_BLOCK` keeps its 1..8-sector gate limit.
+
+### M5B - virtio-net and IPv4/UDP/DHCP (planned)
+
+- virtio-net modern PCI driver with interrupt completion and bounded DMA.
+- IPv4, ARP, ICMP, UDP and DHCP client configuration.
+
+### M5C - TCP and sockets (planned)
+
+- TCP state machine, retransmission and congestion basics.
+- Socket syscalls and a small networking API for user programs.
+
+### M5D - Bare-metal bring-up (planned)
+
+- A separately approved test machine (candidate: Ryzen 7 9800X3D, Radeon
+  RX 9070 XT; a future compatibility target, not a dependency).
+- x2APIC timer path required: firmware may hand over in x2APIC mode on modern
+  hardware; M1E currently fails closed in that case.
 - Map the framebuffer write-combining through PAT instead of uncached, and
   measure frame copy time on real hardware.
-- x2APIC timer path required; firmware may hand over in x2APIC mode on modern
-  hardware. M1E currently fails closed in that case.
+- Device inventory with identity, bound driver, state and failure reason,
+  explicit driver targets, and repeatable benchmarks with sample counts,
+  medians and tail latencies reported separately from VM results.
 
 ## M6 - Server edition (planned)
 
@@ -397,9 +436,11 @@ workflow end to end, not screen by screen.
 
 ## Recommended next task
 
-**Start M5 (networking and storage).** M4A to M4F are implemented, verified
-and committed; M4F adds tickless idle and display scaling and closes the M4
-desktop slice (see `docs/milestone-4f.md`). M5's networking, storage and
-hardware bring-up work is the next planned milestone.
+**Verify M5A (clock and disk interrupts), then start M5B (virtio-net and
+IPv4/UDP/DHCP).** M4A to M4F are implemented, verified and committed; M5 is
+split into M5A to M5D. M5A adds the CMOS RTC wall clock, the fixed time-zone
+boot option, `SysInfo` wall time, and MSI-X/INTx virtio-blk completion with
+blocking disk waits, idle halts and the polling fallback gate.
 
-Reason: M4 is complete, so the next slice is M5.
+Reason: M5A is the first slice of M5 and must be verified before networking
+builds on the interrupt and DMA infrastructure.

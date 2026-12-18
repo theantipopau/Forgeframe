@@ -1,25 +1,33 @@
 //! Milestone 3C: modern virtio 1.x PCI virtio-blk driver.
 //!
-//! One virtqueue (index 0), queue size at most 16, polled completion (no
-//! interrupts or MSI-X), and bounded sector requests (at most 8 sectors / 4096
-//! bytes per request). All rings, request headers and data buffers are
-//! allocated from frames owned by this driver; only their physical addresses
-//! are written into the virtqueue. The device is untrusted: every used-ring
-//! index, descriptor id and used length is bounds-checked before use, and the
-//! driver owns the frame list so teardown returns every frame to the allocator.
+//! One virtqueue (index 0), queue size at most 16, interrupt completion via
+//! MSI-X when the device and platform support it, otherwise the legacy PCI INTx
+//! line routed through the IOAPIC, and bounded sector requests (at most 8
+//! sectors / 4096 bytes per request). A process waiting on a request blocks in
+//! the scheduler with the CPU halted until the completion interrupt or a bounded
+//! timeout; polling stays as the documented fallback (`forgeframe.blk=poll`,
+//! boot/contexts without a blocking process, or interrupt failure/timeout).
+//! All rings, request headers and data buffers are allocated from frames owned
+//! by this driver; only their physical addresses are written into the virtqueue.
+//! The device is untrusted: every used-ring index, descriptor id and used length
+//! is bounds-checked before use, and the driver owns the frame list so teardown
+//! returns every frame to the allocator.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::arch::x86_64::paging::{self, Permissions};
+use crate::arch::x86_64::{cpu, idt, paging};
+use crate::arch::x86_64::paging::Permissions;
+use crate::ioapic;
 use crate::kprintln;
 use crate::memory::frames;
 use crate::pci::{PciConfig, PciDevice, PCI_BAR_SLOT_BYTES, PCI_MMIO_VIRT_BASE};
 
 pub const MAX_QUEUE_SIZE: u16 = 16;
-pub const MAX_REQUEST_SECTORS: usize = 8;
+pub const DATA_FRAMES: usize = 8;
+pub const MAX_REQUEST_SECTORS: usize = DATA_FRAMES * 8;
 pub const MAX_REQUEST_BYTES: usize = MAX_REQUEST_SECTORS * 512;
 const SECTOR_BYTES: usize = 512;
-const DMA_FRAME_COUNT: usize = 5;
+const DMA_FRAME_COUNT: usize = 4 + DATA_FRAMES;
 const FRAME_DESC: usize = 0;
 const FRAME_AVAIL: usize = 1;
 const FRAME_USED: usize = 2;
@@ -46,8 +54,40 @@ const BLK_T_OUT: u32 = 1;
 // virtio PCI capability cfg_type values.
 const VIRTIO_PCI_CAP_COMMON_CFG: u8 = 1;
 const VIRTIO_PCI_CAP_NOTIFY_CFG: u8 = 2;
+const VIRTIO_PCI_CAP_ISR_CFG: u8 = 3;
 const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 const VIRTIO_PCI_CAP_VENDOR: u8 = 0x09;
+const PCI_CAP_MSIX: u8 = 0x11;
+const PCI_COMMAND_INTERRUPT_DISABLE: u16 = 1 << 10;
+const MSIX_CTRL_ENABLE: u16 = 1 << 15;
+const MSIX_CTRL_MASKALL: u16 = 1 << 14;
+const MSI_ADDR_BASE: u32 = 0xFEE0_0000;
+const VIRTIO_MSI_NO_VECTOR: u16 = 0xffff;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IrqMode {
+    Polled,
+    Msix,
+    Intx,
+}
+
+impl IrqMode {
+    fn name(self) -> &'static str {
+        match self {
+            IrqMode::Polled => "polled",
+            IrqMode::Msix => "msix",
+            IrqMode::Intx => "intx",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MsixCap {
+    offset: u16,
+    bar: u8,
+    table_offset: u32,
+    entries: u16,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BlkError {
@@ -111,6 +151,14 @@ struct VirtioBlkState {
     notify_multiplier: u32,
     notify_addr: u64,
     device_virt: u64,
+    config: PciConfig,
+    irq_mode: IrqMode,
+    isr_virt: u64,
+    msix_cap: Option<MsixCap>,
+    msix_table_virt: u64,
+    irq_line: u8,
+    irq_pin: u8,
+    msix_enabled: bool,
     queue_size: u16,
     capacity: u64,
     initialized: bool,
@@ -134,6 +182,14 @@ impl VirtioBlkState {
             notify_multiplier: 0,
             notify_addr: 0,
             device_virt: 0,
+            config: PciConfig::legacy(),
+            irq_mode: IrqMode::Polled,
+            isr_virt: 0,
+            msix_cap: None,
+            msix_table_virt: 0,
+            irq_line: 0xff,
+            irq_pin: 0,
+            msix_enabled: false,
             queue_size: 0,
             capacity: 0,
             initialized: false,
@@ -152,6 +208,12 @@ const PROBE_BOUND: u64 = 1;
 const PROBE_FAILED: u64 = 2;
 static PROBE_STATE: AtomicU64 = AtomicU64::new(PROBE_ABSENT);
 static mut PROBE_REASON: &'static str = "no-device";
+static IRQ_GENERATION: AtomicU64 = AtomicU64::new(0);
+static IRQ_DELIVERED: AtomicU64 = AtomicU64::new(0);
+static POLLED_OPS: AtomicU64 = AtomicU64::new(0);
+static IRQ_FALLBACK_POLLS: AtomicU64 = AtomicU64::new(0);
+static COMPLETED_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static COMPLETED_SECTORS: AtomicU64 = AtomicU64::new(0);
 
 fn state_mut() -> &'static mut VirtioBlkState {
     // SAFETY: single core; driver probe runs during boot before interrupts,
@@ -241,6 +303,39 @@ pub fn probe(device: &PciDevice, config: &PciConfig, hhdm: u64) -> Result<(), &'
     }
 }
 
+fn include_region(
+    regions: &mut [Option<(u32, u32)>; 6],
+    device: &PciDevice,
+    bar: u8,
+    offset: u32,
+    length: u32,
+) -> Result<(), &'static str> {
+    if bar >= 6 {
+        return Err("bad-virtio-cap-bar");
+    }
+    if device.bar_io[bar as usize] {
+        return Err("virtio-cap-on-io-bar");
+    }
+    if device.bars[bar as usize] == 0 || device.bars[bar as usize] & 0xfff != 0 {
+        return Err("bad-virtio-bar-base");
+    }
+    if length == 0 || offset.checked_add(length).is_none() {
+        return Err("bad-virtio-cap-range");
+    }
+    let page_start = offset & !0xfff;
+    let end = offset.checked_add(length).ok_or("bad-virtio-cap-range")?;
+    if end.checked_sub(page_start).is_none()
+        || (end - page_start) as u64 > PCI_BAR_SLOT_BYTES
+    {
+        return Err("bad-virtio-cap-range");
+    }
+    regions[bar as usize] = match regions[bar as usize] {
+        None => Some((page_start, end)),
+        Some((old_start, old_end)) => Some((old_start.min(page_start), old_end.max(end))),
+    };
+    Ok(())
+}
+
 fn probe_inner(device: &PciDevice, config: &PciConfig, hhdm: u64) -> Result<(), &'static str> {
     let status = config.read16(device.bus, device.device, device.function, 0x06);
     if status & 0x10 == 0 {
@@ -250,7 +345,9 @@ fn probe_inner(device: &PciDevice, config: &PciConfig, hhdm: u64) -> Result<(), 
     let mut seen = 0u32;
     let mut common: Option<VirtioCap> = None;
     let mut notify: Option<VirtioCap> = None;
+    let mut isr: Option<VirtioCap> = None;
     let mut blk_cfg: Option<VirtioCap> = None;
+    let mut msix: Option<MsixCap> = None;
     let mut multiplier = 0u32;
     while pointer != 0 {
         seen += 1;
@@ -277,6 +374,7 @@ fn probe_inner(device: &PciDevice, config: &PciConfig, hhdm: u64) -> Result<(), 
             match cfg_type {
                 VIRTIO_PCI_CAP_COMMON_CFG
                 | VIRTIO_PCI_CAP_NOTIFY_CFG
+                | VIRTIO_PCI_CAP_ISR_CFG
                 | VIRTIO_PCI_CAP_DEVICE_CFG => {
                     let min_cap_len = if cfg_type == VIRTIO_PCI_CAP_NOTIFY_CFG {
                         20
@@ -319,6 +417,12 @@ fn probe_inner(device: &PciDevice, config: &PciConfig, hhdm: u64) -> Result<(), 
                             }
                             notify = Some(cap);
                         }
+                        VIRTIO_PCI_CAP_ISR_CFG => {
+                            if isr.is_some() {
+                                return Err("duplicate-virtio-capability");
+                            }
+                            isr = Some(cap);
+                        }
                         VIRTIO_PCI_CAP_DEVICE_CFG => {
                             if blk_cfg.is_some() {
                                 return Err("duplicate-virtio-capability");
@@ -330,39 +434,53 @@ fn probe_inner(device: &PciDevice, config: &PciConfig, hhdm: u64) -> Result<(), 
                 }
                 _ => {}
             }
+        } else if id == PCI_CAP_MSIX {
+            // Parse MSI-X as untrusted input. A malformed table simply disables
+            // MSI-X and leaves the legacy INTx / polling fallback in control.
+            let control = config.read16(device.bus, device.device, device.function, pointer + 2);
+            let table = config.read32(device.bus, device.device, device.function, pointer + 4);
+            let entries = (control & 0x07ff) as u32 + 1;
+            let table_bar = (table & 7) as u8;
+            let table_offset = table & !7;
+            let table_bytes = entries.saturating_mul(16);
+            if entries <= 256
+                && table_bar < 6
+                && !device.bar_io[table_bar as usize]
+                && table_offset.checked_add(table_bytes).is_some()
+                && (table_offset as u64 + table_bytes as u64) <= PCI_BAR_SLOT_BYTES
+            {
+                msix = Some(MsixCap {
+                    offset: pointer,
+                    bar: table_bar,
+                    table_offset,
+                    entries: entries as u16,
+                });
+            }
         }
         pointer = next as u16;
     }
     let common = common.ok_or("missing-common-capability")?;
     let notify = notify.ok_or("missing-notify-capability")?;
     let blk_cfg = blk_cfg.ok_or("missing-device-capability")?;
+    if common.length < 28 {
+        return Err("bad-virtio-cap-length");
+    }
 
     let mut regions: [Option<(u32, u32)>; 6] = [None; 6];
     for cap in [common, notify, blk_cfg] {
-        if device.bar_io[cap.bar as usize] {
-            return Err("virtio-cap-on-io-bar");
-        }
-        if device.bars[cap.bar as usize] == 0
-            || device.bars[cap.bar as usize] & 0xfff != 0
-        {
-            return Err("bad-virtio-bar-base");
-        }
-        let page_start = cap.offset & !0xfff;
-        let end = cap
-            .offset
-            .checked_add(cap.length)
-            .ok_or("bad-virtio-cap-range")?;
-        if end.checked_sub(page_start).is_none()
-            || (end - page_start) as u64 > PCI_BAR_SLOT_BYTES
-        {
-            return Err("bad-virtio-cap-range");
-        }
-        regions[cap.bar as usize] = match regions[cap.bar as usize] {
-            None => Some((page_start, end)),
-            Some((old_start, old_end)) => {
-                Some((old_start.min(page_start), old_end.max(end)))
-            }
-        };
+        include_region(&mut regions, device, cap.bar, cap.offset, cap.length)?;
+    }
+    if let Some(cap) = isr {
+        include_region(&mut regions, device, cap.bar, cap.offset, cap.length)?;
+    }
+    if let Some(info) = msix {
+        include_region(
+            &mut regions,
+            device,
+            info.bar,
+            info.table_offset,
+            (info.entries as u32) * 16,
+        )?;
     }
 
     let mut mapped_virt = [0u64; 6];
@@ -421,6 +539,14 @@ fn probe_inner(device: &PciDevice, config: &PciConfig, hhdm: u64) -> Result<(), 
     let common_virt = mapped_virt[common.bar as usize] + common.offset as u64;
     let notify_virt = mapped_virt[notify.bar as usize] + notify.offset as u64;
     let device_virt = mapped_virt[blk_cfg.bar as usize] + blk_cfg.offset as u64;
+    let isr_virt = match isr {
+        Some(cap) => mapped_virt[cap.bar as usize] + cap.offset as u64,
+        None => 0,
+    };
+    let msix_table_virt = match msix {
+        Some(info) => mapped_virt[info.bar as usize] + info.table_offset as u64,
+        None => 0,
+    };
     if common_virt & 3 != 0 || device_virt & 3 != 0 || notify_virt & 1 != 0 {
         return Err("virtio-cap-misaligned");
     }
@@ -453,6 +579,14 @@ fn probe_inner(device: &PciDevice, config: &PciConfig, hhdm: u64) -> Result<(), 
     state.notify_len = notify.length;
     state.notify_multiplier = multiplier;
     state.device_virt = device_virt;
+    state.config = *config;
+    state.irq_mode = IrqMode::Polled;
+    state.isr_virt = isr_virt;
+    state.msix_cap = msix;
+    state.msix_table_virt = msix_table_virt;
+    state.irq_line = config.read8(device.bus, device.device, device.function, 0x3c);
+    state.irq_pin = config.read8(device.bus, device.device, device.function, 0x3d);
+    state.msix_enabled = false;
     Ok(())
 }
 
@@ -502,6 +636,171 @@ fn release_frames(state: &mut VirtioBlkState) -> bool {
     ok
 }
 
+/// Disable whichever interrupt path was enabled and return to polling mode.
+fn disable_irq(state: &mut VirtioBlkState) {
+    let (bus, device, function) = (state.bus, state.device, state.function);
+    match state.irq_mode {
+        IrqMode::Msix => {
+            if state.msix_table_virt != 0 {
+                mmio_write32(state.msix_table_virt + 12, 1);
+            }
+            if let Some(cap) = state.msix_cap {
+                let control = state.config.read16(bus, device, function, cap.offset + 2);
+                let _ = state.config.write16(
+                    bus,
+                    device,
+                    function,
+                    cap.offset + 2,
+                    control & !(MSIX_CTRL_ENABLE | MSIX_CTRL_MASKALL),
+                );
+            }
+            if state.common_virt != 0 {
+                mmio_write16(state.common_virt + 26, VIRTIO_MSI_NO_VECTOR);
+                mmio_write16(state.common_virt + 16, VIRTIO_MSI_NO_VECTOR);
+            }
+        }
+        IrqMode::Intx => {
+            if state.irq_line != 0xff {
+                let _ = ioapic::mask_irq(state.irq_line);
+            }
+            let command = state.config.read16(bus, device, function, 0x04);
+            let _ = state.config.write16(
+                bus,
+                device,
+                function,
+                0x04,
+                command | PCI_COMMAND_INTERRUPT_DISABLE,
+            );
+        }
+        IrqMode::Polled => {}
+    }
+    state.msix_enabled = false;
+    state.irq_mode = IrqMode::Polled;
+}
+
+fn try_enable_msix(state: &mut VirtioBlkState) -> Result<(), &'static str> {
+    let Some(cap) = state.msix_cap else {
+        return Err("no-msix-capability");
+    };
+    if cap.entries == 0 || state.msix_table_virt == 0 || state.common_virt == 0 {
+        return Err("no-msix-table");
+    }
+    let bus = state.bus;
+    let device = state.device;
+    let function = state.function;
+    let apic_id = cpu::initial_apic_id();
+    let address = MSI_ADDR_BASE | ((apic_id as u32) << 12);
+    // Entry 0: APIC ID destination, fixed delivery mode, vector 68, unmasked.
+    mmio_write32(state.msix_table_virt, address);
+    mmio_write32(state.msix_table_virt + 4, 0);
+    mmio_write32(state.msix_table_virt + 8, idt::DISK_VECTOR as u32);
+    mmio_write32(state.msix_table_virt + 12, 0);
+    core::sync::atomic::fence(Ordering::SeqCst);
+    let control = state.config.read16(bus, device, function, cap.offset + 2);
+    let wanted = (control | MSIX_CTRL_ENABLE) & !MSIX_CTRL_MASKALL;
+    if !state.config.write16(bus, device, function, cap.offset + 2, wanted) {
+        return Err("msix-config-write");
+    }
+    let readback = state.config.read16(bus, device, function, cap.offset + 2);
+    if readback & MSIX_CTRL_ENABLE == 0 {
+        let _ = state.config.write16(
+            bus,
+            device,
+            function,
+            cap.offset + 2,
+            readback & !MSIX_CTRL_ENABLE,
+        );
+        return Err("msix-enable-readback");
+    }
+    mmio_write16(state.common_virt + 26, 0);
+    if mmio_read16(state.common_virt + 26) != 0 {
+        let _ = state.config.write16(
+            bus,
+            device,
+            function,
+            cap.offset + 2,
+            readback & !MSIX_CTRL_ENABLE,
+        );
+        return Err("msix-queue-vector");
+    }
+    mmio_write16(state.common_virt + 16, VIRTIO_MSI_NO_VECTOR);
+    state.msix_enabled = true;
+    state.irq_mode = IrqMode::Msix;
+    Ok(())
+}
+
+fn try_enable_intx(state: &mut VirtioBlkState) -> Result<(), &'static str> {
+    if state.isr_virt == 0 {
+        return Err("no-isr-capability");
+    }
+    if state.irq_pin == 0 || state.irq_pin > 4 || state.irq_line == 0xff {
+        return Err("no-pci-interrupt-line");
+    }
+    if !ioapic::program_irq(state.irq_line, idt::DISK_VECTOR as u8) {
+        return Err("intx-route-failed");
+    }
+    let bus = state.bus;
+    let device = state.device;
+    let function = state.function;
+    let command = state.config.read16(bus, device, function, 0x04);
+    if !state.config.write16(
+        bus,
+        device,
+        function,
+        0x04,
+        command & !PCI_COMMAND_INTERRUPT_DISABLE,
+    ) {
+        let _ = ioapic::mask_irq(state.irq_line);
+        return Err("intx-command-write");
+    }
+    let readback = state.config.read16(bus, device, function, 0x04);
+    if readback & PCI_COMMAND_INTERRUPT_DISABLE != 0 {
+        let _ = ioapic::mask_irq(state.irq_line);
+        return Err("intx-command-readback");
+    }
+    state.irq_mode = IrqMode::Intx;
+    Ok(())
+}
+
+/// Interrupt handler for vector 68. Runs with IF=0 in interrupt context: no
+/// allocation, locking or printing is allowed. It clears the INTx ISR source
+/// when needed and advances the completion generation that wakes disk waiters.
+pub fn handle_irq() {
+    // SAFETY: single core, handler runs between requests; fields are written
+    // during init/teardown with interrupts disabled.
+    let state = unsafe { &*core::ptr::addr_of!(STATE) };
+    match state.irq_mode {
+        IrqMode::Msix => {}
+        IrqMode::Intx => {
+            if state.isr_virt != 0 {
+                let _ = mmio_read8(state.isr_virt);
+            }
+        }
+        IrqMode::Polled => return,
+    }
+    IRQ_DELIVERED.fetch_add(1, Ordering::Relaxed);
+    IRQ_GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+pub fn irq_generation() -> u64 {
+    IRQ_GENERATION.load(Ordering::SeqCst)
+}
+
+#[allow(dead_code)]
+pub fn irq_count() -> u64 {
+    IRQ_DELIVERED.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub fn completion_name() -> &'static str {
+    state_mut().irq_mode.name()
+}
+
+#[allow(dead_code)]
+pub fn polled_mode() -> bool {
+    state_mut().irq_mode == IrqMode::Polled
+}
+
 /// Initialise the bound virtio-blk device: negotiate VIRTIO_F_VERSION_1, set
 /// up one queue, allocate the five driver-owned DMA frames, and enable the
 /// device. Returns a stable reason on failure and frees any partial ownership.
@@ -515,6 +814,7 @@ pub fn init(hhdm: u64) -> Result<(), &'static str> {
     }
     let result = init_device(state, hhdm);
     if result.is_err() {
+        disable_irq(state);
         let _ = reset_device(state);
         let _ = release_frames(state);
         state.initialized = false;
@@ -592,7 +892,9 @@ fn init_device(state: &mut VirtioBlkState, hhdm: u64) -> Result<(), &'static str
     let avail_phys = own_frame(state, hhdm)?;
     let used_phys = own_frame(state, hhdm)?;
     let _control_phys = own_frame(state, hhdm)?;
-    let _data_phys = own_frame(state, hhdm)?;
+    for _ in 0..DATA_FRAMES {
+        let _data_phys = own_frame(state, hhdm)?;
+    }
 
     mmio_write64(common + 32, desc_phys);
     mmio_write64(common + 40, avail_phys);
@@ -615,6 +917,21 @@ fn init_device(state: &mut VirtioBlkState, hhdm: u64) -> Result<(), &'static str
         return Err("virtio-zero-capacity");
     }
 
+    // M5A: prefer MSI-X, then the legacy INTx line through the IOAPIC, then
+    // polling. `forgeframe.blk=poll` forces the documented polling fallback.
+    let mut fallback_reason: &'static str = "none";
+    if crate::limine::blk_poll_requested() {
+        fallback_reason = "option-poll";
+    } else {
+        match try_enable_msix(state) {
+            Ok(()) => {}
+            Err(msix_reason) => match try_enable_intx(state) {
+                Ok(()) => fallback_reason = msix_reason,
+                Err(intx_reason) => fallback_reason = intx_reason,
+            },
+        }
+    }
+
     let driver_ok = STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK;
     mmio_write8(common + 20, driver_ok);
     let final_status = mmio_read8(common + 20);
@@ -632,7 +949,7 @@ fn init_device(state: &mut VirtioBlkState, hhdm: u64) -> Result<(), &'static str
     state.initialized = true;
     state.faulted = false;
     kprintln!(
-        "FORGEFRAME: m3c virtio-blk init address={:04x}:{:02x}:{:02x}.{} transport=modern-pci device-features=0x{:08x}{:08x} guest-features=0x0000000100000000 feature-version-1=yes queue=0 queue-size={} desc=0x{:x} avail=0x{:x} used=0x{:x} control=0x{:x} data=0x{:x} capacity-sectors={} completion=polled polled=yes dma-frames={} owned=yes",
+        "FORGEFRAME: m3c virtio-blk init address={:04x}:{:02x}:{:02x}.{} transport=modern-pci device-features=0x{:08x}{:08x} guest-features=0x0000000100000000 feature-version-1=yes queue=0 queue-size={} desc=0x{:x} avail=0x{:x} used=0x{:x} control=0x{:x} data=0x{:x} capacity-sectors={} completion={} polled={} dma-frames={} owned=yes irq={} irq-vector={} fallback-reason={} msix-entries={}",
         0u16,
         state.bus,
         state.device,
@@ -646,7 +963,13 @@ fn init_device(state: &mut VirtioBlkState, hhdm: u64) -> Result<(), &'static str
         state.frames[FRAME_CONTROL],
         state.frames[FRAME_DATA],
         capacity,
-        state.owned_count
+        state.irq_mode.name(),
+        yes_no(state.irq_mode == IrqMode::Polled),
+        state.owned_count,
+        if state.irq_mode == IrqMode::Intx { state.irq_line as u64 } else if state.irq_mode == IrqMode::Msix { state.msix_cap.map(|cap| cap.bar as u64).unwrap_or(0) } else { 0 },
+        idt::DISK_VECTOR,
+        fallback_reason,
+        state.msix_cap.map(|cap| cap.entries as u64).unwrap_or(0)
     );
     Ok(())
 }
@@ -681,6 +1004,8 @@ pub fn teardown() -> Result<(), &'static str> {
         return Ok(());
     }
     let reset_ok = reset_device(state);
+    let completion = state.irq_mode.name();
+    disable_irq(state);
     let common = state.common_virt;
     mmio_write16(common + 28, 0);
     let status = mmio_read8(common + 20);
@@ -691,7 +1016,7 @@ pub fn teardown() -> Result<(), &'static str> {
     let remaining = state.owned_count;
     let pass = reset_ok && status == 0 && freed && remaining == 0;
     kprintln!(
-        "FORGEFRAME: m3c virtio-blk teardown address={:04x}:{:02x}:{:02x}.{} reset={} device-status={} frames-freed={} owned-remaining={} pass={}",
+        "FORGEFRAME: m3c virtio-blk teardown address={:04x}:{:02x}:{:02x}.{} reset={} device-status={} frames-freed={} owned-remaining={} pass={} previous-completion={}",
         0u16,
         state.bus,
         state.device,
@@ -700,7 +1025,8 @@ pub fn teardown() -> Result<(), &'static str> {
         status,
         frames_before,
         remaining,
-        yes_no(pass)
+        yes_no(pass),
+        completion
     );
     if pass {
         Ok(())
@@ -748,6 +1074,39 @@ fn validate_request(
     Ok(sectors as u32)
 }
 
+fn read_used_index(used: *const VirtqUsed) -> u16 {
+    // SAFETY: used->idx is a valid 2-byte field in the driver-owned frame.
+    unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*used).idx)) }
+}
+
+/// Documented polling fallback. Stops as soon as the device advances the used
+/// index; a stalled device faults and is refused until teardown/reset.
+fn wait_polled(
+    state: &mut VirtioBlkState,
+    common: u64,
+    used: *const VirtqUsed,
+) -> Result<(), BlkError> {
+    let mut spins = 0u32;
+    loop {
+        if read_used_index(used) != state.last_used {
+            return Ok(());
+        }
+        spins = spins.wrapping_add(1);
+        if spins >= POLL_LIMIT {
+            mark_faulted(state, "timeout");
+            return Err(BlkError::Timeout);
+        }
+        if spins & 0x3fff == 0 {
+            let current = mmio_read8(common + 20);
+            if current & (STATUS_FAILED | STATUS_DEVICE_NEEDS_RESET) != 0 {
+                mark_faulted(state, "device-status-failed");
+                return Err(BlkError::DeviceError);
+            }
+        }
+        core::hint::spin_loop();
+    }
+}
+
 fn submit(
     state: &mut VirtioBlkState,
     hhdm: u64,
@@ -776,36 +1135,40 @@ fn submit(
     let avail_phys = state.frames[FRAME_AVAIL];
     let used_phys = state.frames[FRAME_USED];
     let control_phys = state.frames[FRAME_CONTROL];
-    let data_phys = state.frames[FRAME_DATA];
+    let data_frames = (data_len + 4095) / 4096;
+    if data_frames == 0 || data_frames > DATA_FRAMES || data_frames + 2 > queue_size {
+        mark_faulted(state, "request-frames");
+        return Err(BlkError::TooLarge);
+    }
     let desc = (hhdm + desc_phys) as *mut VirtqDesc;
     let avail = (hhdm + avail_phys) as *mut VirtqAvail;
     let used = (hhdm + used_phys) as *const VirtqUsed;
     let control = (hhdm + control_phys) as *mut u8;
 
     if request_type == BLK_T_IN {
-        // Clear data before a read so a short or dishonest device completion
-        // cannot expose bytes from a previous request through the diff buffer.
-        // SAFETY: the data frame is driver-owned, in the direct map, and 4096
-        // bytes long; the slide length is bounded by validate_request.
-        unsafe {
-            core::ptr::write_bytes((hhdm + data_phys) as *mut u8, 0, 4096);
+        // Clear every data frame before a read so a short or dishonest device
+        // completion cannot expose bytes from a previous request.
+        // SAFETY: each data frame is driver-owned, in the direct map, and
+        // 4096 bytes long; data_frames is bounded by validate_request.
+        for frame in 0..data_frames {
+            let data_phys = state.frames[FRAME_DATA + frame];
+            unsafe {
+                core::ptr::write_bytes((hhdm + data_phys) as *mut u8, 0, 4096);
+            }
         }
     }
 
     // SAFETY: all writes stay inside the driver-owned frames: control is one
-    // 4096-byte frame, desc has MAX_QUEUE_SIZE entries, avail is one 4096-byte
-    // frame, and data is one 4096-byte frame with data_len <= 4096.
+    // 4096-byte frame, desc has MAX_QUEUE_SIZE entries, avail/used are one
+    // frame each, and the data frames hold data_len bytes with at most
+    // DATA_FRAMES descriptors. The chain has 1 + data_frames + 1 <= queue_size.
     unsafe {
         core::ptr::write_volatile(control as *mut u32, request_type);
         core::ptr::write_volatile(control.add(4) as *mut u32, 0);
         core::ptr::write_volatile(control.add(8) as *mut u64, lba);
         core::ptr::write_volatile(control.add(16), 0xff);
 
-        let data_flags = if request_type == BLK_T_IN {
-            DESC_NEXT | DESC_WRITE
-        } else {
-            DESC_NEXT
-        };
+        let status_index = 1 + data_frames;
         core::ptr::write_volatile(
             desc.add(0),
             VirtqDesc {
@@ -815,17 +1178,33 @@ fn submit(
                 next: 1,
             },
         );
+        let mut remaining = data_len;
+        for frame in 0..data_frames {
+            let chunk_len = remaining.min(4096);
+            remaining -= chunk_len;
+            let data_phys = state.frames[FRAME_DATA + frame];
+            let next = if frame + 1 < data_frames {
+                (2 + frame) as u16
+            } else {
+                status_index as u16
+            };
+            let flags = if request_type == BLK_T_IN {
+                DESC_NEXT | DESC_WRITE
+            } else {
+                DESC_NEXT
+            };
+            core::ptr::write_volatile(
+                desc.add(1 + frame),
+                VirtqDesc {
+                    addr: data_phys,
+                    len: chunk_len as u32,
+                    flags,
+                    next,
+                },
+            );
+        }
         core::ptr::write_volatile(
-            desc.add(1),
-            VirtqDesc {
-                addr: data_phys,
-                len: data_len as u32,
-                flags: data_flags,
-                next: 2,
-            },
-        );
-        core::ptr::write_volatile(
-            desc.add(2),
+            desc.add(status_index),
             VirtqDesc {
                 addr: control_phys + 16,
                 len: 1,
@@ -856,30 +1235,40 @@ fn submit(
     core::sync::atomic::fence(Ordering::SeqCst);
 
     let target = state.last_used.wrapping_add(1);
-    let mut spins = 0u32;
-    loop {
-        // SAFETY: used->idx is a valid field in the driver-owned used frame.
-        let seen = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*used).idx)) };
-        if seen != state.last_used {
-            break;
-        }
-        spins = spins.wrapping_add(1);
-        if spins >= POLL_LIMIT {
-            mark_faulted(state, "timeout");
-            return Err(BlkError::Timeout);
-        }
-        if spins & 0x3fff == 0 {
-            let current = mmio_read8(common + 20);
-            if current & (STATUS_FAILED | STATUS_DEVICE_NEEDS_RESET) != 0 {
-                mark_faulted(state, "device-status-failed");
-                return Err(BlkError::DeviceError);
+    if state.irq_mode == IrqMode::Polled {
+        POLLED_OPS.fetch_add(1, Ordering::Relaxed);
+        wait_polled(state, common, used)?;
+    } else {
+        // Record the generation after notification, before the used-ring check.
+        // If a completion interrupt is delivered while this process blocks,
+        // the scheduler wakes it; a stale generation causes one more harmless
+        // block. On timeout or in a context that cannot block, fall back to
+        // the documented polled wait.
+        let mut wait_generation = IRQ_GENERATION.load(Ordering::SeqCst);
+        loop {
+            if read_used_index(used) != state.last_used {
+                break;
             }
+            if !crate::sched::can_block_on_disk() {
+                POLLED_OPS.fetch_add(1, Ordering::Relaxed);
+                wait_polled(state, common, used)?;
+                break;
+            }
+            if crate::sched::block_current_on_disk(wait_generation) {
+                IRQ_FALLBACK_POLLS.fetch_add(1, Ordering::Relaxed);
+                POLLED_OPS.fetch_add(1, Ordering::Relaxed);
+                wait_polled(state, common, used)?;
+                break;
+            }
+            if read_used_index(used) != state.last_used {
+                break;
+            }
+            wait_generation = IRQ_GENERATION.load(Ordering::SeqCst);
         }
-        core::hint::spin_loop();
     }
     core::sync::atomic::fence(Ordering::SeqCst);
     // SAFETY: same used->idx field; read after the completion fence.
-    let seen = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*used).idx)) };
+    let seen = read_used_index(used);
     if seen != target {
         mark_faulted(state, "used-index");
         return Err(BlkError::BadDeviceResponse);
@@ -908,14 +1297,16 @@ fn submit(
     // frame; the device was allowed to write exactly this byte.
     let block_status = unsafe { core::ptr::read_volatile(control.add(16)) };
     state.last_used = state.last_used.wrapping_add(1);
+    COMPLETED_REQUESTS.fetch_add(1, Ordering::Relaxed);
     if block_status != 0 {
         return Err(BlkError::DeviceError);
     }
+    COMPLETED_SECTORS.fetch_add((data_len / SECTOR_BYTES) as u64, Ordering::Relaxed);
     Ok(())
 }
 
 /// Read `buffer.len()` bytes (a positive multiple of 512, 512-byte aligned,
-/// at most 4096 bytes) from `lba` sectors.
+/// at most 32768 bytes) from `lba` sectors.
 pub fn read_sectors(lba: u64, buffer: &mut [u8]) -> Result<(), BlkError> {
     let state = state_mut();
     let _ = validate_request(state, lba, buffer.as_ptr() as u64, buffer.len())?;
@@ -923,36 +1314,73 @@ pub fn read_sectors(lba: u64, buffer: &mut [u8]) -> Result<(), BlkError> {
         return Err(BlkError::NotReady);
     };
     submit(state, hhdm, BLK_T_IN, lba, buffer.len())?;
-    let data_phys = state.frames[FRAME_DATA];
-    // SAFETY: submit succeeded for this request length, which validate_request
-    // bounded to <= 4096, and the data frame is driver-owned and in the direct
-    // map. The caller's slice is a valid writable slice of the same length.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            (hhdm + data_phys) as *const u8,
-            buffer.as_mut_ptr(),
-            buffer.len(),
-        );
+    let mut copied = 0usize;
+    for frame in 0..((buffer.len() + 4095) / 4096) {
+        let data_phys = state.frames[FRAME_DATA + frame];
+        let chunk_len = (buffer.len() - copied).min(4096);
+        // SAFETY: submit succeeded for this request length, which
+        // validate_request bounded to MAX_REQUEST_BYTES, and each data frame
+        // is driver-owned and in the direct map. The caller's slice is valid
+        // for the full buffer length.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (hhdm + data_phys) as *const u8,
+                buffer.as_mut_ptr().add(copied),
+                chunk_len,
+            );
+        }
+        copied += chunk_len;
     }
     Ok(())
 }
 
 /// Write `buffer.len()` bytes (a positive multiple of 512, 512-byte aligned,
-/// at most 4096 bytes) to `lba` sectors.
+/// at most 32768 bytes) to `lba` sectors.
 pub fn write_sectors(lba: u64, buffer: &[u8]) -> Result<(), BlkError> {
     let state = state_mut();
     let _ = validate_request(state, lba, buffer.as_ptr() as u64, buffer.len())?;
     let Some(hhdm) = crate::limine::hhdm_offset() else {
         return Err(BlkError::NotReady);
     };
-    let data_phys = state.frames[FRAME_DATA];
-    // SAFETY: same bounds as `read_sectors`; the caller's slice is readable.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            buffer.as_ptr(),
-            (hhdm + data_phys) as *mut u8,
-            buffer.len(),
-        );
+    let mut copied = 0usize;
+    for frame in 0..((buffer.len() + 4095) / 4096) {
+        let data_phys = state.frames[FRAME_DATA + frame];
+        let chunk_len = (buffer.len() - copied).min(4096);
+        // SAFETY: same bounds as `read_sectors`; the caller's slice is
+        // readable for the full buffer length and the data frames are owned.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                buffer.as_ptr().add(copied),
+                (hhdm + data_phys) as *mut u8,
+                chunk_len,
+            );
+        }
+        copied += chunk_len;
     }
     submit(state, hhdm, BLK_T_OUT, lba, buffer.len())
+}
+
+/// M5A gate summary: completion mode, interrupt/blocking counters and fallback
+/// counts from this boot. Printed outside interrupt context at gate exit.
+#[cfg(feature = "m4e-gate-test")]
+pub fn log_stats(label: &str) {
+    let state = state_mut();
+    kprintln!(
+        "FORGEFRAME: m5a blk stats label={} completion={} polled={} irq-count={} irq-generation={} blocked-waits={} irq-wakeups={} timeout-wakeups={} idle-wait-halts={} polled-ops={} fallback-polls={} completed-requests={} completed-sectors={} msix-entries={} intx-line={}",
+        label,
+        state.irq_mode.name(),
+        yes_no(state.irq_mode == IrqMode::Polled),
+        IRQ_DELIVERED.load(Ordering::Relaxed),
+        IRQ_GENERATION.load(Ordering::SeqCst),
+        crate::sched::disk_block_count(),
+        crate::sched::disk_irq_wakeup_count(),
+        crate::sched::disk_timeout_wakeup_count(),
+        crate::sched::disk_idle_halt_count(),
+        POLLED_OPS.load(Ordering::Relaxed),
+        IRQ_FALLBACK_POLLS.load(Ordering::Relaxed),
+        COMPLETED_REQUESTS.load(Ordering::Relaxed),
+        COMPLETED_SECTORS.load(Ordering::Relaxed),
+        state.msix_cap.map(|cap| cap.entries as u64).unwrap_or(0),
+        state.irq_line as u64
+    );
 }

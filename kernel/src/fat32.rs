@@ -10,9 +10,11 @@
 //! Write safety: data clusters are written first, then both FAT copies are
 //! updated, then the directory entry is written. Deletion reverses it: the
 //! directory entry is marked deleted first, then the FAT chain is freed in both
-//! copies. All operations are synchronous (polled virtio-blk); no allocation
-//! happens in interrupt context and the filesystem lock is held by the caller
-//! (see `vfs.rs` / `sched.rs`), never across a return to user mode.
+//! copies. All operations are synchronous to the caller: M5A virtio-blk
+//! completes by MSI-X/INTx interrupts while the task blocks in the scheduler,
+//! with bounded polling fallback; no allocation happens in interrupt context
+//! and the filesystem lock is held by the caller (see `vfs.rs` / `sched.rs`),
+//! never across a return to user mode.
 //!
 //! Fixed timestamp for every FAT short entry: 1980-01-01 00:00:00
 //! (DOS date 0x0021, time 0x0000). Documented limits: 63 UTF-16 code units per
@@ -27,6 +29,9 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_NAME_UNITS: usize = 63;
 pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_IO_BYTES: usize = 4096;
+const READ_AHEAD_BYTES: usize = 32768;
+const WRITE_BACK_BYTES: usize = 65536;
+const MAX_BATCH_BYTES: usize = crate::virtio_blk::MAX_REQUEST_BYTES;
 pub const MAX_DIR_DEPTH: usize = 16;
 pub const MAX_NEW_CLUSTERS: usize = 16;
 pub const MAX_LFN_ENTRIES: usize = 5;
@@ -46,6 +51,30 @@ pub trait BlockIo {
     fn capacity_sectors(&self) -> u64;
     fn read_sector(&mut self, lba: u64, out: &mut [u8; 512]) -> Result<(), &'static str>;
     fn write_sector(&mut self, lba: u64, data: &[u8; 512]) -> Result<(), &'static str>;
+
+    fn read_sectors_batch(&mut self, lba: u64, out: &mut [u8]) -> Result<(), &'static str> {
+        if out.is_empty() || out.len() % 512 != 0 {
+            return Err("invalid-length");
+        }
+        let mut sector = [0u8; 512];
+        for (index, chunk) in out.chunks_mut(512).enumerate() {
+            self.read_sector(lba + index as u64, &mut sector)?;
+            chunk.copy_from_slice(&sector);
+        }
+        Ok(())
+    }
+
+    fn write_sectors_batch(&mut self, lba: u64, data: &[u8]) -> Result<(), &'static str> {
+        if data.is_empty() || data.len() % 512 != 0 {
+            return Err("invalid-length");
+        }
+        for (index, chunk) in data.chunks(512).enumerate() {
+            let mut sector = [0u8; 512];
+            sector.copy_from_slice(chunk);
+            self.write_sector(lba + index as u64, &sector)?;
+        }
+        Ok(())
+    }
 }
 
 #[repr(align(512))]
@@ -60,6 +89,7 @@ impl SectorBuf {
 #[derive(Clone, Copy)]
 struct FatCache {
     valid: bool,
+    dirty: bool,
     lba: u64,
     data: [u8; 512],
 }
@@ -67,9 +97,81 @@ struct FatCache {
 impl FatCache {
     const EMPTY: Self = Self {
         valid: false,
+        dirty: false,
         lba: 0,
         data: [0u8; 512],
     };
+}
+
+#[derive(Clone, Copy)]
+struct DirCache {
+    valid: bool,
+    dirty: bool,
+    lba: u64,
+    data: [u8; 512],
+}
+
+impl DirCache {
+    const EMPTY: Self = Self {
+        valid: false,
+        dirty: false,
+        lba: 0,
+        data: [0u8; 512],
+    };
+}
+
+#[repr(align(512))]
+struct ReadCacheData([u8; READ_AHEAD_BYTES]);
+
+#[repr(align(512))]
+struct WriteCacheData([u8; WRITE_BACK_BYTES]);
+
+struct ReadCache {
+    valid: bool,
+    first_cluster: u32,
+    file_size: u32,
+    start: u64,
+    len: usize,
+    data: ReadCacheData,
+}
+
+impl ReadCache {
+    const fn empty() -> Self {
+        Self {
+            valid: false,
+            first_cluster: 0,
+            file_size: 0,
+            start: 0,
+            len: 0,
+            data: ReadCacheData([0u8; READ_AHEAD_BYTES]),
+        }
+    }
+}
+
+struct WriteCache {
+    valid: bool,
+    dirty: bool,
+    dir_cluster: u32,
+    short_slot: u32,
+    start: u64,
+    len: usize,
+    cursor: FileCursor,
+    data: WriteCacheData,
+}
+
+impl WriteCache {
+    const fn empty() -> Self {
+        Self {
+            valid: false,
+            dirty: false,
+            dir_cluster: 0,
+            short_slot: 0,
+            start: 0,
+            len: 0,
+            cursor: FileCursor::EMPTY,
+            data: WriteCacheData([0u8; WRITE_BACK_BYTES]),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,6 +209,8 @@ pub struct FatVolume {
     pub next_free_hint: u32,
     cache: [FatCache; 4],
     cache_next: u8,
+    dirent_cache: DirCache,
+    write_back: bool,
 }
 
 impl FatVolume {
@@ -138,6 +242,8 @@ impl FatVolume {
         next_free_hint: 2,
         cache: [FatCache::EMPTY; 4],
         cache_next: 0,
+        dirent_cache: DirCache::EMPTY,
+        write_back: false,
     };
 
     pub fn max_cluster(&self) -> u32 {
@@ -146,8 +252,9 @@ impl FatVolume {
 
     fn cache_clear(&mut self) {
         for entry in self.cache.iter_mut() {
-            entry.valid = false;
+            *entry = FatCache::EMPTY;
         }
+        self.dirent_cache = DirCache::EMPTY;
     }
 }
 
@@ -164,6 +271,7 @@ impl BlockIo for VirtioIo {
         crate::virtio_blk::capacity_sectors()
     }
 
+    #[inline(never)]
     fn read_sector(&mut self, lba: u64, out: &mut [u8; 512]) -> Result<(), &'static str> {
         // virtio-blk requests need a 512-byte-aligned buffer; FAT helpers often
         // pass plain stack arrays, so bounce through an aligned SectorBuf.
@@ -173,12 +281,50 @@ impl BlockIo for VirtioIo {
         Ok(())
     }
 
+    #[inline(never)]
     fn write_sector(&mut self, lba: u64, data: &[u8; 512]) -> Result<(), &'static str> {
         let mut bounce = SectorBuf::zero();
         bounce.0.copy_from_slice(data);
         crate::virtio_blk::write_sectors(lba, &bounce.0[..]).map_err(|_| "io-error")
     }
+
+    fn read_sectors_batch(&mut self, lba: u64, out: &mut [u8]) -> Result<(), &'static str> {
+        if out.is_empty() || out.len() % 512 != 0 || out.len() > MAX_BATCH_BYTES {
+            return Err("invalid-length");
+        }
+        if out.as_ptr() as usize % 512 == 0 {
+            return crate::virtio_blk::read_sectors(lba, out).map_err(|_| "io-error");
+        }
+        let mut sector = [0u8; 512];
+        for (index, chunk) in out.chunks_mut(512).enumerate() {
+            self.read_sector(lba + index as u64, &mut sector)?;
+            chunk.copy_from_slice(&sector);
+        }
+        Ok(())
+    }
+
+    fn write_sectors_batch(&mut self, lba: u64, data: &[u8]) -> Result<(), &'static str> {
+        if data.is_empty() || data.len() % 512 != 0 || data.len() > MAX_BATCH_BYTES {
+            return Err("invalid-length");
+        }
+        if data.as_ptr() as usize % 512 == 0 {
+            return crate::virtio_blk::write_sectors(lba, data).map_err(|_| "io-error");
+        }
+        let mut sector = [0u8; 512];
+        for (index, chunk) in data.chunks(512).enumerate() {
+            sector.copy_from_slice(chunk);
+            self.write_sector(lba + index as u64, &sector)?;
+        }
+        Ok(())
+    }
 }
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+static mut RUNTIME_READ_CACHE: ReadCache = ReadCache::empty();
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+static mut RUNTIME_WRITE_CACHE: WriteCache = WriteCache::empty();
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+static WRITE_EPOCH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
 static mut RUNTIME_VOLUME: FatVolume = FatVolume::EMPTY;
@@ -241,10 +387,12 @@ pub fn mount_runtime() -> Result<(), &'static str> {
     volume.cache_clear();
     match validate_and_mount(&mut volume, &mut io, capacity, true) {
         Ok(()) => {
+            volume.write_back = true;
             // SAFETY: single core, only called once at boot or in the M3D gate.
             unsafe {
                 *core::ptr::addr_of_mut!(RUNTIME_VOLUME) = volume;
             }
+            runtime_cache_clear();
             log_mount_success(&runtime_volume_info());
             Ok(())
         }
@@ -377,17 +525,9 @@ pub fn sync_runtime() -> Result<(), &'static str> {
     if volume.read_only {
         return Err("read-only");
     }
-    let mut free = 0u32;
-    let mut next_free = u32::MAX;
-    for cluster in 2..=volume.max_cluster() {
-        let entry = fat_read_entry(volume, &mut io, cluster)?;
-        if entry == 0 {
-            free += 1;
-            if next_free == u32::MAX {
-                next_free = cluster;
-            }
-        }
-    }
+    write_cache_flush(volume)?;
+    flush_fs_caches(volume, &mut io)?;
+    let (free, next_free) = count_free_clusters(volume, &mut io)?;
     let mut fsinfo = SectorBuf::zero();
     io.read_sector(volume.fsinfo_lba, &mut fsinfo.0)?;
     write_u32_le(&mut fsinfo.0, 488, free);
@@ -425,19 +565,12 @@ pub fn unmount_clean() -> Result<(), &'static str> {
         );
         volume.mounted = false;
         volume.cache_clear();
+        runtime_cache_clear();
         return Ok(());
     }
-    let mut free = 0u32;
-    let mut next_free = u32::MAX;
-    for cluster in 2..=volume.max_cluster() {
-        let entry = fat_read_entry(volume, &mut io, cluster)?;
-        if entry == 0 {
-            free += 1;
-            if next_free == u32::MAX {
-                next_free = cluster;
-            }
-        }
-    }
+    write_cache_flush(volume)?;
+    flush_fs_caches(volume, &mut io)?;
+    let (free, next_free) = count_free_clusters(volume, &mut io)?;
     let mut fsinfo = SectorBuf::zero();
     io.read_sector(volume.fsinfo_lba, &mut fsinfo.0)?;
     write_u32_le(&mut fsinfo.0, 488, free);
@@ -780,30 +913,226 @@ fn fat_read_entry(
         return Err("io-error");
     }
     io.read_sector(lba, &mut sector.0)?;
-    let slot = (volume.cache_next as usize) % volume.cache.len();
-    volume.cache_next = ((slot + 1) % volume.cache.len()) as u8;
+    let slot = fat_cache_victim(volume, io)?;
     volume.cache[slot] = FatCache {
         valid: true,
+        dirty: false,
         lba,
         data: sector.0,
     };
     Ok(read_u32_le(&volume.cache[slot].data, byte_offset) & 0x0FFF_FFFF)
 }
 
-fn fat_cache_store(volume: &mut FatVolume, lba: u64, data: &[u8; 512]) {
+/// Static batch buffer for full FAT scans. Full scans used to issue one
+/// blocking 512-byte request per sector; a 64 MiB volume has 993 FAT sectors,
+/// so batching at the driver maximum turns a scan into 16 requests.
+#[repr(align(4096))]
+struct FatScanBuffer([u8; MAX_BATCH_BYTES]);
+static mut FAT_SCAN_BUFFER: FatScanBuffer = FatScanBuffer([0u8; MAX_BATCH_BYTES]);
+
+/// Read up to `want_sectors` consecutive FAT copy 0 sectors into the static
+/// scan buffer. The caller must have bounded `start_sector` to the FAT.
+fn fat_scan_load(
+    volume: &FatVolume,
+    io: &mut dyn BlockIo,
+    start_sector: u32,
+    want_sectors: u32,
+) -> Result<u32, &'static str> {
+    if start_sector >= volume.fat_size_sectors {
+        return Err("io-error");
+    }
+    let max_batch = (MAX_BATCH_BYTES / 512) as u32;
+    let sectors = want_sectors
+        .min(volume.fat_size_sectors - start_sector)
+        .min(max_batch);
+    if sectors == 0 {
+        return Err("io-error");
+    }
+    let lba = volume
+        .fat_start_lba
+        .checked_add(start_sector as u64)
+        .ok_or("io-error")?;
+    let fat_end = volume
+        .fat_start_lba
+        .checked_add(volume.fat_size_sectors as u64)
+        .ok_or("io-error")?;
+    if lba.checked_add(sectors as u64).ok_or("io-error")? > fat_end {
+        return Err("io-error");
+    }
+    let buffer = unsafe { &mut *core::ptr::addr_of_mut!(FAT_SCAN_BUFFER) };
+    io.read_sectors_batch(lba, &mut buffer.0[..sectors as usize * 512])?;
+    Ok(sectors)
+}
+
+/// Return the bytes for one FAT sector in the loaded batch, preferring a
+/// valid cache slot so dirty cached entries are seen by scans.
+fn fat_scan_sector<'a>(
+    volume: &'a FatVolume,
+    raw: &'a [u8],
+    batch_start: u32,
+    sector_index: u32,
+) -> Result<&'a [u8; 512], &'static str> {
+    let lba = volume
+        .fat_start_lba
+        .checked_add(sector_index as u64)
+        .ok_or("io-error")?;
+    for entry in volume.cache.iter() {
+        if entry.valid && entry.lba == lba {
+            return Ok(&entry.data);
+        }
+    }
+    if sector_index < batch_start {
+        return Err("io-error");
+    }
+    let offset = (sector_index - batch_start) as usize * 512;
+    if offset + 512 > raw.len() {
+        return Err("io-error");
+    }
+    <&[u8; 512]>::try_from(&raw[offset..offset + 512]).map_err(|_| "io-error")
+}
+
+fn scan_fat_entry(
+    volume: &FatVolume,
+    batch_start: u32,
+    batch_sectors: u32,
+    cluster: u32,
+) -> Result<u32, &'static str> {
+    let sector_index = cluster / 128;
+    if batch_start == u32::MAX || sector_index < batch_start || sector_index >= batch_start + batch_sectors {
+        return Err("io-error");
+    }
+    let raw_len = batch_sectors as usize * 512;
+    let buffer = unsafe { &*core::ptr::addr_of!(FAT_SCAN_BUFFER) };
+    let raw = &buffer.0[..raw_len];
+    let sector = fat_scan_sector(volume, raw, batch_start, sector_index)?;
+    let byte_offset = ((cluster % 128) * 4) as usize;
+    Ok(read_u32_le(sector, byte_offset) & 0x0FFF_FFFF)
+}
+
+/// Count free clusters and the first free cluster with batched FAT reads.
+fn count_free_clusters(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+) -> Result<(u32, u32), &'static str> {
+    let max = volume.max_cluster();
+    let mut free = 0u32;
+    let mut next_free = u32::MAX;
+    let mut batch_start = u32::MAX;
+    let mut batch_sectors = 0u32;
+    let mut cluster = 2u32;
+    while cluster <= max {
+        let sector_index = cluster / 128;
+        if batch_start == u32::MAX
+            || sector_index < batch_start
+            || sector_index >= batch_start + batch_sectors
+        {
+            let want = max / 128 - sector_index + 1;
+            batch_sectors = fat_scan_load(volume, io, sector_index, want)?;
+            batch_start = sector_index;
+        }
+        let entry = scan_fat_entry(volume, batch_start, batch_sectors, cluster)?;
+        if entry == 0 {
+            free += 1;
+            if next_free == u32::MAX {
+                next_free = cluster;
+            }
+        }
+        if cluster == max {
+            break;
+        }
+        cluster += 1;
+    }
+    Ok((free, next_free))
+}
+
+fn flush_fat_slot(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+    slot: usize,
+) -> Result<(), &'static str> {
+    if !volume.cache[slot].valid || !volume.cache[slot].dirty {
+        return Ok(());
+    }
+    let lba = volume.cache[slot].lba;
+    let data = volume.cache[slot].data;
+    if volume.num_fats < 2
+        || lba < volume.fat_start_lba
+        || lba >= volume.fat_start_lba.saturating_add(volume.fat_size_sectors as u64)
+    {
+        return Err("io-error");
+    }
+    let copy1 = lba
+        .checked_add(volume.fat_size_sectors as u64)
+        .ok_or("io-error")?;
+    io.write_sector(lba, &data)?;
+    io.write_sector(copy1, &data)?;
+    volume.cache[slot].dirty = false;
+    Ok(())
+}
+
+fn flush_fat_cache(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+) -> Result<(), &'static str> {
+    for slot in 0..volume.cache.len() {
+        flush_fat_slot(volume, io, slot)?;
+    }
+    Ok(())
+}
+
+fn flush_dirent_cache(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+) -> Result<(), &'static str> {
+    if volume.dirent_cache.valid && volume.dirent_cache.dirty {
+        let lba = volume.dirent_cache.lba;
+        let data = volume.dirent_cache.data;
+        io.write_sector(lba, &data)?;
+        volume.dirent_cache.dirty = false;
+    }
+    Ok(())
+}
+
+fn flush_fs_caches(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+) -> Result<(), &'static str> {
+    flush_fat_cache(volume, io)?;
+    flush_dirent_cache(volume, io)
+}
+
+fn fat_cache_victim(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+) -> Result<usize, &'static str> {
+    let slot = (volume.cache_next as usize) % volume.cache.len();
+    volume.cache_next = ((slot + 1) % volume.cache.len()) as u8;
+    flush_fat_slot(volume, io, slot)?;
+    Ok(slot)
+}
+
+fn fat_cache_store(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+    lba: u64,
+    data: &[u8; 512],
+    dirty: bool,
+) -> Result<(), &'static str> {
     for entry in volume.cache.iter_mut() {
         if entry.valid && entry.lba == lba {
             entry.data = *data;
-            return;
+            entry.dirty = dirty;
+            return Ok(());
         }
     }
-    let slot = (volume.cache_next as usize) % volume.cache.len();
-    volume.cache_next = ((slot + 1) % volume.cache.len()) as u8;
+    let slot = fat_cache_victim(volume, io)?;
     volume.cache[slot] = FatCache {
         valid: true,
+        dirty,
         lba,
         data: *data,
     };
+    Ok(())
 }
 
 fn write_fat_entry(
@@ -843,8 +1172,96 @@ fn write_fat_entry(
         write_u32_le(&mut sector.0, byte_offset, new);
         io.write_sector(lba, &sector.0)?;
         if copy == 0 {
-            fat_cache_store(volume, lba, &sector.0);
+            fat_cache_store(volume, io, lba, &sector.0, false)?;
         }
+    }
+    Ok(())
+}
+
+/// Apply several FAT entry updates with one read/write per touched FAT sector
+/// and copy. Callers use this for contiguous cluster allocation, freeing and
+/// file extension so interrupt-driven disk waits stay batched.
+fn write_fat_updates(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+    updates: &[(u32, u32)],
+) -> Result<(), &'static str> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    if volume.read_only {
+        return Err("read-only");
+    }
+    if updates.len() > 32 {
+        return Err("too-many-updates");
+    }
+    for &(cluster, _) in updates {
+        if cluster > volume.max_cluster() {
+            return Err("cluster-out-of-range");
+        }
+    }
+    let mut applied: u32 = 0;
+    let all: u32 = if updates.len() == 32 {
+        u32::MAX
+    } else {
+        (1u32 << updates.len()) - 1
+    };
+    while applied != all {
+        let first = match (0..updates.len()).find(|&i| applied & (1u32 << i) == 0) {
+            Some(i) => i,
+            None => break,
+        };
+        let sector_index = updates[first].0 / 128;
+        let mut mask: u32 = 0;
+        for (index, &(cluster, _)) in updates.iter().enumerate() {
+            if applied & (1u32 << index) == 0 && cluster / 128 == sector_index {
+                mask |= 1u32 << index;
+            }
+        }
+        for copy in 0..2u64 {
+            if volume.write_back && copy == 1 {
+                continue;
+            }
+            let lba = volume
+                .fat_start_lba
+                .checked_add(copy * volume.fat_size_sectors as u64 + sector_index as u64)
+                .ok_or("io-error")?;
+            if lba
+                >= volume.base_lba
+                    + volume.reserved_sectors as u64
+                    + volume.num_fats as u64 * volume.fat_size_sectors as u64
+            {
+                return Err("io-error");
+            }
+            let mut sector = SectorBuf::zero();
+            let mut hit = false;
+            for entry in volume.cache.iter() {
+                if entry.valid && entry.lba == lba {
+                    sector.0 = entry.data;
+                    hit = true;
+                    break;
+                }
+            }
+            if !hit {
+                io.read_sector(lba, &mut sector.0)?;
+            }
+            for (index, &(cluster, value)) in updates.iter().enumerate() {
+                if mask & (1u32 << index) == 0 {
+                    continue;
+                }
+                let byte_offset = ((cluster % 128) * 4) as usize;
+                let old = read_u32_le(&sector.0, byte_offset);
+                let new = (old & 0xF000_0000) | (value & 0x0FFF_FFFF);
+                write_u32_le(&mut sector.0, byte_offset, new);
+            }
+            if volume.write_back {
+                fat_cache_store(volume, io, lba, &sector.0, true)?;
+            } else {
+                io.write_sector(lba, &sector.0)?;
+                fat_cache_store(volume, io, lba, &sector.0, false)?;
+            }
+        }
+        applied |= mask;
     }
     Ok(())
 }
@@ -1421,11 +1838,11 @@ fn cluster_sector_lba(volume: &FatVolume, cluster: u32, sector_in_cluster: u32) 
 }
 
 fn read_cluster_sector(
-    volume: &FatVolume,
+    volume: &mut FatVolume,
     io: &mut dyn BlockIo,
     cluster: u32,
     sector_in_cluster: u32,
-    out: &mut SectorBuf,
+    out: &mut [u8; 512],
 ) -> Result<(), &'static str> {
     if cluster < 2 || cluster > volume.max_cluster() {
         return Err("cluster-out-of-range");
@@ -1434,7 +1851,11 @@ fn read_cluster_sector(
         return Err("cluster-out-of-range");
     }
     let lba = cluster_sector_lba(volume, cluster, sector_in_cluster);
-    io.read_sector(lba, &mut out.0)
+    if volume.dirent_cache.valid && volume.dirent_cache.lba == lba {
+        *out = volume.dirent_cache.data;
+        return Ok(());
+    }
+    io.read_sector(lba, out)
 }
 
 fn write_cluster_sector(
@@ -1478,6 +1899,9 @@ where
     let mut lfn_slots = [0u32; MAX_LFN_ENTRIES];
     let mut lfn_count = 0u8;
     let mut done = false;
+    let mut cached_cluster = 0u32;
+    let mut cached_sector = u32::MAX;
+    let mut sector = [0u8; 512];
     while !done {
         steps += 1;
         if steps > volume.cluster_count + 2 {
@@ -1487,9 +1911,12 @@ where
             let byte_offset = slot_in_cluster as usize * 32;
             let sector_in_cluster = (byte_offset / 512) as u32;
             let offset_in_sector = byte_offset % 512;
-            let mut sector = SectorBuf::zero();
-            read_cluster_sector(volume, io, cluster, sector_in_cluster, &mut sector)?;
-            let raw = &sector.0[offset_in_sector..offset_in_sector + 32];
+            if cluster != cached_cluster || sector_in_cluster != cached_sector {
+                read_cluster_sector(volume, io, cluster, sector_in_cluster, &mut sector)?;
+                cached_cluster = cluster;
+                cached_sector = sector_in_cluster;
+            }
+            let raw = &sector[offset_in_sector..offset_in_sector + 32];
             let first = raw[0];
             if first == 0x00 {
                 if lfn_active {
@@ -1696,9 +2123,17 @@ fn dir_slot_write(
     slot: u32,
     entry: &[u8; 32],
 ) -> Result<(), &'static str> {
+    flush_dirent_cache(volume, io)?;
     let (lba, off, mut sector) = dir_slot_read(volume, io, dir_cluster, slot)?;
     sector[off..off + 32].copy_from_slice(entry);
-    io.write_sector(lba, &sector)
+    io.write_sector(lba, &sector)?;
+    volume.dirent_cache = DirCache {
+        valid: true,
+        dirty: false,
+        lba,
+        data: sector,
+    };
+    Ok(())
 }
 
 fn dir_slot_mark_deleted(
@@ -1707,9 +2142,17 @@ fn dir_slot_mark_deleted(
     dir_cluster: u32,
     slot: u32,
 ) -> Result<(), &'static str> {
+    flush_dirent_cache(volume, io)?;
     let (lba, off, mut sector) = dir_slot_read(volume, io, dir_cluster, slot)?;
     sector[off] = 0xE5;
-    io.write_sector(lba, &sector)
+    io.write_sector(lba, &sector)?;
+    volume.dirent_cache = DirCache {
+        valid: true,
+        dirty: false,
+        lba,
+        data: sector,
+    };
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1762,7 +2205,7 @@ fn directory_tail(
                 let sect = (byte_offset / 512) as u32;
                 let off = byte_offset % 512;
                 let mut sector = SectorBuf::zero();
-                read_cluster_sector(volume, io, cluster, sect, &mut sector)?;
+                read_cluster_sector(volume, io, cluster, sect, &mut sector.0)?;
                 if sector.0[off] == 0x00 {
                     end_slot = Some((chain_len - 1) * slots_per_cluster + slot_in_cluster);
                     break;
@@ -1871,15 +2314,26 @@ fn find_free_clusters(
     };
     let mut found = 0usize;
     let mut last = start;
-    // Scan start..=max then 2..start.
+    // Scan start..=max then 2..start with batched FAT sector reads.
     for pass in 0..2 {
         let (lo, hi) = if pass == 0 { (start, max) } else { (2, start.saturating_sub(1)) };
         if lo > hi || lo < 2 {
             continue;
         }
         let mut cluster = lo;
+        let mut batch_start = u32::MAX;
+        let mut batch_sectors = 0u32;
         while cluster <= hi {
-            let entry = fat_read_entry(volume, io, cluster)?;
+            let sector_index = cluster / 128;
+            if batch_start == u32::MAX
+                || sector_index < batch_start
+                || sector_index >= batch_start + batch_sectors
+            {
+                let want = hi / 128 - sector_index + 1;
+                batch_sectors = fat_scan_load(volume, io, sector_index, want)?;
+                batch_start = sector_index;
+            }
+            let entry = scan_fat_entry(volume, batch_start, batch_sectors, cluster)?;
             if entry == 0 {
                 out[found] = cluster;
                 found += 1;
@@ -1914,6 +2368,8 @@ fn free_chain(
     }
     let mut cluster = start;
     let mut steps = 0u32;
+    let mut updates = [(0u32, 0u32); 16];
+    let mut count = 0usize;
     loop {
         if cluster < 2 || cluster > volume.max_cluster() {
             return Err("cluster-out-of-range");
@@ -1923,13 +2379,23 @@ fn free_chain(
             return Err("cluster-loop");
         }
         let next = chain_next(volume, io, cluster)?;
-        write_fat_entry(volume, io, cluster, 0)?;
-        if cluster < volume.next_free_hint || volume.next_free_hint < 2 {
+        if volume.next_free_hint < 2 || volume.next_free_hint > volume.max_cluster() {
             volume.next_free_hint = cluster;
         }
+        updates[count] = (cluster, 0);
+        count += 1;
         match next {
-            Some(next_cluster) => cluster = next_cluster,
-            None => break,
+            Some(next_cluster) => {
+                if count == updates.len() {
+                    write_fat_updates(volume, io, &updates[..count])?;
+                    count = 0;
+                }
+                cluster = next_cluster;
+            }
+            None => {
+                write_fat_updates(volume, io, &updates[..count])?;
+                break;
+            }
         }
     }
     Ok(())
@@ -2049,6 +2515,7 @@ pub fn create_file(
         let Some(volume) = runtime_volume_mut() else {
             return Err("not-mounted");
         };
+        runtime_cache_namespace_reset(volume)?;
         create_file_generic(volume, &mut io, dir_cluster, name)
     }
     #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test")))]
@@ -2108,6 +2575,7 @@ pub fn create_directory(
         let Some(volume) = runtime_volume_mut() else {
             return Err("not-mounted");
         };
+        runtime_cache_namespace_reset(volume)?;
         create_directory_generic(volume, &mut io, dir_cluster, name)
     }
     #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test")))]
@@ -2335,6 +2803,7 @@ pub fn unlink_entry(dir_cluster: u32, name: &[u8]) -> Result<(), &'static str> {
         let Some(volume) = runtime_volume_mut() else {
             return Err("not-mounted");
         };
+        runtime_cache_namespace_reset(volume)?;
         unlink_entry_generic(volume, &mut io, dir_cluster, name)
     }
     #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test")))]
@@ -2428,6 +2897,7 @@ pub fn remove_directory(dir_cluster: u32, name: &[u8]) -> Result<(), &'static st
         if !entry.is_dir() {
             return Err("not-a-directory");
         }
+        runtime_cache_namespace_reset(volume)?;
         let child_cluster = entry.first_cluster;
         if !directory_is_empty_generic(volume, &mut io, child_cluster)? {
             return Err("not-empty");
@@ -2458,6 +2928,7 @@ pub fn rename_entry(
             return Err("read-only");
         }
         validate_new_name(new_name)?;
+        runtime_cache_namespace_reset(volume)?;
         let Some(entry) = lookup_entry_generic(volume, &mut io, old_dir, old_name)? else {
             return Err("not-found");
         };
@@ -2514,11 +2985,18 @@ pub fn rename_entry(
                 Ok(true)
             })?;
             if let Some(slot) = dotdot_slot {
+                flush_dirent_cache(volume, &mut io)?;
                 let (lba, off, mut sector) =
                     dir_slot_read(volume, &mut io, entry.first_cluster, slot)?;
                 write_u16_le(&mut sector, off + 20, (parent_dotdot >> 16) as u16);
                 write_u16_le(&mut sector, off + 26, (parent_dotdot & 0xFFFF) as u16);
                 io.write_sector(lba, &sector)?;
+                volume.dirent_cache = DirCache {
+                    valid: true,
+                    dirty: false,
+                    lba,
+                    data: sector,
+                };
             }
         }
         remove_dir_entries(volume, &mut io, old_dir, &entry)
@@ -2540,7 +3018,17 @@ fn update_dirent_fields(
     first_cluster: u32,
     size: u32,
 ) -> Result<(), &'static str> {
-    let (lba, off, mut sector) = dir_slot_read(volume, io, dir_cluster, short_slot)?;
+    let (lba, off) = directory_slot_location_io(volume, io, dir_cluster, short_slot)?;
+    if volume.dirent_cache.valid && volume.dirent_cache.dirty && volume.dirent_cache.lba != lba {
+        flush_dirent_cache(volume, io)?;
+    }
+    let mut sector = if volume.dirent_cache.valid && volume.dirent_cache.lba == lba {
+        volume.dirent_cache.data
+    } else {
+        let mut fresh = SectorBuf::zero();
+        io.read_sector(lba, &mut fresh.0)?;
+        fresh.0
+    };
     write_u16_le(&mut sector, off + 20, (first_cluster >> 16) as u16);
     write_u16_le(&mut sector, off + 26, (first_cluster & 0xFFFF) as u16);
     write_u32_le(&mut sector, off + 28, size);
@@ -2548,7 +3036,25 @@ fn update_dirent_fields(
     write_u16_le(&mut sector, off + 22, FIXED_TIME);
     write_u16_le(&mut sector, off + 24, FIXED_DATE);
     write_u16_le(&mut sector, off + 18, FIXED_DATE);
-    io.write_sector(lba, &sector)
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+    bump_write_epoch();
+    if volume.write_back {
+        volume.dirent_cache = DirCache {
+            valid: true,
+            dirty: true,
+            lba,
+            data: sector,
+        };
+    } else {
+        io.write_sector(lba, &sector)?;
+        volume.dirent_cache = DirCache {
+            valid: true,
+            dirty: false,
+            lba,
+            data: sector,
+        };
+    }
+    Ok(())
 }
 
 pub fn update_entry_field(
@@ -2588,6 +3094,7 @@ pub fn truncate_entry(
         if volume.read_only {
             return Err("read-only");
         }
+        runtime_cache_namespace_reset(volume)?;
         update_dirent_fields(volume, &mut io, dir_cluster, short_slot, 0, 0)?;
         return free_chain(volume, &mut io, old_first_cluster);
     }
@@ -2608,6 +3115,7 @@ pub struct FileCursor {
     pub size: u32,
     pub hint_index: u32,
     pub hint_cluster: u32,
+    pub epoch: u32,
 }
 
 impl FileCursor {
@@ -2616,6 +3124,7 @@ impl FileCursor {
         size: 0,
         hint_index: 0,
         hint_cluster: 0,
+        epoch: 0,
     };
 }
 
@@ -2690,7 +3199,258 @@ fn chain_stats(
     Ok((count, last))
 }
 
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn read_cache_mut() -> &'static mut ReadCache {
+    // SAFETY: single core; data cache access is serialised by the filesystem lock.
+    unsafe { &mut *core::ptr::addr_of_mut!(RUNTIME_READ_CACHE) }
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn write_cache_mut() -> &'static mut WriteCache {
+    // SAFETY: single core; data cache access is serialised by the filesystem lock.
+    unsafe { &mut *core::ptr::addr_of_mut!(RUNTIME_WRITE_CACHE) }
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn read_cache_clear() {
+    read_cache_mut().valid = false;
+    read_cache_mut().len = 0;
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn write_cache_discard() {
+    let cache = write_cache_mut();
+    cache.valid = false;
+    cache.dirty = false;
+    cache.len = 0;
+}
+
+/// Read the authoritative first cluster and size for a file's directory entry
+/// so a descriptor cursor stays coherent after another descriptor flushed the
+/// shared write-behind cache.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn read_dirent_chain_size(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+    dir_cluster: u32,
+    short_slot: u32,
+) -> Result<(u32, u32), &'static str> {
+    let (lba, off) = directory_slot_location_io(volume, io, dir_cluster, short_slot)?;
+    let data = if volume.dirent_cache.valid && volume.dirent_cache.lba == lba {
+        volume.dirent_cache.data
+    } else {
+        if volume.dirent_cache.valid && volume.dirent_cache.dirty {
+            flush_dirent_cache(volume, io)?;
+        }
+        let mut sector = SectorBuf::zero();
+        io.read_sector(lba, &mut sector.0)?;
+        volume.dirent_cache = DirCache {
+            valid: true,
+            dirty: false,
+            lba,
+            data: sector.0,
+        };
+        sector.0
+    };
+    let high = read_u16_le(&data, off + 20) as u32;
+    let low = read_u16_le(&data, off + 26) as u32;
+    let size = read_u32_le(&data, off + 28);
+    Ok(((high << 16) | low, size))
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn current_write_epoch() -> u32 {
+    WRITE_EPOCH.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn bump_write_epoch() {
+    WRITE_EPOCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+pub(crate) fn runtime_cache_namespace_reset(
+    volume: &mut FatVolume,
+) -> Result<(), &'static str> {
+    write_cache_flush(volume)?;
+    write_cache_discard();
+    read_cache_clear();
+    bump_write_epoch();
+    Ok(())
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+pub(crate) fn runtime_cache_clear() {
+    write_cache_discard();
+    read_cache_clear();
+    bump_write_epoch();
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn read_cache_serve(cursor: &FileCursor, offset: u64, out: &mut [u8]) -> bool {
+    let cache = read_cache_mut();
+    if !cache.valid
+        || cache.first_cluster != cursor.first_cluster
+        || cache.file_size != cursor.size
+        || offset < cache.start
+        || offset + out.len() as u64 > cache.start + cache.len as u64
+    {
+        return false;
+    }
+    let local = (offset - cache.start) as usize;
+    out.copy_from_slice(&cache.data.0[local..local + out.len()]);
+    true
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn fill_read_cache(
+    volume: &mut FatVolume,
+    cursor: &mut FileCursor,
+    offset: u64,
+    count: usize,
+) -> Result<bool, &'static str> {
+    if offset % 512 != 0 || count == 0 || count > READ_AHEAD_BYTES {
+        return Ok(false);
+    }
+    let available = cursor.size as u64 - offset;
+    let mut fill_len = available.min(READ_AHEAD_BYTES as u64) as usize;
+    fill_len &= !511usize;
+    if fill_len < count || fill_len < 512 {
+        return Ok(false);
+    }
+    let cache = read_cache_mut();
+    cache.valid = false;
+    cache.len = 0;
+    let cluster_bytes = volume.cluster_bytes as u64;
+    let spc = volume.sectors_per_cluster as u32;
+    let mut io = VirtioIo;
+    let mut hint = *cursor;
+    let mut done = 0usize;
+    while done < fill_len {
+        let absolute = offset + done as u64;
+        let cluster_index = (absolute / cluster_bytes) as u32;
+        let in_cluster = (absolute % cluster_bytes) as u32;
+        if in_cluster % 512 != 0 {
+            cache.valid = false;
+            return Ok(false);
+        }
+        let cluster = cluster_at_index(volume, &mut io, &mut hint, cluster_index)?;
+        let sector_in_cluster = in_cluster / 512;
+        let want = ((fill_len - done) / 512).min(MAX_BATCH_BYTES / 512);
+        let start_lba = cluster_sector_lba(volume, cluster, sector_in_cluster);
+        let mut cur_cluster = cluster;
+        let mut cur_index = cluster_index;
+        let mut sec = sector_in_cluster;
+        let mut lba = start_lba;
+        let mut batch_sectors = 0usize;
+        let mut last_cluster = cluster;
+        let mut last_index = cluster_index;
+        while batch_sectors < want {
+            batch_sectors += 1;
+            last_cluster = cur_cluster;
+            last_index = cur_index;
+            if batch_sectors == want {
+                break;
+            }
+            let expected = lba + 1;
+            sec += 1;
+            if sec < spc {
+                lba = expected;
+                continue;
+            }
+            let next_index = cur_index + 1;
+            let mut probe = hint;
+            probe.hint_index = cur_index;
+            probe.hint_cluster = cur_cluster;
+            let next = match cluster_at_index(volume, &mut io, &mut probe, next_index) {
+                Ok(next)
+                    if next >= 2
+                        && next <= volume.max_cluster()
+                        && cluster_sector_lba(volume, next, 0) == expected =>
+                {
+                    next
+                }
+                _ => break,
+            };
+            cur_cluster = next;
+            cur_index = next_index;
+            sec = 0;
+            lba = expected;
+        }
+        let bytes = batch_sectors * 512;
+        io.read_sectors_batch(start_lba, &mut cache.data.0[done..done + bytes])?;
+        hint.hint_index = last_index;
+        hint.hint_cluster = last_cluster;
+        done += bytes;
+    }
+    cache.valid = true;
+    cache.first_cluster = cursor.first_cluster;
+    cache.file_size = cursor.size;
+    cache.start = offset;
+    cache.len = fill_len;
+    cursor.hint_index = hint.hint_index;
+    cursor.hint_cluster = hint.hint_cluster;
+    Ok(true)
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+pub(crate) fn write_cache_flush(volume: &mut FatVolume) -> Result<(), &'static str> {
+    let cache = write_cache_mut();
+    if !cache.dirty || cache.len == 0 {
+        cache.dirty = false;
+        cache.len = 0;
+        return Ok(());
+    }
+    let dir_cluster = cache.dir_cluster;
+    let short_slot = cache.short_slot;
+    let start = cache.start;
+    let mut cursor = cache.cursor;
+    let chunk_limit = MAX_BATCH_BYTES.min(MAX_NEW_CLUSTERS * volume.cluster_bytes as usize);
+    let mut done = 0usize;
+    while done < cache.len {
+        let chunk = (cache.len - done).min(chunk_limit);
+        let result = write_at_runtime_direct(
+            volume,
+            &mut cursor,
+            dir_cluster,
+            short_slot,
+            start + done as u64,
+            &cache.data.0[done..done + chunk],
+            false,
+        );
+        match result {
+            Ok(written) if written == chunk => done += chunk,
+            Ok(_) => {
+                cache.valid = false;
+                cache.dirty = false;
+                cache.len = 0;
+                return Err("short-write");
+            }
+            Err(reason) => {
+                cache.valid = false;
+                cache.dirty = false;
+                cache.len = 0;
+                return Err(reason);
+            }
+        }
+    }
+    cache.cursor = cursor;
+    cache.start = cache.cursor.size as u64;
+    cache.len = 0;
+    cache.dirty = false;
+    cache.valid = true;
+    let read = read_cache_mut();
+    if read.valid && read.first_cluster == cache.cursor.first_cluster && cache.cursor.first_cluster != 0 {
+        read.valid = false;
+        read.len = 0;
+    }
+    Ok(())
+}
+
 pub fn read_at_runtime(
+    dir_cluster: u32,
+    short_slot: u32,
     cursor: &mut FileCursor,
     offset: u64,
     out: &mut [u8],
@@ -2701,6 +3461,28 @@ pub fn read_at_runtime(
         let Some(volume) = runtime_volume_mut() else {
             return Err("not-mounted");
         };
+        let write_key_matches = {
+            let cache = write_cache_mut();
+            cache.valid && cache.dir_cluster == dir_cluster && cache.short_slot == short_slot
+        };
+        if write_key_matches {
+            let dirty = write_cache_mut().dirty;
+            if dirty {
+                write_cache_flush(volume)?;
+            }
+            let cache = write_cache_mut();
+            if cache.valid {
+                cursor.first_cluster = cache.cursor.first_cluster;
+                cursor.size = cache.cursor.size;
+            }
+            cursor.epoch = current_write_epoch();
+        } else if cursor.epoch != current_write_epoch() {
+            let (first_cluster, size) =
+                read_dirent_chain_size(volume, &mut io, dir_cluster, short_slot)?;
+            cursor.first_cluster = first_cluster;
+            cursor.size = size;
+            cursor.epoch = current_write_epoch();
+        }
         if offset >= cursor.size as u64 {
             return Ok(0);
         }
@@ -2708,6 +3490,17 @@ pub fn read_at_runtime(
         let count = (out.len() as u64).min(available) as usize;
         if count == 0 {
             return Ok(0);
+        }
+        if count <= READ_AHEAD_BYTES {
+            if read_cache_serve(cursor, offset, &mut out[..count]) {
+                return Ok(count);
+            }
+            if offset % 512 == 0
+                && fill_read_cache(volume, cursor, offset, count)?
+                && read_cache_serve(cursor, offset, &mut out[..count])
+            {
+                return Ok(count);
+            }
         }
         let cluster_bytes = volume.cluster_bytes as u64;
         let spc = volume.sectors_per_cluster as u32;
@@ -2719,6 +3512,55 @@ pub fn read_at_runtime(
             let cluster = cluster_at_index(volume, &mut io, cursor, cluster_index)?;
             let sector_in_cluster = in_cluster / 512;
             let in_sector = (in_cluster % 512) as usize;
+            if in_sector == 0 && count - done >= 512 {
+                let max_sectors = ((count - done) / 512).min(8);
+                let start_lba = cluster_sector_lba(volume, cluster, sector_in_cluster);
+                let sectors_per_cluster = volume.sectors_per_cluster as u32;
+                let mut sec_in = sector_in_cluster;
+                let mut cur_cluster = cluster;
+                let mut cur_index = cluster_index;
+                let mut lba = start_lba;
+                let mut batch_sectors = 0usize;
+                let mut last_cluster = cluster;
+                let mut last_index = cluster_index;
+                while batch_sectors < max_sectors {
+                    batch_sectors += 1;
+                    last_cluster = cur_cluster;
+                    last_index = cur_index;
+                    if batch_sectors == max_sectors {
+                        break;
+                    }
+                    let expected_lba = lba + 1;
+                    sec_in += 1;
+                    if sec_in < sectors_per_cluster {
+                        lba = expected_lba;
+                        continue;
+                    }
+                    let next_index = cur_index + 1;
+                    let mut probe = *cursor;
+                    probe.hint_index = cur_index;
+                    probe.hint_cluster = cur_cluster;
+                    let next = match cluster_at_index(volume, &mut io, &mut probe, next_index) {
+                        Ok(next)
+                            if next >= 2
+                                && next <= volume.max_cluster()
+                                && cluster_sector_lba(volume, next, 0) == expected_lba =>
+                        {
+                            next
+                        }
+                        _ => break,
+                    };
+                    cur_cluster = next;
+                    cur_index = next_index;
+                    sec_in = 0;
+                    lba = expected_lba;
+                }
+                io.read_sectors_batch(start_lba, &mut out[done..done + batch_sectors * 512])?;
+                cursor.hint_index = last_index;
+                cursor.hint_cluster = last_cluster;
+                done += batch_sectors * 512;
+                continue;
+            }
             let sector_lba = cluster_sector_lba(volume, cluster, sector_in_cluster);
             let mut sector = SectorBuf::zero();
             io.read_sector(sector_lba, &mut sector.0)?;
@@ -2727,13 +3569,13 @@ pub fn read_at_runtime(
             let room = room_sector.min(room_cluster).min(count - done);
             out[done..done + room].copy_from_slice(&sector.0[in_sector..in_sector + room]);
             done += room;
-            let _ = spc;
         }
+        let _ = spc;
         Ok(done)
     }
     #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test")))]
     {
-        let _ = (cursor, offset, out);
+        let _ = (dir_cluster, short_slot, cursor, offset, out);
         Err("not-mounted")
     }
 }
@@ -2801,13 +3643,141 @@ pub fn write_at_runtime(
         if data.len() > MAX_IO_BYTES {
             return Err("invalid-length");
         }
-        let mut io = VirtioIo;
+        if data.is_empty() {
+            return Ok(0);
+        }
         let Some(volume) = runtime_volume_mut() else {
             return Err("not-mounted");
         };
         if volume.read_only {
             return Err("read-only");
         }
+        let cache_key_matches = {
+            let cache = write_cache_mut();
+            cache.valid && cache.dir_cluster == dir_cluster && cache.short_slot == short_slot
+        };
+        if cache_key_matches {
+            let cache = write_cache_mut();
+            cursor.first_cluster = cache.cursor.first_cluster;
+            cursor.size = (cache.start + cache.len as u64) as u32;
+            cursor.epoch = current_write_epoch();
+        } else {
+            if write_cache_mut().valid && write_cache_mut().dirty {
+                write_cache_flush(volume)?;
+            }
+            if write_cache_mut().valid {
+                write_cache_discard();
+            }
+            if cursor.epoch != current_write_epoch() {
+                let mut io = VirtioIo;
+                let (first_cluster, size) =
+                    read_dirent_chain_size(volume, &mut io, dir_cluster, short_slot)?;
+                cursor.first_cluster = first_cluster;
+                cursor.size = size;
+                cursor.epoch = current_write_epoch();
+            }
+        }
+        let start = if append {
+            cursor.size as u64
+        } else {
+            offset
+        };
+        if start > cursor.size as u64 {
+            return Err("invalid-offset");
+        }
+        let end = start
+            .checked_add(data.len() as u64)
+            .ok_or("file-too-large")?;
+        if end > MAX_FILE_BYTES {
+            return Err("file-too-large");
+        }
+        let read = read_cache_mut();
+        if read.valid && cursor.first_cluster != 0 && read.first_cluster == cursor.first_cluster {
+            read.valid = false;
+            read.len = 0;
+        }
+        if cache_key_matches {
+            let (expected_end, needs_flush) = {
+                let cache = write_cache_mut();
+                (cache.start + cache.len as u64, cache.len + data.len() > WRITE_BACK_BYTES)
+            };
+            if start == cursor.size as u64 && start == expected_end && data.len() <= WRITE_BACK_BYTES {
+                if needs_flush {
+                    write_cache_flush(volume)?;
+                    let cache = write_cache_mut();
+                    cursor.first_cluster = cache.cursor.first_cluster;
+                    cursor.size = cache.cursor.size;
+                    cursor.epoch = current_write_epoch();
+                }
+                let cache = write_cache_mut();
+                if cache.len + data.len() <= WRITE_BACK_BYTES {
+                    let old_len = cache.len;
+                    cache.data.0[old_len..old_len + data.len()].copy_from_slice(data);
+                    cache.len = old_len + data.len();
+                    cache.dirty = cache.len != 0;
+                    cursor.first_cluster = cache.cursor.first_cluster;
+                    cursor.size = (cache.start + cache.len as u64) as u32;
+                    cursor.epoch = current_write_epoch();
+                    return Ok(data.len());
+                }
+            }
+            let authoritative = {
+                let cache = write_cache_mut();
+                (cache.valid, cache.dirty, cache.cursor)
+            };
+            if authoritative.1 {
+                write_cache_flush(volume)?;
+            } else {
+                write_cache_discard();
+            }
+            if authoritative.0 {
+                cursor.first_cluster = authoritative.2.first_cluster;
+                cursor.size = authoritative.2.size;
+            }
+            cursor.epoch = current_write_epoch();
+        } else if write_cache_mut().dirty {
+            write_cache_flush(volume)?;
+            write_cache_discard();
+        }
+        if start == cursor.size as u64 && data.len() <= WRITE_BACK_BYTES {
+            let cache = write_cache_mut();
+            cache.valid = true;
+            cache.dirty = true;
+            cache.dir_cluster = dir_cluster;
+            cache.short_slot = short_slot;
+            cache.start = start;
+            cache.len = data.len();
+            cache.cursor = *cursor;
+            cache.data.0[..data.len()].copy_from_slice(data);
+            cache.cursor.size = start as u32;
+            cursor.size = end as u32;
+            cursor.epoch = current_write_epoch();
+            return Ok(data.len());
+        }
+        return write_at_runtime_direct(volume, cursor, dir_cluster, short_slot, offset, data, append);
+    }
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test")))]
+    {
+        let _ = (cursor, dir_cluster, short_slot, offset, data, append);
+        Err("not-mounted")
+    }
+}
+
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+fn write_at_runtime_direct(
+    volume: &mut FatVolume,
+    cursor: &mut FileCursor,
+    dir_cluster: u32,
+    short_slot: u32,
+    offset: u64,
+    data: &[u8],
+    append: bool,
+) -> Result<usize, &'static str> {
+    {
+        if data.len() > MAX_BATCH_BYTES {
+            return Err("invalid-length");
+        }
+        let mut io = VirtioIo;
         if data.is_empty() {
             return Ok(0);
         }
@@ -2840,11 +3810,13 @@ pub fn write_at_runtime(
         if new_clusters_count > 0 {
             find_free_clusters(volume, &mut io, new_clusters_count, &mut new_clusters)?;
         }
-        // Data phase: write every cluster touched by [start, end). New
-        // clusters are zeroed first so their tail bytes are deterministic.
+        // Data phase: write every cluster touched by [start, end). Full new
+        // clusters are written directly, batching consecutive clusters; partial
+        // new clusters are zeroed first so their tail bytes stay deterministic.
         let first_needed_index = (start / cluster_bytes) as u32;
         let last_needed_index = ((end - 1) / cluster_bytes) as u32;
-        for cluster_index in first_needed_index..=last_needed_index {
+        let mut cluster_index = first_needed_index;
+        while cluster_index <= last_needed_index {
             let is_new = cluster_index >= current_clusters;
             let cluster = if is_new {
                 let offset_in_new = (cluster_index - current_clusters) as usize;
@@ -2855,16 +3827,65 @@ pub fn write_at_runtime(
             } else {
                 cluster_at_index(volume, &mut io, cursor, cluster_index)?
             };
-            if is_new {
-                zero_new_cluster(volume, &mut io, cluster)?;
-            }
             let cluster_start_byte = cluster_index as u64 * cluster_bytes;
             let write_lo = start.max(cluster_start_byte);
             let write_hi = end.min(cluster_start_byte + cluster_bytes);
-            if write_lo < write_hi {
-                let data_lo = (write_lo - start) as usize;
-                let data_hi = (write_hi - start) as usize;
-                let cluster_off = (write_lo - cluster_start_byte) as u32;
+            if write_lo >= write_hi {
+                cluster_index += 1;
+                continue;
+            }
+            let data_lo = (write_lo - start) as usize;
+            let data_hi = (write_hi - start) as usize;
+            let cluster_off = (write_lo - cluster_start_byte) as u32;
+            if cluster_off == 0
+                && write_hi - write_lo == cluster_bytes
+                && cluster_bytes as usize <= MAX_BATCH_BYTES
+            {
+                let mut run_clusters = 1usize;
+                let mut run_bytes = cluster_bytes as usize;
+                let mut prev_cluster = cluster;
+                while cluster_index + run_clusters as u32 <= last_needed_index
+                    && run_bytes + cluster_bytes as usize <= MAX_BATCH_BYTES
+                {
+                    let next_index = cluster_index + run_clusters as u32;
+                    let next_cluster = if next_index < current_clusters {
+                        cluster_at_index(volume, &mut io, cursor, next_index)?
+                    } else {
+                        let next_new = (next_index - current_clusters) as usize;
+                        if next_new >= new_clusters_count {
+                            break;
+                        }
+                        new_clusters[next_new]
+                    };
+                    if prev_cluster.checked_add(1) != Some(next_cluster) {
+                        break;
+                    }
+                    let next_start = next_index as u64 * cluster_bytes;
+                    if start.max(next_start) != next_start
+                        || end.min(next_start + cluster_bytes) != next_start + cluster_bytes
+                    {
+                        break;
+                    }
+                    prev_cluster = next_cluster;
+                    run_clusters += 1;
+                    run_bytes += cluster_bytes as usize;
+                }
+                let lba = cluster_sector_lba(volume, cluster, 0);
+                io.write_sectors_batch(lba, &data[data_lo..data_lo + run_bytes])?;
+                cluster_index += run_clusters as u32;
+                continue;
+            }
+            if is_new {
+                zero_new_cluster(volume, &mut io, cluster)?;
+                write_cluster_slice(
+                    volume,
+                    &mut io,
+                    cluster,
+                    cluster_off,
+                    &data[data_lo..data_hi],
+                    true,
+                )?;
+            } else {
                 write_cluster_slice(
                     volume,
                     &mut io,
@@ -2874,15 +3895,19 @@ pub fn write_at_runtime(
                     false,
                 )?;
             }
+            cluster_index += 1;
         }
         // FAT phase only when new clusters are needed: both copies are written
         // before the directory entry is updated.
         let mut first_cluster = cursor.first_cluster;
         if new_clusters_count > 0 {
+            let mut updates = [(0u32, 0u32); MAX_NEW_CLUSTERS + 1];
+            let mut update_count = 0usize;
             if current_clusters == 0 {
                 first_cluster = new_clusters[0];
             } else {
-                write_fat_entry(volume, &mut io, old_last, new_clusters[0])?;
+                updates[update_count] = (old_last, new_clusters[0]);
+                update_count += 1;
             }
             for i in 0..new_clusters_count {
                 let next_value = if i + 1 < new_clusters_count {
@@ -2890,8 +3915,10 @@ pub fn write_at_runtime(
                 } else {
                     0x0FFF_FFFF
                 };
-                write_fat_entry(volume, &mut io, new_clusters[i], next_value)?;
+                updates[update_count] = (new_clusters[i], next_value);
+                update_count += 1;
             }
+            write_fat_updates(volume, &mut io, &updates[..update_count])?;
         }
         // Directory entry phase (last): update first cluster and size.
         if first_cluster != cursor.first_cluster || (new_size as u32) != cursor.size {
@@ -2904,16 +3931,12 @@ pub fn write_at_runtime(
                 new_size as u32,
             )?;
         }
-        cursor.first_cluster = first_cluster;
-        cursor.size = new_size as u32;
-        cursor.hint_index = 0;
-        cursor.hint_cluster = 0;
-        Ok(data.len())
-    }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test")))]
-    {
-        let _ = (cursor, dir_cluster, short_slot, offset, data, append);
-        Err("not-mounted")
+                    cursor.first_cluster = first_cluster;
+            cursor.size = new_size as u32;
+            cursor.hint_index = 0;
+            cursor.hint_cluster = 0;
+            cursor.epoch = current_write_epoch();
+            Ok(data.len())
     }
 }
 

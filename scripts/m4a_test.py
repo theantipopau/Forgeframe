@@ -187,6 +187,8 @@ class Guest:
         assert self.serial_socket is not None
         deadline = time.monotonic() + duration
         while True:
+            if duration > 0.0 and time.monotonic() >= deadline:
+                return
             try:
                 chunk = self.serial_socket.recv(65536)
                 if not chunk:

@@ -238,11 +238,21 @@ pub fn run_gate() -> ! {
         "FORGEFRAME: m4e gate cap result=PASS app-windows=60 refused=3 recovered=1 destroyed=61"
     );
 
+    let rtc_fixtures_ok = crate::rtc::selfcheck();
+    require(rtc_fixtures_ok, "m5a-rtc-fixtures", &mut passed, &mut total);
+    kprintln!(
+        "FORGEFRAME: m5a rtc fixtures pass={} bcd=yes binary=yes 12h=yes 24h=yes uip-read-twice=yes invalid-date-rejected=yes timezone-parser=yes",
+        yes_no(rtc_fixtures_ok)
+    );
+
     // Host-driven Files acceptance phases.
     phase("shell-launch", 1100);
     phase("files-nav", 1300);
     phase("files-copy", 2600);
-    phase("files-cancel", 1200);
+    kprintln!("FORGEFRAME: m4e gate phase=files-cancel");
+    crate::virtio_blk::log_stats("before-cancel");
+    sched::run_for_ticks(1200);
+    crate::virtio_blk::log_stats("after-cancel");
     phase("files-diskfull", 1600);
     phase("files-ram", 900);
     phase("files-run", 1800);
@@ -304,6 +314,7 @@ pub fn run_gate() -> ! {
     let unmount = fat32::unmount_clean();
     require(unmount.is_ok(), "clean-unmount", &mut passed, &mut total);
     kprintln!("FORGEFRAME: m4e gate unmount clean=yes");
+    crate::virtio_blk::log_stats("gate-end");
 
     kprintln!(
         "FORGEFRAME: M4E PASS checks={}/{} compositor-pid={} shell-pid={} probe-pid={}",

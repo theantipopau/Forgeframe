@@ -59,15 +59,23 @@ CONFIGS = [
         "option": "",
         "source": "rule",
         "font": "8x16",
+        "tz": "+00:00",
+        "tz_minutes": 0,
+        "tz_source": "default",
+        "clock_update": "00:01",
     },
     {
         "name": "scale-100-override",
         "scale": 100,
         "width": 1600,
         "height": 1200,
-        "option": "forgeframe.scale=100",
+        "option": "forgeframe.scale=100 forgeframe.timezone=+02:30",
         "source": "cmdline",
         "font": "8x16",
+        "tz": "+02:30",
+        "tz_minutes": 150,
+        "tz_source": "cmdline",
+        "clock_update": "02:31",
     },
     {
         "name": "scale-125",
@@ -77,15 +85,23 @@ CONFIGS = [
         "option": "",
         "source": "rule",
         "font": "8x16",
+        "tz": "+00:00",
+        "tz_minutes": 0,
+        "tz_source": "default",
+        "clock_update": "00:01",
     },
     {
         "name": "scale-150",
         "scale": 150,
         "width": 1600,
         "height": 1200,
-        "option": "forgeframe.scale=150",
+        "option": "forgeframe.scale=150 forgeframe.timezone=BAD",
         "source": "cmdline",
         "font": "8x16",
+        "tz": "+00:00",
+        "tz_minutes": 0,
+        "tz_source": "invalid-cmdline-ignored",
+        "clock_update": "00:01",
     },
     {
         "name": "scale-200",
@@ -95,6 +111,10 @@ CONFIGS = [
         "option": "forgeframe.scale=200",
         "source": "cmdline",
         "font": "16x32",
+        "tz": "+00:00",
+        "tz_minutes": 0,
+        "tz_source": "default",
+        "clock_update": "00:01",
     },
 ]
 
@@ -307,8 +327,27 @@ def check_logs(checks: m4a.Checks, cfg: dict, log: str) -> None:
             f"{name}: clock woke on time at tick {clock.group(2)} with {clock.group(3)} timer IRQs",
         )
     checks.ok(
-        "FORGEFRAME: m4c shell clock-update time=00:01" in log,
-        f"{name}: shell logged clock-update time=00:01 at the minute boundary",
+        f"FORGEFRAME: m4c shell clock-update time={cfg['clock_update']}" in log,
+        f"{name}: shell logged clock-update time={cfg['clock_update']} at the minute boundary",
+    )
+    m5a_clock = re.search(
+        r"FORGEFRAME: m5a clock source=rtc valid=yes time=\d\d:\d\d:\d\d date=2026-12-17 "
+        r"epoch=\d+ boot-tick=\d+ timezone-minutes=(-?\d+) timezone-source=([\w-]+) ticks-hz=\d+",
+        log,
+    )
+    checks.ok(
+        m5a_clock is not None
+        and int(m5a_clock.group(1)) == cfg["tz_minutes"]
+        and m5a_clock.group(2) == cfg["tz_source"],
+        f"{name}: boot clock used the fixed timezone offset ({cfg['tz_minutes']} min, source={cfg['tz_source']})",
+    )
+    shell_clock = re.search(
+        r"FORGEFRAME: m4c shell clock source=rtc time=\d\d:\d\d date=2026-12-17 tz=([+-]\d\d:\d\d)",
+        log,
+    )
+    checks.ok(
+        shell_clock is not None and shell_clock.group(1) == cfg["tz"],
+        f"{name}: shell taskbar clock logged local time with tz={cfg['tz']}",
     )
 
     probe = re.search(

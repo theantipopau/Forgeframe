@@ -132,7 +132,9 @@ test-only syscalls live in the reserved range `0x7F00..=0x7FFF` (see
 | 7 | `readdir(index, buf, len)` | `rdi` index, `rsi` user buffer, `rdx` length (`1..4096`) | name length in bytes, `0` at end; NUL-terminated name copied | `-1` bad length or buffer too small; `-2` bad buffer pointer |
 | 8 | `sysinfo(ptr, len)` | `rdi` user buffer, `rsi` length | `0`; 104 bytes copied | `-1` length below 104; `-2` bad buffer pointer |
 
-`SysInfo` is 13 little-endian `u64` fields in this order: `free_frames`,
+`SysInfo` is 13 little-endian `u64` fields in this order (M4F adds
+`display_scale_percent` as field 14 and M5A adds wall time and time zone as
+fields 15..18, making the struct 144 bytes): `free_frames`,
 `total_frames`, `allocated_frames`, `heap_in_use_bytes`, `heap_mapped_bytes`,
 `ticks`, `tick_hz`, `idle_halts`, `console_blocks`, `console_overflow`,
 `shell_restarts`, `max_shell_restarts`, `console_pushed`. The gate's hidden

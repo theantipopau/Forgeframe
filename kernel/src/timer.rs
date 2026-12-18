@@ -249,6 +249,7 @@ pub fn arm_running_tick() {
     RUNNING_PROGRAMS.fetch_add(1, Ordering::Relaxed);
 }
 
+
 /// Scheduler idle: program the APIC one-shot timer for `deadline` only.
 ///
 /// With `None` (only interrupt-blocked processes, no sleep deadline), the
@@ -490,6 +491,22 @@ fn apic_dispatch(vector: u64) {
         // input ring and wake the compositor; then send the LAPIC EOI.
         sync_hardware_interrupt();
         crate::ps2mouse::handle_irq();
+        lapic::eoi();
+    } else if vector == crate::arch::x86_64::idt::DISK_VECTOR as u64 {
+        // M5A: virtio-blk completion (MSI-X or IOAPIC INTx). The handler only
+        // counts the interrupt and advances the generation; it allocates and
+        // prints nothing. The scheduler loop wakes the disk waiter.
+        sync_hardware_interrupt();
+        #[cfg(any(
+            not(feature = "qemu-test-exit"),
+            feature = "m3c-gate-test",
+            feature = "m3d-gate-test",
+            feature = "m3e-gate-test",
+            feature = "m4c-gate-test",
+            feature = "m4e-gate-test",
+            feature = "m4f-gate-test"
+        ))]
+        crate::virtio_blk::handle_irq();
         lapic::eoi();
     } else if (32..=47).contains(&vector) {
         // A masked 8259 line got through. Count it and acknowledge so the

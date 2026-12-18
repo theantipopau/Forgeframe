@@ -10,11 +10,17 @@ committed before it. M3E (exec from disk) is the next slice.
 - A kernel VFS in `kernel/src/vfs.rs` with mounts at `/`, `/ram` (M3A RAM files,
   read-only) and `/disk` (FAT32 on the M3C modern virtio-blk device, read-write
   when clean). `/disk` is absent from lookups when no valid volume is mounted.
-- A FAT32 volume driver in `kernel/src/fat32.rs` built on the existing polled
-  `read_sectors`/`write_sectors` block layer. It implements directory entries,
+- A FAT32 volume driver in `kernel/src/fat32.rs` built on the existing
+  `read_sectors`/`write_sectors` block layer (polled in M3D; M5A adds
+  interrupt completion with blocking waits and polling fallback). It implements directory entries,
   VFAT long file names (LFN), 8.3 short names with `~N` collision suffixes,
   file create/read/write/append/truncate, `mkdir`, `rmdir`, `unlink`, rename
   within a volume, `fsync`, clean unmount and dirty-volume read-only mount.
+  M5A adds a 32 KiB read-ahead cache (single-cluster and contiguous-chain
+  requests up to 32 KiB) and a 64 KiB write-behind cache flushed in bounded
+  chunks on capacity pressure, `fsync`, or clean unmount; namespace changes
+  discard the caches, and the FAT/directory metadata write-back caches are
+  flushed before the data cache's directory entry can be observed.
 - Syscalls 10..16 from the single table in
   [`process-model.md`](process-model.md), plus M3D behavior for `open`,
   `read`, `write`, `close`, per-process `cwd`, path normalization, case
@@ -204,7 +210,9 @@ none of these errors faults the kernel.
   lock the waiter resumes and completes (the gate holds the lock from the
   kernel, spawns a waiter, proves it blocked with `spinning=no`, then releases
   it; the waiter's `mkdir` succeeds and cleans up). No allocation happens in
-  interrupt context; virtio-blk remains synchronous and polled.
+  interrupt context; virtio-blk is synchronous to the syscall caller (M3D
+  polled it; M5A blocks in `BlockedDisk` for an MSI-X/INTx completion or the
+  bounded polling fallback).
 
 ## Shell commands
 
