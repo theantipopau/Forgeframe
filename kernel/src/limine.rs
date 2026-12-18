@@ -495,6 +495,51 @@ pub fn desktop_profile_requested() -> bool {
     }
 }
 
+/// Parse `forgeframe.scale=<percent>` from the captured boot command line.
+/// Returns `Some(value)` for a token-bounded decimal number; the caller
+/// validates that it is one of 100, 125, 150 or 200.
+#[allow(dead_code)]
+pub fn scale_override_percent() -> Option<u64> {
+    let needle = b"forgeframe.scale=";
+    // SAFETY: single-threaded boot; the buffer is written once before use.
+    unsafe {
+        let buffer = &*core::ptr::addr_of!(CMDLINE_BUFFER);
+        let length = *core::ptr::addr_of!(CMDLINE_LEN);
+        let mut start = 0usize;
+        while start < length {
+            // Token must start at byte 0 or after whitespace.
+            let at_token_start = start == 0 || buffer[start - 1] == b' ' || buffer[start - 1] == b'\t';
+            if at_token_start && start + needle.len() < length {
+                let mut matched = true;
+                let mut index = 0usize;
+                while index < needle.len() {
+                    if buffer[start + index] != needle[index] {
+                        matched = false;
+                        break;
+                    }
+                    index += 1;
+                }
+                if matched {
+                    let mut value = 0u64;
+                    let mut digits = 0usize;
+                    let mut cursor = start + needle.len();
+                    while cursor < length && buffer[cursor].is_ascii_digit() {
+                        value = value.saturating_mul(10).saturating_add((buffer[cursor] - b'0') as u64);
+                        digits += 1;
+                        cursor += 1;
+                    }
+                    let token_end = cursor == length || buffer[cursor] == b' ' || buffer[cursor] == b'\t';
+                    if digits > 0 && token_end {
+                        return Some(value);
+                    }
+                }
+            }
+            start += 1;
+        }
+    }
+    None
+}
+
 // Layout guards. The bootloader reads and writes these structures by offset, so
 // a field reordering, a missing `repr(C)`, or a changed pointer width would
 // corrupt every field after it without a compile error. These fail the build

@@ -687,7 +687,10 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         )
         halts = re.search(r"halts=(\d+)", info)
         if halts:
-            checks.ok(int(halts.group(1)) >= 19, f"idle window {tag}: idle halts counted ({halts.group(1)})")
+            # Tickless idle arms the next deadline, so a 20-tick idle window is
+            # one long hlt instead of one per tick. Any positive count proves
+            # the CPU halted; the M4F gate checks the reduced IRQ rate.
+            checks.ok(int(halts.group(1)) >= 1, f"idle window {tag}: idle halt counted ({halts.group(1)})")
     no_leak = re.search(
         r"FORGEFRAME: m4c gate no-leak label=final [^\r\n]*free-equal=yes[^\r\n]*heap-equal=yes[^\r\n]*live=0 zombies=0 table-occupied=0 pass=yes",
         log,

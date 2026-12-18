@@ -4,9 +4,9 @@ Status: **implemented and verified** (M4E). Out of scope: other base apps,
 file icons or thumbnails, drag-and-drop, multi-select, recursive copy/delete,
 new filesystem syscalls, kernel changes for a stat call, and disk drivers.
 
-M4E completes the last planned desktop slice. **M4 itself is not complete**:
-the roadmap still lists tickless idle under M4 and it is not implemented, and
-M4D was verified as the core toolkit slice (display scaling is not built).
+M4E completes the Files desktop slice. M4D was verified as the core toolkit
+slice; tickless idle and display scaling are added separately by M4F (see
+[`milestone-4f.md`](milestone-4f.md)).
 
 ## Scope
 

@@ -219,7 +219,11 @@ The 48 px asset is the largest stored resolution. At 200% the 32 px Start-grid
 box (64 px physical) uses the 48 px asset centred, so the icon is drawn at 75
 percent of the box; do not upscale bitmaps. If M4D later needs a native 64 px
 asset for that box, re-render the same SVG sources and add a new format
-version.
+version. M4F implements this selection in `user/src/ui/scale.rs`: shell,
+Files and toolkit icons pass the active `scale::percent()` to the icon loader
+and draw the nearest stored size centred in the scaled logical box. The M4F
+gate boots at 100, 125, 150 and 200 percent and checks the resulting layout
+and screenshots.
 
 ## 16 px nearest-match check
 

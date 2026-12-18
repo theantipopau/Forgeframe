@@ -1,6 +1,7 @@
 # Forgeframe design tokens
 
-Status: **Specification** for the M4C shell and the M4D shared toolkit. It
+Status: **Specification** for the M4C shell, the M4D shared toolkit and the
+M4F display scale. It
 follows [`design-language.md`](../design-language.md). The shell and toolkit
 use these names and values; no component defines its own colours, spacing,
 radii, type scales, focus width or motion timings.
@@ -179,11 +180,31 @@ still controls the accent treatment across themes.
   1280x800 and 800x600.
 - At 125%, 150% and 200%, layout tokens (`space_*`, `radius_*`, `focus_width`,
   hit targets, borders and component metrics) multiply by the scale factor and
-  round to the nearest physical pixel, with a minimum of 1 px for any
-  non-zero line or gap.
-- Glyph scale stays an integer. The display-scale setting and its exact
-  glyph-scale mapping belong to M4D; it must keep text crisp with integer
-  glyph scales and must not stretch glyphs by a fractional factor.
+  round to the nearest physical pixel (half up: `(value * percent + 50) / 100`),
+  with a minimum of 1 px for any non-zero line or gap. Negative lengths round
+  away from zero. This applies in `ui::scale::px`, `Theme::scaled`, the shell
+  metrics and flyout geometry, the Files window, the toolkit demo, the
+  compositor's shell surface caps and the icon box sizes.
+- Glyph scale stays an integer. Body text uses 8x16 px and heading text 16x32 px
+  at 100, 125 and 150 percent. At 200 percent the body face doubles to 16x32 px
+  and the heading doubles to two 16x32 cells; glyphs are never stretched by a
+  fractional factor. Icons pick the nearest stored asset as specified in
+  [`icons.md`](icons.md).
+- **Resolution rule.** The kernel picks the default scale from the framebuffer
+  width (`resolution = WxH`): `W < 1600 -> 100`, `1600 <= W < 2240 -> 125`,
+  `2240 <= W < 2880 -> 150`, `W >= 2880 -> 200`. A zero-sized framebuffer
+  falls back to 100. The decision is logged once at boot as
+  `FORGEFRAME: m4f display scale=<N> percent source=rule|cmdline|rule-invalid-cmdline-ignored resolution=WxH rule=... console-font=8x16|16x32`.
+- **Boot override.** The Limine command line option
+  `forgeframe.scale=100|125|150|200` overrides the resolution rule
+  (`source=cmdline`). Any other value is ignored, the resolution rule stays in
+  force, and the log says `source=rule-invalid-cmdline-ignored`.
+- **Console font.** The kernel framebuffer console keeps the 8x16 cell at 100,
+  125 and 150 percent and switches to the hand-drawn 16x32 cell at 200 percent
+  (`FORGEFRAME` console-font field above).
+- The selected percentage is published in `SYSINFO.display_scale_percent` for
+  user programs and in the compositor-authorized `FbInfo.reserved` field so the
+  compositor, shell and apps agree without reading the command line.
 
 ## Theme selection
 

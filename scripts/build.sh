@@ -39,6 +39,8 @@
 #   scripts/build.sh --m4b-gate         -> build/forgeframe-test-m4b-gate.img
 #   scripts/build.sh --m4d-gate         -> build/forgeframe-test-m4d-gate.img
 #   scripts/build.sh --m4c-gate         -> build/forgeframe-test-m4c-gate.img
+#   scripts/build.sh --m4e-gate         -> build/forgeframe-test-m4e-gate.img
+#   scripts/build.sh --m4f-gate         -> build/forgeframe-test-m4f-gate.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
 # exception image compiles one fault-injection test: M1A (pf, gp, df, rsp) or
@@ -88,8 +90,9 @@ M4B_GATE=0
 M4D_GATE=0
 M4C_GATE=0
 M4E_GATE=0
+M4F_GATE=0
 CONFIG="boot/limine.conf"
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--m4c-gate] [--m4e-gate] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--m4c-gate] [--m4e-gate] [--m4f-gate] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -123,6 +126,7 @@ while [[ $# -gt 0 ]]; do
         --m4d-gate) M4D_GATE=1 ;;
         --m4c-gate) M4C_GATE=1 ;;
         --m4e-gate) M4E_GATE=1 ;;
+        --m4f-gate) M4F_GATE=1 ;;
         --exception)
             EXCEPTION="${2:-}"
             if [[ -z "$EXCEPTION" ]]; then
@@ -139,9 +143,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE + M4C_GATE + M4E_GATE))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE + M4C_GATE + M4E_GATE + M4F_GATE))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --m4a-gate, --m4a-crash, --m4b-gate, --m4d-gate, --m4c-gate, --m4e-gate, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --m4a-gate, --m4a-crash, --m4b-gate, --m4d-gate, --m4c-gate, --m4e-gate, --m4f-gate, --exception" >&2
     exit 2
 fi
 
@@ -276,6 +280,11 @@ elif [[ $M4E_GATE -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-m4e-gate.img"
     FEATURES=(--features qemu-test-exit,m4e-gate-test)
+elif [[ $M4F_GATE -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m4f-gate.img"
+    FEATURES=(--features qemu-test-exit,framebuffer-console,m4f-gate-test)
+    CONFIG="boot/limine-m4f.conf"
 elif [[ $TEST -eq 1 ]]; then
     IMAGE="build/forgeframe-test.img"
     FEATURES=(--features qemu-test-exit)

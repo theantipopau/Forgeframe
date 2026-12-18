@@ -52,7 +52,7 @@ use crate::vfs;
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"
 ))]
 use crate::timer;
 
@@ -481,7 +481,7 @@ pub fn zombie_count() -> u64 {
 }
 
 /// Number of runnable processes (excludes the halt-only idle task).
-#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test"))]
+#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
 pub fn ready_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -533,7 +533,7 @@ pub fn init() -> bool {
         feature = "m4a-crash-test",
         feature = "m4b-gate-test",
         feature = "m4d-gate-test",
-        feature = "m4c-gate-test", feature = "m4e-gate-test"
+        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"
     ))]
     crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
@@ -1736,8 +1736,9 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
         shell_restarts: crate::supervisor::restarts(),
         max_shell_restarts: crate::supervisor::max_restarts(),
         console_pushed: crate::console::pushed_count(),
+        display_scale_percent: crate::display::scale_percent(),
     };
-    // SAFETY: SysInfo is repr(C) with 13 plain u64 fields (104 bytes) and no
+    // SAFETY: SysInfo is repr(C) with 14 plain u64 fields (112 bytes) and no
     // padding; the pointer is valid for the duration of this copy.
     let bytes = unsafe {
         core::slice::from_raw_parts(&info as *const process::SysInfo as *const u8, size as usize)
@@ -2214,6 +2215,9 @@ fn pick_ready() -> Option<usize> {
 }
 
 fn launch_slot(slot: usize) {
+    // M4F: arm the next 100 Hz tick (one-shot) before entering user mode. If
+    // one-shot is unavailable the periodic tick is already running.
+    crate::timer::arm_running_tick();
     let pcb = pcb_mut(slot);
     pcb.state = ProcessState::Running;
     pcb.slice_used = 0;
@@ -2262,6 +2266,43 @@ fn idle_halt_once() {
         cpu::hlt();
     }
     cpu::disable_interrupts();
+}
+
+/// Earliest timer deadline among sleeping processes. Interrupt-blocked
+/// processes (console, channel, input, fs-lock, child wait) have no timeout
+/// and therefore contribute no timer deadline.
+fn next_sleep_deadline() -> Option<u64> {
+    let mut earliest: Option<u64> = None;
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::BlockedSleep && pcb.sleep_deadline != 0 {
+            earliest = Some(match earliest {
+                Some(current) => current.min(pcb.sleep_deadline),
+                None => pcb.sleep_deadline,
+            });
+        }
+    }
+    earliest
+}
+
+fn combine_deadline(first: Option<u64>, second: Option<u64>) -> Option<u64> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// Idle one scheduler pass: when one-shot mode is available, program the APIC
+/// timer for the earliest deadline only (a sleep, a wait timeout, the clock
+/// minute update or the scheduler's stop deadline). With no deadline the timer
+/// runs at its far-future maximum count and any interrupt converts elapsed
+/// counts into ticks before the loop resumes.
+fn idle_wait(loop_deadline: Option<u64>) {
+    let deadline = combine_deadline(loop_deadline, next_sleep_deadline());
+    let _ = crate::timer::arm_idle_until(deadline);
+    idle_halt_once();
 }
 
 /// Count of scheduler idle halts (while only blocked processes remain).
@@ -2353,14 +2394,14 @@ fn scheduler_loop(
                 }
                 // A timed run (screenshot window) keeps halting until its
                 // deadline even after every process has exited.
-                idle_halt_once();
+                idle_wait(deadline);
                 continue;
             }
             continue;
         }
-        // Only blocked processes remain. Sleep until the next interrupt, then
-        // re-check; a system with nothing ready never spins.
-        idle_halt_once();
+        // Only blocked processes remain. Program the next deadline only, then
+        // halt; a system with nothing ready never spins.
+        idle_wait(deadline);
     }
 }
 
@@ -2388,7 +2429,9 @@ pub fn run_for_ticks(ticks: u64) {
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test"
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
 ))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
@@ -2401,7 +2444,9 @@ pub fn run_until_all_blocked() {
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test"
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
 ))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
@@ -2419,6 +2464,26 @@ pub fn gate_terminate_all() {
                 pid
             );
         }
+    }
+}
+
+/// M4F gate helper: nearest pending sleep/clock deadline (absolute tick).
+#[cfg(feature = "m4f-gate-test")]
+pub fn gate_next_sleep_deadline() -> Option<u64> {
+    next_sleep_deadline()
+}
+
+/// M4F gate helper: terminate one process so a later phase can start another
+/// app without opening a second overlapping window.
+#[cfg(feature = "m4f-gate-test")]
+pub fn gate_terminate_pid(pid: u64) {
+    if let Some(slot) = slot_for_pid(pid) {
+        mark_zombie(
+            slot,
+            process::kill_status("m4f-gate"),
+            true,
+            "m4f-gate",
+        );
     }
 }
 
@@ -2471,12 +2536,12 @@ pub fn run_until_fs_lock_blocked() -> Option<u64> {
 }
 
 /// Scheduler-owned idle task for a normal boot with no live processes: halt
-/// with interrupts enabled until the next interrupt, so timer ticks still
-/// advance and the CPU does not spin. No allocation or logging happens here.
+/// with interrupts enabled until the next deadline or interrupt, so the CPU
+/// does not spin and tickless mode leaves the timer far in the future.
 #[allow(dead_code)]
 pub fn idle_forever() -> ! {
     loop {
-        idle_halt_once();
+        idle_wait(None);
     }
 }
 
@@ -2488,20 +2553,21 @@ pub fn idle_forever() -> ! {
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();
     let before = timer::ticks();
+    let target = before.saturating_add(min_ticks);
     let mut halts = 0u64;
-    loop {
+    while timer::ticks() < target {
+        // Treat the probe target as a deadline so one shot covers the gap.
+        let deadline = combine_deadline(Some(target), next_sleep_deadline());
+        let _ = crate::timer::arm_idle_until(deadline);
         idle_halt_once();
         halts += 1;
-        let after = timer::ticks();
-        if after.saturating_sub(before) >= min_ticks {
-            return (before, after, halts);
-        }
     }
+    (before, timer::ticks(), halts)
 }
 
 #[cfg(feature = "m2c-gate-test")]

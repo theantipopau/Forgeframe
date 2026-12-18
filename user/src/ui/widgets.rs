@@ -6,6 +6,7 @@
 
 use super::draw::{Canvas, Color, Rect};
 use super::font::{self, Font};
+use super::scale;
 use super::theme::Theme;
 
 pub const MAX_TEXT: usize = 64;
@@ -297,7 +298,13 @@ impl TextField {
         }
         if focused {
             let cursor_x = tx + (self.text.len() as i64) * font::CELL_WIDTH * scale;
-            canvas.fill_rect(cursor_x, ty, 2, font::CELL_HEIGHT * scale, theme.color_cursor);
+            canvas.fill_rect(
+                cursor_x,
+                ty,
+                scale::px(2),
+                font::CELL_HEIGHT * scale,
+                theme.color_cursor,
+            );
         }
         canvas.set_clip(old);
     }
@@ -328,8 +335,8 @@ impl List {
             item_count: count,
             selected: None,
             scroll: 0,
-            row_height: 32,
-            padding: 4,
+            row_height: scale::px(32),
+            padding: scale::px(4),
         }
     }
 
@@ -430,7 +437,7 @@ impl List {
         let row_height = self.row_height.max(1);
         let padding = self.padding.max(0);
         let row_x = self.rect.x + padding;
-        let row_w = (self.rect.w - 2 * padding - 8).max(1);
+        let row_w = (self.rect.w - 2 * padding - scale::px(8)).max(1);
         let visible = self.visible_rows();
         let mut row = 0usize;
         while row < visible {
@@ -464,15 +471,15 @@ impl List {
         }
         let max_scroll = self.max_scroll();
         if max_scroll > 0 {
-            let track_x = self.rect.x + self.rect.w - 8;
+            let track_x = self.rect.x + self.rect.w - scale::px(8);
             let track_y = self.rect.y + padding;
             let track_h = (self.rect.h - 2 * padding).max(1);
-            canvas.fill_rect(track_x, track_y, 4, track_h, theme.color_border);
-            let thumb_h = ((track_h as usize * visible) / self.item_count).max(8) as i64;
+            canvas.fill_rect(track_x, track_y, scale::px(4), track_h, theme.color_border);
+            let thumb_h = ((track_h as usize * visible) / self.item_count).max(scale::px(8) as usize) as i64;
             let thumb_h = thumb_h.min(track_h);
             let travel = (track_h - thumb_h).max(0);
             let thumb_y = track_y + (travel * self.scroll as i64) / (max_scroll as i64);
-            canvas.fill_rect(track_x, thumb_y, 4, thumb_h, theme.color_accent);
+            canvas.fill_rect(track_x, thumb_y, scale::px(4), thumb_h, theme.color_accent);
         }
         canvas.set_clip(old);
     }

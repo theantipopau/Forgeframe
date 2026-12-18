@@ -925,7 +925,9 @@ fn terminal_font(t: &mut TerminalBuffer) -> font::ConsoleFont<'static> {
 fn terminal_geometry(fb: &Framebuffer) -> TerminalGeometry {
     let width = fb.width as i64;
     let height = fb.height as i64;
-    let scale = if width >= 1000 && height >= 640 { 2 } else { 1 };
+    // M4F: the console cell follows the display scale, using the two stored
+    // font sizes: 8x16 up to 150 percent, 16x32 at 200 percent.
+    let scale = crate::display::console_font_scale();
     let cell_w = font::CELL_WIDTH * scale;
     let cell_h = font::CELL_HEIGHT * scale;
     let margin_x = 2 * cell_w;

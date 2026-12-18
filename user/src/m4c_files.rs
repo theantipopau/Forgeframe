@@ -27,6 +27,7 @@ use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::icons;
+use ui::scale;
 use ui::theme::{self, Theme};
 use ui::widgets::{Button, ButtonState, TextField};
 
@@ -82,6 +83,88 @@ const MODAL_RECT: Rect = Rect::new(76, 106, 360, 172);
 const MODAL_FIELD_RECT: Rect = Rect::new(96, 178, 320, 28);
 const MODAL_CONFIRM_RECT: Rect = Rect::new(196, 226, 96, 28);
 const MODAL_CANCEL_RECT: Rect = Rect::new(304, 226, 96, 28);
+
+/// Scale a logical 100 percent length to the active display scale.
+fn p(value: i64) -> i64 {
+    scale::px(value)
+}
+
+fn srect(rect: Rect) -> Rect {
+    Rect::new(p(rect.x), p(rect.y), p(rect.w), p(rect.h))
+}
+
+fn win_w() -> i64 {
+    p(WIDTH)
+}
+
+fn win_h() -> i64 {
+    p(HEIGHT)
+}
+
+fn list_x() -> i64 {
+    p(LIST_X)
+}
+fn list_y() -> i64 {
+    p(LIST_Y)
+}
+fn list_w() -> i64 {
+    p(LIST_W)
+}
+fn list_h() -> i64 {
+    p(LIST_H)
+}
+fn row_h() -> i64 {
+    p(ROW_H)
+}
+fn header_h() -> i64 {
+    p(HEADER_H)
+}
+
+fn back_rect() -> Rect {
+    srect(BACK_RECT)
+}
+fn forward_rect() -> Rect {
+    srect(FORWARD_RECT)
+}
+fn up_rect() -> Rect {
+    srect(UP_RECT)
+}
+fn crumb_rect() -> Rect {
+    srect(CRUMB_RECT)
+}
+fn new_folder_rect() -> Rect {
+    srect(NEW_FOLDER_RECT)
+}
+fn copy_rect() -> Rect {
+    srect(COPY_RECT)
+}
+fn rename_rect() -> Rect {
+    srect(RENAME_RECT)
+}
+fn delete_rect() -> Rect {
+    srect(DELETE_RECT)
+}
+fn disk_item_rect() -> Rect {
+    srect(DISK_ITEM_RECT)
+}
+fn ram_item_rect() -> Rect {
+    srect(RAM_ITEM_RECT)
+}
+fn status_rect() -> Rect {
+    srect(STATUS_RECT)
+}
+fn modal_rect() -> Rect {
+    srect(MODAL_RECT)
+}
+fn modal_field_rect() -> Rect {
+    srect(MODAL_FIELD_RECT)
+}
+fn modal_confirm_rect() -> Rect {
+    srect(MODAL_CONFIRM_RECT)
+}
+fn modal_cancel_rect() -> Rect {
+    srect(MODAL_CANCEL_RECT)
+}
 
 const BTN_NONE: u8 = 0;
 const BTN_BACK: u8 = 1;
@@ -343,7 +426,63 @@ fn log_begin() {
 
 fn log_ready() {
     log_begin();
-    put(b"ready window=1 w=512 h=384 title=Files\r\n");
+    put(b"ready window=1 w=");
+    put_u64(win_w() as u64);
+    put(b" h=");
+    put_u64(win_h() as u64);
+    put(b" title=Files\r\n");
+}
+
+fn log_layout() {
+    let w = win_w();
+    let h = win_h();
+    let mut clipped = false;
+    let checks = [
+        back_rect(),
+        forward_rect(),
+        up_rect(),
+        crumb_rect(),
+        new_folder_rect(),
+        copy_rect(),
+        rename_rect(),
+        delete_rect(),
+        disk_item_rect(),
+        ram_item_rect(),
+        status_rect(),
+        modal_rect(),
+        modal_field_rect(),
+        modal_confirm_rect(),
+        modal_cancel_rect(),
+    ];
+    let mut i = 0usize;
+    while i < checks.len() {
+        let r = checks[i];
+        if r.x < 0 || r.y < 0 || r.x + r.w > w || r.y + r.h > h || r.w <= 0 || r.h <= 0 {
+            clipped = true;
+        }
+        i += 1;
+    }
+    if list_x() < 0
+        || list_y() < 0
+        || list_x() + list_w() > w
+        || list_y() + list_h() > h
+        || list_y() + header_h() + 10 * row_h() > list_y() + list_h() + p(1)
+    {
+        clipped = true;
+    }
+    put(b"FORGEFRAME: m4f files layout scale=");
+    put_u64(scale::percent() as u64);
+    put(b" window=");
+    put_u64(w as u64);
+    put(b"x");
+    put_u64(h as u64);
+    put(b" at=");
+    put_u64(p(WIN_X) as u64);
+    put(b",");
+    put_u64(p(WIN_Y) as u64);
+    put(b" clipped=");
+    put(if clipped { b"yes" } else { b"no" });
+    put(b"\r\n");
 }
 
 fn log_icons() {
@@ -1793,10 +1932,10 @@ fn scancode_char(code: u32, mods: u32) -> Option<u8> {
 }
 
 fn row_at(y: i64, scroll: usize, count: usize) -> Option<usize> {
-    if y < LIST_Y + HEADER_H || y >= LIST_Y + LIST_H {
+    if y < list_y() + header_h() || y >= list_y() + list_h() {
         return None;
     }
-    let row = (y - (LIST_Y + HEADER_H)) / ROW_H;
+    let row = (y - (list_y() + header_h())) / row_h();
     if row < 0 || row as usize >= VISIBLE_ROWS {
         return None;
     }
@@ -1818,19 +1957,19 @@ fn button_region(btn: u8) -> u8 {
 }
 
 fn button_from_point(x: i64, y: i64) -> u8 {
-    if BACK_RECT.contains(x, y) {
+    if back_rect().contains(x, y) {
         BTN_BACK
-    } else if FORWARD_RECT.contains(x, y) {
+    } else if forward_rect().contains(x, y) {
         BTN_FORWARD
-    } else if UP_RECT.contains(x, y) {
+    } else if up_rect().contains(x, y) {
         BTN_UP
-    } else if NEW_FOLDER_RECT.contains(x, y) {
+    } else if new_folder_rect().contains(x, y) {
         BTN_NEW_FOLDER
-    } else if COPY_RECT.contains(x, y) {
+    } else if copy_rect().contains(x, y) {
         BTN_COPY
-    } else if RENAME_RECT.contains(x, y) {
+    } else if rename_rect().contains(x, y) {
         BTN_RENAME
-    } else if DELETE_RECT.contains(x, y) {
+    } else if delete_rect().contains(x, y) {
         BTN_DELETE
     } else {
         BTN_NONE
@@ -1838,9 +1977,9 @@ fn button_from_point(x: i64, y: i64) -> u8 {
 }
 
 fn modal_button_from_point(x: i64, y: i64) -> u8 {
-    if MODAL_CANCEL_RECT.contains(x, y) {
+    if modal_cancel_rect().contains(x, y) {
         BTN_CANCEL
-    } else if !st().copy_active && MODAL_CONFIRM_RECT.contains(x, y) {
+    } else if !st().copy_active && modal_confirm_rect().contains(x, y) {
         BTN_CONFIRM
     } else {
         BTN_NONE
@@ -1850,52 +1989,52 @@ fn modal_button_from_point(x: i64, y: i64) -> u8 {
 fn handle_mouse_down(x: i64, y: i64) -> u8 {
     let s = st();
     if s.copy_active {
-        if MODAL_CANCEL_RECT.contains(x, y) {
+        if modal_cancel_rect().contains(x, y) {
             return cancel_copy_ui();
         }
         return 0;
     }
     if s.prompt != P_NONE {
-        if MODAL_CONFIRM_RECT.contains(x, y) {
+        if modal_confirm_rect().contains(x, y) {
             return confirm_prompt();
         }
-        if MODAL_CANCEL_RECT.contains(x, y) {
+        if modal_cancel_rect().contains(x, y) {
             return cancel_prompt();
         }
         return 0;
     }
 
-    if BACK_RECT.contains(x, y) {
+    if back_rect().contains(x, y) {
         if go_back() {
             return D_FULL;
         }
         return D_STATUS;
     }
-    if FORWARD_RECT.contains(x, y) {
+    if forward_rect().contains(x, y) {
         if go_forward() {
             return D_FULL;
         }
         return D_STATUS;
     }
-    if UP_RECT.contains(x, y) {
+    if up_rect().contains(x, y) {
         if go_parent() {
             return D_FULL;
         }
         return D_STATUS;
     }
-    if NEW_FOLDER_RECT.contains(x, y) {
+    if new_folder_rect().contains(x, y) {
         return trigger_action(BTN_NEW_FOLDER);
     }
-    if COPY_RECT.contains(x, y) {
+    if copy_rect().contains(x, y) {
         return trigger_action(BTN_COPY);
     }
-    if RENAME_RECT.contains(x, y) {
+    if rename_rect().contains(x, y) {
         return trigger_action(BTN_RENAME);
     }
-    if DELETE_RECT.contains(x, y) {
+    if delete_rect().contains(x, y) {
         return trigger_action(BTN_DELETE);
     }
-    if DISK_ITEM_RECT.contains(x, y) {
+    if disk_item_rect().contains(x, y) {
         if st().path.as_slice() == b"/disk" {
             load_path(b"/disk", b"sidebar");
             return D_FULL;
@@ -1903,7 +2042,7 @@ fn handle_mouse_down(x: i64, y: i64) -> u8 {
         navigate_to(b"/disk", true, b"sidebar");
         return D_FULL;
     }
-    if RAM_ITEM_RECT.contains(x, y) {
+    if ram_item_rect().contains(x, y) {
         if st().path.as_slice() == b"/ram" {
             load_path(b"/ram", b"sidebar");
             return D_FULL;
@@ -2124,57 +2263,59 @@ fn up_enabled() -> bool {
 }
 
 fn draw_toolbar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(0, 0, WIDTH, 38, theme.color_bg);
-    draw_button(canvas, font, theme, state, BTN_BACK, BACK_RECT, b"<", back_enabled());
+    canvas.fill_rect(0, 0, win_w(), p(38), theme.color_bg);
+    let body_scale = theme.font_scale_body;
+    draw_button(canvas, font, theme, state, BTN_BACK, back_rect(), b"<", back_enabled());
     draw_button(
         canvas,
         font,
         theme,
         state,
         BTN_FORWARD,
-        FORWARD_RECT,
+        forward_rect(),
         b">",
         forward_enabled(),
     );
-    draw_button(canvas, font, theme, state, BTN_UP, UP_RECT, b"Up", up_enabled());
+    draw_button(canvas, font, theme, state, BTN_UP, up_rect(), b"Up", up_enabled());
+    let crumb = crumb_rect();
     canvas.fill_rounded_rect(
-        CRUMB_RECT.x,
-        CRUMB_RECT.y,
-        CRUMB_RECT.w,
-        CRUMB_RECT.h,
+        crumb.x,
+        crumb.y,
+        crumb.w,
+        crumb.h,
         theme.radius_sm,
         theme.color_field_bg,
     );
     canvas.stroke_rounded_rect(
-        CRUMB_RECT.x,
-        CRUMB_RECT.y,
-        CRUMB_RECT.w,
-        CRUMB_RECT.h,
+        crumb.x,
+        crumb.y,
+        crumb.w,
+        crumb.h,
         theme.radius_sm,
         theme.color_border,
     );
-    let clip = Rect::new(CRUMB_RECT.x + 6, CRUMB_RECT.y, CRUMB_RECT.w - 12, CRUMB_RECT.h);
+    let clip = Rect::new(crumb.x + p(6), crumb.y, crumb.w - p(12), crumb.h);
     font::draw_text_clipped(
         canvas,
         font,
-        CRUMB_RECT.x + 8,
-        text_y(CRUMB_RECT, 1),
+        crumb.x + p(8),
+        text_y(crumb, body_scale),
         state.path.as_slice(),
-        1,
+        body_scale,
         theme.color_text,
         clip,
     );
 }
 
 fn draw_actions(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(0, 38, WIDTH, 36, theme.color_bg);
+    canvas.fill_rect(0, p(38), win_w(), p(36), theme.color_bg);
     draw_button(
         canvas,
         font,
         theme,
         state,
         BTN_NEW_FOLDER,
-        NEW_FOLDER_RECT,
+        new_folder_rect(),
         b"New Folder",
         action_enabled(BTN_NEW_FOLDER),
     );
@@ -2184,7 +2325,7 @@ fn draw_actions(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
         theme,
         state,
         BTN_COPY,
-        COPY_RECT,
+        copy_rect(),
         b"Copy",
         action_enabled(BTN_COPY),
     );
@@ -2194,7 +2335,7 @@ fn draw_actions(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
         theme,
         state,
         BTN_RENAME,
-        RENAME_RECT,
+        rename_rect(),
         b"Rename",
         action_enabled(BTN_RENAME),
     );
@@ -2204,7 +2345,7 @@ fn draw_actions(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
         theme,
         state,
         BTN_DELETE,
-        DELETE_RECT,
+        delete_rect(),
         b"Delete",
         action_enabled(BTN_DELETE),
     );
@@ -2245,16 +2386,17 @@ fn draw_file_icon(
         x,
         y,
         size,
-        icons::DISPLAY_SCALE_PERCENT,
+        scale::percent(),
         icon_id,
         theme,
         color,
     );
+    let box_px = p(size);
     if !drawn {
         if is_dir {
-            draw_folder_shape(canvas, x, y, size, color);
+            draw_folder_shape(canvas, x, y, box_px, color);
         } else {
-            draw_document_shape(canvas, x, y, size, color);
+            draw_document_shape(canvas, x, y, box_px, color);
         }
     }
 }
@@ -2292,26 +2434,28 @@ fn draw_side_item(
         theme.color_text
     };
     let icon_size = 16i64;
-    let gap = 6i64;
-    let width = font::text_width(font, label, 1);
-    let total = icon_size + gap + width;
+    let gap = p(6);
+    let body_scale = theme.font_scale_body;
+    let width = font::text_width(font, label, body_scale);
+    let icon_px = p(icon_size);
+    let total = icon_px + gap + width;
     let start_x = rect.x + (rect.w - total) / 2;
-    let icon_y = rect.y + (rect.h - icon_size) / 2;
+    let icon_y = rect.y + (rect.h - icon_px) / 2;
     draw_file_icon(canvas, theme, start_x, icon_y, icon_size, color, true);
     font::draw_text(
         canvas,
         font,
-        start_x + icon_size + gap,
-        text_y(rect, 1),
+        start_x + icon_px + gap,
+        text_y(rect, body_scale),
         label,
-        1,
+        body_scale,
         color,
     );
 }
 
 fn draw_sidebar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(4, 70, 112, 272, theme.color_bg);
-    let panel = Rect::new(8, 74, 104, 264);
+    canvas.fill_rect(p(4), p(70), p(112), p(272), theme.color_bg);
+    let panel = Rect::new(p(8), p(74), p(104), p(264));
     canvas.fill_rounded_rect(
         panel.x,
         panel.y,
@@ -2331,16 +2475,16 @@ fn draw_sidebar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
     font::draw_text(
         canvas,
         font,
-        18,
-        84,
+        p(18),
+        p(84),
         b"Places",
-        1,
+        theme.font_scale_body,
         theme.color_text_muted,
     );
     let disk_selected = path_is_disk(state.path.as_slice());
     let ram_selected = path_is_ram(state.path.as_slice());
-    draw_side_item(canvas, font, theme, DISK_ITEM_RECT, b"/disk", disk_selected);
-    draw_side_item(canvas, font, theme, RAM_ITEM_RECT, b"/ram", ram_selected);
+    draw_side_item(canvas, font, theme, disk_item_rect(), b"/disk", disk_selected);
+    draw_side_item(canvas, font, theme, ram_item_rect(), b"/ram", ram_selected);
 }
 
 fn entry_type_text(entry: &Entry) -> &'static [u8] {
@@ -2412,21 +2556,22 @@ fn entry_size_text(entry: &Entry, out: &mut [u8; 32]) -> usize {
 }
 
 fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(116, 70, 392, 272, theme.color_bg);
-    canvas.fill_rect(LIST_X, LIST_Y, LIST_W, LIST_H, theme.color_list_bg);
-    canvas.stroke_rect(LIST_X, LIST_Y, LIST_W, LIST_H, theme.color_border);
+    let body_scale = theme.font_scale_body;
+    canvas.fill_rect(p(116), p(70), p(392), p(272), theme.color_bg);
+    canvas.fill_rect(list_x(), list_y(), list_w(), list_h(), theme.color_list_bg);
+    canvas.stroke_rect(list_x(), list_y(), list_w(), list_h(), theme.color_border);
     canvas.fill_rect(
-        LIST_X + 1,
-        LIST_Y + 1,
-        LIST_W - 2,
-        HEADER_H - 1,
+        list_x() + p(1),
+        list_y() + p(1),
+        list_w() - p(2),
+        header_h() - p(1),
         theme.color_surface_alt,
     );
-    let header_y = LIST_Y + (HEADER_H - font::CELL_HEIGHT) / 2;
-    font::draw_text(canvas, font, 144, header_y, b"Name", 1, theme.color_text_muted);
-    font::draw_text(canvas, font, 314, header_y, b"Type", 1, theme.color_text_muted);
-    font::draw_text(canvas, font, 404, header_y, b"Size", 1, theme.color_text_muted);
-    canvas.fill_rect(LIST_X + 1, LIST_Y + HEADER_H, LIST_W - 2, 1, theme.color_border);
+    let header_y = list_y() + (header_h() - font::CELL_HEIGHT * body_scale) / 2;
+    font::draw_text(canvas, font, p(144), header_y, b"Name", body_scale, theme.color_text_muted);
+    font::draw_text(canvas, font, p(314), header_y, b"Type", body_scale, theme.color_text_muted);
+    font::draw_text(canvas, font, p(404), header_y, b"Size", body_scale, theme.color_text_muted);
+    canvas.fill_rect(list_x() + p(1), list_y() + header_h(), list_w() - p(2), p(1), theme.color_border);
 
     let mut row = 0usize;
     while row < VISIBLE_ROWS {
@@ -2435,25 +2580,25 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             break;
         }
         let entry = state.entries[index];
-        let y = LIST_Y + HEADER_H + (row as i64) * ROW_H;
+        let y = list_y() + header_h() + (row as i64) * row_h();
         let selected = state.selected == Some(index);
         let hovered = state.hover_row == Some(index);
         if selected {
-            canvas.fill_rect(LIST_X + 1, y + 1, LIST_W - 2, ROW_H - 1, theme.color_selection);
+            canvas.fill_rect(list_x() + p(1), y + p(1), list_w() - p(2), row_h() - p(1), theme.color_selection);
         } else if hovered {
-            canvas.fill_rect(LIST_X + 1, y + 1, LIST_W - 2, ROW_H - 1, theme.color_hover);
+            canvas.fill_rect(list_x() + p(1), y + p(1), list_w() - p(2), row_h() - p(1), theme.color_hover);
         }
         let text_color = if selected {
             theme.color_selection_text
         } else {
             theme.color_text
         };
-        let ty = y + (ROW_H - font::CELL_HEIGHT) / 2;
+        let ty = y + (row_h() - font::CELL_HEIGHT * body_scale) / 2;
         draw_file_icon(
             canvas,
             theme,
-            LIST_X + 4,
-            y + (ROW_H - 16) / 2,
+            list_x() + p(4),
+            y + (row_h() - p(16)) / 2,
             16,
             text_color,
             entry.is_dir,
@@ -2461,60 +2606,62 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         font::draw_text_clipped(
             canvas,
             font,
-            144,
+            p(144),
             ty,
             entry.name_bytes(),
-            1,
+            body_scale,
             text_color,
-            Rect::new(142, y, 168, ROW_H),
+            Rect::new(p(142), y, p(168), row_h()),
         );
         font::draw_text_clipped(
             canvas,
             font,
-            314,
+            p(314),
             ty,
             entry_type_text(&entry),
-            1,
+            body_scale,
             text_color,
-            Rect::new(312, y, 86, ROW_H),
+            Rect::new(p(312), y, p(86), row_h()),
         );
         let mut size_buf = [0u8; 32];
         let size_len = entry_size_text(&entry, &mut size_buf);
-        let width = font::text_width(font, &size_buf[..size_len], 1);
-        let sx = 496 - width;
+        let width = font::text_width(font, &size_buf[..size_len], body_scale);
+        let sx = p(496) - width;
         font::draw_text_clipped(
             canvas,
             font,
             sx,
             ty,
             &size_buf[..size_len],
-            1,
+            body_scale,
             text_color,
-            Rect::new(402, y, 94, ROW_H),
+            Rect::new(p(402), y, p(94), row_h()),
         );
         row += 1;
     }
 }
 
 fn draw_status(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(4, 340, 504, 40, theme.color_bg);
+    canvas.fill_rect(p(4), p(340), p(504), p(40), theme.color_bg);
+    let status = status_rect();
     canvas.fill_rounded_rect(
-        STATUS_RECT.x,
-        STATUS_RECT.y,
-        STATUS_RECT.w,
-        STATUS_RECT.h,
+        status.x,
+        status.y,
+        status.w,
+        status.h,
         theme.radius_sm,
         theme.color_surface,
     );
     canvas.stroke_rounded_rect(
-        STATUS_RECT.x,
-        STATUS_RECT.y,
-        STATUS_RECT.w,
-        STATUS_RECT.h,
+        status.x,
+        status.y,
+        status.w,
+        status.h,
         theme.radius_sm,
         theme.color_border,
     );
-    let ty = text_y(STATUS_RECT, 1);
+    let body_scale = theme.font_scale_body;
+    let ty = text_y(status, body_scale);
     let mut count_buf = [0u8; 32];
     let count_len = write_u64_dec(&mut count_buf, state.entry_count as u64);
     let suffix: &[u8] = if state.entry_count == 1 {
@@ -2529,17 +2676,17 @@ fn draw_status(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         len += 1;
         index += 1;
     }
-    font::draw_text(canvas, font, 18, ty, &count_buf[..len], 1, theme.color_text);
+    font::draw_text(canvas, font, p(18), ty, &count_buf[..len], body_scale, theme.color_text);
     if state.status_len != 0 {
         font::draw_text_clipped(
             canvas,
             font,
-            98,
+            p(98),
             ty,
             &state.status[..state.status_len],
-            1,
+            body_scale,
             theme.color_text,
-            Rect::new(96, STATUS_RECT.y, 400, STATUS_RECT.h),
+            Rect::new(p(96), status.y, p(400), status.h),
         );
     }
 }
@@ -2564,38 +2711,41 @@ fn modal_prompt(prompt: u8) -> &'static [u8] {
 }
 
 fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
+    let modal = modal_rect();
     canvas.fill_rounded_rect(
-        MODAL_RECT.x,
-        MODAL_RECT.y,
-        MODAL_RECT.w,
-        MODAL_RECT.h,
+        modal.x,
+        modal.y,
+        modal.w,
+        modal.h,
         theme.radius_lg,
         theme.color_surface_alt,
     );
     canvas.stroke_rounded_rect(
-        MODAL_RECT.x,
-        MODAL_RECT.y,
-        MODAL_RECT.w,
-        MODAL_RECT.h,
+        modal.x,
+        modal.y,
+        modal.w,
+        modal.h,
         theme.radius_lg,
         theme.color_focus,
     );
+    let heading_scale = theme.font_scale_heading;
+    let body_scale = theme.font_scale_body;
     if state.copy_active {
-        font::draw_text(canvas, font, 96, 122, b"Copying", 2, theme.color_text);
+        font::draw_text(canvas, font, p(96), p(122), b"Copying", heading_scale, theme.color_text);
         let dest = &state.copy_dest_name[..state.copy_dest_name_len];
         font::draw_text_clipped(
             canvas,
             font,
-            96,
-            158,
+            p(96),
+            p(158),
             dest,
-            1,
+            body_scale,
             theme.color_text_muted,
-            Rect::new(96, 154, 320, 20),
+            Rect::new(p(96), p(154), p(320), p(20)),
         );
-        canvas.fill_rect(96, 180, 320, 16, theme.color_field_bg);
-        canvas.stroke_rect(96, 180, 320, 16, theme.color_border);
-        let inner_w = 316i64;
+        canvas.fill_rect(p(96), p(180), p(320), p(16), theme.color_field_bg);
+        canvas.stroke_rect(p(96), p(180), p(320), p(16), theme.color_border);
+        let inner_w = p(316);
         let filled = if state.copy_total > 0 {
             let ratio = state.copy_bytes.min(state.copy_total);
             ((ratio as u128 * inner_w as u128) / state.copy_total as u128) as i64
@@ -2603,7 +2753,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             0
         };
         if filled > 0 {
-            canvas.fill_rect(98, 182, filled, 12, theme.color_accent);
+            canvas.fill_rect(p(98), p(182), filled, p(12), theme.color_accent);
         }
         let mut info = [0u8; 64];
         let mut len = write_u64_dec(&mut info, state.copy_bytes);
@@ -2623,14 +2773,14 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
                 len += 1;
             }
         }
-        font::draw_text(canvas, font, 96, 202, &info[..len], 1, theme.color_text);
+        font::draw_text(canvas, font, p(96), p(202), &info[..len], body_scale, theme.color_text);
         draw_button(
             canvas,
             font,
             theme,
             state,
             BTN_CANCEL,
-            MODAL_CANCEL_RECT,
+            modal_cancel_rect(),
             b"Cancel",
             true,
         );
@@ -2638,7 +2788,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
     }
 
     let prompt = state.prompt;
-    font::draw_text(canvas, font, 96, 122, modal_title(prompt), 2, theme.color_text);
+    font::draw_text(canvas, font, p(96), p(122), modal_title(prompt), heading_scale, theme.color_text);
     if prompt == P_DELETE {
         let mut line = [0u8; 160];
         let mut len = 0usize;
@@ -2663,30 +2813,30 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         font::draw_text_clipped(
             canvas,
             font,
-            96,
-            166,
+            p(96),
+            p(166),
             &line[..len],
-            1,
+            body_scale,
             theme.color_text,
-            Rect::new(96, 162, 320, 22),
+            Rect::new(p(96), p(162), p(320), p(22)),
         );
         font::draw_text(
             canvas,
             font,
-            96,
-            190,
+            p(96),
+            p(190),
             b"This cannot be undone.",
-            1,
+            body_scale,
             theme.color_text_muted,
         );
     } else {
         font::draw_text(
             canvas,
             font,
-            96,
-            158,
+            p(96),
+            p(158),
             modal_prompt(prompt),
-            1,
+            body_scale,
             theme.color_text_muted,
         );
         state.field.draw(canvas, font, theme, true);
@@ -2697,7 +2847,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         theme,
         state,
         BTN_CONFIRM,
-        MODAL_CONFIRM_RECT,
+        modal_confirm_rect(),
         b"Confirm",
         true,
     );
@@ -2707,7 +2857,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         theme,
         state,
         BTN_CANCEL,
-        MODAL_CANCEL_RECT,
+        modal_cancel_rect(),
         b"Cancel",
         true,
     );
@@ -2733,31 +2883,31 @@ fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme, bits: u8) {
         let mut canvas = client.canvas();
         if bits & D_FULL != 0 || (active && bits & !D_MODAL != 0) {
             draw_all(&mut canvas, font, theme, state);
-            damage.add(Rect::new(0, 0, WIDTH, HEIGHT));
+            damage.add(Rect::new(0, 0, win_w(), win_h()));
         } else {
             if bits & D_TOOLBAR != 0 {
                 draw_toolbar(&mut canvas, font, theme, state);
-                damage.add(Rect::new(0, 0, WIDTH, 38));
+                damage.add(Rect::new(0, 0, win_w(), p(38)));
             }
             if bits & D_ACTIONS != 0 {
                 draw_actions(&mut canvas, font, theme, state);
-                damage.add(Rect::new(0, 38, WIDTH, 36));
+                damage.add(Rect::new(0, p(38), win_w(), p(36)));
             }
             if bits & D_SIDEBAR != 0 {
                 draw_sidebar(&mut canvas, font, theme, state);
-                damage.add(Rect::new(4, 70, 112, 272));
+                damage.add(Rect::new(p(4), p(70), p(112), p(272)));
             }
             if bits & D_LIST != 0 {
                 draw_list(&mut canvas, font, theme, state);
-                damage.add(Rect::new(116, 70, 392, 272));
+                damage.add(Rect::new(p(116), p(70), p(392), p(272)));
             }
             if bits & D_STATUS != 0 {
                 draw_status(&mut canvas, font, theme, state);
-                damage.add(Rect::new(4, 340, 504, 40));
+                damage.add(Rect::new(p(4), p(340), p(504), p(40)));
             }
             if bits & D_MODAL != 0 && active {
                 draw_modal(&mut canvas, font, theme, state);
-                damage.add(Rect::new(72, 102, 368, 180));
+                damage.add(Rect::new(p(72), p(102), p(368), p(180)));
             }
         }
     }
@@ -2802,12 +2952,13 @@ fn dispatch_message(message: &sys::Message) -> u8 {
 }
 
 fn run_files() -> ! {
+    scale::set_percent(scale::from_sysinfo());
     let mut client = match WindowClient::create(
         WINDOW_ID,
-        WIN_X,
-        WIN_Y,
-        WIDTH,
-        HEIGHT,
+        p(WIN_X),
+        p(WIN_Y),
+        win_w(),
+        win_h(),
         TITLE,
         true,
     ) {
@@ -2823,24 +2974,26 @@ fn run_files() -> ! {
     let font = font::embedded_font();
     *file_icons_mut() = icons::embedded();
     log_icons();
-    let theme = &theme::DARK;
+    let theme = theme::DARK.scaled(scale::percent());
     {
         let s = st();
         s.path.bytes[..5].copy_from_slice(b"/disk");
         s.path.len = 5;
         s.field.placeholder = b"Name";
+        s.field.rect = modal_field_rect();
         set_status(b"Loading...");
     }
     {
         let state = st();
         let mut canvas = client.canvas();
-        draw_all(&mut canvas, &font, theme, state);
+        draw_all(&mut canvas, &font, &theme, state);
     }
     let mut damage = DamageList::new();
-    damage.add(Rect::new(0, 0, WIDTH, HEIGHT));
+    damage.add(Rect::new(0, 0, win_w(), win_h()));
     if client.flush(&damage) != 0 {
         sys::exit(3);
     }
+    log_layout();
     log_ready();
     start_listing(b"/disk", b"startup");
 
@@ -2867,7 +3020,7 @@ fn run_files() -> ! {
         }
         let _ = poll_children();
         if dirty != 0 && !awaiting_ack {
-            redraw(&mut client, &font, theme, dirty);
+            redraw(&mut client, &font, &theme, dirty);
             dirty = 0;
             awaiting_ack = true;
         }

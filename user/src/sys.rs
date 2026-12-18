@@ -145,6 +145,7 @@ pub struct SysInfo {
     pub shell_restarts: u64,
     pub max_shell_restarts: u64,
     pub console_pushed: u64,
+    pub display_scale_percent: u64,
 }
 
 /// Fixed 32-byte M4B input event; layout matches kernel/src/input.rs.
@@ -251,6 +252,7 @@ impl SysInfo {
         shell_restarts: 0,
         max_shell_restarts: 0,
         console_pushed: 0,
+        display_scale_percent: 100,
     };
 }
 

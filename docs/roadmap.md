@@ -12,7 +12,9 @@ committed as `df4cd19`. M3C (PCI enumeration and modern virtio-blk,
 verified at 256 MiB and 512 MiB and committed as `e09a672` (see
 `docs/milestone-3d.md`). M3E (exec from disk) is implemented, verified at
 256 MiB and 512 MiB and committed with the M3 completion change (see
-`docs/milestone-3e.md`); **M3 is complete.** M4 to M8 are **planned**.
+`docs/milestone-3e.md`); **M3 is complete.** M4A to M4F are implemented,
+verified and committed (see `docs/milestone-4a.md` through
+`docs/milestone-4f.md`); **M4 is complete.** M5 to M8 are **planned**.
 
 ## M0 - First boot (done)
 
@@ -283,7 +285,7 @@ M1 is split so each part can be proven before the next one depends on it.
 - M3D (committed as `e09a672`): VFS and FAT32 on virtio-blk, with `/`, `/ram` and `/disk` mounts, 64 MiB documented scratch disk, fixed timestamps, untrusted-volume validation, syscalls 10..16 and shell file commands. See `docs/milestone-3d.md`.
 - M3E (done): exec from disk. Syscall 17 `spawn` loads an ELF64 program from `/disk` through the M2B loader with a read-only argument page, clean refusals, shell `/disk/bin` lookup, readable kill statuses, crash containment, concurrency and no leaks. `.got` stays in the read-only `PT_LOAD` segment and a host check verifies static user ELFs have no dynamic relocations and mapped GOT entries. See `docs/milestone-3e.md`.
 
-## M4 - Desktop slice (planned)
+## M4 - Desktop slice (M4A-M4F verified; complete)
 
 M3E (exec from disk) is verified, so M4 can start with M4A. Resource targets
 for this milestone are in [`charter.md`](charter.md); they are unverified
@@ -327,8 +329,20 @@ targets, not claims. The design direction and process model are in
 **Acceptance test:** open a folder, switch windows and copy a file. Prove the
 workflow end to end, not screen by screen.
 
-Tickless idle remains part of M4: after the scheduler, program the timer only
-for the next deadline so an idle system sleeps without periodic ticks.
+### M4F - Tickless idle and display scaling
+
+- Tickless idle: when no process is ready, program the local APIC timer for the
+  next deadline only (the earliest sleep, wait timeout or clock minute update)
+  instead of a fixed periodic tick, keep the tick count correct across the gap,
+  and fall back to periodic mode if one-shot is unavailable.
+- Display scaling at 100, 125, 150 and 200 percent per
+  [`specs/tokens.md`](specs/tokens.md): toolkit sizes, shell metrics, icon
+  sizes and the console font (8x16 or 16x32), chosen from the framebuffer width
+  with the boot option `forgeframe.scale=100|125|150|200` as an override.
+- Acceptance: an idle desktop shows far fewer timer interrupts than the
+  periodic baseline over the same time, sleeps and the clock wake on time, and
+  screenshots at each scale show scaled layouts with no clipped controls. See
+  [`milestone-4f.md`](milestone-4f.md).
 
 ## M5 - Networking and storage (planned)
 
@@ -383,20 +397,9 @@ for the next deadline so an idle system sleeps without periodic ticks.
 
 ## Recommended next task
 
-**M4A is next: the user-space framebuffer compositor and window model.** M3E
-is committed and M3 is complete: syscall 17 `spawn` loads an ELF64 program from
-`/disk` through the M2B loader with a read-only argument page, bounded paths
-and arguments, clean refusals, `/disk/bin` shell lookup, readable kill
-statuses, crash containment, concurrent programs and no leaks. See
-`docs/milestone-3e.md`.
+**Start M5 (networking and storage).** M4A to M4F are implemented, verified
+and committed; M4F adds tickless idle and display scaling and closes the M4
+desktop slice (see `docs/milestone-4f.md`). M5's networking, storage and
+hardware bring-up work is the next planned milestone.
 
-M4A starts the desktop slice described in this roadmap and in
-[`adr-0003-compositor-and-toolkit.md`](adr-0003-compositor-and-toolkit.md):
-one shared buffer per app, no cross-app pixel or input access, window chrome
-and placement with rounded corners, title bars, move/resize constraints and
-damage-tracked redraw. Tickless idle remains part of M4.
-
-Reason: M3E completes the M3 interactive VM slice, and the compositor is the
-foundation for every later desktop, toolkit and app-suite milestone. Generalising
-the M3B restart supervisor into the M6 service supervisor belongs with the M6
-server edition, after storage and networking exist.
+Reason: M4 is complete, so the next slice is M5.

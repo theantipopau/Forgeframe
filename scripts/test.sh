@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Acceptance test for Forgeframe milestones M0 through M4E plus Gate 2 boot screen:
+# Acceptance test for Forgeframe milestones M0 through M4F plus Gate 2 boot screen:
 #   1. build the test image (kernel + bootloader + filesystem),
 #   2. boot it in QEMU/OVMF at 256 and 512 MiB and require the kernel markers
 #      plus a clean exit,
@@ -98,7 +98,15 @@
 #      copy cancel with partial cleanup, read-only /ram, non-ELF /disk/bin
 #      refusal and running /disk/bin/files with Alt+Tab window switching);
 #      disk-full copy with no partial file surviving; host FAT32 checker and
-#      7-Zip checks; clean unmount and no leaks.
+#      7-Zip checks; clean unmount and no leaks,
+# 23. run the M4F tickless idle and display scale gate: build the dedicated
+#      image and boot five scale configurations at 256 MiB (1280x800 auto 100,
+#      1600x1200 auto 125, override 100/150/200) plus scale-200 at 512 MiB,
+#      check one-shot tickless logs, 10-second periodic baseline vs idle timer
+#      IRQs, clock minute wake, 1-second sleep probe, uptime against elapsed
+#      time, shell/Files/toolkit layout logs, scale-aware QMP flyout
+#      interaction, screenshots and pixel checks at every scale, no leaks and
+#      exit 85.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1757,3 +1765,44 @@ echo ""
 echo "M4E GATE: PASS (256 MiB and 512 MiB at 1280x800 and 800x600)"
 echo ""
 echo "M4E: PASS (Files app, window-cap probe, disk full, non-ELF refusal, host FAT32 and 7-Zip checks, clean unmount, no leaks)"
+
+# ---------------------------------------------------------------------------
+# M4F: tickless idle and display scaling (100, 125, 150, 200 percent).
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4F tickless idle and display scaling gate: build the dedicated image =="
+if ! ./scripts/build.sh --m4f-gate; then
+    echo "M4F GATE: FAIL (gate image build)"
+    exit 1
+fi
+echo ""
+echo "== M4F gate: tickless idle, clock wake, sleep probe, scale rule + override matrix, screenshots =="
+python -u scripts/m4f_test.py \
+    --image build/forgeframe-test-m4f-gate.img \
+    --memory 256M \
+    --log-prefix build/logs/m4f-gate \
+    --png-prefix build/screenshots/m4f-gate \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4F GATE: FAIL (see build/logs/m4f-gate-*.log and build/screenshots/m4f-gate/)"
+    exit 1
+fi
+echo ""
+echo "== M4F gate: 512 MiB scale-200 configuration =="
+python -u scripts/m4f_test.py \
+    --image build/forgeframe-test-m4f-gate.img \
+    --memory 512M \
+    --only scale-200 \
+    --log-prefix build/logs/m4f-gate-512M \
+    --png-prefix build/screenshots/m4f-gate-512M \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4F GATE: FAIL (see build/logs/m4f-gate-512M-*.log and build/screenshots/m4f-gate-512M/)"
+    exit 1
+fi
+echo ""
+echo "M4F GATE: PASS (tickless one-shot idle and scaling at 100, 125, 150 and 200 percent at 256 MiB, plus 200 percent at 512 MiB)"
+echo ""
+echo "M4F: PASS (fewer idle timer IRQs, on-time clock/sleep wake, scale rule + boot override, unclipped scaled layouts, screenshots)"

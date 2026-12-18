@@ -42,7 +42,6 @@ const SVR_SPURIOUS_VECTOR: u32 = 0xFF;
 /// LVT bit that suppresses delivery.
 const LVT_MASKED: u32 = 1 << 16;
 /// LVT bit that selects periodic mode.
-#[cfg(not(feature = "m1e-masked-test"))]
 const LVT_PERIODIC: u32 = 1 << 17;
 /// Divide configuration value for divide-by-16.
 const TIMER_DIVIDE_16: u32 = 0b0011;
@@ -63,6 +62,7 @@ const CALIBRATION_SPINS: u64 = 200_000_000;
 
 /// MMIO base stored by [`init`]. Zero means the APIC was never set up.
 static BASE: AtomicU64 = AtomicU64::new(0);
+/// True when the one-shot LVT mode passed its read-back probe.
 
 fn base() -> u64 {
     BASE.load(Ordering::Relaxed)
@@ -224,13 +224,50 @@ pub fn calibrate() -> Option<u32> {
     Some(elapsed)
 }
 
-/// Start the periodic tick on [`TICK_VECTOR`].
+/// Probe the one-shot LVT mode before interrupts are enabled.
+///
+/// One-shot uses the same timer and vector with the periodic bit (17) clear
+/// and the mask bit (16) clear. The LVT must read back exactly that, or the
+/// tickless path falls back to periodic mode.
 #[cfg(not(feature = "m1e-masked-test"))]
-pub fn start_periodic(initial: u32) {
+pub fn probe_one_shot() -> bool {
+    write(REG_TIMER_DIVIDE, TIMER_DIVIDE_16);
+    write(REG_TIMER_INITIAL, 0);
+    write(REG_LVT_TIMER, TICK_VECTOR as u32);
+    let lvt = read(REG_LVT_TIMER);
+    write(REG_TIMER_INITIAL, 0);
+    let ok = lvt & (LVT_MASKED | LVT_PERIODIC) == 0
+        && (lvt & 0xff) as u64 == TICK_VECTOR;
+    ok
+}
+
+/// Program one one-shot period on [`TICK_VECTOR`].
+pub fn start_one_shot(count: u32) {
+    write(REG_TIMER_DIVIDE, TIMER_DIVIDE_16);
+    write(REG_TIMER_INITIAL, 0);
+    write(REG_LVT_TIMER, TICK_VECTOR as u32);
+    write(REG_TIMER_INITIAL, count.max(1));
+}
+
+/// Current timer count, or zero once a one-shot period has expired.
+pub fn current_count() -> u32 {
+    read(REG_TIMER_CURRENT)
+}
+
+/// Program the periodic LVT reload without logging. Used when the scheduler
+/// returns from idle to running processes, and to restore the full reload
+/// after the first shortened period carries the fractional remainder.
+pub fn start_periodic_count(initial: u32) {
     write(REG_TIMER_DIVIDE, TIMER_DIVIDE_16);
     write(REG_TIMER_INITIAL, 0);
     write(REG_LVT_TIMER, LVT_PERIODIC | TICK_VECTOR as u32);
-    write(REG_TIMER_INITIAL, initial);
+    write(REG_TIMER_INITIAL, initial.max(1));
+}
+
+/// Start the periodic tick on [`TICK_VECTOR`].
+#[cfg(not(feature = "m1e-masked-test"))]
+pub fn start_periodic(initial: u32) {
+    start_periodic_count(initial);
     kprintln!(
         "FORGEFRAME: m1e periodic vector={} initial={} divider=16 mode=periodic lvt=unmasked eoi=apic",
         TICK_VECTOR,

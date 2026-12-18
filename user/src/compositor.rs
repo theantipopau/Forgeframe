@@ -46,8 +46,8 @@ const TITLE_H: i64 = 24;
 const RADIUS: i64 = 8;
 const MIN_W: i64 = 32;
 const MIN_H: i64 = 24;
-const MAX_W: i64 = 512;
-const MAX_H: i64 = 384;
+const MAX_W: i64 = 1024;
+const MAX_H: i64 = 768;
 const MAX_SHELL_W: i64 = 1920;
 const MAX_SHELL_H: i64 = 1080;
 const FLYOUT_RADIUS: i64 = 12;
@@ -59,7 +59,7 @@ const MAX_WORK: usize = 16;
 const TITLE_MASK_ROW_WORDS: usize = 8;
 const TITLE_MASK_ROWS: usize = 24;
 const TITLE_MASK_WORDS: usize = TITLE_MASK_ROW_WORDS * TITLE_MASK_ROWS;
-const TITLE_SCRATCH_W: usize = MAX_W as usize;
+const TITLE_SCRATCH_W: usize = TITLE_MASK_ROW_WORDS * 64;
 const TITLE_SCRATCH_H: usize = TITLE_H as usize;
 
 static mut LOG_BUF: [u8; 512] = [0; 512];
@@ -282,6 +282,9 @@ static mut TITLE_LENS: [usize; MAX_WINDOWS] = [0; MAX_WINDOWS];
 static mut TITLE_MASKS: [[u64; TITLE_MASK_WORDS]; MAX_WINDOWS] =
     [[0; TITLE_MASK_WORDS]; MAX_WINDOWS];
 static mut TITLE_TEMP_MASK: [u64; TITLE_MASK_WORDS] = [0; TITLE_MASK_WORDS];
+/// X offset of the 512 px title mask inside a wider window title bar (0 at
+/// 100 percent). The mask always covers the right-aligned title text.
+static mut TITLE_MASK_OFFSET: [i64; MAX_WINDOWS] = [0; MAX_WINDOWS];
 
 struct UiState {
     focused_valid: bool,
@@ -525,6 +528,7 @@ fn move_title(from: usize, to: usize) {
             byte += 1;
         }
         TITLE_LENS[to] = TITLE_LENS[from];
+        TITLE_MASK_OFFSET[to] = TITLE_MASK_OFFSET[from];
         let mut word = 0usize;
         while word < TITLE_MASK_WORDS {
             TITLE_MASKS[to][word] = TITLE_MASKS[from][word];
@@ -534,7 +538,13 @@ fn move_title(from: usize, to: usize) {
 }
 
 fn rebuild_title_mask(index: usize) {
-    let area_w = windows()[index].w.clamp(1, MAX_W);
+    let window_w = windows()[index].w;
+    let area_w = window_w.clamp(1, TITLE_SCRATCH_W as i64);
+    let mask_offset = (window_w - area_w).max(0);
+    // SAFETY: single-threaded user process.
+    unsafe {
+        TITLE_MASK_OFFSET[index] = mask_offset;
+    }
     let mut title = [0u8; 32];
     // SAFETY: single-threaded user process.
     unsafe {
@@ -812,8 +822,10 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
     if ly < BORDER + TITLE_H {
         let tx = lx - BORDER;
         let ty = ly - BORDER;
-        if tx >= 0 && ty >= 0 && tx < window.w && ty < TITLE_H {
-            let col = tx as usize;
+        let mask_x = unsafe { TITLE_MASK_OFFSET[index] };
+        let mx = tx - mask_x;
+        if mx >= 0 && ty >= 0 && mx < (TITLE_MASK_ROW_WORDS * 64) as i64 && ty < TITLE_H {
+            let col = mx as usize;
             let row = ty as usize;
             if col < TITLE_MASK_ROW_WORDS * 64 {
                 // SAFETY: single-threaded user process.
@@ -1135,7 +1147,9 @@ fn handle_create(message: &sys::Message) {
             }
             index += 1;
         }
-        if shell_count >= 4 || (flyout && (w > 640 || h > 640)) || (!flyout && h > 64) {
+        // M4F: scaled flyouts grow to 1280x1024 and the 200 percent taskbar
+        // reaches 96 px; the shell surface cap still bounds all four surfaces.
+        if shell_count >= 4 || (flyout && (w > 1280 || h > 1024)) || (!flyout && h > 128) {
             refuse_create(owner, id, handle, -11, b"shell-limit", 4, true);
             return;
         }
@@ -2624,7 +2638,7 @@ fn handle_shell_hello(message: &sys::Message) {
         sender_pid: 0,
         arg0: screen.width as u64,
         arg1: screen.height as u64,
-        arg2: 0,
+        arg2: crate::ui::scale::percent() as u64,
         arg3: 0,
         arg4: 0,
         handle: 0,
@@ -2949,6 +2963,13 @@ pub extern "C" fn user_main(case: u64) -> ! {
     unsafe {
         *core::ptr::addr_of_mut!(TEST_NOTIFY_ENABLED) = case == 1;
     }
+    // M4F: the kernel passes the selected display scale in FbInfo.reserved.
+    if matches!(info.reserved, 100 | 125 | 150 | 200) {
+        ui::scale::set_percent(info.reserved as i64);
+    }
+    put(b"FORGEFRAME: m4f compositor scale=");
+    put_i64(ui::scale::percent());
+    put(b" percent\r\n");
     // SAFETY: single-threaded process; DISPLAY/TOTAL_PIXELS are written once
     // before use.
     unsafe {

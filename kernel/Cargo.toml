@@ -109,6 +109,8 @@ m4d-gate-test = ["qemu-test-exit", "framebuffer-console"]
 m4c-gate-test = ["qemu-test-exit", "framebuffer-console"]
 # Milestone 4E Files app and compositor window-cap gate.
 m4e-gate-test = ["qemu-test-exit", "framebuffer-console"]
+# Milestone 4F tickless idle and display scaling gate.
+m4f-gate-test = ["qemu-test-exit", "framebuffer-console"]
 
 [profile.dev]
 panic = "abort"

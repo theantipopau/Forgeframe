@@ -39,11 +39,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 mod acpi;
 mod arch;
 mod console;
+mod display;
 mod input;
 mod ioapic;
 mod keyboard;
 mod ps2mouse;
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
 #[cfg_attr(not(feature = "m3c-gate-test"), allow(dead_code))]
 mod pci;
 #[cfg(feature = "m3c-gate-test")]
@@ -64,10 +65,12 @@ mod m4d_tests;
 mod m4c_tests;
 #[cfg(feature = "m4e-gate-test")]
 mod m4e_tests;
+#[cfg(feature = "m4f-gate-test")]
+mod m4f_tests;
 mod supervisor;
 #[cfg(feature = "m3b-gate-test")]
 mod m3b_tests;
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
 #[cfg_attr(not(feature = "m3c-gate-test"), allow(dead_code))]
 mod virtio_blk;
 #[cfg(any(
@@ -182,12 +185,13 @@ const _: () = {
     let m4d_gate = cfg!(feature = "m4d-gate-test") as u8;
     let m4c_gate = cfg!(feature = "m4c-gate-test") as u8;
     let m4e_gate = cfg!(feature = "m4e-gate-test") as u8;
+    let m4f_gate = cfg!(feature = "m4f-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8
-        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate);
+        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate);
     assert!(
         m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c + m3d + m3e
-            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate
+            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate
             <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
@@ -207,6 +211,7 @@ const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
     || cfg!(feature = "m4d-gate-test")
     || cfg!(feature = "m4c-gate-test")
     || cfg!(feature = "m4e-gate-test")
+    || cfg!(feature = "m4f-gate-test")
     || !cfg!(any(
         feature = "m1a-pf-test",
         feature = "m1a-gp-test",
@@ -318,7 +323,8 @@ pub extern "C" fn kernel_main() -> ! {
         feature = "m4b-gate-test",
         feature = "m4d-gate-test",
         feature = "m4c-gate-test",
-        feature = "m4e-gate-test"
+        feature = "m4e-gate-test",
+        feature = "m4f-gate-test"
     ))]
     kprintln!(
         "FORGEFRAME: boot profile={} cmdline-bytes={}",
@@ -437,7 +443,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     // M3C: enumerate PCI (MCFG ECAM when a valid table is present, otherwise
     // legacy 0xCF8/0xCFC), log every device, probe the modern virtio-blk
     // driver and verify its BAR mappings. Runs before interrupts are enabled.
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
     if let Err(reason) = m3c_init() {
         kprintln!("FORGEFRAME: FATAL: m3c init failed reason={}", reason);
         halt_forever();
@@ -446,7 +452,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     // M3D: initialise the bound virtio-blk device and mount the FAT32 scratch
     // disk at /disk. A missing or malformed disk is logged and leaves /disk
     // unmounted; boot continues.
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
     m3d_boot();
 
     // M1D/M1E: the first hardware interrupts. The default build uses the local
@@ -472,6 +478,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
 
     match limine::framebuffer() {
         Some(fb) => {
+            display::init(fb.width, fb.height);
             kprintln!(
                 "FORGEFRAME: framebuffer {}x{} pitch={} bpp={} memory_model={} r:{}@{} g:{}@{} b:{}@{}",
                 fb.width,
@@ -524,6 +531,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
             }
         }
         None => {
+            display::init(0, 0);
             kprintln!(
                 "FORGEFRAME: boot screen fallback logo=no reason=no-framebuffer action=serial-status memory-mib={}",
                 usable_mib
@@ -611,7 +619,7 @@ fn finish() -> ! {
         supervisor::MAX_SHELL_RESTARTS
     );
     let _ = supervisor::supervise();
-    kprintln!("FORGEFRAME: idle (shell supervisor stopped; scheduler idle task: hlt with interrupts enabled until the next timer interrupt)");
+    kprintln!("FORGEFRAME: idle (shell supervisor stopped; scheduler idle task: hlt with interrupts enabled until the next deadline or interrupt)");
     crate::sched::idle_forever()
 }
 
@@ -620,7 +628,7 @@ fn finish() -> ! {
 /// after the heap and the active page tables exist and before the timer's STI.
 /// M3C boot-time PCI enumeration and virtio-blk probe. A missing virtio-blk
 /// device is logged as absent, not a boot failure.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
 fn m3c_init() -> Result<(), &'static str> {
     let hhdm = limine::hhdm_offset().ok_or("hhdm-missing")?;
     pci::enumerate(hhdm);
@@ -628,7 +636,7 @@ fn m3c_init() -> Result<(), &'static str> {
 }
 
 /// M3D boot: bring up the bound modern virtio-blk device and mount FAT32.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
 fn m3d_boot() {
     let Some(hhdm) = limine::hhdm_offset() else {
         kprintln!(
@@ -663,7 +671,8 @@ fn m3b_init() -> Result<(), &'static str> {
         || cfg!(feature = "m4b-gate-test")
         || cfg!(feature = "m4d-gate-test")
         || cfg!(feature = "m4c-gate-test")
-        || cfg!(feature = "m4e-gate-test");
+        || cfg!(feature = "m4e-gate-test")
+        || cfg!(feature = "m4f-gate-test");
     // SAFETY: IDT is installed and interrupts are disabled; this is boot.
     if !unsafe { idt::install_ioapic_gates(include_mouse) } {
         return Err("idt-gates");
@@ -865,6 +874,11 @@ fn run_exception_test() {
     m4e_tests::run_gate()
 }
 
+#[cfg(feature = "m4f-gate-test")]
+fn run_exception_test() {
+    m4f_tests::run_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -906,6 +920,7 @@ fn run_exception_test() {
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
     feature = "m4c-gate-test",
-    feature = "m4e-gate-test"
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
 )))]
 fn run_exception_test() {}

@@ -49,12 +49,13 @@ tests and how to send changes.
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
 | M3 | Interactive VM | **Done** | M3A read-only RAM filesystem done (`4bed792`); M3B interrupt routing, console input and built-in shell done (`163e11d`); real-logo boot screen done (`df4cd19`); M3C PCI enumeration and modern virtio-blk done (`975bfa6`); M3D VFS and FAT32 on virtio-blk done (`e09a672`); M3E exec from disk done |
-| M4 | Desktop slice | **Planned** | Tickless idle and the desktop work split into M4A to M4E below |
-| M4A | Compositor and window model | **Planned** | User-space framebuffer compositor, shared app buffers, window chrome and placement |
-| M4B | Input | **Planned** | Mouse pointer, click-to-focus, keyboard focus and Windows-familiar shortcuts |
-| M4C | Taskbar, Start menu and Quick Settings | **Planned** | Centred taskbar, Start menu, tray, clock and notification flyouts |
-| M4D | Shared toolkit and theme | **Planned** | One Rust UI toolkit and theme, light/dark, scaling, keyboard and high-contrast support |
-| M4E | Files app | **Planned** | File manager on the rustyfiles design basis; open folders, switch windows and copy files |
+| M4 | Desktop slice | **Done** | Compositor, input, shell, toolkit, Files, tickless idle and display scaling |
+| M4A | Compositor and window model | **Done** | User-space framebuffer compositor, shared app buffers, window chrome and placement |
+| M4B | Input | **Done** | Mouse pointer, click-to-focus, keyboard focus and Windows-familiar shortcuts |
+| M4C | Taskbar, Start menu and Quick Settings | **Done** | Centred taskbar, Start menu, tray, clock and notification flyouts |
+| M4D | Shared toolkit and theme | **Done** | One Rust UI toolkit and theme, light/dark, scaling, keyboard and high-contrast support |
+| M4E | Files app | **Done** | File manager on the rustyfiles design basis; open folders, switch windows and copy files |
+| M4F | Tickless idle and display scaling | **Done** | One-shot idle timer with periodic fallback; 100/125/150/200 percent scaling |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
@@ -66,11 +67,13 @@ committed as its own change (`df4cd19`). M3C (PCI enumeration and modern
 virtio-blk) is committed as `975bfa6`. M3D (VFS and FAT32 on virtio-blk) is
 committed as `e09a672` after verification at 256 and 512 MiB. M3E (exec from
 disk) is implemented, verified at 256 and 512 MiB and committed; **M3 is
-complete**, and M4A is next.
+complete**. M4A to M4F are implemented, verified and committed; **M4 is
+complete**, and M5 is next.
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),
 [`docs/milestone-3e.md`](docs/milestone-3e.md),
+[`docs/milestone-4f.md`](docs/milestone-4f.md),
 [`docs/boot-screen.md`](docs/boot-screen.md) and [`docs/roadmap.md`](docs/roadmap.md)
 for the full plan.
 
@@ -167,6 +170,12 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   non-zero exit or `killed: <reason>` for a killed child. Malformed, oversize
   and disallowed paths are refused cleanly; a crashing disk program kills only
   itself and the shell survives.
+- **Tickless idle and display scaling:** when no process is ready, the local
+  APIC timer is armed for the next deadline only (one-shot, with periodic
+  fallback); a 10-second idle desktop uses 1 timer interrupt instead of 1000.
+  Display scale follows the framebuffer width at 100/125/150/200 percent with
+  the `forgeframe.scale=` boot override, scaled toolkit/shell/Files layouts and
+  the 8x16 or 16x32 console font.
 
 ### Detailed evidence
 
@@ -358,7 +367,7 @@ flowchart LR
     M0[M0 First boot<br/>Done] --> M1[M1 Kernel foundations<br/>Done]
     M1 --> M2[M2 User mode<br/>Done]
     M2 --> M3[M3 Interactive VM<br/>Done]
-    M3 --> M4[M4 Desktop slice<br/>Planned]
+    M3 --> M4[M4 Desktop slice<br/>Done]
     M4 --> M5[M5 Networking and storage<br/>Planned]
     M5 --> M6[M6 Server edition<br/>Planned]
     M6 --> M7[M7 Rust app suite<br/>Planned]
@@ -430,7 +439,7 @@ scripts/run.sh
 # Boot headless
 scripts/run.sh --headless
 
-# Full acceptance suite: M0 through M3E, negative controls and x2APIC -cpu max
+# Full acceptance suite: M0 through M4F, negative controls and x2APIC -cpu max
 scripts/test.sh
 
 # M3D VFS/FAT32 gate only (fresh 64 MiB scratch disk, cold/warm/dirty checks)

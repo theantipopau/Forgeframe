@@ -5,6 +5,7 @@
 //! drives highlights, selection and key controls.
 
 use super::draw::Color;
+use super::scale;
 
 /// Default accent colour shared by all themes.
 pub const ACCENT: Color = 0x004C_9AFF;
@@ -47,6 +48,52 @@ pub struct Theme {
     pub motion_fast_ms: u64,
     pub motion_normal_ms: u64,
     pub motion_slow_ms: u64,
+}
+
+impl Theme {
+    /// Copy this theme with its spacing, radius, focus and glyph tokens
+    /// scaled for `percent` display scaling. Colours are unchanged.
+    pub fn scaled(&self, percent: i64) -> Theme {
+        let px = |value: i64| scale::px_at(value, percent);
+        Theme {
+            name: self.name,
+            color_bg: self.color_bg,
+            color_surface: self.color_surface,
+            color_surface_alt: self.color_surface_alt,
+            color_text: self.color_text,
+            color_text_muted: self.color_text_muted,
+            color_border: self.color_border,
+            color_accent: self.color_accent,
+            color_accent_text: self.color_accent_text,
+            color_focus: self.color_focus,
+            color_hover: self.color_hover,
+            color_pressed: self.color_pressed,
+            color_disabled: self.color_disabled,
+            color_selection: self.color_selection,
+            color_selection_text: self.color_selection_text,
+            color_field_bg: self.color_field_bg,
+            color_list_bg: self.color_list_bg,
+            color_button: self.color_button,
+            color_button_text: self.color_button_text,
+            color_title_bg: self.color_title_bg,
+            color_title_text: self.color_title_text,
+            color_cursor: self.color_cursor,
+            space_xs: px(self.space_xs),
+            space_sm: px(self.space_sm),
+            space_md: px(self.space_md),
+            space_lg: px(self.space_lg),
+            space_xl: px(self.space_xl),
+            radius_sm: px(self.radius_sm),
+            radius_md: px(self.radius_md),
+            radius_lg: px(self.radius_lg),
+            font_scale_body: scale::font_scale_at(self.font_scale_body, percent),
+            font_scale_heading: scale::font_scale_at(self.font_scale_heading, percent),
+            focus_width: px(self.focus_width),
+            motion_fast_ms: self.motion_fast_ms,
+            motion_normal_ms: self.motion_normal_ms,
+            motion_slow_ms: self.motion_slow_ms,
+        }
+    }
 }
 
 pub const DARK: Theme = Theme {

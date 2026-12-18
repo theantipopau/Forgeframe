@@ -71,10 +71,10 @@ in `docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md`,
   round-robin order, and launches it. Launch sets TSS.rsp0 (read back), GS
   syscall state, CR3, RSP and the trap frame together, restores FPU state, and
   `iretq`s to ring 3 with IF restored from saved RFLAGS. If only blocked
-  processes exist it executes `hlt` until the next interrupt. A normal boot
-  with no live processes enters the scheduler-owned `idle_forever` loop, which
-  executes `hlt` with IF enabled until the next tick; the M2C gate observes the
-  same idle halt path with a bounded tick count instead of sleeping forever.
+  processes exist it idles until the next deadline or interrupt (see
+  "M4F tickless idle" below). A normal boot with no live processes enters the
+  scheduler-owned `idle_forever` loop; the M2C gate observes the same idle halt
+  path with a bounded tick count instead of sleeping forever.
 - FPU/SSE state uses FXSAVE/FXRSTOR (512-byte 16-byte-aligned area), not XSAVE.
   New processes start clean: all zero except `FCW=0x037F`, `FTW=0`, and
   `MXCSR=0x1F80`. The `x86_64-unknown-none` build target reports `fxsr` and no
@@ -353,7 +353,7 @@ the test range. All other numbers are reserved and return `-1`
 | 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags: `1` read, `2` write, `4` create, `8` truncate, `16` append, `32` directory (`0` means read-only); M3A read-only RAM files, M3D adds VFS paths and `/disk` read/write/create |
 | 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; bad/closed fd returns `-1` |
 | 7 | assigned | `readdir(index, buf, len)` | `rdi` index, `rsi` buffer, `rdx` length; M3B legacy `/ram` root listing, kept for M3B gates |
-| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; M3B 104-byte read-only `SysInfo` |
+| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 112-byte read-only `SysInfo` (M3B's 13 fields plus M4F `display_scale_percent` as the 14th `u64`) |
 | 9 | planned | `map(size, prot)` | reserved for the later memory slice; returns `-1` today |
 | 10 | assigned (M3D) | `unlink(path, len, 0)` | `rdi` path, `rsi` length; remove a file and free its chain; directories return `-9` |
 | 11 | assigned (M3D) | `mkdir(path, len, 0)` | `rdi` path, `rsi` length; create a directory with `.`/`..`; existing `-7`, missing parent `-5`, read-only `-3` |
@@ -584,6 +584,62 @@ and system over-limit refusals and no leaks.
   only the taskbar clock rectangle, and at midnight redraws the date and the
   calendar when Notifications is open. This overrides the spec `--:--` fallback
   until an RTC exists.
+
+### M4F tickless idle and display scale
+
+- **Timer modes:** the local APIC timer starts periodic at boot so all earlier
+  gates and the boot path are unchanged. `lapic::probe_one_shot()` checks that
+  the LVT timer reads back vector 64 with the periodic and mask bits clear.
+  When the probe passes, the timer switches to one-shot mode only when the
+  scheduler has no ready process (`idle_wait()` after `pick_ready()` returns
+  `None`) and logs
+  `FORGEFRAME: m4f tickless mode=oneshot available=yes vector=64 tick-hz=100 fallback=periodic-if-unavailable`.
+  Before a ready process runs, `arm_running_tick()` calls `enter_periodic_mode()`
+  to restore the periodic LVT; the first shortened reload consumes the carried
+  remainder and the next timer IRQ restores the full reload. While two busy
+  processes run, the timer stays periodic. A failed probe, or a build with the
+  legacy PIT/8259 timer, keeps the periodic tick as the fallback.
+- **Tick accounting:** periodic mode still counts one tick per timer interrupt.
+  In one-shot mode the armed count is converted to elapsed APIC counts against
+  the calibrated `PERIODIC_RELOAD` count, with the fractional remainder carried
+  in `RESIDUAL_COUNTS`, so the tick count stays monotonic and does not lose or
+  gain time across mode switches, long idle gaps or hardware interrupts.
+  `sync_hardware_interrupt()` converts elapsed counts when the keyboard, COM1 or
+  PS/2 mouse IRQ arrives during an idle gap.
+- **Running processes:** `launch_slot()` calls `arm_running_tick()` before a
+  ready process runs. It keeps the periodic 100 Hz tick, or restores it from
+  one-shot idle mode, so the preemptive round-robin timeslice and fairness are
+  unchanged. `idle_wait()` is the only caller of `arm_idle_until()`.
+- **Idle:** when no process is ready, `idle_wait()` computes the earliest
+  pending deadline across sleeping processes (`BlockedSleep.sleep_deadline`,
+  which includes the shell's wake-on-channel clock minute sleep) and any
+  scheduler stop deadline, then calls `arm_idle_until(deadline)`. One one-shot
+  count covers the deadline (deadlines longer than the 32-bit counter are
+  chained), so the CPU executes `hlt` once per gap instead of waking every 10 ms.
+  With no deadline it loads the maximum count; the next hardware interrupt or
+  far-future expiry converts elapsed counts into ticks and rearms.
+- **Display scale:** `display::init(width, height)` chooses 100, 125, 150 or 200
+  from the framebuffer width with the rule in [`specs/tokens.md`](specs/tokens.md)
+  and accepts the boot option `forgeframe.scale=100|125|150|200`; invalid values
+  are ignored with source `rule-invalid-cmdline-ignored`. The result is logged
+  once, exposed as `SYSINFO.display_scale_percent` and `FbInfo.reserved`, and
+  selects the framebuffer console font: 8x16 at 100/125/150 and 16x32 at 200.
+  User programs set `ui::scale::percent()` at startup, scale layouts with
+  `ui::scale::px`, select nearest-size icons and keep integer glyph scales
+  (`ui::scale::font_scale_at`). The compositor logs
+  `FORGEFRAME: m4f compositor scale=N percent`, sends the percentage to the shell
+  in `MSG_SHELL_SCREEN.arg2`, and raises its shell surface caps to 1280x1024
+  flyouts and 128 px taskbar height. Shell, Files and toolkit demo log their
+  scaled layout and `clipped=no`.
+- **Gate:** `scripts/m4f_test.py` builds or reuses the `m4f-gate-test` image,
+  boots 1280x800 auto (100), 1600x1200 override 100, 1600x1200 auto (125),
+  override 150 and override 200 at 256 MiB, plus scale-200 at 512 MiB, checks
+  display/timer/layout logs and pixel samples, drives the shell flyouts over QMP
+  at each scale, and requires the kernel `M4F PASS` log and QEMU exit status 85
+  (0x2a). The kernel gate also checks the rule boundaries, a 10-second periodic
+  baseline against the same 10-second tickless desktop idle window, clock wake
+  at tick 6000 with the next deadline 12000, a 1-second (100-tick) sleep probe
+  with a +2-tick tolerance, and uptime against elapsed time.
 
 ## Fault containment proof
 

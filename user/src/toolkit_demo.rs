@@ -21,6 +21,7 @@ use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::icons;
+use ui::scale;
 use ui::theme::{self, Theme};
 use ui::widgets::{Button, ButtonState, Label, List, TextBuffer, TextField};
 
@@ -53,6 +54,14 @@ const BTN_DISABLED_RECT: Rect = Rect::new(152, 136, 120, 36);
 const LIST_RECT: Rect = Rect::new(16, 188, 280, 140);
 const STATUS_TITLE_RECT: Rect = Rect::new(312, 88, 152, 16);
 const STATUS_RECT: Rect = Rect::new(312, 112, 152, 16);
+
+fn p(value: i64) -> i64 {
+    scale::px(value)
+}
+
+fn srect(rect: Rect) -> Rect {
+    Rect::new(p(rect.x), p(rect.y), p(rect.w), p(rect.h))
+}
 
 const LIST_ITEMS: [&[u8]; 8] = [
     b"Alpha",
@@ -214,10 +223,10 @@ impl DemoState {
         let mut status = TextBuffer::new();
         status.set(b"Ready");
         Self {
-            field: TextField::new(FIELD_RECT, b"Type here"),
-            button_apply: Button::new(BTN_APPLY_RECT, b"Apply", true),
-            button_disabled: Button::new(BTN_DISABLED_RECT, b"Disabled", false),
-            list: List::new(LIST_RECT, &LIST_ITEMS),
+            field: TextField::new(srect(FIELD_RECT), b"Type here"),
+            button_apply: Button::new(srect(BTN_APPLY_RECT), b"Apply", true),
+            button_disabled: Button::new(srect(BTN_DISABLED_RECT), b"Disabled", false),
+            list: List::new(srect(LIST_RECT), &LIST_ITEMS),
             focus_index: 0,
             hover: Widget::None,
             hover_row: None,
@@ -386,7 +395,7 @@ fn draw_widget(
 
 fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &DemoState) {
     canvas.clear(theme.color_surface);
-    let header = Label::new(HEADER_RECT);
+    let header = Label::new(srect(HEADER_RECT));
     header.draw(
         canvas,
         font,
@@ -395,7 +404,7 @@ fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &DemoState) 
         theme.font_scale_heading,
         theme.color_text,
     );
-    let sub = Label::new(SUB_RECT);
+    let sub = Label::new(srect(SUB_RECT));
     sub.draw(
         canvas,
         font,
@@ -408,7 +417,7 @@ fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &DemoState) 
     draw_widget(canvas, font, theme, state, Widget::Apply);
     draw_widget(canvas, font, theme, state, Widget::Disabled);
     draw_widget(canvas, font, theme, state, Widget::List);
-    let status_title = Label::new(STATUS_TITLE_RECT);
+    let status_title = Label::new(srect(STATUS_TITLE_RECT));
     status_title.draw(
         canvas,
         font,
@@ -417,7 +426,7 @@ fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &DemoState) 
         theme.font_scale_body,
         theme.color_text_muted,
     );
-    let status = Label::new(STATUS_RECT);
+    let status = Label::new(srect(STATUS_RECT));
     status.draw(
         canvas,
         font,
@@ -438,22 +447,22 @@ fn redraw_dirty(
 ) {
     if dirty & W_TEXT != 0 {
         draw_widget(canvas, font, theme, state, Widget::TextField);
-        damage.add(FIELD_RECT);
+        damage.add(srect(FIELD_RECT));
     }
     if dirty & W_APPLY != 0 {
         draw_widget(canvas, font, theme, state, Widget::Apply);
-        damage.add(BTN_APPLY_RECT);
+        damage.add(srect(BTN_APPLY_RECT));
     }
     if dirty & W_DISABLED != 0 {
         draw_widget(canvas, font, theme, state, Widget::Disabled);
-        damage.add(BTN_DISABLED_RECT);
+        damage.add(srect(BTN_DISABLED_RECT));
     }
     if dirty & W_LIST != 0 {
         draw_widget(canvas, font, theme, state, Widget::List);
-        damage.add(LIST_RECT);
+        damage.add(srect(LIST_RECT));
     }
     if dirty & W_STATUS != 0 {
-        let status = Label::new(STATUS_RECT);
+        let status = Label::new(srect(STATUS_RECT));
         status.draw(
             canvas,
             font,
@@ -462,7 +471,7 @@ fn redraw_dirty(
             theme.font_scale_body,
             theme.color_text,
         );
-        damage.add(STATUS_RECT);
+        damage.add(srect(STATUS_RECT));
     }
 }
 
@@ -728,13 +737,47 @@ fn flush_damage(client: &WindowClient, damage: &DamageList) -> bool {
     true
 }
 
+fn log_layout() {
+    let w = p(WIDTH);
+    let h = p(HEIGHT);
+    let checks = [
+        srect(HEADER_RECT),
+        srect(SUB_RECT),
+        srect(FIELD_RECT),
+        srect(BTN_APPLY_RECT),
+        srect(BTN_DISABLED_RECT),
+        srect(LIST_RECT),
+        srect(STATUS_TITLE_RECT),
+        srect(STATUS_RECT),
+    ];
+    let mut clipped = false;
+    let mut i = 0usize;
+    while i < checks.len() {
+        let r = checks[i];
+        if r.x < 0 || r.y < 0 || r.x + r.w > w || r.y + r.h > h {
+            clipped = true;
+        }
+        i += 1;
+    }
+    put(b"FORGEFRAME: m4f toolkit layout scale=");
+    put_u64(scale::percent() as u64);
+    put(b" window=");
+    put_u64(w.max(0) as u64);
+    put(b"x");
+    put_u64(h.max(0) as u64);
+    put(b" clipped=");
+    put(if clipped { b"yes" } else { b"no" });
+    put(b"\r\n");
+}
+
 fn run_demo() -> ! {
+    scale::set_percent(scale::from_sysinfo());
     let mut client = match WindowClient::create(
         WINDOW_ID,
-        WIN_X,
-        WIN_Y,
-        WIDTH,
-        HEIGHT,
+        p(WIN_X),
+        p(WIN_Y),
+        p(WIDTH),
+        p(HEIGHT),
         TITLE,
         true,
     ) {
@@ -756,21 +799,22 @@ fn run_demo() -> ! {
     put(TITLE);
     put(b"\r\n");
 
-    let theme = theme::DARK;
+    let theme = theme::DARK.scaled(scale::percent());
     let mut state = DemoState::new();
     let mut damage = DamageList::new();
     {
         let mut canvas = client.canvas();
         draw_all(&mut canvas, &font, &theme, &state);
     }
-    damage.add(Rect::new(0, 0, WIDTH, HEIGHT));
+    damage.add(Rect::new(0, 0, p(WIDTH), p(HEIGHT)));
     if !flush_damage(&client, &damage) {
         sys::exit(3);
     }
+    log_layout();
     put(b"FORGEFRAME: m4d demo ready window=1 w=");
-    put_u64(WIDTH as u64);
+    put_u64(p(WIDTH) as u64);
     put(b" h=");
-    put_u64(HEIGHT as u64);
+    put_u64(p(HEIGHT) as u64);
     put(b" title=");
     put(TITLE);
     put(b"\r\n");

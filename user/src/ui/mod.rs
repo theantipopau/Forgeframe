@@ -10,5 +10,6 @@ pub mod app;
 pub mod draw;
 pub mod font;
 pub mod icons;
+pub mod scale;
 pub mod theme;
 pub mod widgets;

@@ -32,7 +32,9 @@
 //! interrupt has no in-service state to clear, and an EOI would clear a real
 //! interrupt that is still being serviced.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(not(feature = "legacy-pic-timer"))]
+use core::sync::atomic::AtomicU32;
 
 use crate::arch::x86_64::{cpu, idt, pic};
 #[cfg(not(feature = "legacy-pic-timer"))]
@@ -51,8 +53,32 @@ pub const IRQ7_VECTOR: u64 = 39;
 #[cfg(feature = "legacy-pic-timer")]
 pub const IRQ15_VECTOR: u64 = 47;
 
-/// Monotonic tick count. Only the timer handler writes it.
+/// Monotonic tick count. The timer handler and tickless idle rearm update it.
 static TICKS: AtomicU64 = AtomicU64::new(0);
+/// Total timer interrupt deliveries (M4F gate measures idle tickless rate).
+static TIMER_INTERRUPTS: AtomicU64 = AtomicU64::new(0);
+/// Calibration count for one 100 Hz tick period.
+#[cfg(not(feature = "legacy-pic-timer"))]
+static PERIODIC_RELOAD: AtomicU32 = AtomicU32::new(0);
+/// Counts not yet converted into a whole tick, carried across one-shot arms.
+#[cfg(not(feature = "legacy-pic-timer"))]
+static RESIDUAL_COUNTS: AtomicU32 = AtomicU32::new(0);
+/// Initial count of the currently armed one-shot period; zero when consumed.
+#[cfg(not(feature = "legacy-pic-timer"))]
+static ARMED_COUNTS: AtomicU32 = AtomicU32::new(0);
+/// True while the APIC timer LVT is in one-shot mode (idle only).
+#[cfg(not(feature = "legacy-pic-timer"))]
+static ONE_SHOT_MODE: AtomicBool = AtomicBool::new(false);
+/// True when the one-shot LVT probe passed. False keeps periodic fallback.
+static ONE_SHOT_OK: AtomicBool = AtomicBool::new(false);
+/// True after returning from idle mid-tick: the first periodic reload was
+/// shortened to consume the carried remainder, and the next tick restores it.
+#[cfg(not(feature = "legacy-pic-timer"))]
+static PERIODIC_AFTER_FIRST: AtomicBool = AtomicBool::new(false);
+#[cfg(not(feature = "legacy-pic-timer"))]
+static TICKLESS_LOG_ONCE: AtomicBool = AtomicBool::new(false);
+static IDLE_PROGRAMS: AtomicU64 = AtomicU64::new(0);
+static RUNNING_PROGRAMS: AtomicU64 = AtomicU64::new(0);
 /// Spurious deliveries that were correctly not acknowledged.
 static SPURIOUS: AtomicU64 = AtomicU64::new(0);
 /// Deliveries on a masked line whose in-service bit was clear.
@@ -69,6 +95,203 @@ pub const TICK_HZ: u64 = 100;
 #[allow(dead_code)]
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
+}
+
+/// Total timer interrupts delivered so far.
+#[inline]
+#[allow(dead_code)]
+pub fn timer_interrupt_count() -> u64 {
+    TIMER_INTERRUPTS.load(Ordering::Relaxed)
+}
+
+/// True when the APIC one-shot mode passed its read-back probe.
+#[inline]
+#[allow(dead_code)]
+pub fn one_shot_available() -> bool {
+    ONE_SHOT_OK.load(Ordering::Relaxed)
+}
+
+/// Counters for the tickless gate: (idle programs, running programs, timer IRQs).
+#[inline]
+#[allow(dead_code)]
+pub fn tickless_stats() -> (u64, u64, u64) {
+    (
+        IDLE_PROGRAMS.load(Ordering::Relaxed),
+        RUNNING_PROGRAMS.load(Ordering::Relaxed),
+        TIMER_INTERRUPTS.load(Ordering::Relaxed),
+    )
+}
+
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn counts_per_tick() -> u32 {
+    PERIODIC_RELOAD.load(Ordering::Relaxed).max(1)
+}
+
+/// Add elapsed APIC counts to the fractional tick carry and return the whole
+/// ticks produced. Used when moving between periodic and one-shot mode.
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn account_counts(delta_counts: u32) -> u64 {
+    let cpt = counts_per_tick();
+    let residual = RESIDUAL_COUNTS.load(Ordering::Relaxed);
+    let total = residual as u64 + delta_counts as u64;
+    let ticks = total / cpt as u64;
+    RESIDUAL_COUNTS.store((total % cpt as u64) as u32, Ordering::Relaxed);
+    if ticks != 0 {
+        TICKS.fetch_add(ticks, Ordering::Relaxed);
+    }
+    ticks
+}
+
+/// Consume the counts elapsed in the current one-shot program. Reading the
+/// current-count register works for an active period; zero means it expired.
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn sync_one_shot() -> u64 {
+    let armed = ARMED_COUNTS.swap(0, Ordering::Relaxed);
+    if armed == 0 {
+        return 0;
+    }
+    let current = lapic::current_count();
+    let elapsed = if current == 0 {
+        armed
+    } else {
+        armed.saturating_sub(current)
+    };
+    account_counts(elapsed)
+}
+
+/// Counts for the next one-tick boundary, subtracting any fractional carry.
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn next_tick_counts() -> u32 {
+    let cpt = counts_per_tick();
+    let residual = RESIDUAL_COUNTS.load(Ordering::Relaxed).min(cpt - 1);
+    (cpt - residual).max(1)
+}
+
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn log_tickless_ready() {
+    if !TICKLESS_LOG_ONCE.swap(true, Ordering::Relaxed) {
+        kprintln!(
+            "FORGEFRAME: m4f tickless mode=oneshot available=yes vector={} tick-hz={} fallback=periodic-if-unavailable",
+            lapic::TICK_VECTOR,
+            TICK_HZ
+        );
+    }
+}
+
+/// Switch from periodic to one-shot, capturing the elapsed part of the
+/// current periodic period so the tick count does not lose time at the switch.
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn enter_one_shot_mode() {
+    if ONE_SHOT_MODE.load(Ordering::Relaxed) {
+        return;
+    }
+    let cpt = counts_per_tick();
+    let current = lapic::current_count();
+    if current > 0 && current <= cpt {
+        // In periodic mode the counter reloads from cpt; elapsed since the last
+        // tick is cpt - current.
+        account_counts(cpt - current);
+    }
+    PERIODIC_AFTER_FIRST.store(false, Ordering::Relaxed);
+    ONE_SHOT_MODE.store(true, Ordering::Relaxed);
+    ARMED_COUNTS.store(0, Ordering::Relaxed);
+    log_tickless_ready();
+}
+
+/// Switch from one-shot back to periodic before a ready process runs. The
+/// first periodic period consumes any fractional remainder carried from the
+/// one-shot accounting; the timer IRQ then restores the full reload.
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn enter_periodic_mode() {
+    if !ONE_SHOT_MODE.load(Ordering::Relaxed) {
+        return;
+    }
+    let _ = sync_one_shot();
+    let cpt = counts_per_tick();
+    let residual = RESIDUAL_COUNTS.load(Ordering::Relaxed).min(cpt - 1);
+    let first = cpt - residual;
+    RESIDUAL_COUNTS.store(0, Ordering::Relaxed);
+    ARMED_COUNTS.store(0, Ordering::Relaxed);
+    PERIODIC_AFTER_FIRST.store(first != cpt, Ordering::Relaxed);
+    ONE_SHOT_MODE.store(false, Ordering::Relaxed);
+    lapic::start_periodic_count(first);
+}
+
+/// Convert elapsed one-shot APIC counts into ticks when a non-timer hardware
+/// interrupt arrives during an idle gap. The scheduler rearms (or switches to
+/// a one-tick running arm) after the handler returns.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub fn sync_hardware_interrupt() {
+    if ONE_SHOT_MODE.load(Ordering::Relaxed) {
+        let _ = sync_one_shot();
+    }
+}
+
+/// M4F gate only: move the tick counter close to a minute boundary so the
+/// clock wake can be proven without a 60 second wait. Never used elsewhere.
+#[cfg(feature = "m4f-gate-test")]
+pub fn set_ticks_for_gate(value: u64) {
+    TICKS.store(value, Ordering::Relaxed);
+}
+
+/// Scheduler entry: keep the 100 Hz periodic tick running while a process is
+/// ready. If the timer was in one-shot idle mode, restore periodic mode and
+/// carry the fractional remainder into the first period.
+///
+/// When one-shot mode is unavailable (legacy PIT or failed probe) this does
+/// nothing and the periodic tick continues as the documented fallback.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub fn arm_running_tick() {
+    if !ONE_SHOT_OK.load(Ordering::Relaxed) {
+        return;
+    }
+    enter_periodic_mode();
+    RUNNING_PROGRAMS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Scheduler idle: program the APIC one-shot timer for `deadline` only.
+///
+/// With `None` (only interrupt-blocked processes, no sleep deadline), the
+/// timer is loaded with its maximum count and acts as a free-running timebase:
+/// the next hardware interrupt or that far-future expiry converts the elapsed
+/// counts into ticks. Returns false when one-shot mode is unavailable, leaving
+/// the periodic timer in place.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub fn arm_idle_until(deadline: Option<u64>) -> bool {
+    if !ONE_SHOT_OK.load(Ordering::Relaxed) {
+        return false;
+    }
+    enter_one_shot_mode();
+    let _ = sync_one_shot();
+    let now = ticks();
+    let cpt = counts_per_tick() as u64;
+    let residual = RESIDUAL_COUNTS.load(Ordering::Relaxed) as u64;
+    let counts = match deadline {
+        None => u32::MAX,
+        Some(target) if target <= now => 1,
+        Some(target) => {
+            let remaining_ticks = target - now;
+            // A one-shot count is 32 bits. Longer deadlines are reached in
+            // chained periods; each expiry adds the elapsed ticks and rearms.
+            let max_ticks = ((u32::MAX as u64 - residual) / cpt).max(1);
+            let ticks_this_shot = remaining_ticks.min(max_ticks);
+            let wanted = ticks_this_shot * cpt - residual;
+            wanted.clamp(1, u32::MAX as u64) as u32
+        }
+    };
+    ARMED_COUNTS.store(counts, Ordering::Relaxed);
+    lapic::start_one_shot(counts);
+    IDLE_PROGRAMS.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Legacy PIC fallback: no one-shot source, so the PIT stays periodic.
+#[cfg(feature = "legacy-pic-timer")]
+pub fn arm_running_tick() {}
+
+#[cfg(feature = "legacy-pic-timer")]
+pub fn arm_idle_until(_deadline: Option<u64>) -> bool {
+    false
 }
 
 /// Spurious deliveries seen so far.
@@ -210,8 +433,22 @@ pub extern "C" fn forgeframe_irq_dispatch(frame: *mut crate::arch::x86_64::idt::
 #[cfg(not(feature = "legacy-pic-timer"))]
 fn apic_dispatch(vector: u64) {
     if vector == lapic::TICK_VECTOR {
-        // The M1D rule holds: an atomic and the EOI register, nothing else.
-        TICKS.fetch_add(1, Ordering::Relaxed);
+        // Periodic mode advances one tick per delivery. One-shot mode converts
+        // the elapsed APIC counts into whole ticks, then rearms one tick; the
+        // scheduler loop overwrites that arm with the next real deadline before
+        // it halts, so an idle gap still costs one interrupt.
+        if ONE_SHOT_MODE.load(Ordering::Relaxed) {
+            let _ = sync_one_shot();
+            let counts = next_tick_counts();
+            ARMED_COUNTS.store(counts, Ordering::Relaxed);
+            lapic::start_one_shot(counts);
+        } else {
+            if PERIODIC_AFTER_FIRST.swap(false, Ordering::Relaxed) {
+                lapic::start_periodic_count(counts_per_tick());
+            }
+            TICKS.fetch_add(1, Ordering::Relaxed);
+        }
+        TIMER_INTERRUPTS.fetch_add(1, Ordering::Relaxed);
         lapic::eoi();
         #[cfg(feature = "m1g-irq-alloc-test")]
         if crate::m1g_tests::irq_alloc_armed() {
@@ -239,16 +476,19 @@ fn apic_dispatch(vector: u64) {
     } else if vector == crate::arch::x86_64::idt::IOAPIC_KEYBOARD_VECTOR as u64 {
         // IOAPIC IRQ1: handler reads the keyboard, pushes bytes and wakes a
         // reader; the dispatcher then sends the LAPIC EOI.
+        sync_hardware_interrupt();
         crate::console::on_keyboard_irq();
         lapic::eoi();
     } else if vector == crate::arch::x86_64::idt::IOAPIC_COM1_VECTOR as u64 {
         // IOAPIC IRQ4: handler drains COM1 receive bytes into the console
         // ring; no allocation, lock or printing occurs in this path.
+        sync_hardware_interrupt();
         crate::console::on_com1_irq();
         lapic::eoi();
     } else if vector == crate::arch::x86_64::idt::IOAPIC_MOUSE_VECTOR as u64 {
         // IOAPIC IRQ12: read auxiliary bytes, decode packets into the bounded
         // input ring and wake the compositor; then send the LAPIC EOI.
+        sync_hardware_interrupt();
         crate::ps2mouse::handle_irq();
         lapic::eoi();
     } else if (32..=47).contains(&vector) {
@@ -375,12 +615,25 @@ pub unsafe fn init_apic() -> bool {
     let Some(initial) = lapic::calibrate() else {
         return false;
     };
+    PERIODIC_RELOAD.store(initial, Ordering::Relaxed);
 
-    // 5. Run periodically, or leave the LVT masked for the negative control.
+    // 5. Probe one-shot support for the M4F tickless idle path. The negative
+    //    control keeps its LVT masked and never enables the one-shot path.
     #[cfg(feature = "m1e-masked-test")]
-    lapic::start_masked(initial);
+    {
+        ONE_SHOT_OK.store(false, Ordering::Relaxed);
+        lapic::start_masked(initial);
+    }
     #[cfg(not(feature = "m1e-masked-test"))]
-    lapic::start_periodic(initial);
+    {
+        let one_shot = lapic::probe_one_shot();
+        ONE_SHOT_OK.store(one_shot, Ordering::Relaxed);
+        kprintln!(
+            "FORGEFRAME: m4f timer one-shot available={} mode=periodic-at-boot fallback=periodic",
+            yes_no(one_shot)
+        );
+        lapic::start_periodic(initial);
+    }
 
     // 6. Enable interrupts last, then prove it.
     // SAFETY: every table, mask and the timer above are ready; the handler only
@@ -426,9 +679,14 @@ pub unsafe fn init_pic(primary_mask: u8) -> bool {
     // between the remap and the gate installation above.
     unsafe { pic::remap(primary_mask, u8::MAX) };
 
-    // 3. Start the PIT.
+    // 3. Start the PIT. The PIT has no one-shot tickless path here, so the
+    //    periodic fallback stays active for the whole boot.
     // SAFETY: as above; the first tick is one period away and `IF` is clear.
     unsafe { pit::start() };
+    ONE_SHOT_OK.store(false, Ordering::Relaxed);
+    kprintln!(
+        "FORGEFRAME: m4f timer one-shot available=no mode=periodic fallback=periodic source=legacy-pic-timer"
+    );
 
     // 4. Read back the masks before enabling anything.
     // SAFETY: reading the controllers this function just programmed.

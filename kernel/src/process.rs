@@ -231,9 +231,10 @@ pub struct SysInfo {
     pub shell_restarts: u64,
     pub max_shell_restarts: u64,
     pub console_pushed: u64,
+    pub display_scale_percent: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<SysInfo>() == 104);
+const _: () = assert!(core::mem::size_of::<SysInfo>() == 112);
 
 /// Crash statuses stored by `wait` are above this base; normal exit passes the
 /// user status through unchanged. The low bits are a documented kill reason.
@@ -303,7 +304,8 @@ pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
     feature = "m4c-gate-test",
-    feature = "m4e-gate-test"
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
 ))]
 pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.elf");
 #[cfg(any(
@@ -313,11 +315,16 @@ pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.e
 ))]
 pub static DEMO_ELF: &[u8] = include_bytes!("../../build/user/demo.elf");
 /// M4D toolkit demo, embedded for the desktop profile and the M4D/M4C gates.
-#[cfg(any(feature = "m4a-desktop", feature = "m4d-gate-test", feature = "m4c-gate-test"))]
+#[cfg(any(feature = "m4a-desktop", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4f-gate-test"))]
 pub static TOOLKIT_DEMO_ELF: &[u8] = include_bytes!("../../build/user/toolkit-demo.elf");
 /// M4C desktop shell and test client, embedded for desktop and the M4C gate.
-#[cfg(any(feature = "m4a-desktop", feature = "m4c-gate-test", feature = "m4e-gate-test"))]
+#[cfg(any(feature = "m4a-desktop", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
 pub static DESKTOP_SHELL_ELF: &[u8] = include_bytes!("../../build/user/shell.elf");
+/// M4F Files window and sleep probe, embedded only in the M4F gate image.
+#[cfg(feature = "m4f-gate-test")]
+pub static M4F_FILES_ELF: &[u8] = include_bytes!("../../build/user/m4c-files.elf");
+#[cfg(feature = "m4f-gate-test")]
+pub static M4F_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4f-probe.elf");
 #[cfg(feature = "m4c-gate-test")]
 pub static M4C_TEST_CLIENT_ELF: &[u8] = include_bytes!("../../build/user/m4c-test-client.elf");
 /// M4E compositor window-cap probe, embedded only in the M4E gate image.

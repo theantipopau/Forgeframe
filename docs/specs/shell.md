@@ -13,7 +13,12 @@ metrics, flyout geometry, state machine, dismissal reasons, focus and log
 formats. Surface documents state only their own contents and deltas.
 
 All dimensions are logical pixels at 100% display scale. `W` and `H` are the
-screen width and height.
+screen width and height. At 125, 150 and 200 percent display scale every
+metric, hit target, icon box and flyout size scales with `ui::scale::px`
+(round half up, minimum 1 px), following [`tokens.md`](tokens.md); the shell
+reads the active percentage from the compositor's `MSG_SHELL_SCREEN.arg2`.
+Icons keep their logical boxes and use the nearest stored asset from
+[`icons.md`](icons.md).
 
 ## Process and ownership
 
@@ -85,9 +90,10 @@ implementation may pick names, but the gate must prove the behaviour.
    snapping, no drag-to-move, and not listed in Alt+Tab. Shell surfaces sit
    above every app window; among themselves, flyouts sit above the taskbar.
    The taskbar stays visible when Win+D shows the desktop; Win+D only hides
-   app windows. Shell surface limits allow a taskbar up to screen width x 64
-   and flyouts up to 640x640, inside the existing shared-memory per-object
-   limit. The shell uses at most 4 windows and 4 shared-memory mappings.
+   app windows. M4F raises the shell surface limits so 200 percent scaling fits:
+   a taskbar up to screen width x 128 px and flyouts up to 1280x1024 px, inside
+   the existing shared-memory per-object limit. The shell uses at most 4 windows
+   and 4 shared-memory mappings.
 2. **Rounded flyout clip.** Shell flyouts are clipped to a 12 px corner
    radius; the taskbar is not clipped.
 3. **App window metadata and activation.** The compositor sends the shell a

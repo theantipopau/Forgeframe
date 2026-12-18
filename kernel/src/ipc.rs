@@ -1119,7 +1119,9 @@ fn fb_map(
         green_shift: fb.green_mask_shift as u64,
         blue_size: fb.blue_mask_size as u64,
         blue_shift: fb.blue_mask_shift as u64,
-        reserved: 0,
+        // M4F: the reserved field carries the display scale percentage so
+        // the compositor and toolkit chrome follow the boot selection.
+        reserved: crate::display::scale_percent(),
     };
     // SAFETY: FbInfo is repr(C) with 12 plain u64 fields (96 bytes) and no
     // padding; the slice is valid for the duration of the copy.
