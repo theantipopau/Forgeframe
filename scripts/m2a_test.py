@@ -29,6 +29,8 @@ import re
 import subprocess
 import sys
 
+import serial_tail
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 GATE_EXIT = 55  # (0x1B << 1) | 1
@@ -101,6 +103,10 @@ def search(pattern: str, text: str):
 def check_gate(text: str, checks: Checks) -> None:
     checks.ok("FORGEFRAME: PANIC" not in text, "no kernel PANIC line")
     checks.ok("FORGEFRAME: FATAL" not in text, "no kernel FATAL line")
+    checks.ok(
+        serial_tail.serial_dropped_count(text) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(text)})",
+    )
     checks.ok(
         "FORGEFRAME: EXCEPTION!" not in text
         and "FORGEFRAME: EXCEPTION rip=" not in text,
@@ -452,6 +458,10 @@ def run_negative(args: argparse.Namespace) -> int:
     checks.ok(
         "m2a negative control was NOT detected" not in text,
         "log does not say the violation went undetected",
+    )
+    checks.ok(
+        serial_tail.serial_dropped_count(text) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(text)})",
     )
     print("")
     if checks.failures:

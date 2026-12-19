@@ -41,6 +41,7 @@ sys.path.insert(0, HERE)
 import ovmf  # noqa: E402
 import evidence  # noqa: E402
 import qemu as qemu_mod  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 63  # (0x1F << 1) | 1
 PROMPT = b"forgeframe> "
@@ -62,10 +63,13 @@ FIXTURES = [
 class Checks:
     def __init__(self) -> None:
         self.failures = 0
+        self.passed = 0
 
     def ok(self, condition: bool, description: str) -> None:
         print(f"  [{'ok' if condition else 'FAIL':4}] {description}")
-        if not condition:
+        if condition:
+            self.passed += 1
+        else:
             self.failures += 1
 
 
@@ -91,7 +95,6 @@ class Guest:
         self.timeout = timeout
         self.log_path = log_path
         self.temp_dir = tempfile.mkdtemp(prefix="forgeframe-m3b-")
-        self.serial_bytes = bytearray()
         self.qmp_id = 0
         self.exit_code: int | None = None
         self.timed_out = False
@@ -112,6 +115,13 @@ class Guest:
         self.stderr_handle = open(self.stderr_path, "w", encoding="utf-8", errors="replace")
         self.serial_port = free_port()
         self.qmp_port = free_port()
+        # M3B/M3D/M3E shell gates type into COM1, so this gate needs a
+        # bidirectional chardev. The socket is drained continuously by the
+        # SerialTail reader thread into the per-run log file, so QEMU never
+        # blocks on the harness; all output-only gates use a plain file.
+        os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+        with open(log_path, "wb"):
+            pass
         command = [
             qemu_path,
             *qemu_mod.guest_arguments(
@@ -145,6 +155,7 @@ class Guest:
         if self.serial is None:
             self._kill()
             raise RuntimeError("could not connect to the QEMU serial TCP socket")
+        self.tail = serial_tail.SerialTail(log_path, sock=self.serial)
         self.qmp = socket.create_connection(("127.0.0.1", self.qmp_port), timeout=5.0)
         self.qmp_file = self.qmp.makefile("rb")
         qmp_log_path = evidence.qmp_log_for(log_path)
@@ -168,7 +179,14 @@ class Guest:
                 pass
         self.exit_code = self.process.poll()
 
+    @property
+    def serial_bytes(self) -> bytes:
+        return self.tail.snapshot()
+
     def close(self) -> None:
+        if self.process.poll() is None:
+            self._kill()
+        self.tail.stop()
         try:
             if self.serial is not None:
                 self.serial.close()
@@ -183,8 +201,6 @@ class Guest:
                 self.qmp.close()
         except OSError:
             pass
-        if self.process.poll() is None:
-            self._kill()
         self.stderr_handle.close()
         with open(self.log_path, "wb") as handle:
             handle.write(self.serial_bytes)
@@ -195,37 +211,28 @@ class Guest:
             raise RuntimeError(f"QEMU exited early with status {self.process.poll()}")
 
     def pump(self, wait: float = 0.02) -> None:
-        try:
-            data = self.serial.recv(4096)
-            if data:
-                self.serial_bytes.extend(data)
-                now = time.monotonic() - self.started
-                text = bytes(self.serial_bytes)
-                for marker in self.timed_markers:
-                    key = marker.decode("ascii")
-                    if key not in self.marker_times and text.find(marker) != -1:
-                        self.marker_times[key] = now
-        except socket.timeout:
-            pass
-        except OSError:
-            pass
+        now = time.monotonic() - self.started
+        text = self.serial_bytes
+        for marker in self.timed_markers:
+            key = marker.decode("ascii")
+            if key not in self.marker_times and text.find(marker) != -1:
+                self.marker_times[key] = now
         if wait:
             time.sleep(wait)
 
     def text(self) -> str:
-        return bytes(self.serial_bytes).decode("utf-8", errors="replace")
+        return self.serial_bytes.decode("utf-8", errors="replace")
 
     def wait_for(self, needle: bytes, start: int = 0, timeout: float | None = None) -> int:
         limit = time.monotonic() + (timeout if timeout is not None else 20.0)
         while time.monotonic() < limit:
             self.pump(0.01)
-            position = bytes(self.serial_bytes).find(needle, start)
+            position = self.serial_bytes.find(needle, start)
             if position != -1:
                 return position
             if self.process.poll() is not None:
-                # One last drain after exit.
                 self.pump(0)
-                position = bytes(self.serial_bytes).find(needle, start)
+                position = self.serial_bytes.find(needle, start)
                 if position != -1:
                     return position
                 raise RuntimeError(
@@ -248,7 +255,7 @@ class Guest:
         self.send(command.encode("ascii") + b"\r")
         self.wait_prompt(start=start, timeout=timeout)
         self.pump(0)
-        return bytes(self.serial_bytes[start:]).decode("utf-8", errors="replace")
+        return self.serial_bytes[start:].decode("utf-8", errors="replace")
 
     def qmp_call(self, execute: str, arguments: dict):
         self.qmp_id += 1
@@ -799,6 +806,10 @@ def run_gate(args: argparse.Namespace) -> int:
             "FORGEFRAME: m3b gate exit via port 0xf4" in text
             and text.count("FORGEFRAME: M3B PASS") == 1,
             "single M3B PASS line and gate exit marker present",
+        )
+        checks.ok(
+            serial_tail.serial_dropped_count(text) == 0,
+            f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(text)})",
         )
     except (TimeoutError, RuntimeError, OSError) as error:
         checks.ok(False, f"gate interaction failed: {error}")

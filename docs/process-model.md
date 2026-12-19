@@ -368,7 +368,7 @@ the test range. All other numbers are reserved and return `-1`
 | 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags: `1` read, `2` write, `4` create, `8` truncate, `16` append, `32` directory (`0` means read-only); M3A read-only RAM files, M3D adds VFS paths and `/disk` read/write/create |
 | 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; bad/closed fd returns `-1` |
 | 7 | assigned | `readdir(index, buf, len)` | `rdi` index, `rsi` buffer, `rdx` length; M3B legacy `/ram` root listing, kept for M3B gates |
-| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 144-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, and M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`; 18 8-byte fields, no padding) |
+| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 152-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`, and stabilisation `serial_dropped`; 19 8-byte fields, no padding) |
 | 9 | planned | `map(size, prot)` | reserved for the later memory slice; returns `-1` today |
 | 10 | assigned (M3D) | `unlink(path, len, 0)` | `rdi` path, `rsi` length; remove a file and free its chain; directories return `-9` |
 | 11 | assigned (M3D) | `mkdir(path, len, 0)` | `rdi` path, `rsi` length; create a directory with `.`/`..`; existing `-7`, missing parent `-5`, read-only `-3` |
@@ -676,9 +676,33 @@ and system over-limit refusals and no leaks.
 
 ### Stabilisation: atomic idle, stress gate and per-run evidence
 
-- `kernel/src/serial.rs`: `write_byte()` polls LSR THR-empty at most
-  1,000,000 times with CPU pause loops and drops the byte if the UART stays
-  busy.
+- `kernel/src/serial.rs`: `write_byte()` waits for LSR THR-empty for at most
+  `MAX_TX_POLLS = 100,000` documented polls, then drops the byte and increments
+  a dropped-byte `AtomicU64` counter. It is never an unbounded spin. The
+  counter is reported as `serial-dropped=<n>` in the BOOT COMPLETE resource
+  line and as `SysInfo.serial_dropped` through `SYS_SYSINFO` (and the shell
+  `mem` command). Every gate fails when the value is non-zero; the dedicated
+  `--serial-drop-test` image forces three drops through the same bounded wait
+  and checks that the probe line, resource line and sysinfo all report 3.
+- **No serial from IRQ handlers.** Keyboard, mouse, COM1, timer and disk IRQ
+  handlers print nothing. Test builds (`qemu-test-exit`, except the
+  `m1g-irq-alloc-test` negative control that deliberately prints its FATAL
+  line from the timer handler) assert `!cpu::in_irq_handler()` inside
+  `serial::write_byte`.
+- **Interrupt windows.** Serial output never wraps a whole line in `cli`. The
+  bounded THR wait opens an interrupt window only while it polls, and only when
+  the caller runs with IF=0 outside interrupt/exception context after timer
+  init has enabled interrupts; the window closes before the port write and IF
+  is restored to disabled for the caller's critical section. The window covers
+  no formatting or port access beyond the wait itself.
+- **Harness serial path.** Output-only gates give QEMU a per-run file chardev
+  (`-serial file:<run-dir>/<gate>.log`); `scripts/serial_tail.py` tails it in
+  a reader thread, so QEMU can never block on a slow or full pipe/socket and
+  QMP stays on its own socket. The M3B/M3D/M3E shell gates and `screenshot
+  --send` must type into COM1, so they use a localhost serial socket that the
+  same reader thread drains continuously into the per-run log; they also check
+  `serial-dropped=0`. A missing marker, a timeout and a dropped-byte count above
+  zero fail every gate, except the dedicated forced-drop gate.
 - `kernel/src/timer.rs`: `IdleArm` reports whether an idle deadline is armed,
   expired or unsupported; `arm_idle_until()` returns `Expired` when the deadline
   is at or before `ticks()`; `enter_one_shot_mode()` accounts a full period when
@@ -713,6 +737,8 @@ and system over-limit refusals and no leaks.
   `<serial-log-without-.log>-qmp.log`, or raw QMP logging in the M3B guest),
   screenshot, scratch/FAT image, FAT32 JSON report and resource report goes
   under that directory. Reruns never overwrite a failing run's evidence.
+  Serial output is written by QEMU to a per-run file and tailed in a reader
+  thread; no gate reads a pipe or socket in the QEMU IO path.
 
 ### M5A clock and disk interrupts
 
@@ -727,7 +753,8 @@ and system over-limit refusals and no leaks.
 - **Wall time and fixed time zone.** Wall time is the RTC epoch plus elapsed
   ticks, exposed through `SYS_SYSINFO` as `wall_time_seconds`,
   `wall_time_fraction_ticks`, `timezone_offset_minutes` and
-  `wall_time_rtc_valid` (144-byte struct, 18 `u64` fields, no padding). The
+  `wall_time_rtc_valid`; the stabilisation change adds `serial_dropped` as
+  field 19 (152-byte struct, 19 `u64` fields, no padding). The
   boot option `forgeframe.timezone=UTC|+HH:MM|-HH:MM` selects a fixed offset
   in -12:00..+14:00 (default UTC); malformed or out-of-range values are logged
   as `invalid-cmdline-ignored` and leave UTC in force. The shell logs

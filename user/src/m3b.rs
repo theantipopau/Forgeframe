@@ -482,6 +482,8 @@ fn cmd_mem() {
     put_u64(info.heap_in_use_bytes);
     put(b" heap-mapped=");
     put_u64(info.heap_mapped_bytes);
+    put(b" serial-dropped=");
+    put_u64(info.serial_dropped);
     crlf();
 }
 
@@ -525,7 +527,7 @@ fn cmd_syscheck() {
     let readdir_badptr = sys::readdir_raw(0, 0x10, 64);
     let info_ptr = core::ptr::addr_of_mut!(INFO);
     let sysinfo_short = sys::sysinfo_raw(info_ptr, 8);
-    let sysinfo_badptr = sys::sysinfo_raw(0x10 as *mut SysInfo, 144);
+    let sysinfo_badptr = sys::sysinfo_raw(0x10 as *mut SysInfo, core::mem::size_of::<SysInfo>() as u64);
     let console_badptr = sys::read_raw(0, 0x10, 1);
     let console_long = sys::read_raw(0, buffer.as_ptr() as u64, 4097);
     let sysinfo_valid = sys::sysinfo_raw(info_ptr, core::mem::size_of::<SysInfo>() as u64);

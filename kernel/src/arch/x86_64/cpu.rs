@@ -7,6 +7,25 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+/// True while the hardware IRQ dispatcher runs a handler. IRQ handlers must
+/// not print; test builds assert this in `serial::write_byte`.
+static IN_IRQ_HANDLER: AtomicBool = AtomicBool::new(false);
+
+/// Mark entry to the hardware IRQ handler dispatch.
+pub fn irq_handler_enter() {
+    IN_IRQ_HANDLER.store(true, Ordering::Relaxed);
+}
+
+/// Mark exit from the hardware IRQ handler dispatch.
+pub fn irq_handler_leave() {
+    IN_IRQ_HANDLER.store(false, Ordering::Relaxed);
+}
+
+/// True while a hardware IRQ handler is running.
+pub fn in_irq_handler() -> bool {
+    IN_IRQ_HANDLER.load(Ordering::Relaxed)
+}
+
 /// A descriptor-table register value, as `sgdt`/`sidt` report it.
 ///
 /// The structure is packed and exactly 10 bytes: a 16-bit limit followed by a

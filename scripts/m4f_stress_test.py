@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 import evidence  # noqa: E402
 import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 87  # (0x2b << 1) | 1
 INPUT_TOTAL = 10_000
@@ -42,27 +43,23 @@ def expected_text() -> str:
     return "".join(ALPHABET[i % len(ALPHABET)] for i in range(TEXT_TOTAL))
 
 
-def set_fast_serial(guest: m4a.Guest) -> None:
-    if guest.serial_socket is not None:
-        guest.serial_socket.settimeout(0.002)
-
-
 def wait_marker(guest: m4a.Guest, marker: bytes, timeout: float) -> None:
     deadline = time.monotonic() + timeout
     while True:
         if marker in guest.serial_bytes:
             return
         if guest.process.poll() is not None:
-            guest.read_serial(0.05)
+            time.sleep(0.05)
+            guest.tail.stop()
             if marker in guest.serial_bytes:
                 return
             raise GateTimeout(f"QEMU exited before marker {marker!r}")
         if time.monotonic() >= deadline:
-            guest.read_serial(0.01)
+            time.sleep(0.01)
             if marker in guest.serial_bytes:
                 return
             raise GateTimeout(f"timeout waiting for marker {marker!r}")
-        guest.read_serial(0.002)
+        time.sleep(0.002)
 
 
 def qmp_send(guest: m4a.Guest, events: list[dict], errors: list[str]) -> None:
@@ -187,6 +184,10 @@ def check_log(checks: m4a.Checks, log: str, expected: str) -> None:
             f"reconstructed text length is {TEXT_TOTAL} (got {len(actual)})",
         )
         checks.ok(actual == expected, "reconstructed text matches the 2,000 QMP-typed characters exactly")
+    checks.ok(
+        serial_tail.serial_dropped_count(log) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(log)})",
+    )
     checks.ok("FORGEFRAME: FATAL" not in log, "no kernel FATAL")
     checks.ok("FORGEFRAME: EXCEPTION!" not in log, "no kernel exception")
 
@@ -221,7 +222,6 @@ def main() -> int:
             args.log,
             test_exit=True,
         )
-        set_fast_serial(guest)
         try:
             wait_marker(guest, b"FORGEFRAME: m4f stress ready ", 90.0)
             checks.ok(True, "guest reached stress ready marker")

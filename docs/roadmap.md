@@ -354,7 +354,8 @@ workflow end to end, not screen by screen.
   decoding, update-in-progress handling and two matching reads. Reject
   impossible dates and fall back to the fixed start time with a log line.
   Expose wall time (whole seconds plus fractional ticks), a fixed time-zone
-  offset and an RTC-valid flag through the 144-byte `SYS_SYSINFO`; the offset
+  offset and an RTC-valid flag through the 152-byte `SYS_SYSINFO` (M5A was 144
+  bytes; stabilisation adds `serial_dropped`); the offset
   boot option is `forgeframe.timezone=UTC|+HH:MM|-HH:MM` (range -12:00 to
   +14:00), default UTC. The shell taskbar clock shows real local time.
 - **virtio-blk interrupt completion.** Prefer MSI-X, otherwise route the legacy
@@ -370,7 +371,8 @@ workflow end to end, not screen by screen.
   (interrupt throughput must be no worse than polling). Adaptive chunk sizing
   with a frame-time budget and a persistent on-disk filesystem remain follow-on
   storage work in this slice.
-- **Limits/errors:** `SysInfo` is 18 8-byte fields (144 bytes); an RTC timeout,
+- **Limits/errors:** `SysInfo` is 19 8-byte fields (152 bytes including the
+  stabilisation `serial_dropped` field); an RTC timeout,
   unstable read, malformed BCD or impossible date logs `source=fixed` with the
   reason and falls back to 2026-12-17 00:00:00 UTC; an invalid timezone option
   is ignored with `timezone-source=invalid-cmdline-ignored` and UTC is used; a

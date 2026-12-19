@@ -29,6 +29,7 @@ import time
 
 import ovmf
 import qemu as qemu_mod
+import serial_tail
 
 DEFAULT_EXPECT = (
     "FORGEFRAME: BOOT BEGIN",
@@ -133,6 +134,7 @@ def main() -> int:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
+    tail = serial_tail.SerialTail(args.log)
     started = time.monotonic()
     deadline = started + args.timeout
     seen: set[str] = set()
@@ -144,11 +146,7 @@ def main() -> int:
 
     def scan() -> None:
         nonlocal latest_text
-        try:
-            with open(args.log, "r", encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except FileNotFoundError:
-            return
+        text = tail.snapshot().decode("utf-8", errors="replace")
         latest_text = text
         now = time.monotonic() - started
         for marker in expect:
@@ -190,6 +188,7 @@ def main() -> int:
             pass
         exit_code = process.poll()
 
+    tail.stop()
     scan()
     stderr_handle.close()
     if args.timestamps:
@@ -214,6 +213,8 @@ def main() -> int:
     else:
         print(f"  qemu exit status {exit_code}")
     print(f"  wall time {elapsed:.1f}s (includes QEMU start and OVMF boot)")
+    dropped = serial_tail.serial_dropped_count(latest_text)
+    print(f"  serial dropped bytes {dropped if dropped is not None else 'unknown'}")
 
     passed = True
     for marker in expect:
@@ -224,6 +225,9 @@ def main() -> int:
     for marker in forbidden_hit:
         passed = False
         print(f"  [FORBIDDEN] {marker}")
+    if dropped is not None and dropped > 0:
+        passed = False
+        print(f"  [DROPPED] serial dropped bytes={dropped}")
 
     if timed_out:
         passed = False

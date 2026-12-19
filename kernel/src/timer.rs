@@ -78,6 +78,14 @@ static PERIODIC_AFTER_FIRST: AtomicBool = AtomicBool::new(false);
 #[cfg(not(feature = "legacy-pic-timer"))]
 static TICKLESS_LOG_ONCE: AtomicBool = AtomicBool::new(false);
 static IDLE_PROGRAMS: AtomicU64 = AtomicU64::new(0);
+/// Set once the timer init has enabled interrupts and proved IF=1. Only after
+/// this point may the bounded serial transmit wait open an interrupt window.
+static INTERRUPT_WINDOW_READY: AtomicBool = AtomicBool::new(false);
+
+/// True when interrupts are initialised and safe to enable for a bounded wait.
+pub fn interrupt_window_ready() -> bool {
+    INTERRUPT_WINDOW_READY.load(Ordering::Relaxed)
+}
 static RUNNING_PROGRAMS: AtomicU64 = AtomicU64::new(0);
 /// Spurious deliveries that were correctly not acknowledged.
 static SPURIOUS: AtomicU64 = AtomicU64::new(0);
@@ -436,10 +444,12 @@ pub extern "C" fn forgeframe_irq_dispatch(frame: *mut crate::arch::x86_64::idt::
     // the heap allocator, which fails closed with a clear FATAL line instead
     // of taking its critical section inside the handler.
     crate::heap::enter_interrupt_context();
+    cpu::irq_handler_enter();
     #[cfg(feature = "legacy-pic-timer")]
     pic_dispatch(vector);
     #[cfg(not(feature = "legacy-pic-timer"))]
     apic_dispatch(vector);
+    cpu::irq_handler_leave();
     #[cfg(not(feature = "legacy-pic-timer"))]
     let is_tick = vector == lapic::TICK_VECTOR;
     #[cfg(feature = "legacy-pic-timer")]
@@ -703,6 +713,7 @@ pub unsafe fn init_apic() -> bool {
         kprintln!("FORGEFRAME: FATAL: m1e sti did not set IF, so no tick can be delivered");
         return false;
     }
+    INTERRUPT_WINDOW_READY.store(true, Ordering::Relaxed);
     kprintln!(
         "FORGEFRAME: m1e interrupts enabled if=yes tick-vector={} source=local-apic-timer mode=periodic rate-hz=100-approximate eoi=apic",
         lapic::TICK_VECTOR
@@ -803,6 +814,7 @@ pub unsafe fn init_pic(primary_mask: u8) -> bool {
         kprintln!("FORGEFRAME: FATAL: m1d sti did not set IF, so no tick can be delivered");
         return false;
     }
+    INTERRUPT_WINDOW_READY.store(true, Ordering::Relaxed);
     kprintln!(
         "FORGEFRAME: m1d interrupts enabled if=yes tick-vector={} source=pit rate-hz=100-approximate",
         IRQ0_VECTOR

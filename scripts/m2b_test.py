@@ -33,6 +33,7 @@ sys.path.insert(0, HERE)
 
 import elf_check  # noqa: E402
 import m2b_fixtures  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 57  # (0x1C << 1) | 1
 
@@ -134,6 +135,10 @@ def search(pattern: str, text: str):
 def check_gate(text: str, args: argparse.Namespace, checks: Checks) -> None:
     checks.ok("FORGEFRAME: PANIC" not in text, "no kernel PANIC line")
     checks.ok("FORGEFRAME: FATAL" not in text, "no kernel FATAL line")
+    checks.ok(
+        serial_tail.serial_dropped_count(text) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(text)})",
+    )
     checks.ok(
         "FORGEFRAME: EXCEPTION!" not in text
         and "FORGEFRAME: EXCEPTION rip=" not in text,

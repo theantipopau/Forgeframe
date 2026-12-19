@@ -238,9 +238,11 @@ pub struct SysInfo {
     pub wall_time_fraction_ticks: u64,
     pub timezone_offset_minutes: i64,
     pub wall_time_rtc_valid: u64,
+    /// Serial bytes dropped after the bounded transmit wait timed out.
+    pub serial_dropped: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<SysInfo>() == 144);
+const _: () = assert!(core::mem::size_of::<SysInfo>() == 152);
 
 /// Crash statuses stored by `wait` are above this base; normal exit passes the
 /// user status through unchanged. The low bits are a documented kill reason.

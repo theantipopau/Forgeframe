@@ -114,6 +114,10 @@ m4f-gate-test = ["qemu-test-exit", "framebuffer-console"]
 # Stabilisation stress gate: 10,000 sleep/wake and input/wake cycles plus
 # 2,000-character QMP typing with mouse motion.
 m4f-stress-test = ["qemu-test-exit", "framebuffer-console"]
+# Stabilisation serial drop-counter gate. Normal shell image that forces three
+# transmit timeouts at boot so the host can prove the bounded wait, the
+# dropped-byte counter, the resource line and sysinfo agree. Test only.
+serial-drop-test = []
 
 [profile.dev]
 panic = "abort"

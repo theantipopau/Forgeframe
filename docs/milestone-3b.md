@@ -134,7 +134,8 @@ test-only syscalls live in the reserved range `0x7F00..=0x7FFF` (see
 
 `SysInfo` is 13 little-endian `u64` fields in this order (M4F adds
 `display_scale_percent` as field 14 and M5A adds wall time and time zone as
-fields 15..18, making the struct 144 bytes): `free_frames`,
+fields 15..18, and stabilisation adds `serial_dropped` as field 19, making the
+struct 152 bytes; the original M3B layout was 104 bytes): `free_frames`,
 `total_frames`, `allocated_frames`, `heap_in_use_bytes`, `heap_mapped_bytes`,
 `ticks`, `tick_hz`, `idle_halts`, `console_blocks`, `console_overflow`,
 `shell_restarts`, `max_shell_restarts`, `console_pushed`. The gate's hidden

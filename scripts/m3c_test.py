@@ -35,6 +35,7 @@ sys.path.insert(0, HERE)
 
 import ovmf  # noqa: E402
 import qemu as qemu_mod  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 65  # (0x20 << 1) | 1
 SCRATCH_BYTES = 4 * 1024 * 1024
@@ -179,6 +180,10 @@ def check_no_faults(text: str, checks: Checks, label: str) -> None:
     checks.ok(
         "FORGEFRAME: EXCEPTION!" not in text and "FORGEFRAME: EXCEPTION rip=" not in text,
         f"{label}: no ring-0 exception report",
+    )
+    checks.ok(
+        serial_tail.serial_dropped_count(text) == 0,
+        f"{label}: no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(text)})",
     )
     checks.ok("m3c gate failed" not in text, f"{label}: no m3c gate failure line")
 

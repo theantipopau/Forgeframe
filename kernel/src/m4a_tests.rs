@@ -144,7 +144,12 @@ pub fn run_gate() -> ! {
 
     // Run until the compositor and both finite demo clients are blocked: the
     // demos finished their eight frames and the compositor is waiting for the
-    // next channel message. This is the idle desktop state.
+    // next channel message. This is the idle desktop state. The demos start
+    // asleep and block between frames, so run enough ticks for all seven
+    // updates per client (frame 1 at tick 49, frame 7 at tick 145) before
+    // treating the desktop as idle; the screenshot must show the final odd
+    // frame 7, not whichever frame the host happened to capture.
+    sched::run_for_ticks(180);
     sched::run_until_all_blocked();
     require(sched::live_count() == 3, "live-three", &mut passed, &mut total);
     require(ipc::compositor_alive(), "compositor-alive", &mut passed, &mut total);

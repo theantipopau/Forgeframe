@@ -269,6 +269,32 @@ echo "SMOKE TEST: PASS"
 record_resources
 
 # ---------------------------------------------------------------------------
+# Serial drop counter: the dedicated gate forces three transmit timeouts and
+# checks the probe, the BOOT COMPLETE resource line and sysinfo agree. Every
+# other gate fails if serial-dropped is non-zero.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== serial drop counter gate: build the dedicated image =="
+if ! ./scripts/build.sh --serial-drop-test; then
+    echo "SERIAL DROP GATE: FAIL (image build)"
+    exit 1
+fi
+echo ""
+echo "== serial drop counter gate: forced drops must reach probe, resource line and sysinfo =="
+python scripts/serial_drop_test.py \
+    --image build/forgeframe-serial-drop.img \
+    --log $RUN_DIR/serial-drop.log \
+    --timeout "$TIMEOUT"
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "SERIAL DROP GATE: FAIL (see $RUN_DIR/serial-drop.log)"
+    exit 1
+fi
+echo ""
+echo "SERIAL DROP GATE: PASS (forced 3 drops checked in probe, resource line and sysinfo)"
+echo ""
+
+# ---------------------------------------------------------------------------
 # Milestone 1A: real exception delivery. Each kind has its own image so a
 # fault cannot end the normal boot path used above.
 # ---------------------------------------------------------------------------

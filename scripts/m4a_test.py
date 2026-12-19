@@ -33,9 +33,9 @@ sys.path.insert(0, HERE)
 
 import ovmf  # noqa: E402
 import qemu as qemu_mod  # noqa: E402
-import evidence
-import screenshot
-  # noqa: E402
+import evidence  # noqa: E402
+import screenshot  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 73  # (0x24 << 1) | 1
 CRASH_EXIT = 75  # (0x25 << 1) | 1
@@ -140,6 +140,7 @@ class Guest:
         test_exit: bool,
         resolution: tuple[int, int] | None = None,
         virtio_blk_disk: str | None = None,
+        serial_input: bool = False,
     ) -> None:
         self.image = image
         self.memory = memory
@@ -147,12 +148,12 @@ class Guest:
         self.log_path = log_path
         self.test_exit = test_exit
         self.temp_dir = tempfile.mkdtemp(prefix="forgeframe-m4a-")
-        self.serial_bytes = bytearray()
         self.serial_socket: socket.socket | None = None
         self.qmp: screenshot.Qmp | None = None
         self.exit_code: int | None = None
         self.timed_out = False
-        self.serial_port = screenshot.free_port()
+        self.serial_input = serial_input
+        self.serial_port = screenshot.free_port() if serial_input else None
         self.qmp_port = screenshot.free_port()
         qemu_path = qemu_mod.find_qemu(None)
         ovmf_code = ovmf.find_code(None)
@@ -161,12 +162,16 @@ class Guest:
         ovmf.prepare_vars(ovmf_vars, vars_path)
         self.stderr_path = os.path.join(self.temp_dir, "qemu-stderr.txt")
         self.stderr_handle = open(self.stderr_path, "w", encoding="utf-8", errors="replace")
+        os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+        with open(log_path, "wb"):
+            pass
         command = [
             qemu_path,
             *qemu_mod.guest_arguments(
                 image=image,
                 ovmf_code=ovmf_code,
                 ovmf_vars=vars_path,
+                serial_path=None if serial_input else log_path,
                 serial_tcp_port=self.serial_port,
                 qmp_port=self.qmp_port,
                 test_exit=test_exit,
@@ -181,39 +186,36 @@ class Guest:
             stderr=self.stderr_handle,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        deadline = time.monotonic() + 20.0
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                break
-            try:
-                self.serial_socket = socket.create_connection(
-                    ("127.0.0.1", self.serial_port), timeout=0.5
-                )
-                self.serial_socket.settimeout(0.05)
-                break
-            except OSError:
-                time.sleep(0.05)
-        if self.serial_socket is None:
-            raise RuntimeError("could not connect to the COM1 serial socket")
+        if serial_input:
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                if self.process.poll() is not None:
+                    break
+                try:
+                    self.serial_socket = socket.create_connection(
+                        ("127.0.0.1", self.serial_port), timeout=0.5
+                    )
+                    self.serial_socket.settimeout(0.05)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            if self.serial_socket is None:
+                raise RuntimeError("could not connect to the COM1 serial socket")
+            self.tail = serial_tail.SerialTail(log_path, sock=self.serial_socket)
+        else:
+            self.tail = serial_tail.SerialTail(log_path)
         self.qmp = screenshot.Qmp(self.qmp_port, log_path=evidence.qmp_log_for(log_path))
         self.qmp.command("qmp_capabilities")
 
+    @property
+    def serial_bytes(self) -> bytes:
+        return self.tail.snapshot()
+
     def read_serial(self, duration: float = 0.0) -> None:
-        assert self.serial_socket is not None
-        deadline = time.monotonic() + duration
-        while True:
-            if duration > 0.0 and time.monotonic() >= deadline:
-                return
-            try:
-                chunk = self.serial_socket.recv(65536)
-                if not chunk:
-                    return
-                self.serial_bytes += chunk
-            except socket.timeout:
-                if time.monotonic() >= deadline:
-                    return
-            except OSError:
-                return
+        # The reader thread tails the serial file continuously; this call only
+        # paces callers that poll for a marker.
+        if duration > 0.0:
+            time.sleep(duration)
 
     def wait_for(self, marker: bytes, timeout: float | None = None) -> bool:
         deadline = time.monotonic() + (timeout if timeout is not None else self.timeout)
@@ -221,19 +223,21 @@ class Guest:
             if marker in self.serial_bytes:
                 return True
             if self.process.poll() is not None:
-                self.read_serial(0.1)
+                time.sleep(0.05)
+                self.tail.stop()
                 return marker in self.serial_bytes
-            self.read_serial(0.05)
+            time.sleep(0.01)
         return marker in self.serial_bytes
 
     def wait_exit(self, timeout: float | None = None) -> int | None:
         deadline = time.monotonic() + (timeout if timeout is not None else self.timeout)
         while time.monotonic() < deadline:
-            self.read_serial(0.05)
             if self.process.poll() is not None:
-                self.read_serial(0.2)
+                time.sleep(0.05)
+                self.tail.stop()
                 self.exit_code = self.process.returncode
                 return self.exit_code
+            time.sleep(0.02)
         self.timed_out = True
         return None
 
@@ -262,17 +266,22 @@ class Guest:
         return width, height, pixels
 
     def close(self) -> None:
-        try:
-            if self.serial_socket is not None:
-                self.serial_socket.close()
-        except OSError:
-            pass
         if self.process.poll() is None:
             self.process.terminate()
             try:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.process.kill()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        self.tail.stop()
+        try:
+            if self.serial_socket is not None:
+                self.serial_socket.close()
+        except OSError:
+            pass
         self.stderr_handle.close()
         try:
             with open(self.log_path + "-qemu-stderr.txt", "wb") as handle:
@@ -480,6 +489,10 @@ def check_gate_log(checks: Checks, log: str) -> None:
     checks.ok("FORGEFRAME: m4a compositor ended" in log and "action=restore-kernel-console" in log, "compositor end restored console")
     checks.ok("FORGEFRAME: m4a console restored action=redraw" in log, "kernel console restored")
     checks.ok("FORGEFRAME: M4A PASS" in log, "kernel logged M4A PASS")
+    checks.ok(
+        serial_tail.serial_dropped_count(log) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(log)})",
+    )
     checks.ok("FORGEFRAME: FATAL" not in log, "no kernel FATAL")
     checks.ok("KERNEL PANIC" not in log, "no kernel panic")
 
@@ -500,6 +513,10 @@ def check_crash_log(checks: Checks, log: str) -> None:
     checks.ok("FORGEFRAME: m4a crash screenshot-done" in log, "crash gate continued after screenshot")
     checks.ok("FORGEFRAME: m4a crash no-leak" in log and "pass=yes" in log, "no leak after compositor crash")
     checks.ok("FORGEFRAME: M4A CRASH PASS" in log, "kernel logged M4A CRASH PASS")
+    checks.ok(
+        serial_tail.serial_dropped_count(log) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(log)})",
+    )
     checks.ok("FORGEFRAME: FATAL" not in log, "no kernel FATAL")
     checks.ok("KERNEL PANIC" not in log, "no kernel panic")
 
@@ -553,6 +570,10 @@ def check_desktop_log(checks: Checks, log: str) -> None:
         "desktop idle compositor blocked in input_read",
     )
     checks.ok("Built-in commands" in log, "shell answered help over COM1 while desktop was running")
+    checks.ok(
+        serial_tail.serial_dropped_count(log) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(log)})",
+    )
     checks.ok("FORGEFRAME: FATAL" not in log, "no kernel FATAL")
     checks.ok("KERNEL PANIC" not in log, "no kernel panic")
 
@@ -580,6 +601,7 @@ def main() -> int:
         args.timeout,
         log_path,
         test_exit=args.mode in ("gate", "crash"),
+        serial_input=args.mode == "desktop",
     )
     try:
         if args.mode == "gate":

@@ -67,7 +67,8 @@ M4F closes M4 by adding the two remaining desktop items:
   `FORGEFRAME: m4f display scale=N percent source=rule|cmdline|rule-invalid-cmdline-ignored resolution=WxH rule=width<1600:100,width<2240:125,width<2880:150,else:200 console-font=8x16|16x32`.
 - **Propagation.** The scale is published in `SYSINFO.display_scale_percent`
   (SysInfo grew from 13 to 14 `u64` fields, 104 to 112 bytes in M4F; M5A
-  extends it to 18 fields / 144 bytes with wall time and time zone) and in
+  extends it to 18 fields / 144 bytes with wall time and time zone, and the
+  stabilisation change adds `serial_dropped` as field 19 / 152 bytes) and in
   `FbInfo.reserved` for the compositor. The framebuffer console uses the 8x16
   font at 100/125/150 and the 16x32 font at 200.
 - **Toolkit (`user/src/ui/scale.rs`, `theme.rs`, `widgets.rs`).** `scale::px_at`
@@ -184,6 +185,14 @@ included).
 - Every `scripts/test.sh` run writes serial logs, QMP logs, screenshots,
   scratch/FAT images and FAT32 reports under its own unique
   `build/logs/run-<UTCstamp>-<pid>/` directory.
+- Serial transmit is bounded: `serial::write_byte` waits at most 100,000 LSR
+  polls, drops the byte and counts it otherwise. The BOOT COMPLETE resource
+  line and `SysInfo.serial_dropped` report the count; every gate fails when it
+  is non-zero except the dedicated `--serial-drop-test` image, which forces
+  three drops and checks the probe, resource line and sysinfo. Gates use a
+  per-run serial file tailed by a reader thread (or a continuously drained
+  socket for the serial-input shell gates), so QEMU cannot block on serial
+  output; QMP stays on its own socket.
 
 ### Invalid-icon log line
 

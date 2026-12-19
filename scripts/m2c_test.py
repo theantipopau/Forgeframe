@@ -39,6 +39,8 @@ import re
 import subprocess
 import sys
 
+import serial_tail
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 GATE_EXIT = 59  # (0x1D << 1) | 1
@@ -170,6 +172,10 @@ def check_host_target_no_sse(checks: Checks) -> None:
 def check_gate(text: str, checks: Checks) -> None:
     checks.ok("FORGEFRAME: PANIC" not in text, "no kernel PANIC line")
     checks.ok("FORGEFRAME: FATAL" not in text, "no kernel FATAL line")
+    checks.ok(
+        serial_tail.serial_dropped_count(text) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(text)})",
+    )
     checks.ok(
         "FORGEFRAME: EXCEPTION!" not in text
         and "FORGEFRAME: EXCEPTION rip=" not in text,

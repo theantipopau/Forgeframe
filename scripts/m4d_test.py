@@ -260,6 +260,10 @@ def check_logs(checks: m4a.Checks, log: str) -> None:
     )
     checks.ok("FORGEFRAME: M4D PASS" in log, "kernel logged M4D PASS")
     checks.ok(
+        m4a.serial_tail.serial_dropped_count(log) == 0,
+        f"no dropped serial bytes (serial-dropped={m4a.serial_tail.serial_dropped_count(log)})",
+    )
+    checks.ok(
         "FORGEFRAME: FATAL" not in log
         and "KERNEL PANIC" not in log
         and "FORGEFRAME: EXCEPTION!" not in log,

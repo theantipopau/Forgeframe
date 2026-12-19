@@ -36,6 +36,7 @@ sys.path.insert(0, HERE)
 import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
 import m4c_test as m4c  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 85  # (0x2a << 1) | 1
 MKIMAGE = os.path.join(HERE, "mkimage.py")
@@ -438,6 +439,10 @@ def check_logs(checks: m4a.Checks, cfg: dict, log: str) -> None:
         f"{name}: compositor cached the SVG wallpaper for {w}x{h}",
     )
     checks.ok(
+        serial_tail.serial_dropped_count(log) == 0,
+        f"{name}: no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(log)})",
+    )
+    checks.ok(
         "FORGEFRAME: FATAL" not in log and "FORGEFRAME: M4F PASS" in log,
         f"{name}: kernel gate passed with no FATAL line",
     )
@@ -469,18 +474,6 @@ def run_config(
     )
     harness = m4b.Harness(guest)
     driver = m4c.Driver(guest, harness, os.path.join(png_prefix, name))
-    stop_logger = threading.Event()
-
-    def serial_logger() -> None:
-        while not stop_logger.wait(0.4):
-            try:
-                with open(log_path, "wb") as handle:
-                    handle.write(bytes(guest.serial_bytes))
-            except OSError:
-                pass
-
-    logger_thread = threading.Thread(target=serial_logger, daemon=True)
-    logger_thread.start()
 
     try:
         checks.ok(
@@ -730,13 +723,7 @@ def run_config(
         final_log = driver.log()
         check_logs(checks, cfg, final_log)
     finally:
-        stop_logger.set()
         guest.close()
-        try:
-            with open(log_path, "wb") as handle:
-                handle.write(bytes(guest.serial_bytes))
-        except OSError:
-            pass
 
 
 def main() -> int:

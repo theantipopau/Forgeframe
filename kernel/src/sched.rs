@@ -2199,8 +2199,9 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
         wall_time_fraction_ticks: wall_fraction,
         timezone_offset_minutes: timezone_minutes,
         wall_time_rtc_valid: if rtc_valid { 1 } else { 0 },
+        serial_dropped: crate::serial::dropped_count(),
     };
-    // SAFETY: SysInfo is repr(C) with 18 plain 8-byte fields (144 bytes) and
+    // SAFETY: SysInfo is repr(C) with 19 plain 8-byte fields (152 bytes) and
     // no padding; the pointer is valid for the duration of this copy.
     let bytes = unsafe {
         core::slice::from_raw_parts(&info as *const process::SysInfo as *const u8, size as usize)

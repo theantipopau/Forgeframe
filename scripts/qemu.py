@@ -64,10 +64,14 @@ def guest_arguments(
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
-    `serial_path` sends COM1 to a file (headless); `serial_tcp_port` exposes
-    COM1 on a localhost TCP socket so a harness can both read output and type
-    input (M3B). Without both, serial is multiplexed onto stdio. `test_exit`
-    adds the QEMU-only exit device, so only the test image should ask for it.
+    `serial_path` sends COM1 output to a per-run file (headless; the default for
+    gates, tailed by `serial_tail.SerialTail` in a reader thread, so QEMU can
+    never block on a full pipe or socket). `serial_tcp_port` exposes COM1 on a
+    localhost TCP socket only for the gates that must type into COM1 (M3B/M3D/
+    M3E shell tests and `screenshot --send`); the same reader thread drains that
+    socket continuously into the per-run log. QMP always uses its own socket.
+    Without both, serial is multiplexed onto stdio. `test_exit` adds the
+    QEMU-only exit device, so only the test image should ask for it.
     """
     arguments = [
         "-machine", f"{machine or MACHINE},accel={accel}",

@@ -33,6 +33,7 @@ sys.path.insert(0, HERE)
 
 import m3b_test  # noqa: E402
 import m3c_test  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 67  # (0x21 << 1) | 1
 DIRTY_EXIT = 69  # (0x22 << 1) | 1
@@ -542,6 +543,10 @@ def check_common_log(
 ) -> None:
     checks.ok("FORGEFRAME: BOOT COMPLETE" in text, f"{phase}: kernel boot completed")
     checks.ok("FORGEFRAME: FATAL:" not in text, f"{phase}: no FATAL line")
+    checks.ok(
+        serial_tail.serial_dropped_count(text) == 0,
+        f"{phase}: no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(text)})",
+    )
     checks.ok("m3d gate failed" not in text, f"{phase}: no gate failure line")
     mount_match = re.search(
         r"FORGEFRAME: m3d fat mount source=mbr partition-type=0x0c partition-lba=2048 partition-sectors=129024 total-sectors=129024 bytes-per-sector=512 sectors-per-cluster=1 clusters=126976 fat-lba=2080 fat-sectors=1008 data-lba=4096 root-cluster=2 fsinfo-free-hint=\d+ fsinfo-next-hint=\d+ hints=untrusted-hints-only hints-ignored=no dirty=no write-protect=no clean-bit-set=yes action=read-write fixed-timestamp=1980-01-01 00:00:00 max-file-bytes=67108864 max-name-units=63",
@@ -857,6 +862,10 @@ def run_shell_checks(shell_image: str, log_prefix: str, timeout: float, checks: 
         guest.close()
     log_text = open(log_path, "r", encoding="utf-8", errors="replace").read() if os.path.exists(log_path) else ""
     checks.ok("FORGEFRAME: BOOT COMPLETE" in log_text and "FORGEFRAME: FATAL:" not in log_text, "shell: normal boot reached the shell without a FATAL line")
+    checks.ok(
+        serial_tail.serial_dropped_count(log_text) == 0,
+        f"shell: no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(log_text)})",
+    )
     seven = find_7z()
     if seven:
         code, listing = run_7z(seven, ["l", "-slt", scratch])

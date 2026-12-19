@@ -151,6 +151,8 @@ pub struct SysInfo {
     pub wall_time_fraction_ticks: u64,
     pub timezone_offset_minutes: i64,
     pub wall_time_rtc_valid: u64,
+    /// Serial bytes dropped after the bounded transmit wait timed out.
+    pub serial_dropped: u64,
 }
 
 /// Fixed 32-byte M4B input event; layout matches kernel/src/input.rs.
@@ -262,6 +264,7 @@ impl SysInfo {
         wall_time_fraction_ticks: 0,
         timezone_offset_minutes: 0,
         wall_time_rtc_valid: 0,
+        serial_dropped: 0,
     };
 }
 

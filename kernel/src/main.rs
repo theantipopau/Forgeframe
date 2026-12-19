@@ -594,18 +594,31 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     #[cfg(feature = "m3a-gate-test")]
     m3a_tests::run_gate();
 
-    // Resource baseline for scripts/test.sh: the M1B allocator state and the
-    // M1G heap state at the end of boot.
+    #[cfg(feature = "serial-drop-test")]
+    {
+        let before = serial::dropped_count();
+        serial::force_drops_for_test(3);
+        let after = serial::dropped_count();
+        kprintln!(
+            "FORGEFRAME: serial drop probe forced=3 dropped-before={} dropped-after={} delta={} source=bounded-wait-test-hook",
+            before,
+            after,
+            after - before
+        );
+    }
+    // Resource baseline for scripts/test.sh: the M1B allocator state, the
+    // M1G heap state and the serial dropped-byte counter at the end of boot.
     if let Some(stats) = memory::frames::stats() {
         let heap_stats = heap::stats();
         kprintln!(
-            "FORGEFRAME: resources at-boot-complete frames-allocated={} frames-free={} frames-total={} consistent={} heap-mapped-bytes={} heap-in-use-bytes={} source=m1b-allocator+m1g-heap",
+            "FORGEFRAME: resources at-boot-complete frames-allocated={} frames-free={} frames-total={} consistent={} heap-mapped-bytes={} heap-in-use-bytes={} serial-dropped={} source=m1b-allocator+m1g-heap",
             stats.allocated,
             stats.free,
             stats.total,
             if stats.consistent { "yes" } else { "no" },
             heap_stats.mapped_bytes,
-            heap_stats.in_use_bytes
+            heap_stats.in_use_bytes,
+            serial::dropped_count()
         );
     }
     kprintln!("FORGEFRAME: BOOT COMPLETE");

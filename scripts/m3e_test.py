@@ -34,6 +34,7 @@ sys.path.insert(0, HERE)
 
 import m3b_test  # noqa: E402
 import m3c_test  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 71  # (0x23 << 1) | 1
 SCRATCH_BYTES = 64 * 1024 * 1024
@@ -155,6 +156,10 @@ def check_no_faults(text: str, checks: Checks, label: str) -> None:
     checks.ok(
         "FORGEFRAME: EXCEPTION!" not in text and "FORGEFRAME: EXCEPTION rip=" not in text,
         f"{label}: no ring-0 exception report",
+    )
+    checks.ok(
+        serial_tail.serial_dropped_count(text) == 0,
+        f"{label}: no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(text)})",
     )
     checks.ok("m3e gate failed" not in text, f"{label}: no m3e gate failure line")
 
@@ -594,6 +599,10 @@ def run_shell_checks(args, checks: Checks) -> None:
         and "FORGEFRAME: FATAL" not in log_text
         and "FORGEFRAME: PANIC" not in log_text,
         "shell: normal boot reached the shell without a FATAL/PANIC line",
+    )
+    checks.ok(
+        serial_tail.serial_dropped_count(log_text) == 0,
+        f"shell: no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(log_text)})",
     )
     checks.ok(
         "FORGEFRAME: m3b shell launch n=1 " in log_text

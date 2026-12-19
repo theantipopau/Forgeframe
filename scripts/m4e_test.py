@@ -37,6 +37,7 @@ sys.path.insert(0, HERE)
 import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
 import m4c_test as m4c  # noqa: E402
+import serial_tail  # noqa: E402
 
 GATE_EXIT = 83  # (0x29 << 1) | 1
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
@@ -981,18 +982,6 @@ def main() -> int:
     )
     harness = m4b.Harness(guest)
     driver = m4c.Driver(guest, harness, args.png_prefix)
-    stop_logger = threading.Event()
-
-    def serial_logger() -> None:
-        while not stop_logger.wait(0.4):
-            try:
-                with open(log_path, "wb") as handle:
-                    handle.write(bytes(guest.serial_bytes))
-            except OSError:
-                pass
-
-    logger_thread = threading.Thread(target=serial_logger, daemon=True)
-    logger_thread.start()
     sx, sy = m4c.start_geom(w, h)
     g0 = m4c.taskbar_geom(w, h, 0)
     files_ready = "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files"
@@ -1811,7 +1800,6 @@ def main() -> int:
             f"QEMU exited with status {GATE_EXIT} (0x29 clean M4E kernel gate pass), got {exit_code}",
         )
     finally:
-        stop_logger.set()
         guest.close()
 
     log_text = ""
@@ -1821,6 +1809,10 @@ def main() -> int:
     checks.ok(
         "FORGEFRAME: BOOT COMPLETE" in log_text and "FORGEFRAME: FATAL:" not in log_text,
         "boot log has BOOT COMPLETE and no FATAL line",
+    )
+    checks.ok(
+        serial_tail.serial_dropped_count(log_text) == 0,
+        f"no dropped serial bytes (serial-dropped={serial_tail.serial_dropped_count(log_text)})",
     )
     check_log(checks, log_text, w, h, sx, sy)
     check_fat32(checks, scratch, log_path)

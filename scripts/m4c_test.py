@@ -150,7 +150,10 @@ class Driver:
     def wait_marker(self, text: str, timeout: float = 10.0) -> bool:
         return self.harness.wait_marker(text.encode(), timeout)
 
-    def phase(self, name: str, timeout: float = 25.0) -> bool:
+    def phase(self, name: str, timeout: float = 60.0) -> bool:
+        # The previous phase can run a 3600-tick (36 s) window; the host must
+        # outwait that window after finishing its own input, so 25 s was too
+        # tight and could fail phase files-chrome -> start-escape under load.
         return self.wait_marker(f"FORGEFRAME: m4c gate phase={name}", timeout)
 
     def park(self, w: int, h: int) -> None:
@@ -874,6 +877,10 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
     )
     checks.ok(no_leak is not None, "final frame, heap and process-table counts equal baseline (no leaks)")
     checks.ok("FORGEFRAME: M4C PASS" in log, "kernel logged M4C PASS")
+    checks.ok(
+        m4a.serial_tail.serial_dropped_count(log) == 0,
+        f"no dropped serial bytes (serial-dropped={m4a.serial_tail.serial_dropped_count(log)})",
+    )
     checks.ok(
         "FORGEFRAME: FATAL" not in log
         and "KERNEL PANIC" not in log
