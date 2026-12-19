@@ -258,6 +258,25 @@ impl WindowClient {
         sys::channel_recv(message)
     }
 
+    /// Ask the compositor to update this window's title. The ACK is ignored by
+    /// the caller's message loop, so this is safe to call while handling an
+    /// input message without consuming later messages.
+    pub fn set_title(&self, title: &[u8]) -> i64 {
+        let words = pack_title(title);
+        let message = sys::Message {
+            kind: sys::MSG_WINDOW_SET_TITLE,
+            flags: 0,
+            sender_pid: 0,
+            arg0: self.window_id,
+            arg1: words[0],
+            arg2: words[1],
+            arg3: words[2],
+            arg4: words[3],
+            handle: 0,
+        };
+        sys::channel_send(0, &message)
+    }
+
     /// Ask the compositor to destroy this window, wait for its ACK and release
     /// the client-side shared buffer mapping and handle. This is the client
     /// half of the close protocol; the compositor destroy path stays as the

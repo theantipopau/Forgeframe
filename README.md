@@ -58,6 +58,7 @@ tests and how to send changes.
 | M4F | Tickless idle and display scaling | **Done** | One-shot idle timer with periodic fallback; 100/125/150/200 percent scaling |
 | M4G | Desktop polish | **Done** | Window chrome, wallpaper, icons and Start/taskbar polish |
 | M4H | Close protocol and Terminal | **Done** | `MSG_WINDOW_CLOSE` client close flow; Terminal window runs the shell's built-in commands with scrollback and copy/paste. It is not a full terminal yet: output from programs launched from `/disk/bin` still goes to the kernel console until stdout routing exists |
+| M4I | Editor | **Done** | Notepad-style Editor app on the toolkit: typing, selection, cut/copy/paste with an in-app clipboard, undo/redo, word wrap, File New/Open/Save/Save As with a Files-style picker, `/ram` read-only, unsaved-changes prompt, UTF-8 with U+FFFD for invalid bytes, LF/CRLF preservation, status bar and a documented 64 KiB file limit; Files launches it for `.txt` and `.cfg` |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
@@ -70,7 +71,8 @@ virtio-blk) is committed as `975bfa6`. M3D (VFS and FAT32 on virtio-blk) is
 committed as `e09a672` after verification at 256 and 512 MiB. M3E (exec from
 disk) is implemented, verified at 256 and 512 MiB and committed; **M3 is
 complete**. M4A to M4F are implemented, verified and committed; **M4 is
-complete**, and M5 is next.
+complete**, and M5 is next. M4I adds the Editor app on `design/m4i` with its
+own QMP and host FAT32 gate; see [`docs/specs/editor.md`](docs/specs/editor.md).
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),
@@ -209,6 +211,13 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   clock wake, and proves display scale at 100/125/150/200 percent (resolution
   rule and `forgeframe.scale=` boot override), unclipped scaled
   toolkit/shell/Files layouts and the 8x16 or 16x32 console font.
+- **Editor app:** the M4I gate launches Editor from Files for `.txt` and
+  `.cfg`, then drives real QMP typing, selection, cut/copy/paste, undo/redo,
+  word wrap, File menu and picker flows, Save As, the unsaved-changes prompt
+  (Save / Don't save / Cancel), read-only `/ram` Save As, LF/CRLF preservation,
+  invalid UTF-8 byte preservation and the 64 KiB size limit. Host FAT32 checks
+  compare saved files and SHA-256 against expected bytes. See
+  [`docs/specs/editor.md`](docs/specs/editor.md).
 
 ## Desktop screenshots
 
@@ -228,6 +237,10 @@ No mock-ups. The desktop starts with no demo window. The 200% image uses
 ![Forgeframe Terminal running dir and args](imgs/terminal-dir-args.png)
 
 *Terminal pinned in Start and the taskbar: a toolkit window that runs the shell's built-in commands with Forgeframe Console and scrollback, after `dir /disk` and `args alpha beta`. It is not a full terminal yet: output from programs launched from `/disk/bin` still goes to the kernel console until stdout routing exists.*
+
+| Editor with a file open | Editor unsaved-changes prompt |
+| --- | --- |
+| ![Forgeframe Editor with saved.txt open](imgs/editor-open.png)<br>*Editor with `saved.txt` reopened from File > Open: toolkit window with File/Edit menus, word-wrap toggle, UTF-8 text and a status bar showing line, column, LF line ending, UTF-8 and 38 bytes.* | ![Forgeframe Editor unsaved-changes prompt](imgs/editor-unsaved.png)<br>*Editor with unsaved edits: the title shows `saved.txt *` and closing through `MSG_WINDOW_CLOSE` asks Save / Don't save / Cancel before saving, discarding or keeping the window.* |
 
 ![Forgeframe desktop at 200% display scale](imgs/desktop-200.png)
 
@@ -495,7 +508,7 @@ scripts/run.sh
 # Boot headless
 scripts/run.sh --headless
 
-# Full acceptance suite: M0 through M4F, negative controls and x2APIC -cpu max
+# Full acceptance suite: M0 through M4I, negative controls and x2APIC -cpu max
 scripts/test.sh
 
 # M3D VFS/FAT32 gate only (fresh 64 MiB scratch disk, cold/warm/dirty checks)

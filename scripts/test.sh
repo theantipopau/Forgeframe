@@ -1822,3 +1822,32 @@ echo ""
 echo "M4F GATE: PASS (tickless one-shot idle and scaling at 100, 125, 150 and 200 percent at 256 MiB, plus 200 percent at 512 MiB)"
 echo ""
 echo "M4F: PASS (fewer idle timer IRQs, on-time clock/sleep wake, scale rule + boot override, unclipped scaled layouts, screenshots)"
+
+# ---------------------------------------------------------------------------
+# M4I: Editor app (Files launch, editing, picker, prompts, line endings,
+# size limit, /ram read-only, host FAT32 check).
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4I Editor gate: build the desktop image =="
+if ! ./scripts/build.sh --desktop; then
+    echo "M4I GATE: FAIL (desktop image build)"
+    exit 1
+fi
+echo ""
+echo "== M4I Editor gate: QMP flow, screenshots, host FAT32 check =="
+python -u scripts/m4i_test.py \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --resolution 1280x800 \
+    --log-prefix build/logs/m4i-gate \
+    --png-prefix build/screenshots/m4i-gate \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4I GATE: FAIL (see build/logs/m4i-gate.log, build/logs/m4i-gate-fat32.json and build/screenshots/m4i-gate/)"
+    exit 1
+fi
+echo ""
+echo "M4I GATE: PASS (Files opens Editor for .txt/.cfg; type/select/cut/paste/undo/redo/save/reopen; picker; Save/Don't save/Cancel prompt; LF/CRLF preserved; invalid UTF-8 kept; 64 KiB limit; /ram read-only; host FAT32 check)"
+echo ""
+echo "M4I: PASS (Editor app, Files launch for .txt/.cfg, screenshots, host FAT32 checks)"
