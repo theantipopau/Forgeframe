@@ -187,7 +187,12 @@ fn enter_one_shot_mode() {
     }
     let cpt = counts_per_tick();
     let current = lapic::current_count();
-    if current > 0 && current <= cpt {
+    if current == 0 {
+        // The periodic period expired (possibly with the tick IRQ pending under
+        // IF=0). Account the full period before switching so that tick is not
+        // lost when start_one_shot overwrites the timer.
+        account_counts(cpt);
+    } else if current <= cpt {
         // In periodic mode the counter reloads from cpt; elapsed since the last
         // tick is cpt - current.
         account_counts(cpt - current);
@@ -218,12 +223,16 @@ fn enter_periodic_mode() {
 }
 
 /// Convert elapsed one-shot APIC counts into ticks when a non-timer hardware
-/// interrupt arrives during an idle gap. The scheduler rearms (or switches to
-/// a one-tick running arm) after the handler returns.
+/// interrupt arrives during an idle gap, then immediately re-arm a tracked
+/// one-tick program. Leaving ARMED_COUNTS at zero while the hardware counter
+/// kept running lost the elapsed time at the next scheduler re-arm.
 #[cfg(not(feature = "legacy-pic-timer"))]
 pub fn sync_hardware_interrupt() {
     if ONE_SHOT_MODE.load(Ordering::Relaxed) {
         let _ = sync_one_shot();
+        let counts = next_tick_counts();
+        ARMED_COUNTS.store(counts, Ordering::Relaxed);
+        lapic::start_one_shot(counts);
     }
 }
 
@@ -250,26 +259,40 @@ pub fn arm_running_tick() {
 }
 
 
+/// Result of arming the idle timer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IdleArm {
+    /// Timer armed for a future deadline or the far-future free-running count.
+    Armed,
+    /// The requested deadline is not in the future. The minimum count was armed
+    /// for the hardware timebase, but the caller must NOT halt; it must run
+    /// scheduler completions immediately.
+    Expired,
+    /// One-shot mode is unavailable; the periodic timer stays active.
+    Unsupported,
+}
+
 /// Scheduler idle: program the APIC one-shot timer for `deadline` only.
 ///
 /// With `None` (only interrupt-blocked processes, no sleep deadline), the
 /// timer is loaded with its maximum count and acts as a free-running timebase:
 /// the next hardware interrupt or that far-future expiry converts the elapsed
-/// counts into ticks. Returns false when one-shot mode is unavailable, leaving
-/// the periodic timer in place.
+/// counts into ticks. A deadline at or before `now` arms the minimum one count
+/// and returns [`IdleArm::Expired`] so the scheduler runs immediately instead
+/// of halting on an already expired deadline.
 #[cfg(not(feature = "legacy-pic-timer"))]
-pub fn arm_idle_until(deadline: Option<u64>) -> bool {
+pub fn arm_idle_until(deadline: Option<u64>) -> IdleArm {
     if !ONE_SHOT_OK.load(Ordering::Relaxed) {
-        return false;
+        return IdleArm::Unsupported;
     }
     enter_one_shot_mode();
     let _ = sync_one_shot();
     let now = ticks();
     let cpt = counts_per_tick() as u64;
     let residual = RESIDUAL_COUNTS.load(Ordering::Relaxed) as u64;
-    let counts = match deadline {
-        None => u32::MAX,
-        Some(target) if target <= now => 1,
+    let (counts, expired) = match deadline {
+        None => (u32::MAX, false),
+        Some(target) if target <= now => (1, true),
         Some(target) => {
             let remaining_ticks = target - now;
             // A one-shot count is 32 bits. Longer deadlines are reached in
@@ -277,13 +300,13 @@ pub fn arm_idle_until(deadline: Option<u64>) -> bool {
             let max_ticks = ((u32::MAX as u64 - residual) / cpt).max(1);
             let ticks_this_shot = remaining_ticks.min(max_ticks);
             let wanted = ticks_this_shot * cpt - residual;
-            wanted.clamp(1, u32::MAX as u64) as u32
+            (wanted.clamp(1, u32::MAX as u64) as u32, false)
         }
     };
     ARMED_COUNTS.store(counts, Ordering::Relaxed);
     lapic::start_one_shot(counts);
     IDLE_PROGRAMS.fetch_add(1, Ordering::Relaxed);
-    true
+    if expired { IdleArm::Expired } else { IdleArm::Armed }
 }
 
 /// Legacy PIC fallback: no one-shot source, so the PIT stays periodic.
@@ -291,8 +314,8 @@ pub fn arm_idle_until(deadline: Option<u64>) -> bool {
 pub fn arm_running_tick() {}
 
 #[cfg(feature = "legacy-pic-timer")]
-pub fn arm_idle_until(_deadline: Option<u64>) -> bool {
-    false
+pub fn arm_idle_until(_deadline: Option<u64>) -> IdleArm {
+    IdleArm::Unsupported
 }
 
 /// Spurious deliveries seen so far.
@@ -426,10 +449,11 @@ pub extern "C" fn forgeframe_irq_dispatch(frame: *mut crate::arch::x86_64::idt::
         // and FPU state and switches only after TIME_SLICE_TICKS. It allocates
         // and prints nothing, and leaves interrupt context itself if it switches.
         crate::sched::on_timer_tick(frame);
-    } else if crate::sched::take_irq_wake() {
-        // M4F/M5A: an input or disk IRQ readied a process. Reschedule at once
-        // instead of returning to the interrupted process; the hook leaves
-        // interrupt context itself when it switches.
+    }
+    if crate::sched::take_irq_wake() {
+        // Any IRQ that readied a process must reschedule at once instead of
+        // returning to the interrupted process or back to the idle halt; the
+        // hook leaves interrupt context itself when it switches.
         crate::sched::reschedule_from_irq(frame);
     }
     crate::heap::leave_interrupt_context();

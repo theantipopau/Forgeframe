@@ -331,6 +331,9 @@ pub static DESKTOP_SHELL_ELF: &[u8] = include_bytes!("../../build/user/shell.elf
 pub static M4F_FILES_ELF: &[u8] = include_bytes!("../../build/user/m4c-files.elf");
 #[cfg(feature = "m4f-gate-test")]
 pub static M4F_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4f-probe.elf");
+/// M4F stress sleepers and input/text consumer, embedded only in its gate image.
+#[cfg(feature = "m4f-stress-test")]
+pub static M4F_STRESS_ELF: &[u8] = include_bytes!("../../build/user/m4f-stress.elf");
 #[cfg(feature = "m4c-gate-test")]
 pub static M4C_TEST_CLIENT_ELF: &[u8] = include_bytes!("../../build/user/m4c-test-client.elf");
 /// M4E compositor window-cap probe, embedded only in the M4E gate image.

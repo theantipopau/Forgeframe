@@ -188,7 +188,7 @@ def expect_pixel(
     checks.ok(actual == color, f"{label} ({x},{y}) = {color} (got {actual})")
 
 
-def make_image(kernel: str, limine: str, name: str, option: str) -> str:
+def make_image(kernel: str, limine: str, name: str, option: str, log_prefix: str) -> str:
     if not os.path.isfile(kernel):
         raise SystemExit(f"error: kernel ELF not found: {kernel}")
     if not os.path.isfile(limine):
@@ -202,11 +202,13 @@ def make_image(kernel: str, limine: str, name: str, option: str) -> str:
         )
         if option not in config_text:
             raise RuntimeError("could not append scale override to limine-m4f.conf")
-    config_path = os.path.join(ROOT, "build", "logs", f"m4f-config-{name}.conf")
-    os.makedirs(os.path.dirname(config_path), exist_ok=True)
+    run_dir = os.path.dirname(os.path.abspath(log_prefix))
+    os.makedirs(run_dir, exist_ok=True)
+    stem = os.path.basename(log_prefix)
+    config_path = os.path.join(run_dir, f"m4f-config-{stem}-{name}.conf")
     with open(config_path, "w", encoding="utf-8") as handle:
         handle.write(config_text)
-    image_path = os.path.join(ROOT, "build", f"forgeframe-test-m4f-gate-{name}.img")
+    image_path = os.path.join(run_dir, f"m4f-gate-{stem}-{name}.img")
     subprocess.run(
         [
             sys.executable,
@@ -758,7 +760,7 @@ def main() -> int:
         if selected and cfg["name"] not in selected:
             continue
         if cfg["option"]:
-            image = make_image(args.kernel, args.limine, cfg["name"], cfg["option"])
+            image = make_image(args.kernel, args.limine, cfg["name"], cfg["option"], args.log_prefix)
         else:
             image = args.image
         before = checks.failures

@@ -105,6 +105,9 @@ pub const QEMU_M4E_EXIT_CODE: u32 = 0x29;
 /// Exit value for a passed M4F tickless/display-scale gate. QEMU turns it into status 85.
 #[cfg(feature = "m4f-gate-test")]
 pub const QEMU_M4F_EXIT_CODE: u32 = 0x2a;
+/// Exit value for a passed M4F stress gate (sleep/wake, input/wake, exact text).
+#[cfg(feature = "m4f-stress-test")]
+pub const QEMU_M4F_STRESS_EXIT_CODE: u32 = 0x2b;
 
 /// Write one byte to an I/O port.
 ///

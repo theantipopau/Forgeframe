@@ -33,7 +33,9 @@ sys.path.insert(0, HERE)
 
 import ovmf  # noqa: E402
 import qemu as qemu_mod  # noqa: E402
-import screenshot  # noqa: E402
+import evidence
+import screenshot
+  # noqa: E402
 
 GATE_EXIT = 73  # (0x24 << 1) | 1
 CRASH_EXIT = 75  # (0x25 << 1) | 1
@@ -193,7 +195,7 @@ class Guest:
                 time.sleep(0.05)
         if self.serial_socket is None:
             raise RuntimeError("could not connect to the COM1 serial socket")
-        self.qmp = screenshot.Qmp(self.qmp_port)
+        self.qmp = screenshot.Qmp(self.qmp_port, log_path=evidence.qmp_log_for(log_path))
         self.qmp.command("qmp_capabilities")
 
     def read_serial(self, duration: float = 0.0) -> None:
@@ -272,6 +274,14 @@ class Guest:
             except subprocess.TimeoutExpired:
                 self.process.kill()
         self.stderr_handle.close()
+        try:
+            with open(self.log_path + "-qemu-stderr.txt", "wb") as handle:
+                with open(self.stderr_path, "rb") as source:
+                    handle.write(source.read())
+        except OSError:
+            pass
+        if self.qmp is not None:
+            self.qmp.close()
         with open(self.log_path, "wb") as handle:
             handle.write(self.serial_bytes)
 

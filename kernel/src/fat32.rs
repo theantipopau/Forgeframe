@@ -553,6 +553,26 @@ pub fn sync_runtime() -> Result<(), &'static str> {
     Err("not-mounted")
 }
 
+/// Flush deferred write-back data and cached FAT/directory metadata without
+/// recomputing FSInfo. Used when a writable disk descriptor is closed.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+pub fn flush_runtime() -> Result<(), &'static str> {
+    let mut io = VirtioIo;
+    let Some(volume) = runtime_volume_mut() else {
+        return Err("not-mounted");
+    };
+    if volume.read_only {
+        return Err("read-only");
+    }
+    write_cache_flush(volume)?;
+    flush_fs_caches(volume, &mut io)
+}
+
+#[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test")))]
+pub fn flush_runtime() -> Result<(), &'static str> {
+    Err("not-mounted")
+}
+
 /// Clean unmount: compute the real free cluster count, update FSInfo, set the
 /// clean-shutdown bit in both FAT copies, and clear the mounted state. A dirty
 /// volume stays read-only and untouched (no fsck, no clean bit change).

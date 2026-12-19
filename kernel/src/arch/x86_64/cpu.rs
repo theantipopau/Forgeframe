@@ -107,18 +107,22 @@ pub fn hlt() {
     unsafe { asm!("hlt", options(nomem, nostack, preserves_flags)) };
 }
 
-/// Enable interrupts and halt as one `sti; hlt` pair. The interrupt shadow of
-/// `sti` covers the `hlt`, so a pending IRQ wakes the CPU instead of being
-/// delivered before the halt and losing the wake-up.
+/// Enable interrupts and halt as one `sti; hlt` pair, then disable interrupts
+/// again immediately on resume. The interrupt shadow of `sti` covers the `hlt`,
+/// so a pending IRQ wakes the CPU instead of being delivered before the halt
+/// and losing the wake-up. The pair is the final operation after the caller's
+/// "nothing ready" check; the asm is not `nomem` so the compiler cannot move
+/// memory accesses across the halt.
 ///
 /// # Safety
-/// Same requirements as [`enable_interrupts`], plus the caller must expect to
-/// resume with interrupts disabled (it issues `cli`) and no locks held.
+/// Same requirements as [`enable_interrupts`], plus no locks held and the
+/// caller expects to resume with interrupts disabled (the trailing `cli`).
 #[inline]
 pub unsafe fn wait_for_interrupt() {
     // SAFETY: the caller provides the interrupt-ready environment. `sti`
-    // changes IF; `hlt` uses no memory or stack.
-    unsafe { asm!("sti; hlt", options(nomem, nostack)) };
+    // changes IF; `hlt` sleeps until the next interrupt; `cli` restores IF=0
+    // before the caller touches scheduler state.
+    unsafe { asm!("sti; hlt; cli", options(nostack)) }
 }
 
 /// IA32_APIC_BASE model-specific register.

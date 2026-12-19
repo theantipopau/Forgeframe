@@ -1296,6 +1296,23 @@ fn close_op(pid: u64, fds: &mut [FdEntry; MAX_FDS], fd: u64) -> u64 {
         );
         return E_INVALID_ARGUMENT as u64;
     }
+    let flush_needed = matches!(fds[index].kind, FdKind::DiskFile { .. })
+        && fds[index].writable
+        && !fat32::is_read_only();
+    if flush_needed {
+        if let Err(reason) = fat32::flush_runtime() {
+            let code = map_fat_error(reason);
+            kprintln!(
+                "FORGEFRAME: m3d fs close refused pid={} reason={} fd={} ret={}",
+                pid,
+                reason,
+                fd,
+                code
+            );
+            fds[index] = FdEntry::CLOSED;
+            return code as u64;
+        }
+    }
     fds[index] = FdEntry::CLOSED;
     kprintln!("FORGEFRAME: m3d fs close pid={} fd={} ok=yes", pid, fd);
     0

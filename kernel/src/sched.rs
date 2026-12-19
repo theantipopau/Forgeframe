@@ -312,10 +312,50 @@ static FS_LOCK_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_WAITERS: AtomicU64 = AtomicU64::new(0);
 static SLEEP_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static SLEEP_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "m4f-stress-test")]
+static STRESS_SLEEP_WAKES: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "m4f-stress-test")]
+static STRESS_SLEEP_MAX_LATE: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
 static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
 static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
 static DISK_TIMEOUT_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
 const DISK_WAIT_TIMEOUT_TICKS: u64 = 200;
 static mut FS_LOCK_HELD: bool = false;
 
@@ -436,6 +476,15 @@ extern "C" {
         root: u64,
         kernel_stack_top: u64,
     );
+    #[cfg(any(
+        not(feature = "qemu-test-exit"),
+        feature = "m3c-gate-test",
+        feature = "m3d-gate-test",
+        feature = "m3e-gate-test",
+        feature = "m4c-gate-test",
+        feature = "m4e-gate-test",
+        feature = "m4f-gate-test"
+    ))]
     fn forgeframe_save_continuation(continuation: *mut KernelContinuation) -> u64;
     fn forgeframe_resume_kernel_continuation(
         continuation: *const KernelContinuation,
@@ -681,18 +730,54 @@ pub fn wake_disk_waiters_from_irq() -> bool {
     complete_disk_waits_at(crate::timer::ticks())
 }
 
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
 pub fn disk_block_count() -> u64 {
     DISK_BLOCKS.load(Ordering::Relaxed)
 }
 
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
 pub fn disk_irq_wakeup_count() -> u64 {
     DISK_IRQ_WAKEUPS.load(Ordering::Relaxed)
 }
 
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
 pub fn disk_timeout_wakeup_count() -> u64 {
     DISK_TIMEOUT_WAKEUPS.load(Ordering::Relaxed)
 }
 
+#[cfg(any(
+    not(feature = "qemu-test-exit"),
+    feature = "m3c-gate-test",
+    feature = "m3d-gate-test",
+    feature = "m3e-gate-test",
+    feature = "m4c-gate-test",
+    feature = "m4e-gate-test",
+    feature = "m4f-gate-test"
+))]
 pub fn disk_idle_halt_count() -> u64 {
     DISK_WAIT_HALTS.load(Ordering::Relaxed)
 }
@@ -1310,6 +1395,25 @@ fn complete_sleeps() {
         if slices_asleep != 0 || run_asleep != 0 {
             SLEEP_VIOLATIONS.fetch_add(1, Ordering::Relaxed);
         }
+        #[cfg(feature = "m4f-stress-test")]
+        {
+            let _ = pid;
+            let late = now.saturating_sub(deadline);
+            STRESS_SLEEP_WAKES.fetch_add(1, Ordering::Relaxed);
+            let mut current = STRESS_SLEEP_MAX_LATE.load(Ordering::Relaxed);
+            while late > current {
+                match STRESS_SLEEP_MAX_LATE.compare_exchange_weak(
+                    current,
+                    late,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(next) => current = next,
+                }
+            }
+        }
+        #[cfg(not(feature = "m4f-stress-test"))]
         kprintln!(
             "FORGEFRAME: m4a sleep done pid={} deadline={} now={} slices-while-asleep={} run-ticks-while-asleep={}",
             pid,
@@ -1414,6 +1518,9 @@ pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
     pcb.slice_used = 0;
     pcb.state = ProcessState::BlockedSleep;
     SLEEP_BLOCKS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(feature = "m4f-stress-test")]
+    let _ = pid;
+    #[cfg(not(feature = "m4f-stress-test"))]
     kprintln!(
         "FORGEFRAME: m4a sleep block pid={} ticks={} now={} deadline={} state=blocked-sleep",
         pid,
@@ -1915,6 +2022,7 @@ pub fn wake_console_reader_from_irq() {
         if pcb.state == ProcessState::BlockedConsole {
             pcb.state = ProcessState::Ready;
             pcb.console_pending = true;
+            note_irq_wake();
             return;
         }
         slot += 1;
@@ -2637,12 +2745,11 @@ fn idle_halt_once() {
     }
     IDLE_HALTS.fetch_add(1, Ordering::Relaxed);
     // SAFETY: all IDT gates and timer sources are ready; the scheduler loop
-    // has no half-updated state while halted. `sti; hlt` is one instruction
-    // pair so a pending IRQ wakes the halt instead of landing between them.
+    // has no half-updated state while halted. `sti; hlt; cli` enables the
+    // pending-IRQ window only for that pair after the IF=0 ready check.
     unsafe {
         cpu::wait_for_interrupt();
     }
-    cpu::disable_interrupts();
 }
 
 /// Earliest timer deadline among sleeping processes. Interrupt-blocked
@@ -2696,7 +2803,16 @@ fn idle_wait(loop_deadline: Option<u64>) {
         combine_deadline(loop_deadline, next_sleep_deadline()),
         next_disk_deadline(),
     );
-    let _ = crate::timer::arm_idle_until(deadline);
+    if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
+        // The earliest deadline is already due: re-run completions instead of
+        // halting with an expired deadline.
+        return;
+    }
+    // Interrupts are off from the caller's ready check through here, so this
+    // final check and the `sti; hlt` inside idle_halt_once are atomic.
+    if pick_ready().is_some() {
+        return;
+    }
     idle_halt_once();
 }
 
@@ -2968,11 +3084,22 @@ pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     while timer::ticks() < target {
         // Treat the probe target as a deadline so one shot covers the gap.
         let deadline = combine_deadline(Some(target), next_sleep_deadline());
-        let _ = crate::timer::arm_idle_until(deadline);
+        if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
+            continue;
+        }
         idle_halt_once();
         halts += 1;
     }
     (before, timer::ticks(), halts)
+}
+
+/// M4F stress gate: completed sleep deadline wakes and worst lateness in ticks.
+#[cfg(feature = "m4f-stress-test")]
+pub fn stress_sleep_stats() -> (u64, u64) {
+    (
+        STRESS_SLEEP_WAKES.load(Ordering::Relaxed),
+        STRESS_SLEEP_MAX_LATE.load(Ordering::Relaxed),
+    )
 }
 
 #[cfg(feature = "m2c-gate-test")]

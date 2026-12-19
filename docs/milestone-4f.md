@@ -167,6 +167,24 @@ included).
   the `m4f tickless mode=oneshot` line, which is emitted only at the later
   idle-task wave.
 
+### Stabilisation gate coverage
+
+- M4F stress gate (`scripts/m4f_stress_test.py`, `--m4f-stress` image):
+  10,000 sleep/wake cycles (7 sleepers x 1,429 one-tick sleeps, tolerance
+  2 ticks, observed max lateness 0), 10,000 acknowledged mouse input/wake
+  cycles and 2,000 exact QMP-typed characters with mouse motion. Passing
+  runs report 10,003 sleep wakes, 15,000 input events pushed (including the
+  typing phase), 0 dropped/pending, ticks advancing, exit QEMU 87.
+- M4C gate waits were reduced from the f1468d6 values (30/30/30/25 s) after the
+  timer and i8042 fixes; the current 5 s count, 10 s marker, 25 s phase and
+  4 s cursor waits passed 10 of 10 runs at 512 MiB 800x600.
+- `scripts/smoke_test.py` now waits for the complete forbidden-marker line
+  (including the trailing newline) before stopping QEMU for a negative-control
+  failure, so a truncated serial prefix cannot fail the gate spuriously.
+- Every `scripts/test.sh` run writes serial logs, QMP logs, screenshots,
+  scratch/FAT images and FAT32 reports under its own unique
+  `build/logs/run-<UTCstamp>-<pid>/` directory.
+
 ### Invalid-icon log line
 
 The invalid-icon log line is emitted as

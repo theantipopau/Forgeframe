@@ -787,10 +787,7 @@ def run_dirty_probe(image: str, log_prefix: str, memory: str, machine: str, time
         "FORGEFRAME: m3d gate exit via port 0xf4 code=0x22" in text and "FORGEFRAME: FATAL:" not in text,
         "dirty: dirty probe exits cleanly via port 0xf4 code 0x22",
     )
-    try:
-        os.remove(dirty_path)
-    except OSError:
-        pass
+    # Keep the dirty FAT scratch image as per-run evidence.
 
 
 def run_shell_checks(shell_image: str, log_prefix: str, timeout: float, checks: Checks) -> None:
@@ -895,11 +892,8 @@ def run_shell_checks(shell_image: str, log_prefix: str, timeout: float, checks: 
         checks.ok(False, "shell: 7-Zip is available")
     # FAT copy/FSInfo/chain audit is informational only here: a normal image
     # stopped by the harness has no clean-unmount command, so the clean bit is
-    # expected to stay clear (dirty) rather than being fsck-ed.
-    try:
-        os.remove(scratch)
-    except OSError:
-        pass
+    # expected to stay clear (dirty) rather than being fsck-ed. The shell FAT
+    # scratch image is kept as per-run evidence.
 
 
 def main() -> int:

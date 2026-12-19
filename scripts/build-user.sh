@@ -41,6 +41,7 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m4c-files build/user
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4c-test-client build/user/m4c-test-client.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4e-cap-probe build/user/m4e-cap-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4f-probe build/user/m4f-probe.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m4f-stress build/user/m4f-stress.elf
 python scripts/ramfs_image.py \
     --source-dir user/ramfs \
     --out build/user/ramfs.img \

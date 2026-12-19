@@ -899,7 +899,7 @@ def main() -> int:
     log_path = args.log_prefix + ".log"
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.png_prefix)), exist_ok=True)
-    scratch = os.path.join(ROOT, "build", "logs", f"m4c-scratch-{args.memory}-{w}x{h}.img")
+    scratch = args.log_prefix + "-scratch.img"
     generate_scratch(scratch)
 
     checks = m4a.Checks()

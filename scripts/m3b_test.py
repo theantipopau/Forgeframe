@@ -39,6 +39,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
 import ovmf  # noqa: E402
+import evidence  # noqa: E402
 import qemu as qemu_mod  # noqa: E402
 
 GATE_EXIT = 63  # (0x1F << 1) | 1
@@ -146,9 +147,16 @@ class Guest:
             raise RuntimeError("could not connect to the QEMU serial TCP socket")
         self.qmp = socket.create_connection(("127.0.0.1", self.qmp_port), timeout=5.0)
         self.qmp_file = self.qmp.makefile("rb")
+        qmp_log_path = evidence.qmp_log_for(log_path)
+        os.makedirs(os.path.dirname(os.path.abspath(qmp_log_path)), exist_ok=True)
+        self.qmp_log_handle = open(qmp_log_path, "a", encoding="utf-8", errors="replace")
         greeting = self.qmp_file.readline()
         if not greeting:
             raise RuntimeError("QEMU QMP did not send a greeting")
+        self.qmp_log_handle.write(
+            f"{time.monotonic():.6f} < {greeting.decode('utf-8', errors='replace').strip()}\n"
+        )
+        self.qmp_log_handle.flush()
         self.qmp_call("qmp_capabilities", {})
 
     def _kill(self) -> None:
@@ -167,6 +175,8 @@ class Guest:
         except OSError:
             pass
         try:
+            if hasattr(self, "qmp_log_handle"):
+                self.qmp_log_handle.close()
             if hasattr(self, "qmp_file"):
                 self.qmp_file.close()
             if hasattr(self, "qmp"):
@@ -243,13 +253,19 @@ class Guest:
     def qmp_call(self, execute: str, arguments: dict):
         self.qmp_id += 1
         request = {"execute": execute, "arguments": arguments, "id": self.qmp_id}
-        self.qmp.sendall((json.dumps(request) + "\n").encode("utf-8"))
+        request_text = json.dumps(request)
+        self.qmp_log_handle.write(f"{time.monotonic():.6f} > {request_text}\n")
+        self.qmp_log_handle.flush()
+        self.qmp.sendall((request_text + "\n").encode("utf-8"))
         while True:
             line = self.qmp_file.readline()
             if not line:
                 raise RuntimeError("QMP connection closed")
+            line_text = line.decode("utf-8", errors="replace").strip()
+            self.qmp_log_handle.write(f"{time.monotonic():.6f} < {line_text}\n")
+            self.qmp_log_handle.flush()
             try:
-                message = json.loads(line.decode("utf-8", errors="replace"))
+                message = json.loads(line_text)
             except json.JSONDecodeError:
                 continue
             if message.get("id") == self.qmp_id:

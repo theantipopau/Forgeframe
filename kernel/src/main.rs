@@ -40,6 +40,7 @@ mod acpi;
 mod arch;
 mod console;
 mod display;
+mod i8042;
 mod input;
 mod ioapic;
 mod keyboard;
@@ -67,6 +68,8 @@ mod m4c_tests;
 mod m4e_tests;
 #[cfg(feature = "m4f-gate-test")]
 mod m4f_tests;
+#[cfg(feature = "m4f-stress-test")]
+mod m4f_stress_tests;
 mod supervisor;
 #[cfg(feature = "m3b-gate-test")]
 mod m3b_tests;
@@ -187,12 +190,13 @@ const _: () = {
     let m4c_gate = cfg!(feature = "m4c-gate-test") as u8;
     let m4e_gate = cfg!(feature = "m4e-gate-test") as u8;
     let m4f_gate = cfg!(feature = "m4f-gate-test") as u8;
+    let m4f_stress = cfg!(feature = "m4f-stress-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8
-        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate);
+        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress);
     assert!(
         m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c + m3d + m3e
-            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate
+            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress
             <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
@@ -213,6 +217,7 @@ const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
     || cfg!(feature = "m4c-gate-test")
     || cfg!(feature = "m4e-gate-test")
     || cfg!(feature = "m4f-gate-test")
+    || cfg!(feature = "m4f-stress-test")
     || !cfg!(any(
         feature = "m1a-pf-test",
         feature = "m1a-gp-test",
@@ -325,7 +330,8 @@ pub extern "C" fn kernel_main() -> ! {
         feature = "m4d-gate-test",
         feature = "m4c-gate-test",
         feature = "m4e-gate-test",
-        feature = "m4f-gate-test"
+        feature = "m4f-gate-test",
+        feature = "m4f-stress-test"
     ))]
     kprintln!(
         "FORGEFRAME: boot profile={} cmdline-bytes={}",
@@ -676,7 +682,8 @@ fn m3b_init() -> Result<(), &'static str> {
         || cfg!(feature = "m4d-gate-test")
         || cfg!(feature = "m4c-gate-test")
         || cfg!(feature = "m4e-gate-test")
-        || cfg!(feature = "m4f-gate-test");
+        || cfg!(feature = "m4f-gate-test")
+        || cfg!(feature = "m4f-stress-test");
     // SAFETY: IDT is installed and interrupts are disabled; this is boot.
     if !unsafe { idt::install_ioapic_gates(include_mouse) } {
         return Err("idt-gates");
@@ -887,6 +894,11 @@ fn run_exception_test() {
     m4f_tests::run_gate()
 }
 
+#[cfg(feature = "m4f-stress-test")]
+fn run_exception_test() {
+    m4f_stress_tests::run_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -929,6 +941,7 @@ fn run_exception_test() {
     feature = "m4d-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m4f-stress-test"
 )))]
 fn run_exception_test() {}

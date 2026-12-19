@@ -67,7 +67,7 @@
 #      independent FAT copy/chain/FSInfo audit, warm boot verifies persistence
 #      on the same image, a dirty copy proves read-only mount without writes,
 #      and the normal-build shell exercises /ram and /disk commands,
-#  18. record a resource baseline to build/logs/resources.txt on every run,
+#  18. record a resource baseline to <run-dir>/resources.txt on every run,
 #      including early failures. It includes the bytes of the files on the ESP,
 #      the size of a separate stripped release kernel ELF, and the heap stats
 #      at BOOT COMPLETE. These numbers are recorded, not gated.
@@ -106,7 +106,13 @@
 #      IRQs, clock minute wake, 1-second sleep probe, uptime against elapsed
 #      time, shell/Files/toolkit layout logs, scale-aware QMP flyout
 #      interaction, screenshots and pixel checks at every scale, no leaks and
-#      exit 85.
+#      exit 85,
+#  24. run the M4F stabilisation stress gate at 512 MiB: 10,000 sleep/wake
+#      cycles with tickless idle on (tick count advancing, max lateness <= 2
+#      ticks), 10,000 acknowledged mouse input/wake cycles, and 2,000 exact
+#      QMP-typed characters while moving the mouse. Every gate writes serial
+#      logs, QMP logs, screenshots, scratch/FAT images and reports under the
+#      unique per-run evidence directory.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -116,11 +122,16 @@ TIMEOUT="${TIMEOUT:-120}"
 IMAGE="build/forgeframe-test.img"
 STRIPPED_ELF="build/forgeframe-kernel-stripped.elf"
 mkdir -p build/logs
+RUN_STAMP="$(date -u +%Y%m%d-%H%M%S)"
+RUN_DIR="build/logs/run-${RUN_STAMP}-$$"
+mkdir -p "$RUN_DIR" "$RUN_DIR/screenshots"
+export FORGEFRAME_RUN_DIR="$ROOT/$RUN_DIR"
+echo "EVIDENCE: per-run evidence directory: $RUN_DIR (serial logs, QMP logs, scratch/FAT images and reports)"
 
 # Start every run with no stale report, smoke logs, or stripped ELF: the
-# resource report must describe this run only.
-rm -f build/logs/resources.txt build/logs/smoke.log build/logs/smoke-timestamps.txt \
-    "$STRIPPED_ELF" build/logs/stripped-release.log
+# resource report must describe this run only (the run directory is unique).
+rm -f "$RUN_DIR/resources.txt" "$RUN_DIR/smoke.log" "$RUN_DIR/smoke-timestamps.txt" \
+    "$STRIPPED_ELF" "$RUN_DIR/stripped-release.log"
 
 # Resource report: recorded on every run, never a pass/fail gate yet. Call it
 # right after the smoke boot, or before any early exit, while the kernel ELF
@@ -129,16 +140,16 @@ record_resources() {
     echo ""
     echo "== resource report: record baseline values, do not gate on them =="
     if python scripts/resources.py \
-        --smoke-log build/logs/smoke.log \
-        --timestamps build/logs/smoke-timestamps.txt \
+        --smoke-log $RUN_DIR/smoke.log \
+        --timestamps $RUN_DIR/smoke-timestamps.txt \
         --elf kernel/target/x86_64-unknown-none/release/forgeframe-kernel \
         --stripped-elf "$STRIPPED_ELF" \
         --image "$IMAGE" \
         --memory 256M \
-        --out build/logs/resources.txt; then
-        echo "RESOURCE REPORT: RECORDED (build/logs/resources.txt; values are not gated)"
+        --out $RUN_DIR/resources.txt; then
+        echo "RESOURCE REPORT: RECORDED ($RUN_DIR/resources.txt; values are not gated)"
     else
-        echo "RESOURCE REPORT: WARN (could not record build/logs/resources.txt; the suite continues)"
+        echo "RESOURCE REPORT: WARN (could not record $RUN_DIR/resources.txt; the suite continues)"
     fi
 }
 
@@ -161,7 +172,7 @@ build_stripped_release() {
         CARGO_TARGET_DIR=../build/stripped-target \
             cargo build --release --target x86_64-unknown-none \
             --config 'profile.release.strip="symbols"'
-    ) > build/logs/stripped-release.log 2>&1; then
+    ) > $RUN_DIR/stripped-release.log 2>&1; then
         if cp build/stripped-target/x86_64-unknown-none/release/forgeframe-kernel "$STRIPPED_ELF"; then
             echo "STRIPPED RELEASE KERNEL: RECORDED ($STRIPPED_ELF)"
         else
@@ -170,7 +181,7 @@ build_stripped_release() {
         fi
     else
         rm -f "$STRIPPED_ELF"
-        echo "STRIPPED RELEASE KERNEL: WARN (build failed; report will say unknown; see build/logs/stripped-release.log)"
+        echo "STRIPPED RELEASE KERNEL: WARN (build failed; report will say unknown; see $RUN_DIR/stripped-release.log)"
     fi
 }
 build_stripped_release
@@ -195,15 +206,15 @@ echo "== positive control: real boot must pass =="
 python scripts/smoke_test.py \
     "${EXPECT[@]}" \
     --image "$IMAGE" \
-    --log build/logs/smoke.log \
-    --timestamps build/logs/smoke-timestamps.txt \
+    --log $RUN_DIR/smoke.log \
+    --timestamps $RUN_DIR/smoke-timestamps.txt \
     --timeout "$TIMEOUT"
 POSITIVE=$?
 
 if [[ $POSITIVE -ne 0 ]]; then
     echo ""
     echo "BUILD: PASS"
-    echo "POSITIVE CONTROL: FAIL (see build/logs/smoke.log)"
+    echo "POSITIVE CONTROL: FAIL (see $RUN_DIR/smoke.log)"
     echo "SMOKE TEST: FAIL"
     record_resources
     exit 1
@@ -214,14 +225,14 @@ echo "== positive control at 512 MiB: real boot must pass =="
 python scripts/smoke_test.py \
     "${EXPECT[@]}" \
     --image "$IMAGE" \
-    --log build/logs/smoke-512M.log \
+    --log $RUN_DIR/smoke-512M.log \
     --memory 512M \
     --timeout "$TIMEOUT"
 POSITIVE_512=$?
 
 if [[ $POSITIVE_512 -ne 0 ]]; then
     echo ""
-    echo "SMOKE TEST: FAIL (512 MiB boot, see build/logs/smoke-512M.log)"
+    echo "SMOKE TEST: FAIL (512 MiB boot, see $RUN_DIR/smoke-512M.log)"
     record_resources
     exit 1
 fi
@@ -232,7 +243,7 @@ python scripts/smoke_test.py \
     "${EXPECT[@]}" \
     --expect "FORGEFRAME: NEGATIVE CONTROL MARKER THAT CANNOT APPEAR" \
     --image "$IMAGE" \
-    --log build/logs/negative-control.log \
+    --log $RUN_DIR/negative-control.log \
     --timeout "$TIMEOUT"
 NEGATIVE=$?
 
@@ -243,7 +254,7 @@ if [[ $NEGATIVE -eq 0 ]]; then
     exit 1
 fi
 
-if ! grep -q "FORGEFRAME: BOOT COMPLETE" build/logs/negative-control.log; then
+if ! grep -q "FORGEFRAME: BOOT COMPLETE" $RUN_DIR/negative-control.log; then
     echo "NEGATIVE CONTROL: INVALID (the boot never reached the kernel, so the"
     echo "                          failure did not test the marker check)"
     record_resources
@@ -271,11 +282,11 @@ for kind in pf gp df rsp rodata exec guard hhdm; do
     esac
     for size in "${sizes[@]}"; do
         label="$kind"
-        log="build/logs/exception-$kind.log"
+        log="$RUN_DIR/exception-$kind.log"
         extra=()
         if [[ -n "$size" ]]; then
             label="$kind-$size"
-            log="build/logs/exception-$kind-$size.log"
+            log="$RUN_DIR/exception-$kind-$size.log"
             extra=(--memory "$size")
         fi
 
@@ -303,7 +314,7 @@ done
 
 if [[ $EXCEPTION_FAIL -ne 0 ]]; then
     echo ""
-    echo "EXCEPTION TESTS: FAIL (see build/logs/exception-*.log)"
+    echo "EXCEPTION TESTS: FAIL (see $RUN_DIR/exception-*.log)"
     exit 1
 fi
 
@@ -312,12 +323,12 @@ fi
 echo ""
 echo "== exception negative control: the GP gate must reject the #PF log =="
 if python scripts/exception_test.py --kind gp --log-only \
-    --log build/logs/exception-pf.log \
-    > build/logs/exception-negative-control.log 2>&1; then
+    --log $RUN_DIR/exception-pf.log \
+    > $RUN_DIR/exception-negative-control.log 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #GP gate accepted a #PF log)"
     exit 1
 fi
-if ! grep -q "EXCEPTION GP: FAIL" build/logs/exception-negative-control.log; then
+if ! grep -q "EXCEPTION GP: FAIL" $RUN_DIR/exception-negative-control.log; then
     echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -333,49 +344,49 @@ mutate_hex() {  # <log> <key> <delta> <out>
 
 echo ""
 echo "== exception negative controls: a mutated value must fail the gate =="
-if ! mutate_hex build/logs/exception-pf.log "EXCEPTION cr2" 4096 build/logs/exception-negative-cr2.log; then
+if ! mutate_hex $RUN_DIR/exception-pf.log "EXCEPTION cr2" 4096 $RUN_DIR/exception-negative-cr2.log; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the CR2 value)"
     exit 1
 fi
 if python scripts/exception_test.py --kind pf --log-only \
-    --log build/logs/exception-negative-cr2.log \
-    > build/logs/exception-negative-cr2.txt 2>&1; then
+    --log $RUN_DIR/exception-negative-cr2.log \
+    > $RUN_DIR/exception-negative-cr2.txt 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #PF gate accepted a wrong CR2)"
     exit 1
 fi
-if ! grep -q "EXCEPTION PF: FAIL" build/logs/exception-negative-cr2.txt; then
+if ! grep -q "EXCEPTION PF: FAIL" $RUN_DIR/exception-negative-cr2.txt; then
     echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
 echo "EXCEPTION NEGATIVE CONTROL: PASS (a wrong CR2 fails the #PF gate)"
 
-if ! mutate_hex build/logs/exception-df.log "EXCEPTION handler_stack" 4096 build/logs/exception-negative-ist.log; then
+if ! mutate_hex $RUN_DIR/exception-df.log "EXCEPTION handler_stack" 4096 $RUN_DIR/exception-negative-ist.log; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the #DF handler stack)"
     exit 1
 fi
 if python scripts/exception_test.py --kind df --log-only \
-    --log build/logs/exception-negative-ist.log \
-    > build/logs/exception-negative-ist.txt 2>&1; then
+    --log $RUN_DIR/exception-negative-ist.log \
+    > $RUN_DIR/exception-negative-ist.txt 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the #DF gate accepted a stack outside the IST)"
     exit 1
 fi
-if ! grep -q "EXCEPTION DF: FAIL" build/logs/exception-negative-ist.txt; then
+if ! grep -q "EXCEPTION DF: FAIL" $RUN_DIR/exception-negative-ist.txt; then
     echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
 echo "EXCEPTION NEGATIVE CONTROL: PASS (a #DF handler stack outside the IST fails the gate)"
 
-if ! mutate_hex build/logs/exception-rsp.log "EXCEPTION interrupted_rsp" 16 build/logs/exception-negative-rsp.log; then
+if ! mutate_hex $RUN_DIR/exception-rsp.log "EXCEPTION interrupted_rsp" 16 $RUN_DIR/exception-negative-rsp.log; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the saved-RSP value)"
     exit 1
 fi
 if python scripts/exception_test.py --kind rsp --log-only \
-    --log build/logs/exception-negative-rsp.log \
-    > build/logs/exception-negative-rsp.txt 2>&1; then
+    --log $RUN_DIR/exception-negative-rsp.log \
+    > $RUN_DIR/exception-negative-rsp.txt 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the saved-RSP gate accepted a wrong RSP)"
     exit 1
 fi
-if ! grep -q "EXCEPTION RSP: FAIL" build/logs/exception-negative-rsp.txt; then
+if ! grep -q "EXCEPTION RSP: FAIL" $RUN_DIR/exception-negative-rsp.txt; then
     echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -386,12 +397,12 @@ echo "EXCEPTION NEGATIVE CONTROL: PASS (a wrong saved RSP fails the regression g
 echo ""
 echo "== exception negative control: the exec gate must reject the rodata log =="
 if python scripts/exception_test.py --kind exec --log-only \
-    --log build/logs/exception-rodata-256M.log \
-    > build/logs/exception-negative-exec.txt 2>&1; then
+    --log $RUN_DIR/exception-rodata-256M.log \
+    > $RUN_DIR/exception-negative-exec.txt 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the exec gate accepted a rodata log)"
     exit 1
 fi
-if ! grep -q "EXCEPTION EXEC: FAIL" build/logs/exception-negative-exec.txt; then
+if ! grep -q "EXCEPTION EXEC: FAIL" $RUN_DIR/exception-negative-exec.txt; then
     echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -399,17 +410,17 @@ echo "EXCEPTION NEGATIVE CONTROL: PASS (a rodata log does not satisfy the exec g
 
 echo ""
 echo "== exception negative control: a wrong guard CR2 must fail the gate =="
-if ! mutate_hex build/logs/exception-guard-256M.log "EXCEPTION cr2" 4096 build/logs/exception-negative-guard.log; then
+if ! mutate_hex $RUN_DIR/exception-guard-256M.log "EXCEPTION cr2" 4096 $RUN_DIR/exception-negative-guard.log; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the guard CR2)"
     exit 1
 fi
 if python scripts/exception_test.py --kind guard --log-only \
-    --log build/logs/exception-negative-guard.log \
-    > build/logs/exception-negative-guard.txt 2>&1; then
+    --log $RUN_DIR/exception-negative-guard.log \
+    > $RUN_DIR/exception-negative-guard.txt 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the guard gate accepted a CR2 outside the guard)"
     exit 1
 fi
-if ! grep -q "EXCEPTION GUARD: FAIL" build/logs/exception-negative-guard.txt; then
+if ! grep -q "EXCEPTION GUARD: FAIL" $RUN_DIR/exception-negative-guard.txt; then
     echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -417,17 +428,17 @@ echo "EXCEPTION NEGATIVE CONTROL: PASS (a CR2 outside the guard fails the gate)"
 
 echo ""
 echo "== exception negative control: a wrong HHDM alias CR2 must fail the gate =="
-if ! mutate_hex build/logs/exception-hhdm-256M.log "EXCEPTION cr2" 4096 build/logs/exception-negative-hhdm.log; then
+if ! mutate_hex $RUN_DIR/exception-hhdm-256M.log "EXCEPTION cr2" 4096 $RUN_DIR/exception-negative-hhdm.log; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (could not mutate the HHDM alias CR2)"
     exit 1
 fi
 if python scripts/exception_test.py --kind hhdm --log-only \
-    --log build/logs/exception-negative-hhdm.log \
-    > build/logs/exception-negative-hhdm.txt 2>&1; then
+    --log $RUN_DIR/exception-negative-hhdm.log \
+    > $RUN_DIR/exception-negative-hhdm.txt 2>&1; then
     echo "EXCEPTION NEGATIVE CONTROL: FAIL (the HHDM gate accepted a wrong CR2)"
     exit 1
 fi
-if ! grep -q "EXCEPTION HHDM: FAIL" build/logs/exception-negative-hhdm.txt; then
+if ! grep -q "EXCEPTION HHDM: FAIL" $RUN_DIR/exception-negative-hhdm.txt; then
     echo "EXCEPTION NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -453,7 +464,7 @@ for size in 256M 512M; do
     echo "== M1B frame allocator: $size =="
     python scripts/frame_test.py \
         --image build/forgeframe-test-frame.img \
-        --log "build/logs/frames-$size.log" \
+        --log "$RUN_DIR/frames-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -463,7 +474,7 @@ done
 
 if [[ $FRAME_FAIL -ne 0 ]]; then
     echo ""
-    echo "FRAME ALLOCATOR: FAIL (see build/logs/frames-*.log)"
+    echo "FRAME ALLOCATOR: FAIL (see $RUN_DIR/frames-*.log)"
     exit 1
 fi
 
@@ -479,17 +490,17 @@ mutate_decimal() {  # <log> <key> <delta> <out>
 
 echo ""
 echo "== M1B negative control: a wrong total must fail the host check =="
-if ! mutate_decimal build/logs/frames-256M.log "total" 1 build/logs/frames-negative-total.log; then
+if ! mutate_decimal $RUN_DIR/frames-256M.log "total" 1 $RUN_DIR/frames-negative-total.log; then
     echo "M1B NEGATIVE CONTROL: FAIL (could not mutate the total)"
     exit 1
 fi
 if python scripts/frame_test.py --log-only \
-    --log build/logs/frames-negative-total.log \
-    > build/logs/frames-negative-total.txt 2>&1; then
+    --log $RUN_DIR/frames-negative-total.log \
+    > $RUN_DIR/frames-negative-total.txt 2>&1; then
     echo "M1B NEGATIVE CONTROL: FAIL (the gate accepted a wrong total frame count)"
     exit 1
 fi
-if ! grep -q "FRAME ALLOCATOR: FAIL" build/logs/frames-negative-total.txt; then
+if ! grep -q "FRAME ALLOCATOR: FAIL" $RUN_DIR/frames-negative-total.txt; then
     echo "M1B NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -498,21 +509,21 @@ echo "M1B NEGATIVE CONTROL: PASS (a wrong total fails the host-side count check)
 echo ""
 echo "== M1B negative control: an object marked available must fail =="
 if ! sed '0,/all-unavailable=yes/s//all-unavailable=no/' \
-    build/logs/frames-256M.log > build/logs/frames-negative-object.log; then
+    $RUN_DIR/frames-256M.log > $RUN_DIR/frames-negative-object.log; then
     echo "M1B NEGATIVE CONTROL: FAIL (could not mutate the object line)"
     exit 1
 fi
-if cmp -s build/logs/frames-256M.log build/logs/frames-negative-object.log; then
+if cmp -s $RUN_DIR/frames-256M.log $RUN_DIR/frames-negative-object.log; then
     echo "M1B NEGATIVE CONTROL: FAIL (the object line was not mutated)"
     exit 1
 fi
 if python scripts/frame_test.py --log-only \
-    --log build/logs/frames-negative-object.log \
-    > build/logs/frames-negative-object.txt 2>&1; then
+    --log $RUN_DIR/frames-negative-object.log \
+    > $RUN_DIR/frames-negative-object.txt 2>&1; then
     echo "M1B NEGATIVE CONTROL: FAIL (the gate accepted an available protected frame)"
     exit 1
 fi
-if ! grep -q "FRAME ALLOCATOR: FAIL" build/logs/frames-negative-object.txt; then
+if ! grep -q "FRAME ALLOCATOR: FAIL" $RUN_DIR/frames-negative-object.txt; then
     echo "M1B NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -536,7 +547,7 @@ for size in 256M 512M; do
     echo "== M1D timer: $size =="
     python scripts/timer_test.py \
         --image build/forgeframe-test-timer.img \
-        --log "build/logs/timer-$size.log" \
+        --log "$RUN_DIR/timer-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -546,7 +557,7 @@ done
 
 if [[ $TIMER_FAIL -ne 0 ]]; then
     echo ""
-    echo "TIMER: FAIL (see build/logs/timer-*.log)"
+    echo "TIMER: FAIL (see $RUN_DIR/timer-*.log)"
     exit 1
 fi
 
@@ -561,12 +572,12 @@ if ! ./scripts/build.sh --x2apic; then
 fi
 python scripts/x2apic_test.py \
     --image build/forgeframe-test-x2apic.img \
-    --log build/logs/x2apic-max.log \
+    --log $RUN_DIR/x2apic-max.log \
     --cpu max \
     --timeout "$TIMEOUT"
 X2APIC_STATUS=$?
 if [[ $X2APIC_STATUS -eq 1 ]]; then
-    echo "X2APIC: FAIL (see build/logs/x2apic-max.log)"
+    echo "X2APIC: FAIL (see $RUN_DIR/x2apic-max.log)"
     exit 1
 elif [[ $X2APIC_STATUS -eq 3 ]]; then
     echo "X2APIC: NOT VERIFIED (this QEMU CPU model has no x2APIC; not counted as a pass)"
@@ -582,7 +593,7 @@ if ! ./scripts/build.sh --timer-masked; then
 fi
 python scripts/timer_test.py \
     --image build/forgeframe-test-timer-masked.img \
-    --log build/logs/timer-masked.log \
+    --log $RUN_DIR/timer-masked.log \
     --timeout 30 \
     --expect-timeout
 if [[ $? -ne 0 ]]; then
@@ -611,7 +622,7 @@ for size in 256M 512M; do
     echo "== M1E APIC timer: $size =="
     python scripts/apic_timer_test.py \
         --image build/forgeframe-test-apic-timer.img \
-        --log "build/logs/apic-timer-$size.log" \
+        --log "$RUN_DIR/apic-timer-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -621,7 +632,7 @@ done
 
 if [[ $APIC_TIMER_FAIL -ne 0 ]]; then
     echo ""
-    echo "APIC TIMER: FAIL (see build/logs/apic-timer-*.log)"
+    echo "APIC TIMER: FAIL (see $RUN_DIR/apic-timer-*.log)"
     exit 1
 fi
 
@@ -636,7 +647,7 @@ if ! ./scripts/build.sh --apic-masked; then
 fi
 python scripts/apic_timer_test.py \
     --image build/forgeframe-test-apic-masked.img \
-    --log build/logs/apic-timer-masked.log \
+    --log $RUN_DIR/apic-timer-masked.log \
     --timeout 30 \
     --expect-timeout
 if [[ $? -ne 0 ]]; then
@@ -661,10 +672,10 @@ fi
 python scripts/stack_test.py \
     --kind overflow \
     --image build/forgeframe-test-stack-overflow.img \
-    --log build/logs/m1f-overflow.log \
+    --log $RUN_DIR/m1f-overflow.log \
     --timeout "$TIMEOUT"
 if [[ $? -ne 0 ]]; then
-    echo "M1F STACK OVERFLOW: FAIL (see build/logs/m1f-overflow.log)"
+    echo "M1F STACK OVERFLOW: FAIL (see $RUN_DIR/m1f-overflow.log)"
     exit 1
 fi
 
@@ -672,21 +683,21 @@ fi
 echo ""
 echo "== M1F negative control: a wrong overflow label must fail the gate =="
 if ! sed 's/label="kernel stack overflow"/label="unrelated overflow"/' \
-    build/logs/m1f-overflow.log > build/logs/m1f-negative-overflow.log; then
+    $RUN_DIR/m1f-overflow.log > $RUN_DIR/m1f-negative-overflow.log; then
     echo "M1F NEGATIVE CONTROL: FAIL (could not mutate the overflow label)"
     exit 1
 fi
-if cmp -s build/logs/m1f-overflow.log build/logs/m1f-negative-overflow.log; then
+if cmp -s $RUN_DIR/m1f-overflow.log $RUN_DIR/m1f-negative-overflow.log; then
     echo "M1F NEGATIVE CONTROL: FAIL (the overflow label was not mutated)"
     exit 1
 fi
 if python scripts/stack_test.py --kind overflow --log-only \
-    --log build/logs/m1f-negative-overflow.log \
-    > build/logs/m1f-negative-overflow.txt 2>&1; then
+    --log $RUN_DIR/m1f-negative-overflow.log \
+    > $RUN_DIR/m1f-negative-overflow.txt 2>&1; then
     echo "M1F NEGATIVE CONTROL: FAIL (the gate accepted a wrong overflow label)"
     exit 1
 fi
-if ! grep -q "M1F STACK OVERFLOW: FAIL" build/logs/m1f-negative-overflow.txt; then
+if ! grep -q "M1F STACK OVERFLOW: FAIL" $RUN_DIR/m1f-negative-overflow.txt; then
     echo "M1F NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -695,21 +706,21 @@ echo "M1F NEGATIVE CONTROL: PASS (a wrong overflow label fails the gate)"
 echo ""
 echo "== M1F negative control: a failed saved-RSP condition must fail the gate =="
 if ! sed 's/saved-rsp-in-overflow-range=yes/saved-rsp-in-overflow-range=no/; s/kernel-stack-overflow=yes/kernel-stack-overflow=no/' \
-    build/logs/m1f-overflow.log > build/logs/m1f-negative-rsp.log; then
+    $RUN_DIR/m1f-overflow.log > $RUN_DIR/m1f-negative-rsp.log; then
     echo "M1F NEGATIVE CONTROL: FAIL (could not mutate the saved-RSP condition)"
     exit 1
 fi
-if cmp -s build/logs/m1f-overflow.log build/logs/m1f-negative-rsp.log; then
+if cmp -s $RUN_DIR/m1f-overflow.log $RUN_DIR/m1f-negative-rsp.log; then
     echo "M1F NEGATIVE CONTROL: FAIL (the saved-RSP condition was not mutated)"
     exit 1
 fi
 if python scripts/stack_test.py --kind overflow --log-only \
-    --log build/logs/m1f-negative-rsp.log \
-    > build/logs/m1f-negative-rsp.txt 2>&1; then
+    --log $RUN_DIR/m1f-negative-rsp.log \
+    > $RUN_DIR/m1f-negative-rsp.txt 2>&1; then
     echo "M1F NEGATIVE CONTROL: FAIL (the gate accepted an overflow label with a failed condition)"
     exit 1
 fi
-if ! grep -q "M1F STACK OVERFLOW: FAIL" build/logs/m1f-negative-rsp.txt; then
+if ! grep -q "M1F STACK OVERFLOW: FAIL" $RUN_DIR/m1f-negative-rsp.txt; then
     echo "M1F NEGATIVE CONTROL: INVALID (the gate did not run and reject the log)"
     exit 1
 fi
@@ -726,7 +737,7 @@ for size in 256M 512M; do
     python scripts/stack_test.py \
         --kind load \
         --image build/forgeframe-test-stack-load.img \
-        --log "build/logs/m1f-load-$size.log" \
+        --log "$RUN_DIR/m1f-load-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -734,7 +745,7 @@ for size in 256M 512M; do
     fi
 done
 if [[ $STACK_LOAD_FAIL -ne 0 ]]; then
-    echo "M1F STACK LOAD: FAIL (see build/logs/m1f-load-*.log)"
+    echo "M1F STACK LOAD: FAIL (see $RUN_DIR/m1f-load-*.log)"
     exit 1
 fi
 echo ""
@@ -760,7 +771,7 @@ for size in 256M 512M; do
     python scripts/heap_test.py \
         --kind functional \
         --image build/forgeframe-test-heap.img \
-        --log "build/logs/heap-$size.log" \
+        --log "$RUN_DIR/heap-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -769,7 +780,7 @@ for size in 256M 512M; do
 done
 if [[ $HEAP_FAIL -ne 0 ]]; then
     echo ""
-    echo "M1G HEAP: FAIL (see build/logs/heap-*.log)"
+    echo "M1G HEAP: FAIL (see $RUN_DIR/heap-*.log)"
     exit 1
 fi
 echo ""
@@ -784,11 +795,11 @@ fi
 python scripts/heap_test.py \
     --kind irq-alloc \
     --image build/forgeframe-test-heap-irq-alloc.img \
-    --log build/logs/heap-irq-alloc.log \
+    --log $RUN_DIR/heap-irq-alloc.log \
     --timeout 45
 if [[ $? -ne 0 ]]; then
     echo ""
-    echo "M1G HEAP IRQ-ALLOC NEGATIVE: FAIL (see build/logs/heap-irq-alloc.log)"
+    echo "M1G HEAP IRQ-ALLOC NEGATIVE: FAIL (see $RUN_DIR/heap-irq-alloc.log)"
     exit 1
 fi
 
@@ -801,11 +812,11 @@ fi
 python scripts/heap_test.py \
     --kind uaf \
     --image build/forgeframe-test-heap-uaf.img \
-    --log build/logs/heap-uaf.log \
+    --log $RUN_DIR/heap-uaf.log \
     --timeout 45
 if [[ $? -ne 0 ]]; then
     echo ""
-    echo "M1G HEAP UAF NEGATIVE: FAIL (see build/logs/heap-uaf.log)"
+    echo "M1G HEAP UAF NEGATIVE: FAIL (see $RUN_DIR/heap-uaf.log)"
     exit 1
 fi
 
@@ -818,11 +829,11 @@ fi
 python scripts/heap_test.py \
     --kind oom-panic \
     --image build/forgeframe-test-heap-oom-panic.img \
-    --log build/logs/heap-oom-panic.log \
+    --log $RUN_DIR/heap-oom-panic.log \
     --timeout 45
 if [[ $? -ne 0 ]]; then
     echo ""
-    echo "M1G HEAP OOM PANIC: FAIL (see build/logs/heap-oom-panic.log)"
+    echo "M1G HEAP OOM PANIC: FAIL (see $RUN_DIR/heap-oom-panic.log)"
     exit 1
 fi
 
@@ -849,7 +860,7 @@ for size in 256M 512M; do
     python scripts/m2a_test.py \
         --kind gate \
         --image build/forgeframe-test-m2a-gate.img \
-        --log "build/logs/m2a-gate-$size.log" \
+        --log "$RUN_DIR/m2a-gate-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -858,7 +869,7 @@ for size in 256M 512M; do
 done
 if [[ $M2A_FAIL -ne 0 ]]; then
     echo ""
-    echo "M2A GATE: FAIL (see build/logs/m2a-gate-*.log)"
+    echo "M2A GATE: FAIL (see $RUN_DIR/m2a-gate-*.log)"
     exit 1
 fi
 echo ""
@@ -877,12 +888,12 @@ for kind in neg-user-bit neg-kernel-user-bit; do
         python scripts/m2a_test.py \
             --kind "$kind" \
             --image "build/forgeframe-test-m2a-$kind.img" \
-            --log "build/logs/m2a-$kind-$size.log" \
+            --log "$RUN_DIR/m2a-$kind-$size.log" \
             --memory "$size" \
             --timeout 45
         if [[ $? -ne 0 ]]; then
             echo ""
-            echo "M2A NEGATIVE ${kind^^}: FAIL (see build/logs/m2a-$kind-$size.log)"
+            echo "M2A NEGATIVE ${kind^^}: FAIL (see $RUN_DIR/m2a-$kind-$size.log)"
             exit 1
         fi
     done
@@ -916,7 +927,7 @@ for size in 256M 512M; do
     python scripts/m2b_test.py \
         --kind gate \
         --image build/forgeframe-test-m2b-gate.img \
-        --log "build/logs/m2b-gate-$size.log" \
+        --log "$RUN_DIR/m2b-gate-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -925,7 +936,7 @@ for size in 256M 512M; do
 done
 if [[ $M2B_FAIL -ne 0 ]]; then
     echo ""
-    echo "M2B GATE: FAIL (see build/logs/m2b-gate-*.log)"
+    echo "M2B GATE: FAIL (see $RUN_DIR/m2b-gate-*.log)"
     exit 1
 fi
 echo ""
@@ -934,23 +945,23 @@ echo "M2B GATE: PASS (256 MiB and 512 MiB)"
 echo ""
 echo "== M2B negative control: host ELF checker must reject a mutated segment permission =="
 if ! sed '0,/perms=r-x/s//perms=rw-/' \
-    build/logs/m2b-gate-256M.log > build/logs/m2b-negative-perms.log; then
+    $RUN_DIR/m2b-gate-256M.log > $RUN_DIR/m2b-negative-perms.log; then
     echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (could not mutate the permission)"
     exit 1
 fi
-if cmp -s build/logs/m2b-gate-256M.log build/logs/m2b-negative-perms.log; then
+if cmp -s $RUN_DIR/m2b-gate-256M.log $RUN_DIR/m2b-negative-perms.log; then
     echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (the permission was not mutated)"
     exit 1
 fi
 if python scripts/elf_check.py \
-    --log build/logs/m2b-negative-perms.log \
+    --log $RUN_DIR/m2b-negative-perms.log \
     --elf hello.elf=build/user/hello.elf \
     --elf user.elf=build/user/user.elf \
-    > build/logs/m2b-negative-perms.txt 2>&1; then
+    > $RUN_DIR/m2b-negative-perms.txt 2>&1; then
     echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (the checker accepted a wrong permission)"
     exit 1
 fi
-if ! grep -q "HOST ELF CHECK: FAIL" build/logs/m2b-negative-perms.txt; then
+if ! grep -q "HOST ELF CHECK: FAIL" $RUN_DIR/m2b-negative-perms.txt; then
     echo "M2B HOST CHECK NEGATIVE CONTROL: INVALID (the checker did not run and reject the log)"
     exit 1
 fi
@@ -959,23 +970,23 @@ echo "M2B HOST CHECK NEGATIVE CONTROL: PASS (a wrong logged permission fails the
 echo ""
 echo "== M2B negative control: host ELF checker must reject a mutated segment page range =="
 if ! sed '0,/vaddr=0x0000000000400000/s//vaddr=0x0000000000401000/' \
-    build/logs/m2b-gate-256M.log > build/logs/m2b-negative-vaddr.log; then
+    $RUN_DIR/m2b-gate-256M.log > $RUN_DIR/m2b-negative-vaddr.log; then
     echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (could not mutate the segment address)"
     exit 1
 fi
-if cmp -s build/logs/m2b-gate-256M.log build/logs/m2b-negative-vaddr.log; then
+if cmp -s $RUN_DIR/m2b-gate-256M.log $RUN_DIR/m2b-negative-vaddr.log; then
     echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (the segment address was not mutated)"
     exit 1
 fi
 if python scripts/elf_check.py \
-    --log build/logs/m2b-negative-vaddr.log \
+    --log $RUN_DIR/m2b-negative-vaddr.log \
     --elf hello.elf=build/user/hello.elf \
     --elf user.elf=build/user/user.elf \
-    > build/logs/m2b-negative-vaddr.txt 2>&1; then
+    > $RUN_DIR/m2b-negative-vaddr.txt 2>&1; then
     echo "M2B HOST CHECK NEGATIVE CONTROL: FAIL (the checker accepted a wrong segment address)"
     exit 1
 fi
-if ! grep -q "HOST ELF CHECK: FAIL" build/logs/m2b-negative-vaddr.txt; then
+if ! grep -q "HOST ELF CHECK: FAIL" $RUN_DIR/m2b-negative-vaddr.txt; then
     echo "M2B HOST CHECK NEGATIVE CONTROL: INVALID (the checker did not run and reject the log)"
     exit 1
 fi
@@ -988,10 +999,10 @@ HOST_MALFORMED_COUNT=0
 for elf in build/user/malformed/*.elf; do
     HOST_MALFORMED_COUNT=$((HOST_MALFORMED_COUNT + 1))
     if python scripts/elf_check.py --static-elf "$elf" \
-        > build/logs/host-malformed-check.txt 2>&1; then
+        > $RUN_DIR/host-malformed-check.txt 2>&1; then
         echo "HOST ELF MALFORMED CHECK: FAIL (accepted $(basename "$elf"))"
         HOST_MALFORMED_FAIL=1
-    elif ! grep -q "HOST STATIC ELF CHECK: FAIL" build/logs/host-malformed-check.txt; then
+    elif ! grep -q "HOST STATIC ELF CHECK: FAIL" $RUN_DIR/host-malformed-check.txt; then
         echo "HOST ELF MALFORMED CHECK: INVALID (checker did not report FAIL for $(basename "$elf"))"
         HOST_MALFORMED_FAIL=1
     fi
@@ -1005,19 +1016,19 @@ if [[ -z "$FILESZ_FIXTURE" ]]; then
     echo "HOST ELF MALFORMED CHECK: FAIL (p_filesz > p_memsz fixture missing)"
     HOST_MALFORMED_FAIL=1
 elif python scripts/elf_check.py \
-    --log build/logs/m2b-gate-256M.log \
+    --log $RUN_DIR/m2b-gate-256M.log \
     --elf "bad=$FILESZ_FIXTURE" \
-    > build/logs/host-malformed-load.txt 2>&1; then
+    > $RUN_DIR/host-malformed-load.txt 2>&1; then
     echo "HOST ELF MALFORMED CHECK: FAIL (load_elf accepted p_filesz > p_memsz)"
     HOST_MALFORMED_FAIL=1
 fi
-if ! grep -q "HOST ELF CHECK: FAIL" build/logs/host-malformed-load.txt; then
+if ! grep -q "HOST ELF CHECK: FAIL" $RUN_DIR/host-malformed-load.txt; then
     echo "HOST ELF MALFORMED CHECK: INVALID (load_elf path did not report FAIL)"
     HOST_MALFORMED_FAIL=1
 fi
 if [[ $HOST_MALFORMED_FAIL -ne 0 ]]; then
     echo ""
-    echo "HOST ELF MALFORMED CHECK: FAIL (see build/logs/host-malformed-check.txt)"
+    echo "HOST ELF MALFORMED CHECK: FAIL (see $RUN_DIR/host-malformed-check.txt)"
     exit 1
 fi
 echo "HOST ELF MALFORMED CHECK: PASS (rejected $HOST_MALFORMED_COUNT malformed fixtures, including p_filesz > p_memsz)"
@@ -1043,7 +1054,7 @@ for size in 256M 512M; do
     echo "== M2C scheduler gate: $size =="
     python scripts/m2c_test.py \
         --image build/forgeframe-test-m2c-gate.img \
-        --log "build/logs/m2c-gate-$size.log" \
+        --log "$RUN_DIR/m2c-gate-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -1052,7 +1063,7 @@ for size in 256M 512M; do
 done
 if [[ $M2C_FAIL -ne 0 ]]; then
     echo ""
-    echo "M2C GATE: FAIL (see build/logs/m2c-gate-*.log)"
+    echo "M2C GATE: FAIL (see $RUN_DIR/m2c-gate-*.log)"
     exit 1
 fi
 echo ""
@@ -1082,7 +1093,7 @@ for size in 256M 512M; do
     echo "== M3A RAM filesystem gate: $size =="
     python scripts/m3a_test.py \
         --image build/forgeframe-test-m3a-gate.img \
-        --log "build/logs/m3a-gate-$size.log" \
+        --log "$RUN_DIR/m3a-gate-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -1091,7 +1102,7 @@ for size in 256M 512M; do
 done
 if [[ $M3A_FAIL -ne 0 ]]; then
     echo ""
-    echo "M3A GATE: FAIL (see build/logs/m3a-gate-*.log)"
+    echo "M3A GATE: FAIL (see $RUN_DIR/m3a-gate-*.log)"
     exit 1
 fi
 echo ""
@@ -1117,7 +1128,7 @@ for size in 256M 512M; do
     echo "== M3B gate: $size =="
     python scripts/m3b_test.py \
         --image build/forgeframe-test-m3b-gate.img \
-        --log "build/logs/m3b-gate-$size.log" \
+        --log "$RUN_DIR/m3b-gate-$size.log" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -1126,7 +1137,7 @@ for size in 256M 512M; do
 done
 if [[ $M3B_FAIL -ne 0 ]]; then
     echo ""
-    echo "M3B GATE: FAIL (see build/logs/m3b-gate-*.log)"
+    echo "M3B GATE: FAIL (see $RUN_DIR/m3b-gate-*.log)"
     exit 1
 fi
 echo ""
@@ -1142,30 +1153,30 @@ echo "M3B: PASS (interrupt routing, console input and shell, 256 MiB and 512 MiB
 echo ""
 echo "== Gate 2 real-logo boot screen: build the normal image =="
 GATE2_FAIL=0
-if ! ./scripts/build.sh > build/logs/gate2-build.log 2>&1; then
-    echo "GATE 2: FAIL (normal image build; see build/logs/gate2-build.log)"
+if ! ./scripts/build.sh > $RUN_DIR/gate2-build.log 2>&1; then
+    echo "GATE 2: FAIL (normal image build; see $RUN_DIR/gate2-build.log)"
     exit 1
 fi
 python scripts/screenshot.py \
     --image build/forgeframe.img \
-    --png build/logs/gate2-boot-1280.png \
-    --log build/logs/gate2-boot-1280.log || GATE2_FAIL=1
-if ! grep -q "FORGEFRAME: boot screen rendered logo=yes downscale=1 .*frame=1280x800" build/logs/gate2-boot-1280.log; then
+    --png $RUN_DIR/gate2-boot-1280.png \
+    --log $RUN_DIR/gate2-boot-1280.log || GATE2_FAIL=1
+if ! grep -q "FORGEFRAME: boot screen rendered logo=yes downscale=1 .*frame=1280x800" $RUN_DIR/gate2-boot-1280.log; then
     echo "GATE 2: FAIL (1280x800 logo render log missing)"
     GATE2_FAIL=1
 fi
 python scripts/screenshot.py \
     --image build/forgeframe.img \
-    --png build/logs/gate2-boot-800.png \
-    --log build/logs/gate2-boot-800.log \
+    --png $RUN_DIR/gate2-boot-800.png \
+    --log $RUN_DIR/gate2-boot-800.log \
     --resolution 800x600 || GATE2_FAIL=1
-if ! grep -q "FORGEFRAME: boot screen rendered logo=yes downscale=2 .*frame=800x600" build/logs/gate2-boot-800.log; then
+if ! grep -q "FORGEFRAME: boot screen rendered logo=yes downscale=2 .*frame=800x600" $RUN_DIR/gate2-boot-800.log; then
     echo "GATE 2: FAIL (800x600 downscale=2 logo render log missing)"
     GATE2_FAIL=1
 fi
 if [[ $GATE2_FAIL -ne 0 ]]; then
     echo ""
-    echo "GATE 2: FAIL (see build/logs/gate2-boot-*.log)"
+    echo "GATE 2: FAIL (see $RUN_DIR/gate2-boot-*.log)"
     exit 1
 fi
 echo ""
@@ -1181,47 +1192,47 @@ echo "BOOT SCREEN: PASS (real logo, scaling and fallback fixtures)"
 echo ""
 echo "== font compiler negative checks: non-UTF-8 and unreadable source =="
 FONT_NEG_FAIL=0
-printf 'glyph U+0041\n\x80' > build/logs/font-bad-utf8.txt
+printf 'glyph U+0041\n\x80' > $RUN_DIR/font-bad-utf8.txt
 python scripts/font_asset.py \
-    --source build/logs/font-bad-utf8.txt \
-    --out build/logs/font-bad.bin \
-    --manifest build/logs/font-bad.txt \
-    --specimen build/logs/font-bad.png \
-    > build/logs/font-bad-utf8.out 2> build/logs/font-bad-utf8.err
+    --source $RUN_DIR/font-bad-utf8.txt \
+    --out $RUN_DIR/font-bad.bin \
+    --manifest $RUN_DIR/font-bad.txt \
+    --specimen $RUN_DIR/font-bad.png \
+    > $RUN_DIR/font-bad-utf8.out 2> $RUN_DIR/font-bad-utf8.err
 FONT_BAD_STATUS=$?
 if [[ $FONT_BAD_STATUS -ne 1 ]]; then
     echo "FONT NEGATIVE CHECK: FAIL (non-UTF-8 source exit=$FONT_BAD_STATUS, expected 1)"
     FONT_NEG_FAIL=1
 fi
-if ! grep -q "build/logs/font-bad-utf8.txt" build/logs/font-bad-utf8.err || \
-    ! grep -q "byte offset 13" build/logs/font-bad-utf8.err; then
+if ! grep -q "$RUN_DIR/font-bad-utf8.txt" $RUN_DIR/font-bad-utf8.err || \
+    ! grep -q "byte offset 13" $RUN_DIR/font-bad-utf8.err; then
     echo "FONT NEGATIVE CHECK: FAIL (non-UTF-8 error lacks file or byte offset 13)"
-    cat build/logs/font-bad-utf8.err
+    cat $RUN_DIR/font-bad-utf8.err
     FONT_NEG_FAIL=1
 fi
-if grep -q "Traceback" build/logs/font-bad-utf8.err; then
+if grep -q "Traceback" $RUN_DIR/font-bad-utf8.err; then
     echo "FONT NEGATIVE CHECK: FAIL (non-UTF-8 source printed a traceback)"
     FONT_NEG_FAIL=1
 fi
-rm -f build/logs/font-missing-source.txt
+rm -f $RUN_DIR/font-missing-source.txt
 python scripts/font_asset.py \
-    --source build/logs/font-missing-source.txt \
-    --out build/logs/font-missing.bin \
-    --manifest build/logs/font-missing.txt \
-    --specimen build/logs/font-missing.png \
-    > build/logs/font-missing.out 2> build/logs/font-missing.err
+    --source $RUN_DIR/font-missing-source.txt \
+    --out $RUN_DIR/font-missing.bin \
+    --manifest $RUN_DIR/font-missing.txt \
+    --specimen $RUN_DIR/font-missing.png \
+    > $RUN_DIR/font-missing.out 2> $RUN_DIR/font-missing.err
 FONT_MISSING_STATUS=$?
 if [[ $FONT_MISSING_STATUS -ne 1 ]]; then
     echo "FONT NEGATIVE CHECK: FAIL (missing source exit=$FONT_MISSING_STATUS, expected 1)"
     FONT_NEG_FAIL=1
 fi
-if ! grep -q "build/logs/font-missing-source.txt" build/logs/font-missing.err || \
-    ! grep -q "cannot read source" build/logs/font-missing.err; then
+if ! grep -q "$RUN_DIR/font-missing-source.txt" $RUN_DIR/font-missing.err || \
+    ! grep -q "cannot read source" $RUN_DIR/font-missing.err; then
     echo "FONT NEGATIVE CHECK: FAIL (unreadable source error lacks file or reason)"
-    cat build/logs/font-missing.err
+    cat $RUN_DIR/font-missing.err
     FONT_NEG_FAIL=1
 fi
-if grep -q "Traceback" build/logs/font-missing.err; then
+if grep -q "Traceback" $RUN_DIR/font-missing.err; then
     echo "FONT NEGATIVE CHECK: FAIL (unreadable source printed a traceback)"
     FONT_NEG_FAIL=1
 fi
@@ -1272,13 +1283,13 @@ echo "FONT NEAREST-MATCH CHECK: PASS (all hand-drawn 16x32 glyphs match themselv
 echo ""
 echo "== font word check: 16x32 text 'forgeframe args readfile readme.txt' =="
 if ! python scripts/font_asset.py \
-    --out build/logs/word-check-font.bin \
-    --manifest build/logs/word-check-font.txt \
-    --specimen build/logs/word-check-specimen.png \
+    --out $RUN_DIR/word-check-font.bin \
+    --manifest $RUN_DIR/word-check-font.txt \
+    --specimen $RUN_DIR/word-check-specimen.png \
     --word-out build/generated/word_check.png \
-    > build/logs/font-word-check.out 2> build/logs/font-word-check.err; then
+    > $RUN_DIR/font-word-check.out 2> $RUN_DIR/font-word-check.err; then
     echo "FONT WORD CHECK: FAIL"
-    cat build/logs/font-word-check.err
+    cat $RUN_DIR/font-word-check.err
     exit 1
 fi
 if [[ ! -s build/generated/word_check.png ]]; then
@@ -1296,7 +1307,7 @@ echo "FONT WORD CHECK: PASS (rendered at 2x into build/generated/word_check.png)
 # ---------------------------------------------------------------------------
 echo ""
 echo "== icon asset: compile SVG sources, check blob, fixtures and sheet =="
-ICON_TMP="build/logs/icons-check"
+ICON_TMP="$RUN_DIR/icons-check"
 rm -rf "$ICON_TMP"
 mkdir -p "$ICON_TMP"
 if ! python scripts/icon_asset.py \
@@ -1305,9 +1316,9 @@ if ! python scripts/icon_asset.py \
     --sheet "$ICON_TMP/sheet.png" \
     --start-options "$ICON_TMP/start_options.png" \
     --fixtures "$ICON_TMP/fixtures" \
-    > build/logs/icons-compile.out 2> build/logs/icons-compile.err; then
+    > $RUN_DIR/icons-compile.out 2> $RUN_DIR/icons-compile.err; then
     echo "ICONS: FAIL (icon compile)"
-    cat build/logs/icons-compile.err
+    cat $RUN_DIR/icons-compile.err
     exit 1
 fi
 if ! cmp -s "$ICON_TMP/forgeframe-icons.bin" assets/icons/forgeframe-icons.bin; then
@@ -1322,9 +1333,9 @@ if ! python scripts/icon_check.py; then
     echo "ICONS: FAIL (blob, fixtures, sources, sheets, contrast or margin check)"
     exit 1
 fi
-if ! python scripts/icon_nearest_match.py > build/logs/icons-nearest-match.out 2> build/logs/icons-nearest-match.err; then
+if ! python scripts/icon_nearest_match.py > $RUN_DIR/icons-nearest-match.out 2> $RUN_DIR/icons-nearest-match.err; then
     echo "ICONS: FAIL (16 px nearest-match check)"
-    cat build/logs/icons-nearest-match.err
+    cat $RUN_DIR/icons-nearest-match.err
     exit 1
 fi
 echo "ICONS: PASS (18 icons, 144 glyphs, 33 malformed fixtures rejected, sheets match, 16 px nearest-match margin ok)"
@@ -1339,10 +1350,10 @@ echo "ICONS: PASS (18 icons, 144 glyphs, 33 malformed fixtures rejected, sheets 
 echo ""
 echo "== brand asset: render SVG sources and compare with committed files =="
 if ! python scripts/brand_asset.py --check \
-    > build/logs/brand-check.out 2> build/logs/brand-check.err; then
+    > $RUN_DIR/brand-check.out 2> $RUN_DIR/brand-check.err; then
     echo "BRAND ASSETS: FAIL (brand asset render differs from committed files)"
-    cat build/logs/brand-check.out
-    cat build/logs/brand-check.err
+    cat $RUN_DIR/brand-check.out
+    cat $RUN_DIR/brand-check.err
     exit 1
 fi
 echo "BRAND ASSETS: PASS (marks, lockup, banner, app icon, ICO, site WebPs, boot logo, wordmark and brand sheet match a fresh SVG render)"
@@ -1355,10 +1366,10 @@ echo "BRAND ASSETS: PASS (marks, lockup, banner, app icon, ICO, site WebPs, boot
 echo ""
 echo "== wallpaper asset: regenerate from SVG sources and compare with committed data =="
 if ! python scripts/wallpaper_asset.py --check \
-    > build/logs/wallpaper-check.out 2> build/logs/wallpaper-check.err; then
+    > $RUN_DIR/wallpaper-check.out 2> $RUN_DIR/wallpaper-check.err; then
     echo "WALLPAPER ASSETS: FAIL (generated data differs from assets/wallpaper SVG sources)"
-    cat build/logs/wallpaper-check.out
-    cat build/logs/wallpaper-check.err
+    cat $RUN_DIR/wallpaper-check.out
+    cat $RUN_DIR/wallpaper-check.err
     exit 1
 fi
 echo "WALLPAPER ASSETS: PASS (user/src/wallpaper_data.rs matches a fresh SVG source render)"
@@ -1374,8 +1385,8 @@ echo ""
 echo "== M3C normal-build syscall check: no test-only block syscall =="
 NORMAL_SYSCALL_FAIL=0
 if nm -C kernel/target/x86_64-unknown-none/release/forgeframe-kernel \
-    > build/logs/m3c-normal-symbols.txt 2>/dev/null; then
-    if grep -qE 'syscall_block|BlockBuffer' build/logs/m3c-normal-symbols.txt; then
+    > $RUN_DIR/m3c-normal-symbols.txt 2>/dev/null; then
+    if grep -qE 'syscall_block|BlockBuffer' $RUN_DIR/m3c-normal-symbols.txt; then
         echo "M3C NORMAL SYSCALL CHECK: FAIL (test-only block symbol present in normal build)"
         NORMAL_SYSCALL_FAIL=1
     fi
@@ -1384,13 +1395,13 @@ else
 fi
 if ! python scripts/screenshot.py \
     --image build/forgeframe.img \
-    --png build/logs/m3c-normal-syscall9.png \
-    --log build/logs/m3c-normal-syscall9.log \
+    --png $RUN_DIR/m3c-normal-syscall9.png \
+    --log $RUN_DIR/m3c-normal-syscall9.log \
     --send syscheck; then
     echo "M3C NORMAL SYSCALL CHECK: FAIL (normal image shell probe failed)"
     NORMAL_SYSCALL_FAIL=1
 fi
-if ! grep -q "valid=0 block9=-1 block7f00=-1 pass=yes" build/logs/m3c-normal-syscall9.log 2>/dev/null; then
+if ! grep -q "valid=0 block9=-1 block7f00=-1 pass=yes" $RUN_DIR/m3c-normal-syscall9.log 2>/dev/null; then
     echo "M3C NORMAL SYSCALL CHECK: FAIL (syscalls 9 and 0x7F00 were not both rejected with invalid argument)"
     NORMAL_SYSCALL_FAIL=1
 fi
@@ -1422,7 +1433,7 @@ for size in 256M 512M; do
     echo "== M3C gate: $size =="
     python scripts/m3c_test.py \
         --image build/forgeframe-test-m3c-gate.img \
-        --log-prefix "build/logs/m3c-gate-$size" \
+        --log-prefix "$RUN_DIR/m3c-gate-$size" \
         --memory "$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
@@ -1433,7 +1444,7 @@ echo ""
 echo "== M3C gate: 256M q35 ECAM (MCFG present) =="
 python scripts/m3c_test.py \
     --image build/forgeframe-test-m3c-gate.img \
-    --log-prefix build/logs/m3c-gate-q35-256M \
+    --log-prefix $RUN_DIR/m3c-gate-q35-256M \
     --memory 256M \
     --machine q35 \
     --timeout "$TIMEOUT"
@@ -1442,7 +1453,7 @@ if [[ $? -ne 0 ]]; then
 fi
 if [[ $M3C_FAIL -ne 0 ]]; then
     echo ""
-    echo "M3C GATE: FAIL (see build/logs/m3c-gate-*.log)"
+    echo "M3C GATE: FAIL (see $RUN_DIR/m3c-gate-*.log)"
     exit 1
 fi
 echo ""
@@ -1464,7 +1475,7 @@ if ! ./scripts/build.sh --m3d-gate; then
     echo "M3D GATE: FAIL (image build)"
     exit 1
 fi
-if ! ./scripts/build.sh > build/logs/m3d-normal-build.log 2>&1; then
+if ! ./scripts/build.sh > $RUN_DIR/m3d-normal-build.log 2>&1; then
     echo "M3D GATE: FAIL (normal build for the shell check)"
     exit 1
 fi
@@ -1475,9 +1486,9 @@ for size in 256M 512M; do
     echo "== M3D gate: $size (cold+warm+host checks+dirty read-only probe) =="
     python scripts/m3d_test.py \
         --image build/forgeframe-test-m3d-gate.img \
-        --log-prefix "build/logs/m3d-gate-$size" \
+        --log-prefix "$RUN_DIR/m3d-gate-$size" \
         --memory "$size" \
-        --scratch "build/logs/m3d-scratch-$size.img" \
+        --scratch "$RUN_DIR/m3d-scratch-$size.img" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
         M3D_FAIL=1
@@ -1487,10 +1498,10 @@ echo ""
 echo "== M3D gate: normal-build shell over /ram and /disk (256M q35) =="
 python scripts/m3d_test.py \
     --image build/forgeframe-test-m3d-gate.img \
-    --log-prefix build/logs/m3d-gate-shell-256M \
+    --log-prefix $RUN_DIR/m3d-gate-shell-256M \
     --memory 256M \
     --machine q35 \
-    --scratch build/logs/m3d-scratch-shell-256M.img \
+    --scratch $RUN_DIR/m3d-scratch-shell-256M.img \
     --shell-image build/forgeframe.img \
     --timeout "$TIMEOUT"
 if [[ $? -ne 0 ]]; then
@@ -1498,7 +1509,7 @@ if [[ $? -ne 0 ]]; then
 fi
 if [[ $M3D_FAIL -ne 0 ]]; then
     echo ""
-    echo "M3D GATE: FAIL (see build/logs/m3d-gate-*.log)"
+    echo "M3D GATE: FAIL (see $RUN_DIR/m3d-gate-*.log)"
     exit 1
 fi
 echo ""
@@ -1520,7 +1531,7 @@ if ! ./scripts/build.sh --m3e-gate; then
     echo "M3E GATE: FAIL (image build)"
     exit 1
 fi
-if ! ./scripts/build.sh > build/logs/m3e-normal-build.log 2>&1; then
+if ! ./scripts/build.sh > $RUN_DIR/m3e-normal-build.log 2>&1; then
     echo "M3E GATE: FAIL (normal build for the shell check)"
     exit 1
 fi
@@ -1531,13 +1542,13 @@ STATIC_ELF_ARGS=()
 for elf in build/user/*.elf; do
     STATIC_ELF_ARGS+=(--static-elf "$elf")
 done
-if ! python scripts/elf_check.py "${STATIC_ELF_ARGS[@]}" > build/logs/m3e-static-elf-check.txt 2>&1; then
-    cat build/logs/m3e-static-elf-check.txt
+if ! python scripts/elf_check.py "${STATIC_ELF_ARGS[@]}" > $RUN_DIR/m3e-static-elf-check.txt 2>&1; then
+    cat $RUN_DIR/m3e-static-elf-check.txt
     echo ""
     echo "M3E GATE: FAIL (host static ELF check)"
     exit 1
 fi
-cat build/logs/m3e-static-elf-check.txt
+cat $RUN_DIR/m3e-static-elf-check.txt
 
 M3E_FAIL=0
 for size in 256M 512M; do
@@ -1545,9 +1556,9 @@ for size in 256M 512M; do
     echo "== M3E gate: $size (fresh scratch, disk programs and refusals) =="
     python scripts/m3e_test.py \
         --image build/forgeframe-test-m3e-gate.img \
-        --log-prefix "build/logs/m3e-gate-$size" \
+        --log-prefix "$RUN_DIR/m3e-gate-$size" \
         --memory "$size" \
-        --scratch "build/logs/m3e-scratch-$size.img" \
+        --scratch "$RUN_DIR/m3e-scratch-$size.img" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
         M3E_FAIL=1
@@ -1557,24 +1568,24 @@ echo ""
 echo "== M3E gate: normal-build shell over /disk/bin (256M) =="
 python scripts/m3e_test.py \
     --image build/forgeframe-test-m3e-gate.img \
-    --log-prefix build/logs/m3e-shell-256M \
+    --log-prefix $RUN_DIR/m3e-shell-256M \
     --memory 256M \
-    --scratch build/logs/m3e-scratch-shell.img \
+    --scratch $RUN_DIR/m3e-scratch-shell.img \
     --shell-image build/forgeframe.img \
     --skip-gate \
-    --timestamps build/logs/m3e-shell-timestamps.txt \
+    --timestamps $RUN_DIR/m3e-shell-timestamps.txt \
     --timeout "$TIMEOUT"
 if [[ $? -ne 0 ]]; then
     M3E_FAIL=1
 fi
-if [[ -f build/logs/m3e-shell-timestamps.txt ]]; then
+if [[ -f $RUN_DIR/m3e-shell-timestamps.txt ]]; then
     python scripts/resources.py \
-        --update-shell-timestamps build/logs/m3e-shell-timestamps.txt \
-        --out build/logs/resources.txt || echo "RESOURCE REPORT: WARN (could not update kernel-entry-to-shell time)"
+        --update-shell-timestamps $RUN_DIR/m3e-shell-timestamps.txt \
+        --out $RUN_DIR/resources.txt || echo "RESOURCE REPORT: WARN (could not update kernel-entry-to-shell time)"
 fi
 if [[ $M3E_FAIL -ne 0 ]]; then
     echo ""
-    echo "M3E GATE: FAIL (see build/logs/m3e-gate-*.log and build/logs/m3e-shell-*.log)"
+    echo "M3E GATE: FAIL (see $RUN_DIR/m3e-gate-*.log and $RUN_DIR/m3e-shell-*.log)"
     exit 1
 fi
 echo ""
@@ -1608,7 +1619,7 @@ for size in 256M 512M; do
         --mode gate \
         --image build/forgeframe-test-m4a-gate.img \
         --memory "$size" \
-        --log-prefix "build/logs/m4a-gate-$size" \
+        --log-prefix "$RUN_DIR/m4a-gate-$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
         M4A_FAIL=1
@@ -1619,7 +1630,7 @@ for size in 256M 512M; do
         --mode crash \
         --image build/forgeframe-test-m4a-crash.img \
         --memory "$size" \
-        --log-prefix "build/logs/m4a-crash-$size" \
+        --log-prefix "$RUN_DIR/m4a-crash-$size" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
         M4A_FAIL=1
@@ -1631,14 +1642,14 @@ python scripts/m4a_test.py \
     --mode desktop \
     --image build/forgeframe-desktop.img \
     --memory 256M \
-    --log-prefix build/logs/m4a-desktop-256M \
+    --log-prefix $RUN_DIR/m4a-desktop-256M \
     --timeout "$TIMEOUT"
 if [[ $? -ne 0 ]]; then
     M4A_FAIL=1
 fi
 if [[ $M4A_FAIL -ne 0 ]]; then
     echo ""
-    echo "M4A GATE: FAIL (see build/logs/m4a-gate-*.log, m4a-crash-*.log and m4a-desktop-*.log)"
+    echo "M4A GATE: FAIL (see $RUN_DIR/m4a-gate-*.log, m4a-crash-*.log and m4a-desktop-*.log)"
     exit 1
 fi
 echo ""
@@ -1663,8 +1674,8 @@ for size in 256M 512M; do
     python scripts/m4b_test.py \
         --image build/forgeframe-test-m4b-gate.img \
         --memory "$size" \
-        --log-prefix "build/logs/m4b-gate-$size" \
-        --png "build/screenshots/m4b-gate-$size.png" \
+        --log-prefix "$RUN_DIR/m4b-gate-$size" \
+        --png "$RUN_DIR/screenshots/m4b-gate-$size.png" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
         M4B_FAIL=1
@@ -1672,7 +1683,7 @@ for size in 256M 512M; do
 done
 if [[ $M4B_FAIL -ne 0 ]]; then
     echo ""
-    echo "M4B GATE: FAIL (see build/logs/m4b-gate-*.log and build/screenshots/m4b-gate-*.png)"
+    echo "M4B GATE: FAIL (see $RUN_DIR/m4b-gate-*.log and $RUN_DIR/screenshots/m4b-gate-*.png)"
     exit 1
 fi
 echo ""
@@ -1697,8 +1708,8 @@ for size in 256M 512M; do
     python scripts/m4d_test.py \
         --image build/forgeframe-test-m4d-gate.img \
         --memory "$size" \
-        --log-prefix "build/logs/m4d-gate-$size" \
-        --png "build/screenshots/m4d-gate-$size.png" \
+        --log-prefix "$RUN_DIR/m4d-gate-$size" \
+        --png "$RUN_DIR/screenshots/m4d-gate-$size.png" \
         --timeout "$TIMEOUT"
     if [[ $? -ne 0 ]]; then
         M4D_FAIL=1
@@ -1706,7 +1717,7 @@ for size in 256M 512M; do
 done
 if [[ $M4D_FAIL -ne 0 ]]; then
     echo ""
-    echo "M4D GATE: FAIL (see build/logs/m4d-gate-*.log and build/screenshots/m4d-gate-*.png)"
+    echo "M4D GATE: FAIL (see $RUN_DIR/m4d-gate-*.log and $RUN_DIR/screenshots/m4d-gate-*.png)"
     exit 1
 fi
 echo ""
@@ -1729,7 +1740,7 @@ for size in 256M 512M; do
     for res in 1280x800 800x600; do
         echo ""
         echo "== M4C gate: $size $res (taskbar, Start, Files launch, Quick Settings, notifications, idle, no leaks) =="
-        python scripts/m4c_test.py             --image build/forgeframe-test-m4c-gate.img             --memory "$size"             --resolution "$res"             --log-prefix "build/logs/m4c-gate-$size-$res"             --png-prefix "build/screenshots/m4c-gate-$size-$res"             --timeout 240
+        python scripts/m4c_test.py             --image build/forgeframe-test-m4c-gate.img             --memory "$size"             --resolution "$res"             --log-prefix "$RUN_DIR/m4c-gate-$size-$res"             --png-prefix "$RUN_DIR/screenshots/m4c-gate-$size-$res"             --timeout 240
         if [[ $? -ne 0 ]]; then
             M4C_FAIL=1
         fi
@@ -1737,7 +1748,7 @@ for size in 256M 512M; do
 done
 if [[ $M4C_FAIL -ne 0 ]]; then
     echo ""
-    echo "M4C GATE: FAIL (see build/logs/m4c-gate-*.log and build/screenshots/m4c-gate-*/)"
+    echo "M4C GATE: FAIL (see $RUN_DIR/m4c-gate-*.log and $RUN_DIR/screenshots/m4c-gate-*/)"
     exit 1
 fi
 echo ""
@@ -1768,8 +1779,8 @@ for size in 256M 512M; do
             --image build/forgeframe-test-m4e-gate.img \
             --memory "$size" \
             --resolution "$res" \
-            --log-prefix "build/logs/m4e-gate-$size-$res" \
-            --png-prefix "build/screenshots/m4e-gate-$size-$res" \
+            --log-prefix "$RUN_DIR/m4e-gate-$size-$res" \
+            --png-prefix "$RUN_DIR/screenshots/m4e-gate-$size-$res" \
             --timeout 240 \
             "${M4E_EXTRA[@]}"
         if [[ $? -ne 0 ]]; then
@@ -1779,7 +1790,7 @@ for size in 256M 512M; do
 done
 if [[ $M4E_FAIL -ne 0 ]]; then
     echo ""
-    echo "M4E GATE: FAIL (see build/logs/m4e-gate-*.log, build/screenshots/m4e-gate-*/ and build/logs/m4e-gate-*-fat32.json)"
+    echo "M4E GATE: FAIL (see $RUN_DIR/m4e-gate-*.log, $RUN_DIR/screenshots/m4e-gate-*/ and $RUN_DIR/m4e-gate-*-fat32.json)"
     exit 1
 fi
 echo ""
@@ -1801,12 +1812,12 @@ echo "== M4F gate: tickless idle, clock wake, sleep probe, scale rule + override
 python -u scripts/m4f_test.py \
     --image build/forgeframe-test-m4f-gate.img \
     --memory 256M \
-    --log-prefix build/logs/m4f-gate \
-    --png-prefix build/screenshots/m4f-gate \
+    --log-prefix $RUN_DIR/m4f-gate \
+    --png-prefix $RUN_DIR/screenshots/m4f-gate \
     --timeout 300
 if [[ $? -ne 0 ]]; then
     echo ""
-    echo "M4F GATE: FAIL (see build/logs/m4f-gate-*.log and build/screenshots/m4f-gate/)"
+    echo "M4F GATE: FAIL (see $RUN_DIR/m4f-gate-*.log and $RUN_DIR/screenshots/m4f-gate/)"
     exit 1
 fi
 echo ""
@@ -1815,15 +1826,42 @@ python -u scripts/m4f_test.py \
     --image build/forgeframe-test-m4f-gate.img \
     --memory 512M \
     --only scale-200 \
-    --log-prefix build/logs/m4f-gate-512M \
-    --png-prefix build/screenshots/m4f-gate-512M \
+    --log-prefix $RUN_DIR/m4f-gate-512M \
+    --png-prefix $RUN_DIR/screenshots/m4f-gate-512M \
     --timeout 300
 if [[ $? -ne 0 ]]; then
     echo ""
-    echo "M4F GATE: FAIL (see build/logs/m4f-gate-512M-*.log and build/screenshots/m4f-gate-512M/)"
+    echo "M4F GATE: FAIL (see $RUN_DIR/m4f-gate-512M-*.log and $RUN_DIR/screenshots/m4f-gate-512M/)"
     exit 1
 fi
 echo ""
 echo "M4F GATE: PASS (tickless one-shot idle and scaling at 100, 125, 150 and 200 percent at 256 MiB, plus 200 percent at 512 MiB)"
 echo ""
 echo "M4F: PASS (fewer idle timer IRQs, on-time clock/sleep wake, scale rule + boot override, unclipped scaled layouts, screenshots)"
+
+# ---------------------------------------------------------------------------
+# M4F stabilisation stress gate: 10,000 sleep/wake and input/wake cycles,
+# tickless idle on, plus 2,000 characters typed via QMP while moving the mouse.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4F stress gate: build the dedicated image =="
+if ! ./scripts/build.sh --m4f-stress; then
+    echo "M4F STRESS GATE: FAIL (gate image build)"
+    exit 1
+fi
+echo ""
+echo "== M4F stress gate: 10,000 sleep/wake + 10,000 input/wake cycles, 2,000-char exact text with mouse motion =="
+python -u scripts/m4f_stress_test.py \
+    --image build/forgeframe-test-m4f-stress.img \
+    --memory 512M \
+    --log $RUN_DIR/m4f-stress.log \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4F STRESS GATE: FAIL (see $RUN_DIR/m4f-stress.log and $RUN_DIR/m4f-stress-qmp.log)"
+    exit 1
+fi
+echo ""
+echo "M4F STRESS GATE: PASS (tickless sleep/wake and input/wake stress plus exact 2,000-character QMP text with mouse motion)"
+echo ""
+echo "ALL GATES: PASS (evidence directory: $RUN_DIR)"

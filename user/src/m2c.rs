@@ -32,6 +32,7 @@ const CASE_WAIT_BADPTR: u64 = 14;
 const CASE_SURVIVE: u64 = 15;
 const CASE_YIELD: u64 = 16;
 const CASE_WAIT_IMMEDIATE: u64 = 17;
+const CASE_EXIT_7_DELAYED: u64 = 18;
 
 const CRASH_STATUS_BASE: u64 = 0x4000_0000_0000_0000;
 const CRASH_DIVIDE_ZERO: u64 = CRASH_STATUS_BASE | 7;
@@ -279,6 +280,12 @@ pub extern "C" fn user_main(argument: u64) -> ! {
     match case {
         CASE_SIMPLE_EXIT => exit(0),
         CASE_EXIT_7 => exit(7),
+        CASE_EXIT_7_DELAYED => {
+            // Sleep briefly so the parent is already blocked in wait when this
+            // child exits; the immediate-zombie exit path is CASE_EXIT_7.
+            sys::sleep_ticks(3);
+            exit(7)
+        }
         CASE_EXIT_9 => exit(9),
         CASE_EXIT_3 => exit(3),
         CASE_ORPHAN_CHILD => {

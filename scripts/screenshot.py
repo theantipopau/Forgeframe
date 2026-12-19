@@ -30,6 +30,7 @@ import tempfile
 import time
 import zlib
 
+import evidence
 import ovmf
 import qemu as qemu_mod
 
@@ -87,7 +88,11 @@ def ppm_to_png(ppm_path: str, png_path: str) -> tuple[int, int]:
 
 
 class Qmp:
-    def __init__(self, port: int, timeout: float = 15.0):
+    def __init__(self, port: int, timeout: float = 15.0, log_path: str | None = None):
+        self.log_handle = None
+        if log_path:
+            os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+            self.log_handle = open(log_path, "a", encoding="utf-8", errors="replace")
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -100,6 +105,20 @@ class Qmp:
         self.buffer = b""
         self._read_line()  # greeting
 
+    def _log(self, direction: str, line: str) -> None:
+        if self.log_handle is not None:
+            self.log_handle.write(f"{time.monotonic():.6f} {direction} {line}\n")
+            self.log_handle.flush()
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        if self.log_handle is not None:
+            self.log_handle.close()
+            self.log_handle = None
+
     def _read_line(self) -> dict:
         while b"\n" not in self.buffer:
             chunk = self.sock.recv(65536)
@@ -107,13 +126,17 @@ class Qmp:
                 raise SystemExit("error: QMP connection closed")
             self.buffer += chunk
         line, self.buffer = self.buffer.split(b"\n", 1)
+        text = line.decode("utf-8", errors="replace")
+        self._log("<", text)
         return json.loads(line)
 
     def command(self, name: str, arguments: dict | None = None) -> dict:
         payload = {"execute": name}
         if arguments:
             payload["arguments"] = arguments
-        self.sock.sendall(json.dumps(payload).encode() + b"\n")
+        text = json.dumps(payload)
+        self._log(">", text)
+        self.sock.sendall(text.encode() + b"\n")
         while True:
             message = self._read_line()
             if "event" in message:
@@ -294,7 +317,7 @@ def main() -> int:
 
     status = 0
     try:
-        qmp = Qmp(port)
+        qmp = Qmp(port, log_path=evidence.qmp_log_for(args.log))
         qmp.command("qmp_capabilities")
         reply = qmp.command("screendump", {"filename": ppm_path})
         if "error" in reply:

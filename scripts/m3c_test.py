@@ -549,7 +549,11 @@ def run_gate(args: argparse.Namespace) -> int:
         return 2
     os.makedirs(os.path.dirname(os.path.abspath(args.log_prefix)), exist_ok=True)
     boot_image_before = sha256_file(args.image)
-    scratch_dir = tempfile.mkdtemp(prefix="forgeframe-m3c-scratch-")
+    # Keep the FAT scratch image under the per-run log directory so its final
+    # state is preserved as evidence even when the gate fails.
+    log_dir = os.path.dirname(os.path.abspath(args.log_prefix))
+    scratch_dir = os.path.join(log_dir, f"m3c-scratch-{os.path.basename(args.log_prefix)}")
+    os.makedirs(scratch_dir, exist_ok=True)
     scratch_path = os.path.join(scratch_dir, "scratch.img")
     checks = Checks()
     info: dict = {}
@@ -685,7 +689,8 @@ def run_gate(args: argparse.Namespace) -> int:
             f"(sha256 {boot_image_before[:16]}.. == {boot_image_after[:16]}..)",
         )
     finally:
-        shutil.rmtree(scratch_dir, ignore_errors=True)
+        # The scratch/FAT snapshot is intentionally kept for evidence.
+        pass
 
     print("")
     if info.get("devices"):

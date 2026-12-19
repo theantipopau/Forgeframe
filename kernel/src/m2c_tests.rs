@@ -21,6 +21,7 @@ use crate::sched::{self, RunRecord, SpawnError, FAIRNESS_PERCENT, MAX_PROCESSES,
 // These numbers must match user/src/m2c.rs.
 const CASE_SIMPLE_EXIT: u64 = 1;
 const CASE_EXIT_7: u64 = 2;
+const CASE_EXIT_7_DELAYED: u64 = 18;
 const CASE_EXIT_9: u64 = 3;
 const CASE_EXIT_3: u64 = 4;
 const CASE_ORPHAN_CHILD: u64 = 5;
@@ -272,10 +273,11 @@ fn run_fault_containment(passed: &mut u32, total: &mut u32) {
 }
 
 fn run_wait_normal(passed: &mut u32, total: &mut u32) {
-    // Parent first: it blocks in wait before the child ever runs, exercising
-    // the blocked wait-completion path rather than the immediate-zombie path.
+    // Parent first: the child sleeps briefly before exiting so the parent is
+    // already blocked in wait, exercising the blocked wait-completion path
+    // rather than the immediate-zombie path (covered by wait-immediate).
     let parent = spawn_or_fail("wait-parent-normal", 0, 0);
-    let child = spawn_or_fail("child-exit7", CASE_EXIT_7, 0);
+    let child = spawn_or_fail("child-exit7", CASE_EXIT_7_DELAYED, 0);
     require(sched::set_parent(child, parent), "wait-normal-set-parent", passed, total);
     require(
         sched::set_initial_argument(parent, (child << 8) | CASE_WAIT_NORMAL),
@@ -288,6 +290,7 @@ fn run_wait_normal(passed: &mut u32, total: &mut u32) {
     let rc = history_or_fail(child, "child-exit7-history");
     let ok = !rp.killed
         && rp.status == 0
+        && rp.wait_blocks > 0
         && rc.status == 7
         && rc.reaped_reason == "wait"
         && !rc.killed;

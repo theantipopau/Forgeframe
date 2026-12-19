@@ -838,7 +838,7 @@ def check_7zip(checks: m4a.Checks, scratch: str) -> None:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def make_poll_image() -> str:
+def make_poll_image(log_prefix: str) -> str:
     """Build a copy of the M4E gate image with `forgeframe.blk=poll`."""
     for path in (KERNEL, LIMINE, BASE_CONFIG):
         if not os.path.isfile(path):
@@ -849,11 +849,12 @@ def make_poll_image() -> str:
     replaced = config_text.replace(anchor, anchor + " forgeframe.blk=poll")
     if replaced == config_text:
         raise RuntimeError("could not append forgeframe.blk=poll to limine.conf")
-    config_path = os.path.join(ROOT, "build", "logs", "m4e-poll.conf")
-    os.makedirs(os.path.dirname(config_path), exist_ok=True)
+    run_dir = os.path.dirname(os.path.abspath(log_prefix))
+    os.makedirs(run_dir, exist_ok=True)
+    config_path = log_prefix + "-poll.conf"
     with open(config_path, "w", encoding="utf-8") as handle:
         handle.write(replaced)
-    image_path = os.path.join(ROOT, "build", "forgeframe-test-m4e-gate-poll.img")
+    image_path = log_prefix + "-poll.img"
     subprocess.run(
         [
             sys.executable,
@@ -877,7 +878,7 @@ def run_poll_comparison(args, interrupt_log_path: str) -> int:
     """Run the same Files flow with polling forced and compare throughput."""
     print()
     print("M5A polling comparison: booting the same M4E flow with forgeframe.blk=poll")
-    poll_image = make_poll_image()
+    poll_image = make_poll_image(args.log_prefix)
     poll_prefix = args.log_prefix + "-poll"
     command = [
         sys.executable,
@@ -965,7 +966,7 @@ def main() -> int:
     log_path = args.log_prefix + ".log"
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.png_prefix)), exist_ok=True)
-    scratch = os.path.join(ROOT, "build", "logs", f"m4e-scratch-{args.memory}-{w}x{h}.img")
+    scratch = args.log_prefix + "-scratch.img"
     generate_scratch(scratch)
 
     checks = m4a.Checks()

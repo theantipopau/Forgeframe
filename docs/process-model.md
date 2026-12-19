@@ -297,6 +297,13 @@ A missing command prints `error: unknown command: <name> (error -5)`. See
   bytes into one fixed 32-byte ring. The IRQ handlers only read the device, push,
   count overflow, wake a blocked reader and return for EOI: no allocation, no
   lock the reader can hold, no printing.
+- **Shared i8042 drain**: keyboard IRQ1 and mouse IRQ12 both call the central
+  `i8042::drain()`. It reads port `0x60` only when status bit 0 (output buffer
+  full) is set, routes bit 5 (AUX) set bytes to the mouse decoder and clear bytes
+  to the keyboard decoder, and keeps draining until the output buffer is empty
+  (up to a 4096-byte safety limit) instead of stopping at the other device's
+  byte. No byte is discarded by the wrong handler and no interrupt relies on the
+  other IRQ line to consume a leftover byte.
 - `read(0, buf, len)` is the raw console path. When the ring is empty the caller
   enters `BlockedConsole` and sleeps in the scheduler; an IRQ marks it `Ready`
   and the scheduler copies out the bytes with pointer validation. Line editing
@@ -477,10 +484,12 @@ and print nothing; the input ring is 64 events of 32 bytes.
   keyboard to desktop event mode for the compositor. COM1 remains the serial
   shell and console.
 - **Mouse decoding**: standard 3-byte packets with bit-3 sync checks; bytes
-  that arrive out of sync are discarded and counted. The IRQ handler reads only
-  aux bytes, pushes decoded events into the bounded ring, wakes a blocked
-  compositor reader, and sends EOI. If the IntelliMouse ID probe reports device
-  ID 3 (wheel), 4-byte packets decode the wheel as `INPUT_MOUSE_WHEEL`.
+  that arrive out of sync are discarded and counted. The IRQ handler receives
+  AUX bytes from the shared `i8042::drain()`, pushes decoded events into the
+  bounded ring, wakes a blocked compositor reader, and the dispatcher sends EOI.
+  Keyboard bytes found in the same drain are handed to the keyboard decoder,
+  never discarded. If the IntelliMouse ID probe reports device ID 3 (wheel),
+  4-byte packets decode the wheel as `INPUT_MOUSE_WHEEL`.
 - **Input event layout** (little-endian, 32 bytes, shared by kernel and user):
   `kind u32@0`, `mods u32@4`, `code u32@8`, `value i32@12`, `dx i32@16`,
   `dy i32@20`, `reserved u64@24`. Kinds: `1` key down, `2` key up,
@@ -613,8 +622,11 @@ and system over-limit refusals and no leaks.
   the calibrated `PERIODIC_RELOAD` count, with the fractional remainder carried
   in `RESIDUAL_COUNTS`, so the tick count stays monotonic and does not lose or
   gain time across mode switches, long idle gaps or hardware interrupts.
-  `sync_hardware_interrupt()` converts elapsed counts when the keyboard, COM1 or
-  PS/2 mouse IRQ arrives during an idle gap.
+  `sync_hardware_interrupt()` converts elapsed counts when the keyboard, COM1,
+  PS/2 mouse or disk IRQ arrives, then immediately re-arms the next tracked
+  one-tick count as a one-shot so a device IRQ never leaves the timer disarmed.
+  A periodic-to-one-shot switch accounts a full `PERIODIC_RELOAD` period when
+  the periodic current count reads zero.
 - **Running processes:** `launch_slot()` calls `arm_running_tick()` before a
   ready process runs. It keeps the periodic 100 Hz tick, or restores it from
   one-shot idle mode, so the preemptive round-robin timeslice and fairness are
@@ -626,14 +638,19 @@ and system over-limit refusals and no leaks.
   count covers the deadline (deadlines longer than the 32-bit counter are
   chained), so the CPU executes `hlt` once per gap instead of waking every 10 ms.
   With no deadline it loads the maximum count; the next hardware interrupt or
-  far-future expiry converts elapsed counts into ticks and rearms.
-- **Interrupt wake:** when a keyboard, mouse, COM1 or virtio-blk completion IRQ
-  readies a process, the IRQ exit path reschedules at once. A running ring-3
-  process is saved and preempted into the scheduler like a timer tick; a wake
-  during the scheduler idle halt returns to the loop, which runs the readied
-  process before halting again. No process waits for the next periodic tick.
-  The idle halt uses one `sti; hlt` instruction pair so a pending IRQ wakes the
-  CPU instead of being delivered before the halt.
+  far-future expiry converts elapsed counts into ticks and rearms. A deadline
+  at or before the current tick returns `IdleArm::Expired` without halting (or
+  the scheduler runs the ready work immediately); a deadline at or before now
+  never arms a one-count halt.
+- **Interrupt wake:** when a keyboard, mouse, COM1, input or virtio-blk IRQ
+  readies a process, the handler notes the wake and the IRQ exit path reschedules
+  at once. A running ring-3 process is saved and preempted into the scheduler
+  like a timer tick; a wake during the scheduler idle halt returns to the loop,
+  which runs the readied process before halting again. No process waits for the
+  next periodic tick. The scheduler loop keeps IF=0 across the "nothing ready"
+  check, rechecks `pick_ready()` with IF=0, and the halt is the atomic
+  `sti; hlt; cli` pair, so a pending IRQ wakes the CPU instead of being
+  delivered between the check and the halt.
 - **Display scale:** `display::init(width, height)` chooses 100, 125, 150 or 200
   from the framebuffer width with the rule in [`specs/tokens.md`](specs/tokens.md)
   and accepts the boot option `forgeframe.scale=100|125|150|200`; invalid values
@@ -656,6 +673,46 @@ and system over-limit refusals and no leaks.
   baseline against the same 10-second tickless desktop idle window, clock wake
   at tick 6000 with the next deadline 12000, a 1-second (100-tick) sleep probe
   with a +2-tick tolerance, and uptime against elapsed time.
+
+### Stabilisation: atomic idle, stress gate and per-run evidence
+
+- `kernel/src/serial.rs`: `write_byte()` polls LSR THR-empty at most
+  1,000,000 times with CPU pause loops and drops the byte if the UART stays
+  busy.
+- `kernel/src/timer.rs`: `IdleArm` reports whether an idle deadline is armed,
+  expired or unsupported; `arm_idle_until()` returns `Expired` when the deadline
+  is at or before `ticks()`; `enter_one_shot_mode()` accounts a full period when
+  the periodic current count is zero; `sync_hardware_interrupt()` syncs elapsed
+  counts and immediately re-arms the next tracked one-shot after every device
+  IRQ. Timer IRQ handling re-arms after every delivery.
+- `kernel/src/arch/x86_64/cpu.rs` / `kernel/src/sched.rs`:
+  `wait_for_interrupt()` is `sti; hlt; cli` with a memory barrier; the
+  scheduler keeps IF=0 across the "nothing ready" check, rechecks
+  `pick_ready()` with IF=0 before halting and treats `Expired` as no halt;
+  console, input and disk IRQ wakes all note a pending reschedule.
+  `sched::stress_sleep_stats()` records per-sleep lateness for the stress gate.
+- **M4F stress gate** (`--m4f-stress`, feature `m4f-stress-test`,
+  `user/src/m4f_stress.rs`, `kernel/src/m4f_stress_tests.rs`,
+  `scripts/m4f_stress_test.py`): one-shot tickless idle is on; 7 sleepers run
+  1,429 one-tick sleeps each (10,003 sleep/wake cycles) while the host sends
+  10,000 acknowledged QMP mouse events; the host then types 2,000 characters
+  while moving the mouse. The kernel requires >=10,003 sleep wakes, no input
+  drops/pending events, ticks advancing, and a documented lateness tolerance
+  of **2 ticks** (`sleep-tolerance-ticks=2`). The user process reconstructs the
+  exact 2,000-character text and the host compares it byte-for-byte. Passing
+  runs show 10,003 sleep wakes, max lateness 0 ticks, 15,000 input events
+  pushed (10,000 input-phase mouse events plus 5,000 typing-phase events),
+  0 dropped, 0 pending, and exit status 0x2b (QEMU 87).
+- **M2C wait-normal** (`user/src/m2c.rs`, `kernel/src/m2c_tests.rs`): the
+  wait-normal child sleeps 3 ticks before exiting so the parent is already
+  blocked in `wait`; the kernel requires `parent-wait-blocked=yes`. The
+  immediate-exit path remains separately covered by wait-immediate.
+- **Per-run evidence** (`scripts/evidence.py`, `scripts/test.sh`): each suite
+  invocation creates `build/logs/run-<UTCstamp>-<pid>/` and exports
+  `FORGEFRAME_RUN_DIR`; every gate serial log, all QMP logs (derived as
+  `<serial-log-without-.log>-qmp.log`, or raw QMP logging in the M3B guest),
+  screenshot, scratch/FAT image, FAT32 JSON report and resource report goes
+  under that directory. Reruns never overwrite a failing run's evidence.
 
 ### M5A clock and disk interrupts
 

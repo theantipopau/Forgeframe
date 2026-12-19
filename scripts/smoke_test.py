@@ -140,12 +140,16 @@ def main() -> int:
     forbidden_hit: list[str] = []
     timed_out = False
 
+    latest_text = ""
+
     def scan() -> None:
+        nonlocal latest_text
         try:
             with open(args.log, "r", encoding="utf-8", errors="replace") as handle:
                 text = handle.read()
         except FileNotFoundError:
             return
+        latest_text = text
         now = time.monotonic() - started
         for marker in expect:
             if marker in text:
@@ -159,7 +163,15 @@ def main() -> int:
     while True:
         scan()
         if forbidden_hit:
-            break
+            # Let the complete forbidden line reach the serial log before the
+            # harness stops QEMU. Killing on the first prefix bytes truncates
+            # evidence such as the trailing explanation of a negative control.
+            if any(
+                latest_text.find(marker, 0) != -1
+                and chr(10) in latest_text[latest_text.find(marker, 0):]
+                for marker in forbidden_hit
+            ):
+                break
         if process.poll() is not None:
             scan()
             break

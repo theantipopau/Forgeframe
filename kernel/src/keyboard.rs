@@ -19,7 +19,6 @@ const PORT_COMMAND: u16 = 0x64;
 
 const STATUS_OUTPUT_FULL: u8 = 1 << 0;
 const STATUS_INPUT_FULL: u8 = 1 << 1;
-const STATUS_AUX_DATA: u8 = 1 << 5;
 
 const KEY_LEFT_SHIFT: u8 = 0x2A;
 const KEY_RIGHT_SHIFT: u8 = 0x36;
@@ -251,34 +250,31 @@ fn desktop_event(state: &mut KeyboardState, scancode: u8) -> Option<crate::input
     })
 }
 
-/// IRQ1 handler: read pending keyboard scancodes. In desktop mode events go
-/// to the compositor-only input ring; otherwise translate to the M3B console.
+/// Decode one keyboard scancode already read from the shared 8042 port. In
+/// desktop mode events go to the compositor-only input ring; otherwise they
+/// translate to the M3B console.
+pub fn handle_byte(scancode: u8) {
+    if !READY.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: single core, IF clear, state is only touched here and at init.
+    let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    if crate::input::desktop_mode() {
+        if let Some(event) = desktop_event(state, scancode) {
+            let _ = crate::input::push_from_irq(event);
+        }
+    } else if let Some(byte) = translate(state, scancode) {
+        crate::console::push_byte(byte);
+    }
+}
+
+/// IRQ1 handler: drain the shared i8042 output buffer, routing every byte by
+/// its status AUX bit so mouse bytes are never discarded or misdecoded.
 pub fn handle_irq() {
     if !READY.load(Ordering::Relaxed) {
         return;
     }
-    for _ in 0..16 {
-        // SAFETY: fixed 8042 status port, interrupts disabled in the IRQ gate.
-        let status = unsafe { inb(PORT_STATUS) };
-        if status & STATUS_OUTPUT_FULL == 0 {
-            break;
-        }
-        if status & STATUS_AUX_DATA != 0 {
-            // Leave auxiliary-port mouse bytes for the IRQ12 handler.
-            break;
-        }
-        // SAFETY: status reported a scancode in the output buffer.
-        let scancode = unsafe { inb(PORT_DATA) };
-        // SAFETY: single core, IF clear, state is only touched here and at init.
-        let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
-        if crate::input::desktop_mode() {
-            if let Some(event) = desktop_event(state, scancode) {
-                let _ = crate::input::push_from_irq(event);
-            }
-        } else if let Some(byte) = translate(state, scancode) {
-            crate::console::push_byte(byte);
-        }
-    }
+    crate::i8042::drain();
 }
 
 fn base_char(code: u8) -> u8 {

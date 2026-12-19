@@ -19,7 +19,6 @@ const PORT_COMMAND: u16 = 0x64;
 
 const STATUS_OUTPUT_FULL: u8 = 1 << 0;
 const STATUS_INPUT_FULL: u8 = 1 << 1;
-const STATUS_AUX_DATA: u8 = 1 << 5;
 
 const CMD_READ_CONFIG: u8 = 0x20;
 const CMD_WRITE_CONFIG: u8 = 0x60;
@@ -317,32 +316,28 @@ fn feed_byte(state: &mut MouseState, byte: u8) -> Decoded {
     decode_packet(state, packet)
 }
 
-/// IRQ12 handler: read auxiliary bytes, decode packets and push events.
+/// Decode one auxiliary byte already read from the shared 8042 port.
+pub fn handle_byte(byte: u8) {
+    if !READY.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: single core, IF=0, state is only touched here and at init.
+    let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    let decoded = feed_byte(state, byte);
+    let mut index = 0usize;
+    while index < decoded.count {
+        let _ = input::push_from_irq(decoded.events[index]);
+        index += 1;
+    }
+}
+
+/// IRQ12 handler: drain the shared i8042 output buffer, routing every byte by
+/// its status AUX bit so keyboard bytes are never discarded or misdecoded.
 pub fn handle_irq() {
     if !READY.load(Ordering::Relaxed) {
         return;
     }
-    for _ in 0..16 {
-        // SAFETY: fixed 8042 status port, interrupts disabled in the IRQ gate.
-        let status = unsafe { inb(PORT_STATUS) };
-        if status & STATUS_OUTPUT_FULL == 0 {
-            break;
-        }
-        if status & STATUS_AUX_DATA == 0 {
-            // A keyboard byte is waiting at the front of the shared port.
-            break;
-        }
-        // SAFETY: status reported an auxiliary byte in the output buffer.
-        let byte = unsafe { inb(PORT_DATA) };
-        // SAFETY: single core, IF=0, state is only touched here and at init.
-        let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
-        let decoded = feed_byte(state, byte);
-        let mut index = 0usize;
-        while index < decoded.count {
-            let _ = input::push_from_irq(decoded.events[index]);
-            index += 1;
-        }
-    }
+    crate::i8042::drain();
 }
 
 pub fn sync_error_count() -> u64 {
