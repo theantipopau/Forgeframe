@@ -33,7 +33,12 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m3d build/user/m3d.e
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e build/user/m3e.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e-args build/user/m3e-args.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m3e-read build/user/m3e-read.elf
-cp build/user-target/x86_64-unknown-none/release/forgeframe-compositor build/user/compositor.elf
+(
+    cd user
+    CARGO_TARGET_DIR=../build/user-target \
+        cargo build --profile compositor --target x86_64-unknown-none --bin forgeframe-compositor
+)
+cp build/user-target/x86_64-unknown-none/compositor/forgeframe-compositor build/user/compositor.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-demo build/user/demo.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4a-probe build/user/m4a-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4b-probe build/user/m4b-probe.elf
@@ -89,6 +94,8 @@ python scripts/m4i_fixtures.py \
     --files build/user/m4c-files.elf \
     --editor build/user/editor.elf \
     --out-dir "$STAGE_ROOT/m4i-disk"
+rm -rf "$STAGE_ROOT/m4j-disk"
+python scripts/m4j_fixtures.py     --files build/user/m4c-files.elf     --editor build/user/editor.elf     --terminal build/user/terminal.elf     --helper build/user/m3e-args.elf     --out-dir "$STAGE_ROOT/m4j-disk"
 rm -rf "$STAGE_ROOT/desktop-disk"
 python scripts/desktop_fixtures.py \
     --files build/user/m4c-files.elf \
@@ -103,3 +110,4 @@ python scripts/m5a_fixtures.py \
     --bigout build/user/m5a-bigout.elf \
     --crashout build/user/m5a-crashout.elf \
     --killprobe build/user/m5a-killprobe.elf
+python scripts/desktop_fixtures.py     --files build/user/m4c-files.elf     --terminal build/user/terminal.elf     --editor build/user/editor.elf     --silent build/user/m4h-silent.elf     --out-dir "$STAGE_ROOT/desktop-disk"

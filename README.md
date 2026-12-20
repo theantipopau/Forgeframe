@@ -59,6 +59,7 @@ tests and how to send changes.
 | M4G | Desktop polish | **Done** | Window chrome, wallpaper, icons and Start/taskbar polish |
 | M4H | Close protocol and Terminal | **Done** | `MSG_WINDOW_CLOSE` client close flow; Terminal window runs the shell's built-in commands with scrollback and copy/paste. It is not a full terminal yet: output from programs launched from `/disk/bin` still goes to the kernel console until stdout routing exists |
 | M4I | Editor | **Done** | Notepad-style Editor app on the toolkit: typing, selection, cut/copy/paste with an in-app clipboard, undo/redo, word wrap, File New/Open/Save/Save As with a Files-style picker, `/ram` read-only, unsaved-changes prompt, UTF-8 with U+FFFD for invalid bytes, LF/CRLF preservation, status bar and a documented 64 KiB file limit; Files launches it for `.txt` and `.cfg` |
+| M4J | Desktop usability | **Done** | Shared desktop clipboard between Editor and Terminal, shared-toolkit right-click context menus, consistent app shortcuts, central file associations and the drag-and-drop protocol design ([`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md)) |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
@@ -73,6 +74,14 @@ disk) is implemented, verified at 256 and 512 MiB and committed; **M3 is
 complete**. M4A to M4F are implemented, verified and committed; **M4 is
 complete**, and M5 is next. M4I adds the Editor app on `design/m4i` with its
 own QMP and host FAT32 gate; see [`docs/specs/editor.md`](docs/specs/editor.md).
+M4J adds desktop usability on `design/m4j`: one shared 4 KiB UTF-8 clipboard
+owned by the compositor, Files/Editor/Terminal context menus from the shared
+toolkit, shortcuts, central file associations and the drag-and-drop design;
+see [`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md),
+[`docs/specs/window-chrome.md`](docs/specs/window-chrome.md) and the real QEMU
+screenshots [`imgs/files-context.png`](imgs/files-context.png),
+[`imgs/editor-context.png`](imgs/editor-context.png) and
+[`imgs/terminal-context.png`](imgs/terminal-context.png).
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),

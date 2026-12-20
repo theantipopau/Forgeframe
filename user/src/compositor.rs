@@ -348,6 +348,34 @@ static mut WALLPAPER_W: i64 = 0;
 static mut WALLPAPER_H: i64 = 0;
 static mut WALLPAPER_RUNS: usize = 0;
 
+const CLIP_MAX: usize = sys::CLIPBOARD_MAX;
+
+/// M4J desktop clipboard service state. The compositor owns the only copy of
+/// the clipboard text. `owner` is the pid that published it; the clipboard is
+/// cleared when that process or the desktop session ends.
+struct Clipboard {
+    owner: u64,
+    len: usize,
+    generation: u64,
+    data: [u8; CLIP_MAX],
+}
+
+impl Clipboard {
+    const EMPTY: Self = Self {
+        owner: 0,
+        len: 0,
+        generation: 0,
+        data: [0; CLIP_MAX],
+    };
+}
+
+static mut CLIPBOARD: Clipboard = Clipboard::EMPTY;
+
+fn clipboard() -> &'static mut Clipboard {
+    // SAFETY: single-threaded compositor process; borrows stay short.
+    unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) }
+}
+
 struct UiState {
     focused_valid: bool,
     focused_owner: u64,
@@ -2083,6 +2111,186 @@ fn handle_set_title(message: &sys::Message) {
     send_ack(owner, id, 0);
 }
 
+/// Ask a client to close transient popups (context menus) because focus or the
+/// pointer moved outside its window or the desktop shell was clicked.
+fn notify_popup_dismiss(owner: u64, id: u64, reason: &[u8]) {
+    if owner == 0 {
+        return;
+    }
+    if find_window(owner, id).is_none() {
+        return;
+    }
+    let message = sys::Message {
+        kind: sys::MSG_POPUP_DISMISS,
+        flags: 0,
+        sender_pid: 0,
+        arg0: id,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    if sys::channel_send(owner, &message) == 0 {
+        put(b"FORGEFRAME: m4j compositor popup-dismiss owner=");
+        put_u64(owner);
+        put(b" id=");
+        put_u64(id);
+        put(b" reason=");
+        put(reason);
+        put(b"\r\n");
+    }
+}
+
+fn handle_clipboard_set(message: &sys::Message) {
+    let owner = message.sender_pid;
+    let requested = message.arg0.min(usize::MAX as u64) as usize;
+    if owner == 0 || message.flags & sys::MSG_FLAG_PASS_HANDLE == 0 {
+        put(b"FORGEFRAME: m4j clipboard refused action=set owner=");
+        put_u64(owner);
+        put(b" reason=no-buffer\r\n");
+        return;
+    }
+    let handle = message.handle;
+    let size = sys::shm_size(handle);
+    if size < 0 {
+        let _ = sys::handle_close(handle);
+        put(b"FORGEFRAME: m4j clipboard refused action=set owner=");
+        put_u64(owner);
+        put(b" reason=bad-handle\r\n");
+        return;
+    }
+    let addr = sys::shm_map(handle);
+    if addr < 0 {
+        let _ = sys::handle_close(handle);
+        put(b"FORGEFRAME: m4j clipboard refused action=set owner=");
+        put_u64(owner);
+        put(b" reason=map-failed\r\n");
+        return;
+    }
+    let available = (size as usize).min(CLIP_MAX);
+    let len = requested.min(CLIP_MAX).min(available);
+    let clip = clipboard();
+    if len > 0 {
+        // SAFETY: the kernel mapped the shared object read/write for this
+        // process and `len` is clamped to the object size and the clipboard bound.
+        let source = unsafe { core::slice::from_raw_parts(addr as *const u8, len) };
+        clip.data[..len].copy_from_slice(source);
+    }
+    clip.owner = owner;
+    clip.len = len;
+    clip.generation = clip.generation.wrapping_add(1);
+    let _ = sys::shm_unmap(addr as u64);
+    let _ = sys::handle_close(handle);
+    put(b"FORGEFRAME: m4j clipboard set owner=");
+    put_u64(owner);
+    put(b" bytes=");
+    put_u64(len as u64);
+    put(b" requested=");
+    put_u64(requested as u64);
+    put(b" max=");
+    put_u64(CLIP_MAX as u64);
+    put(b" gen=");
+    put_u64(clip.generation);
+    put(b"\r\n");
+}
+
+fn clipboard_reply_empty(requester: u64) {
+    let reply = sys::Message {
+        kind: sys::MSG_CLIPBOARD_DATA,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 0,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let _ = sys::channel_send(requester, &reply);
+}
+
+fn handle_clipboard_get(message: &sys::Message) {
+    let requester = message.sender_pid;
+    if requester == 0 || message.flags & sys::MSG_FLAG_PASS_HANDLE == 0 {
+        put(b"FORGEFRAME: m4j clipboard refused action=get requester=");
+        put_u64(requester);
+        put(b" reason=no-buffer\r\n");
+        return;
+    }
+    let handle = message.handle;
+    let size = sys::shm_size(handle);
+    if size < 0 {
+        let _ = sys::handle_close(handle);
+        clipboard_reply_empty(requester);
+        return;
+    }
+    let addr = sys::shm_map(handle);
+    if addr < 0 {
+        let _ = sys::handle_close(handle);
+        clipboard_reply_empty(requester);
+        return;
+    }
+    let requested = message.arg0.min(CLIP_MAX as u64) as usize;
+    let clip = clipboard();
+    let len = clip
+        .len
+        .min(requested)
+        .min((size as usize).min(CLIP_MAX));
+    if len > 0 {
+        // SAFETY: the kernel mapped the shared object read/write for this
+        // process and `len` is clamped to both object size and `clip.len`.
+        let target = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
+        target.copy_from_slice(&clip.data[..len]);
+    }
+    let owner = clip.owner;
+    let generation = clip.generation;
+    let _ = sys::shm_unmap(addr as u64);
+    let _ = sys::handle_close(handle);
+    let reply = sys::Message {
+        kind: sys::MSG_CLIPBOARD_DATA,
+        flags: 0,
+        sender_pid: 0,
+        arg0: len as u64,
+        arg1: owner,
+        arg2: generation,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let sent = sys::channel_send(requester, &reply);
+    put(b"FORGEFRAME: m4j clipboard get owner=");
+    put_u64(owner);
+    put(b" requester=");
+    put_u64(requester);
+    put(b" bytes=");
+    put_u64(len as u64);
+    put(b" sent=");
+    put_u64(if sent == 0 { 1 } else { 0 });
+    put(b"\r\n");
+}
+
+fn clipboard_clear(reason: &[u8], owner: u64) {
+    let clip = clipboard();
+    if clip.owner == 0 && clip.len == 0 {
+        return;
+    }
+    let bytes = clip.len;
+    let previous = clip.owner;
+    clip.owner = 0;
+    clip.len = 0;
+    clip.generation = clip.generation.wrapping_add(1);
+    put(b"FORGEFRAME: m4j clipboard clear reason=");
+    put(reason);
+    put(b" owner=");
+    put_u64(owner);
+    put(b" previous-owner=");
+    put_u64(previous);
+    put(b" bytes=");
+    put_u64(bytes as u64);
+    put(b"\r\n");
+}
+
 fn handle_update(message: &sys::Message) {
     let owner = message.sender_pid;
     let id = message.arg0;
@@ -2140,7 +2348,14 @@ fn handle_peer_gone(message: &sys::Message) {
             index += 1;
         }
     }
+    if owner != 0 {
+        let clip = clipboard();
+        if clip.owner == owner {
+            clipboard_clear(b"owner-exit", owner);
+        }
+    }
     if was_shell {
+        clipboard_clear(b"session-end", owner);
         let shell = shell_state();
         shell.owner = 0;
         shell.ready = false;
@@ -2467,6 +2682,77 @@ fn check_close_timeouts(now: u64) -> bool {
     destroyed
 }
 
+/// M4J right-button press: raise and focus the app window under the pointer
+/// and send the right-button event to it. Right-click on the desktop shell or
+/// empty desktop only dismisses open app popups.
+fn handle_right_click(x: i64, y: i64) -> bool {
+    if find_shell_target(x, y).is_some() || visible_flyout().is_some() || ui().desktop_shown {
+        let state = ui();
+        if state.focused_valid {
+            let owner = state.focused_owner;
+            let id = state.focused_id;
+            notify_popup_dismiss(owner, id, b"outside-click");
+        }
+        return true;
+    }
+    let Some(index) = find_pointer_target(x, y) else {
+        let state = ui();
+        if state.focused_valid {
+            let owner = state.focused_owner;
+            let id = state.focused_id;
+            notify_popup_dismiss(owner, id, b"outside-click");
+        }
+        return true;
+    };
+    let count = *window_count();
+    let clicked = windows()[index];
+    let was_top = index + 1 == count;
+    if !was_top {
+        add_damage(clicked.x, clicked.y, clicked.outer_w(), clicked.outer_h());
+        raise_window(index);
+    }
+    let top_index = count - 1;
+    let window = windows()[top_index];
+    let state = ui();
+    let focus_changed = !state.focused_valid
+        || state.focused_owner != window.owner
+        || state.focused_id != window.id;
+    if focus_changed {
+        if state.focused_valid {
+            let old_owner = state.focused_owner;
+            let old_id = state.focused_id;
+            if old_owner != window.owner || old_id != window.id {
+                notify_popup_dismiss(old_owner, old_id, b"focus-change");
+            }
+            release_focus_modifiers(old_owner, old_id);
+            if let Some(old_index) = find_window(old_owner, old_id) {
+                let old = windows()[old_index];
+                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+            }
+        }
+        let state = ui();
+        state.focused_valid = true;
+        state.focused_owner = window.owner;
+        state.focused_id = window.id;
+        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        mark_state_dirty();
+    }
+    if focus_changed || !was_top {
+        present();
+    }
+    let (lx, ly) = pointer_local(&window, x, y);
+    put(b"FORGEFRAME: m4j compositor right-click owner=");
+    put_u64(window.owner);
+    put(b" id=");
+    put_u64(window.id);
+    put(b" x=");
+    put_i64(lx);
+    put(b" y=");
+    put_i64(ly);
+    put(b"\r\n");
+    false
+}
+
 fn handle_click(x: i64, y: i64, down: bool) -> bool {
     if !down {
         let (pressed, po, pid) = {
@@ -2529,11 +2815,24 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
         return false;
     }
     if find_shell_target(x, y).is_some() {
-        // Shell surfaces never change app focus or z-order.
+        // Shell surfaces never change app focus or z-order. An open app popup
+        // closes because the click landed outside the app window.
+        let state = ui();
+        if state.focused_valid {
+            let owner = state.focused_owner;
+            let id = state.focused_id;
+            notify_popup_dismiss(owner, id, b"outside-click");
+        }
         return false;
     }
     if visible_flyout().is_some() {
         // Pointer press outside an open flyout dismisses it; press is consumed.
+        let state = ui();
+        if state.focused_valid {
+            let owner = state.focused_owner;
+            let id = state.focused_id;
+            notify_popup_dismiss(owner, id, b"outside-click");
+        }
         let _ = send_shell_dismiss(5);
         return true;
     }
@@ -2547,6 +2846,7 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
         if state.focused_valid {
             let old_owner = state.focused_owner;
             let old_id = state.focused_id;
+            notify_popup_dismiss(old_owner, old_id, b"outside-click");
             release_focus_modifiers(old_owner, old_id);
             let state = ui();
             if let Some(old_index) = find_window(old_owner, old_id) {
@@ -2579,6 +2879,7 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
         if state.focused_valid {
             let old_owner = state.focused_owner;
             let old_id = state.focused_id;
+            notify_popup_dismiss(old_owner, old_id, b"focus-change");
             release_focus_modifiers(old_owner, old_id);
             if let Some(old_index) = find_window(old_owner, old_id) {
                 let old = windows()[old_index];
@@ -3601,6 +3902,14 @@ fn handle_input_event(event: &sys::InputEvent) {
                 if !suppress {
                     route_pointer_down(x, y, event.code);
                 }
+            } else if event.code == sys::MOUSE_RIGHT {
+                let state = ui();
+                let x = state.cursor_x;
+                let y = state.cursor_y;
+                let suppress = handle_right_click(x, y);
+                if !suppress {
+                    route_pointer_down(x, y, event.code);
+                }
             }
         }
         sys::INPUT_MOUSE_UP => {
@@ -3609,6 +3918,11 @@ fn handle_input_event(event: &sys::InputEvent) {
                 let x = state.cursor_x;
                 let y = state.cursor_y;
                 handle_click(x, y, false);
+                route_pointer_up(x, y, event.code);
+            } else if event.code == sys::MOUSE_RIGHT {
+                let state = ui();
+                let x = state.cursor_x;
+                let y = state.cursor_y;
                 route_pointer_up(x, y, event.code);
             }
         }
@@ -3641,6 +3955,7 @@ fn focus_window_index(index: usize) -> bool {
         return false;
     }
     if valid {
+        notify_popup_dismiss(old_owner, old_id, b"focus-change");
         release_focus_modifiers(old_owner, old_id);
         if let Some(old_index) = find_window(old_owner, old_id) {
             let old = windows()[old_index];
@@ -3663,6 +3978,7 @@ fn clear_focus() -> bool {
     if !valid {
         return false;
     }
+    notify_popup_dismiss(old_owner, old_id, b"focus-change");
     release_focus_modifiers(old_owner, old_id);
     if let Some(old_index) = find_window(old_owner, old_id) {
         let old = windows()[old_index];
@@ -3977,6 +4293,8 @@ fn handle_message(message: &sys::Message) {
         sys::MSG_SHELL_STATE_ACK => handle_state_ack(),
         sys::MSG_TEST_NOTIFY => handle_test_notify(message),
         sys::MSG_PEER_GONE => handle_peer_gone(message),
+        sys::MSG_CLIPBOARD_SET => handle_clipboard_set(message),
+        sys::MSG_CLIPBOARD_GET => handle_clipboard_get(message),
         sys::MSG_NOOP => {}
         _ => {
             put(b"FORGEFRAME: m4a compositor unknown-message kind=");

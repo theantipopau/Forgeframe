@@ -15,6 +15,8 @@
 mod sys;
 #[path = "shell_core.rs"]
 mod shell_core;
+#[path = "clipboard.rs"]
+mod clipboard;
 #[path = "ui/mod.rs"]
 mod ui;
 
@@ -24,6 +26,7 @@ use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::scale;
 use ui::theme::{self, Theme};
+use ui::widgets::{ContextMenu, MENU_KEY_ACTIVATE, MENU_KEY_CONSUMED};
 
 global_asm!(
     r#"
@@ -43,8 +46,8 @@ const WINDOW_ID: u64 = 1;
 const TITLE: &[u8] = b"Terminal";
 const MAX_COLS: usize = 64;
 const MAX_LINES: usize = 512;
-const CLIP_MAX: usize = 4096;
 const MAX_LINE: usize = shell_core::MAX_LINE;
+const CTX_W: i64 = 120;
 const HINT: &[u8] = b"Ctrl+Shift+C copy  Ctrl+Shift+V paste  wheel: scrollback";
 
 #[derive(Clone, Copy)]
@@ -75,8 +78,6 @@ struct Term {
     sel_anchor_col: usize,
     sel_focus_line: u64,
     sel_focus_col: usize,
-    clipboard: [u8; CLIP_MAX],
-    clipboard_len: usize,
     status: [u8; 64],
     status_len: usize,
 }
@@ -98,8 +99,6 @@ impl Term {
             sel_anchor_col: 0,
             sel_focus_line: 0,
             sel_focus_col: 0,
-            clipboard: [0; CLIP_MAX],
-            clipboard_len: 0,
             status: [0; 64],
             status_len: 0,
         }
@@ -186,10 +185,22 @@ static mut TERM: Term = Term::empty();
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
 static mut EXIT_REQUESTED: bool = false;
+static mut MENU: ContextMenu = ContextMenu::new();
+static mut PASTE_PENDING: bool = false;
 
 fn term() -> &'static mut Term {
     // SAFETY: single-threaded user process; borrows stay short.
     unsafe { &mut *core::ptr::addr_of_mut!(TERM) }
+}
+
+fn menu() -> &'static mut ContextMenu {
+    // SAFETY: single-threaded user process; borrows stay short.
+    unsafe { &mut *core::ptr::addr_of_mut!(MENU) }
+}
+
+fn paste_pending() -> &'static mut bool {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(PASTE_PENDING) }
 }
 
 fn exit_pending() -> bool {
@@ -446,6 +457,7 @@ fn submit_line() {
 }
 
 fn cancel_line() {
+    put(b"FORGEFRAME: m4j terminal shortcut name=ctrl-c action=cancel-line\r\n");
     {
         let t = term();
         t.out_bytes(b"^C\r\n");
@@ -472,23 +484,39 @@ fn feed_paste_byte(byte: u8) {
 }
 
 fn paste_clipboard() {
-    let t = term();
-    let len = t.clipboard_len;
-    t.scroll_back = 0;
-    if len == 0 {
+    term().scroll_back = 0;
+    if !clipboard::init() || !clipboard::request(clipboard::MAX) {
         set_status(b"Clipboard is empty");
         return;
     }
+    *paste_pending() = true;
+}
+
+/// Apply a clipboard reply from the compositor: feed the shared buffer into
+/// the prompt exactly like a manual paste.
+fn apply_clipboard_data(message: &sys::Message) -> bool {
+    if !*paste_pending() {
+        return false;
+    }
+    *paste_pending() = false;
+    let len = (message.arg0 as usize)
+        .min(clipboard::MAX)
+        .min(clipboard::buffer().len());
+    term().scroll_back = 0;
     put(b"FORGEFRAME: m4h terminal paste bytes=");
     put_u64(len as u64);
     put(b"\r\n");
-    // Read the clipboard byte by byte from the static buffer so pasting does
-    // not put a 4 KiB array on the one-page user stack.
+    if len == 0 {
+        set_status(b"Clipboard is empty");
+        return true;
+    }
+    // Read the shared buffer byte by byte; the shared mapping stays live
+    // until this app exits.
     let mut index = 0usize;
     while index < len && !exit_pending() {
-        let byte = term().clipboard[index];
+        let byte = clipboard::buffer()[index];
         let next = if index + 1 < len {
-            term().clipboard[index + 1]
+            clipboard::buffer()[index + 1]
         } else {
             0
         };
@@ -498,6 +526,61 @@ fn paste_clipboard() {
         feed_paste_byte(byte);
         index += 1;
     }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Context menu
+// ---------------------------------------------------------------------------
+
+fn open_context(x: i64, y: i64) -> bool {
+    menu().set_items(&[(b"Copy", true), (b"Paste", true), (b"Clear", true)]);
+    let bounds = Rect::new(0, 0, win_w(), win_h());
+    menu().open_at(x, y, p(CTX_W), p(24), p(10), bounds);
+    put(b"FORGEFRAME: m4j terminal menu open kind=context x=");
+    put_i64(x);
+    put(b" y=");
+    put_i64(y);
+    put(b" items=3\r\n");
+    true
+}
+
+fn close_context(reason: &[u8]) -> bool {
+    if !menu().open {
+        return false;
+    }
+    menu().close();
+    put(b"FORGEFRAME: m4j terminal menu close reason=");
+    put(reason);
+    put(b"\r\n");
+    true
+}
+
+fn clear_terminal() {
+    let t = term();
+    t.clear_screen();
+    t.out_bytes(shell_core::PROMPT);
+    put(b"FORGEFRAME: m4j terminal cleared\r\n");
+}
+
+fn trigger_context_item(index: usize) -> bool {
+    menu().close();
+    match index {
+        0 => {
+            put(b"FORGEFRAME: m4j terminal menu action=copy\r\n");
+            copy_selection();
+        }
+        1 => {
+            put(b"FORGEFRAME: m4j terminal menu action=paste\r\n");
+            paste_clipboard();
+        }
+        2 => {
+            put(b"FORGEFRAME: m4j terminal menu action=clear\r\n");
+            clear_terminal();
+        }
+        _ => {}
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -594,6 +677,8 @@ fn copy_selection() {
     let mut lines = 0usize;
     {
         let t = term();
+        let buffer = clipboard::buffer_mut();
+        let buffer_cap = buffer.len();
         let oldest = t.total_lines.saturating_sub(MAX_LINES as u64);
         let mut abs = sl;
         while abs <= el {
@@ -610,24 +695,24 @@ fn copy_selection() {
                 let to = (end_col + 1).min(line_end);
                 let mut col = from;
                 while col < to {
-                    if length < CLIP_MAX {
-                        t.clipboard[length] = line.bytes[col];
+                    if length < buffer_cap {
+                        buffer[length] = line.bytes[col];
                         length += 1;
                     }
                     col += 1;
                 }
                 lines += 1;
             }
-            if abs < el && length + 1 < CLIP_MAX {
-                t.clipboard[length] = b'\r';
+            if abs < el && length + 1 < buffer_cap {
+                buffer[length] = b'\r';
                 length += 1;
-                t.clipboard[length] = b'\n';
+                buffer[length] = b'\n';
                 length += 1;
             }
             abs += 1;
         }
-        t.clipboard_len = length;
     }
+    let _ = clipboard::publish(length);
     put(b"FORGEFRAME: m4h terminal copy bytes=");
     put_u64(length as u64);
     put(b" lines=");
@@ -778,14 +863,35 @@ fn scancode_char(code: u32, mods: u32) -> Option<u8> {
 }
 
 fn handle_key(event: &sys::InputEvent) -> bool {
+    if menu().open {
+        let was_open = menu().open;
+        let result = menu().handle_key(event.code);
+        if result == MENU_KEY_ACTIVATE {
+            if let Some(index) = menu().activation_index() {
+                return trigger_context_item(index);
+            }
+            return true;
+        }
+        if result == MENU_KEY_CONSUMED {
+            if was_open && !menu().open {
+                put(b"FORGEFRAME: m4j terminal menu close reason=escape\r\n");
+            }
+            return true;
+        }
+        if menu().open {
+            let _ = close_context(b"key");
+        }
+    }
     let mods = event.mods;
     if mods & sys::MOD_CTRL != 0 {
         if mods & sys::MOD_SHIFT != 0 {
             if event.code == 0x2E {
+                put(b"FORGEFRAME: m4j terminal shortcut name=ctrl-shift-c action=copy\r\n");
                 copy_selection();
                 return true;
             }
             if event.code == 0x2F {
+                put(b"FORGEFRAME: m4j terminal shortcut name=ctrl-shift-v action=paste\r\n");
                 paste_clipboard();
                 return true;
             }
@@ -794,6 +900,13 @@ fn handle_key(event: &sys::InputEvent) -> bool {
             cancel_line();
             return true;
         }
+        if event.code == 0x2F {
+            put(b"FORGEFRAME: m4j terminal shortcut name=ctrl-v action=paste\r\n");
+            paste_clipboard();
+            return true;
+        }
+        // Ctrl+A, Ctrl+X, Ctrl+S, Ctrl+Z and Ctrl+Y are not terminal
+        // shortcuts: the prompt keeps its command semantics.
         return false;
     }
     if mods & sys::MOD_ALT != 0 {
@@ -842,12 +955,24 @@ fn handle_message(message: &sys::Message) -> bool {
     let event = decode_input(message);
     match event.kind {
         sys::INPUT_MOUSE_DOWN => {
+            if event.code == sys::MOUSE_RIGHT {
+                return open_context(event.dx as i64, event.dy as i64);
+            }
             if event.code != 0 {
                 return false;
+            }
+            if menu().open {
+                if let Some(index) = menu().row_at(event.dx as i64, event.dy as i64) {
+                    return trigger_context_item(index);
+                }
+                return close_context(b"outside-click");
             }
             start_selection(event.dx as i64, event.dy as i64)
         }
         sys::INPUT_MOUSE_MOVE => {
+            if menu().open {
+                return menu().hover_at(event.dx as i64, event.dy as i64);
+            }
             let t = term();
             if !t.selecting {
                 return false;
@@ -855,6 +980,9 @@ fn handle_message(message: &sys::Message) -> bool {
             update_selection(event.dx as i64, event.dy as i64)
         }
         sys::INPUT_MOUSE_UP => {
+            if menu().open {
+                return false;
+            }
             let t = term();
             if !t.selecting {
                 return false;
@@ -992,6 +1120,9 @@ fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme) {
         color,
         Rect::new(pad_v, fy + 1, (win_w() - 2 * pad_v).max(1), (footer - 1).max(1)),
     );
+    if menu().open {
+        menu().draw(canvas, font, theme);
+    }
 }
 
 fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme) {
@@ -1042,6 +1173,7 @@ fn run_terminal() -> ! {
     };
     let font = font::embedded_font();
     let theme = theme::DARK.scaled(scale::percent());
+    let _ = clipboard::init();
     term().out_bytes(shell_core::PROMPT);
     redraw(&mut client, &font, &theme);
     log_ready(&font);
@@ -1066,6 +1198,18 @@ fn run_terminal() -> ! {
             put_i64(ret);
             put(b"\r\n");
             sys::exit(0);
+        }
+        if message.kind == sys::MSG_POPUP_DISMISS {
+            if close_context(b"focus-lost") {
+                redraw(&mut client, &font, &theme);
+            }
+            continue;
+        }
+        if message.kind == sys::MSG_CLIPBOARD_DATA {
+            if apply_clipboard_data(&message) {
+                redraw(&mut client, &font, &theme);
+            }
+            continue;
         }
         if message.kind != sys::MSG_INPUT {
             continue;

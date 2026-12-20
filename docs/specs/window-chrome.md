@@ -80,6 +80,34 @@ high for a `w x h` client buffer. Client content starts at outer
 - Clicking a control button raises and focuses its window first, like a click
   on the title bar.
 
+## M4J desktop integration
+
+- **Right-click routing:** the compositor routes right-button presses to the
+  window under the pointer, raises and focuses it, and logs
+  `FORGEFRAME: m4j compositor right-click owner=<pid> id=<id> x=<x> y=<y>`.
+  The app opens its toolkit context menu. A press on the shell, desktop or
+  taskbar, or any focus change, sends the previously focused app
+  `MSG_POPUP_DISMISS` (`0x800D`) and logs
+  `popup-dismiss owner=<pid> id=<id> reason=outside-click|focus-change`.
+- **Shared clipboard service:** the compositor owns the only clipboard copy:
+  plain UTF-8 text up to 4096 bytes with an explicit owner pid. Apps publish
+  with `MSG_CLIPBOARD_SET` (arg0 = length, one 4 KiB shm handle passed with
+  `MSG_FLAG_PASS_HANDLE`) and read with `MSG_CLIPBOARD_GET` (arg0 = maximum,
+  same handle-pass pattern). The compositor maps the caller's shm object,
+  copies the bytes, unmaps and closes the handle; it never reads app private
+  memory. Replies use `MSG_CLIPBOARD_DATA` (arg0 = bytes, arg1 = owner pid,
+  arg2 = generation). When the owner exits the compositor clears the
+  clipboard (`reason=owner-exit`); shell exit clears it with
+  `reason=session-end`. No kernel change is needed.
+- **File associations:** one table in `user/src/file_assoc.rs` is shared by
+  the desktop file launcher (Files). `.txt` and `.cfg` (case-insensitive) go
+  to `/disk/bin/editor`. Otherwise the file header is checked as a static
+  ELF64 executable and, if it matches, launched through the existing
+  `SYS_SPAWN` path where the kernel ELF loader validates it. Any other file
+  gets the clear no-app status `no app for this file type yet`; an extension
+  such as `.exe` never causes execution.
+- **Drag and drop:** design only; see [`drag-and-drop.md`](drag-and-drop.md).
+
 ## Log lines
 
 The compositor logs:

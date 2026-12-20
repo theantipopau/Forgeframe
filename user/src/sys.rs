@@ -113,6 +113,20 @@ pub const MSG_WINDOW_CLOSE: u32 = 0x800C;
 /// M4H client -> compositor close acknowledgement: the client owns the close
 /// (for example while prompting) and the compositor cancels its deadline.
 pub const MSG_WINDOW_CLOSE_ACK: u32 = 0x800D;
+/// M4J compositor -> client: clipboard reply. arg0 = bytes, arg1 = owner pid.
+pub const MSG_CLIPBOARD_DATA: u32 = 0x800E;
+/// M4J compositor -> client: close transient popups (context menus).
+pub const MSG_POPUP_DISMISS: u32 = 0x800F;
+/// M4J desktop clipboard service messages (client -> compositor).
+/// SET: arg0 = length, passed handle = shared buffer with the text.
+/// GET: arg0 = maximum length, passed handle = shared buffer to fill.
+pub const MSG_CLIPBOARD_SET: u32 = 15;
+pub const MSG_CLIPBOARD_GET: u32 = 16;
+/// M4J clipboard bound in bytes (one 4 KiB shared page).
+pub const CLIPBOARD_MAX: usize = 4096;
+/// M4J mouse button codes in input events (matches kernel src/input.rs).
+pub const MOUSE_LEFT: u32 = 0;
+pub const MOUSE_RIGHT: u32 = 1;
 /// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
 /// exists only in the M3C gate kernel image.
 pub const SYS_BLOCK: u64 = 0x7F00;
