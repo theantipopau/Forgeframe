@@ -1912,6 +1912,7 @@ fn fs_syscall_needs_lock(number: u64) -> bool {
     matches!(
         number,
         vfs::SYS_OPEN
+            | vfs::SYS_CLOSE
             | vfs::SYS_READ
             | vfs::SYS_WRITE
             | vfs::SYS_UNLINK
