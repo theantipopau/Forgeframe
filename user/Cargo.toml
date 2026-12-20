@@ -89,6 +89,10 @@ path = "src/m4f_probe.rs"
 name = "forgeframe-m4f-stress"
 path = "src/m4f_stress.rs"
 
+[[bin]]
+name = "forgeframe-terminal"
+path = "src/terminal.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

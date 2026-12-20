@@ -1,0 +1,1091 @@
+//! Forgeframe M4H Terminal app (`/disk/bin/terminal`).
+//!
+//! A toolkit window that hosts the shared `shell_core` command engine. Output
+//! goes into an in-window scrollback buffer drawn with the embedded Forgeframe
+//! Console font at the current display scale. Input comes from focused-window
+//! `MSG_INPUT` key events. Features: scrollback with the mouse wheel,
+//! drag-selection over scrollback, Ctrl+Shift+C copy to an in-window clipboard
+//! and Ctrl+Shift+V paste into the prompt. The compositor close request
+//! (`MSG_WINDOW_CLOSE`) destroys the window and exits the app.
+
+#![no_std]
+#![no_main]
+
+#[path = "sys.rs"]
+mod sys;
+#[path = "shell_core.rs"]
+mod shell_core;
+#[path = "ui/mod.rs"]
+mod ui;
+
+use core::arch::global_asm;
+use ui::app::{DamageList, WindowClient};
+use ui::draw::{Canvas, Rect};
+use ui::font::{self, Font};
+use ui::scale;
+use ui::theme::{self, Theme};
+
+global_asm!(
+    r#"
+    .section .text._start, "ax"
+    .global _start
+_start:
+    jmp user_main
+    "#
+);
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+    sys::exit(99)
+}
+
+const WINDOW_ID: u64 = 1;
+const TITLE: &[u8] = b"Terminal";
+const MAX_COLS: usize = 64;
+const MAX_LINES: usize = 512;
+const CLIP_MAX: usize = 4096;
+const MAX_LINE: usize = shell_core::MAX_LINE;
+const HINT: &[u8] = b"Ctrl+Shift+C copy  Ctrl+Shift+V paste  wheel: scrollback";
+
+#[derive(Clone, Copy)]
+struct Line {
+    len: usize,
+    bytes: [u8; MAX_COLS],
+}
+
+impl Line {
+    const EMPTY: Self = Self {
+        len: 0,
+        bytes: [0; MAX_COLS],
+    };
+}
+
+struct Term {
+    lines: [Line; MAX_LINES],
+    total_lines: u64,
+    col: usize,
+    input: [u8; MAX_LINE],
+    input_len: usize,
+    too_long: bool,
+    reported: bool,
+    scroll_back: usize,
+    sel_active: bool,
+    selecting: bool,
+    sel_anchor_line: u64,
+    sel_anchor_col: usize,
+    sel_focus_line: u64,
+    sel_focus_col: usize,
+    clipboard: [u8; CLIP_MAX],
+    clipboard_len: usize,
+    status: [u8; 64],
+    status_len: usize,
+}
+
+impl Term {
+    const fn empty() -> Self {
+        Self {
+            lines: [Line::EMPTY; MAX_LINES],
+            total_lines: 1,
+            col: 0,
+            input: [0; MAX_LINE],
+            input_len: 0,
+            too_long: false,
+            reported: false,
+            scroll_back: 0,
+            sel_active: false,
+            selecting: false,
+            sel_anchor_line: 0,
+            sel_anchor_col: 0,
+            sel_focus_line: 0,
+            sel_focus_col: 0,
+            clipboard: [0; CLIP_MAX],
+            clipboard_len: 0,
+            status: [0; 64],
+            status_len: 0,
+        }
+    }
+
+    fn current_slot(&self) -> usize {
+        ((self.total_lines - 1) % MAX_LINES as u64) as usize
+    }
+
+    fn append_line(&mut self) {
+        self.total_lines = self.total_lines.saturating_add(1);
+        let slot = self.current_slot();
+        self.lines[slot] = Line::EMPTY;
+        self.col = 0;
+    }
+
+    fn clear_screen(&mut self) {
+        let mut index = 0usize;
+        while index < MAX_LINES {
+            self.lines[index] = Line::EMPTY;
+            index += 1;
+        }
+        self.total_lines = 1;
+        self.col = 0;
+        self.scroll_back = 0;
+        self.sel_active = false;
+        self.selecting = false;
+    }
+
+    fn out_byte(&mut self, byte: u8) {
+        match byte {
+            b'\r' => self.col = 0,
+            b'\n' => self.append_line(),
+            0x08 => self.col = self.col.saturating_sub(1),
+            0x07 => {}
+            0x09 => {}
+            byte if byte >= 0x20 => {
+                if self.col >= MAX_COLS {
+                    self.append_line();
+                }
+                let slot = self.current_slot();
+                let line = &mut self.lines[slot];
+                if self.col >= line.len {
+                    line.len = self.col + 1;
+                }
+                line.bytes[self.col] = byte;
+                self.col += 1;
+            }
+            _ => {}
+        }
+    }
+
+    fn out_bytes(&mut self, bytes: &[u8]) {
+        let mut index = 0usize;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == 0x1b {
+                // Minimal ANSI handling for `cls`: ESC [ 2 J and ESC [ H.
+                if index + 2 < bytes.len() && bytes[index + 1] == b'[' {
+                    let mut end = index + 2;
+                    while end < bytes.len() && !(0x40..=0x7e).contains(&bytes[end]) {
+                        end += 1;
+                    }
+                    if end < bytes.len() {
+                        if bytes[end] == b'J' {
+                            self.clear_screen();
+                        } else if bytes[end] == b'H' {
+                            self.col = 0;
+                        }
+                        index = end + 1;
+                        continue;
+                    }
+                }
+                index += 1;
+                continue;
+            }
+            self.out_byte(byte);
+            index += 1;
+        }
+    }
+}
+
+static mut TERM: Term = Term::empty();
+static mut LOG_BUF: [u8; 512] = [0; 512];
+static mut LOG_LEN: usize = 0;
+static mut EXIT_REQUESTED: bool = false;
+
+fn term() -> &'static mut Term {
+    // SAFETY: single-threaded user process; borrows stay short.
+    unsafe { &mut *core::ptr::addr_of_mut!(TERM) }
+}
+
+fn exit_pending() -> bool {
+    // SAFETY: single-threaded user process.
+    unsafe { *core::ptr::addr_of!(EXIT_REQUESTED) }
+}
+
+fn request_exit() {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        *core::ptr::addr_of_mut!(EXIT_REQUESTED) = true;
+    }
+}
+
+struct TermOut;
+
+impl shell_core::Out for TermOut {
+    fn write(&mut self, bytes: &[u8]) {
+        term().out_bytes(bytes);
+    }
+}
+
+static mut TERM_OUT: TermOut = TermOut;
+
+fn put(bytes: &[u8]) {
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        // SAFETY: single-threaded user process.
+        unsafe {
+            let len = *core::ptr::addr_of!(LOG_LEN);
+            if len < 512 {
+                let buf = &mut *core::ptr::addr_of_mut!(LOG_BUF);
+                buf[len] = byte;
+                *core::ptr::addr_of_mut!(LOG_LEN) = len + 1;
+            }
+        }
+        if byte == b'\n' {
+            // SAFETY: single-threaded user process.
+            unsafe {
+                let len = *core::ptr::addr_of!(LOG_LEN);
+                let buf = &*core::ptr::addr_of!(LOG_BUF);
+                let mut written = 0usize;
+                while written < len {
+                    let result = sys::write(1, &buf[written..len]);
+                    if result <= 0 {
+                        break;
+                    }
+                    written += result as usize;
+                }
+                *core::ptr::addr_of_mut!(LOG_LEN) = 0;
+            }
+        }
+        index += 1;
+    }
+}
+
+fn put_byte(byte: u8) {
+    put(&[byte]);
+}
+
+fn put_u64(mut value: u64) {
+    if value == 0 {
+        put_byte(b'0');
+        return;
+    }
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    while value != 0 && count < 20 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    while count != 0 {
+        count -= 1;
+        put_byte(digits[count]);
+    }
+}
+
+fn put_i64(value: i64) {
+    if value < 0 {
+        put_byte(b'-');
+        put_u64(value.unsigned_abs());
+    } else {
+        put_u64(value as u64);
+    }
+}
+
+fn p(value: i64) -> i64 {
+    scale::px(value)
+}
+
+fn font_scale() -> i64 {
+    scale::font_scale_at(1, scale::percent())
+}
+
+fn win_w() -> i64 {
+    p(560)
+}
+
+fn win_h() -> i64 {
+    if scale::percent() >= 200 {
+        p(280)
+    } else {
+        p(360)
+    }
+}
+
+fn win_x() -> i64 {
+    p(80)
+}
+
+fn win_y() -> i64 {
+    if scale::percent() >= 200 {
+        p(16)
+    } else {
+        p(80)
+    }
+}
+
+fn pad() -> i64 {
+    p(8)
+}
+
+fn footer_h() -> i64 {
+    p(18)
+}
+
+fn cell_w() -> i64 {
+    font::CELL_WIDTH * font_scale()
+}
+
+fn cell_h() -> i64 {
+    font::CELL_HEIGHT * font_scale()
+}
+
+fn rows_now() -> usize {
+    let inner = win_h() - 2 * pad() - footer_h();
+    let rows = inner / cell_h().max(1);
+    if rows < 1 {
+        1
+    } else {
+        rows as usize
+    }
+}
+
+fn max_scroll(t: &Term) -> usize {
+    let rows = rows_now() as u64;
+    t.total_lines.saturating_sub(rows) as usize
+}
+
+fn view_top(t: &Term) -> u64 {
+    let rows = rows_now() as u64;
+    if t.total_lines > rows {
+        t.total_lines - rows - (t.scroll_back as u64).min(t.total_lines - rows)
+    } else {
+        0
+    }
+}
+
+fn set_status(text: &[u8]) {
+    let t = term();
+    let count = text.len().min(t.status.len());
+    t.status[..count].copy_from_slice(&text[..count]);
+    t.status_len = count;
+}
+
+fn format_u64(mut value: u64, out: &mut [u8; 20]) -> usize {
+    if value == 0 {
+        out[0] = b'0';
+        return 1;
+    }
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    while value != 0 && count < 20 {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+    }
+    let mut index = 0usize;
+    while count != 0 {
+        count -= 1;
+        out[index] = digits[count];
+        index += 1;
+    }
+    index
+}
+
+// ---------------------------------------------------------------------------
+// Line editing and commands
+// ---------------------------------------------------------------------------
+
+fn type_char(character: u8) {
+    let t = term();
+    t.status_len = 0;
+    if !t.too_long && t.input_len < MAX_LINE {
+        t.input[t.input_len] = character;
+        t.input_len += 1;
+        t.scroll_back = 0;
+        t.out_byte(character);
+    } else {
+        t.too_long = true;
+        if !t.reported {
+            t.reported = true;
+            t.out_bytes(b"\r\nerror: line too long (max 64) - line refused\r\n");
+        }
+    }
+}
+
+fn backspace_echo() {
+    let t = term();
+    if t.input_len != 0 {
+        t.input_len -= 1;
+        t.scroll_back = 0;
+        t.out_bytes(b"\x08 \x08");
+    }
+}
+
+fn submit_line() {
+    let mut line = [0u8; MAX_LINE];
+    let len: usize;
+    let too_long: bool;
+    {
+        let t = term();
+        len = t.input_len;
+        too_long = t.too_long;
+        if len != 0 {
+            line[..len].copy_from_slice(&t.input[..len]);
+        }
+        t.out_bytes(b"\r\n");
+        t.input_len = 0;
+        t.too_long = false;
+        t.reported = false;
+        t.scroll_back = 0;
+        t.status_len = 0;
+    }
+    if too_long {
+        term().out_bytes(shell_core::PROMPT);
+        return;
+    }
+    if len != 0 {
+        put(b"FORGEFRAME: m4h terminal command=");
+        put(&line[..len]);
+        put(b"\r\n");
+        let out = unsafe { &mut *core::ptr::addr_of_mut!(TERM_OUT) };
+        let outcome = shell_core::execute(out, &line[..len], true);
+        if outcome == shell_core::Outcome::Exit {
+            request_exit();
+            return;
+        }
+        put(b"FORGEFRAME: m4h terminal command-done\r\n");
+    }
+    term().out_bytes(shell_core::PROMPT);
+}
+
+fn cancel_line() {
+    {
+        let t = term();
+        t.out_bytes(b"^C\r\n");
+        t.input_len = 0;
+        t.too_long = false;
+        t.reported = false;
+        t.scroll_back = 0;
+        t.status_len = 0;
+    }
+    term().out_bytes(shell_core::PROMPT);
+}
+
+fn feed_paste_byte(byte: u8) {
+    if exit_pending() {
+        return;
+    }
+    match byte {
+        b'\r' => submit_line(),
+        b'\n' => submit_line(),
+        0x09 => {}
+        byte if byte >= 0x20 && byte <= 0x7e => type_char(byte),
+        _ => {}
+    }
+}
+
+fn paste_clipboard() {
+    let t = term();
+    let len = t.clipboard_len;
+    t.scroll_back = 0;
+    if len == 0 {
+        set_status(b"Clipboard is empty");
+        return;
+    }
+    put(b"FORGEFRAME: m4h terminal paste bytes=");
+    put_u64(len as u64);
+    put(b"\r\n");
+    // Read the clipboard byte by byte from the static buffer so pasting does
+    // not put a 4 KiB array on the one-page user stack.
+    let mut index = 0usize;
+    while index < len && !exit_pending() {
+        let byte = term().clipboard[index];
+        let next = if index + 1 < len {
+            term().clipboard[index + 1]
+        } else {
+            0
+        };
+        if byte == b'\r' && next == b'\n' {
+            index += 1;
+        }
+        feed_paste_byte(byte);
+        index += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Selection, copy and scrollback
+// ---------------------------------------------------------------------------
+
+fn locate_cell(x: i64, y: i64) -> Option<(u64, usize)> {
+    let pad_v = pad();
+    let cw = cell_w().max(1);
+    let ch = cell_h().max(1);
+    let rows = rows_now();
+    let t = term();
+    let top = view_top(t);
+    if x < pad_v || y < pad_v {
+        return None;
+    }
+    let col = ((x - pad_v) / cw) as usize;
+    let row = ((y - pad_v) / ch) as usize;
+    if col >= MAX_COLS || row >= rows {
+        return None;
+    }
+    let abs = top + row as u64;
+    if abs >= t.total_lines {
+        return None;
+    }
+    Some((abs, col))
+}
+
+fn start_selection(x: i64, y: i64) -> bool {
+    let Some((abs, col)) = locate_cell(x, y) else {
+        return false;
+    };
+    let t = term();
+    t.sel_active = true;
+    t.selecting = true;
+    t.sel_anchor_line = abs;
+    t.sel_anchor_col = col;
+    t.sel_focus_line = abs;
+    t.sel_focus_col = col;
+    true
+}
+
+fn update_selection(x: i64, y: i64) -> bool {
+    let pad_v = pad();
+    let cw = cell_w().max(1);
+    let ch = cell_h().max(1);
+    let rows = rows_now();
+    let t = term();
+    if !t.selecting {
+        return false;
+    }
+    let top = view_top(t);
+    let col = ((x - pad_v).max(0) / cw).min((MAX_COLS - 1) as i64) as usize;
+    let row = ((y - pad_v).max(0) / ch).min((rows - 1) as i64) as usize;
+    let mut abs = top + row as u64;
+    if abs >= t.total_lines {
+        abs = t.total_lines - 1;
+    }
+    t.sel_focus_line = abs;
+    t.sel_focus_col = col;
+    true
+}
+
+fn selection_bounds() -> Option<(u64, usize, u64, usize)> {
+    let t = term();
+    if !t.sel_active {
+        return None;
+    }
+    let anchor = (t.sel_anchor_line, t.sel_anchor_col);
+    let focus = (t.sel_focus_line, t.sel_focus_col);
+    if anchor <= focus {
+        Some((anchor.0, anchor.1, focus.0, focus.1))
+    } else {
+        Some((focus.0, focus.1, anchor.0, anchor.1))
+    }
+}
+
+fn cell_selected(abs: u64, col: usize) -> bool {
+    let Some((sl, sc, el, ec)) = selection_bounds() else {
+        return false;
+    };
+    let after_start = abs > sl || (abs == sl && col >= sc);
+    let before_end = abs < el || (abs == el && col <= ec);
+    after_start && before_end
+}
+
+fn copy_selection() {
+    let Some((sl, sc, el, ec)) = selection_bounds() else {
+        set_status(b"No selection");
+        put(b"FORGEFRAME: m4h terminal copy bytes=0 lines=0\r\n");
+        return;
+    };
+    let mut length = 0usize;
+    let mut lines = 0usize;
+    {
+        let t = term();
+        let oldest = t.total_lines.saturating_sub(MAX_LINES as u64);
+        let mut abs = sl;
+        while abs <= el {
+            if abs >= oldest && abs < t.total_lines {
+                let line = t.lines[(abs % MAX_LINES as u64) as usize];
+                let line_end = line.len.min(MAX_COLS);
+                let start_col = if abs == sl { sc } else { 0 };
+                let end_col = if abs == el {
+                    ec.min(MAX_COLS - 1)
+                } else {
+                    MAX_COLS - 1
+                };
+                let from = start_col.min(line_end);
+                let to = (end_col + 1).min(line_end);
+                let mut col = from;
+                while col < to {
+                    if length < CLIP_MAX {
+                        t.clipboard[length] = line.bytes[col];
+                        length += 1;
+                    }
+                    col += 1;
+                }
+                lines += 1;
+            }
+            if abs < el && length + 1 < CLIP_MAX {
+                t.clipboard[length] = b'\r';
+                length += 1;
+                t.clipboard[length] = b'\n';
+                length += 1;
+            }
+            abs += 1;
+        }
+        t.clipboard_len = length;
+    }
+    put(b"FORGEFRAME: m4h terminal copy bytes=");
+    put_u64(length as u64);
+    put(b" lines=");
+    put_u64(lines as u64);
+    put(b"\r\n");
+    let mut status = [0u8; 32];
+    let prefix = b"Copied ";
+    let mut count = 0usize;
+    while count < prefix.len() {
+        status[count] = prefix[count];
+        count += 1;
+    }
+    let mut digits = [0u8; 20];
+    let digits_len = format_u64(length as u64, &mut digits);
+    let mut index = 0usize;
+    while index < digits_len && count < status.len() - 6 {
+        status[count] = digits[index];
+        count += 1;
+        index += 1;
+    }
+    for &byte in b" bytes" {
+        if count < status.len() {
+            status[count] = byte;
+            count += 1;
+        }
+    }
+    set_status(&status[..count]);
+}
+
+fn scroll_by(lines: i64) -> bool {
+    let t = term();
+    let limit = max_scroll(t) as i64;
+    let next = (t.scroll_back as i64 + lines).clamp(0, limit) as usize;
+    if next == t.scroll_back {
+        return false;
+    }
+    t.scroll_back = next;
+    put(b"FORGEFRAME: m4h terminal scroll offset=");
+    put_u64(next as u64);
+    put(b"\r\n");
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Input decoding
+// ---------------------------------------------------------------------------
+
+fn decode_input(message: &sys::Message) -> sys::InputEvent {
+    let kind = (message.arg0 & 0xffff_ffff) as u32;
+    let mods = (message.arg0 >> 32) as u32;
+    let code = (message.arg1 & 0xffff_ffff) as u32;
+    let value = ((message.arg1 >> 32) as u32) as i32;
+    let dx = ((message.arg2 & 0xffff_ffff) as u32) as i32;
+    let dy = ((message.arg2 >> 32) as u32) as i32;
+    sys::InputEvent {
+        kind,
+        mods,
+        code,
+        value,
+        dx,
+        dy,
+        reserved: 0,
+    }
+}
+
+fn scancode_char(code: u32, mods: u32) -> Option<u8> {
+    let shift = mods & sys::MOD_SHIFT != 0;
+    let lower = match code {
+        0x1E => b'a',
+        0x30 => b'b',
+        0x2E => b'c',
+        0x20 => b'd',
+        0x12 => b'e',
+        0x21 => b'f',
+        0x22 => b'g',
+        0x23 => b'h',
+        0x17 => b'i',
+        0x24 => b'j',
+        0x25 => b'k',
+        0x26 => b'l',
+        0x32 => b'm',
+        0x31 => b'n',
+        0x18 => b'o',
+        0x19 => b'p',
+        0x10 => b'q',
+        0x13 => b'r',
+        0x1F => b's',
+        0x14 => b't',
+        0x16 => b'u',
+        0x2F => b'v',
+        0x11 => b'w',
+        0x2D => b'x',
+        0x15 => b'y',
+        0x2C => b'z',
+        0x39 => b' ',
+        0x02 => b'1',
+        0x03 => b'2',
+        0x04 => b'3',
+        0x05 => b'4',
+        0x06 => b'5',
+        0x07 => b'6',
+        0x08 => b'7',
+        0x09 => b'8',
+        0x0A => b'9',
+        0x0B => b'0',
+        0x0C => b'-',
+        0x0D => b'=',
+        0x33 => b',',
+        0x34 => b'.',
+        0x35 => b'/',
+        0x27 => b';',
+        0x28 => b'\'',
+        0x1A => b'[',
+        0x1B => b']',
+        0x2B => b'\\',
+        0x29 => b'`',
+        _ => return None,
+    };
+    if shift {
+        match lower {
+            b'a'..=b'z' => Some(lower - 32),
+            b'1' => Some(b'!'),
+            b'2' => Some(b'@'),
+            b'3' => Some(b'#'),
+            b'4' => Some(b'$'),
+            b'5' => Some(b'%'),
+            b'6' => Some(b'^'),
+            b'7' => Some(b'&'),
+            b'8' => Some(b'*'),
+            b'9' => Some(b'('),
+            b'0' => Some(b')'),
+            b'-' => Some(b'_'),
+            b'=' => Some(b'+'),
+            b',' => Some(b'<'),
+            b'.' => Some(b'>'),
+            b'/' => Some(b'?'),
+            b';' => Some(b':'),
+            b'\'' => Some(b'"'),
+            b'[' => Some(b'{'),
+            b']' => Some(b'}'),
+            b'\\' => Some(b'|'),
+            b'`' => Some(b'~'),
+            _ => Some(lower),
+        }
+    } else {
+        Some(lower)
+    }
+}
+
+fn handle_key(event: &sys::InputEvent) -> bool {
+    let mods = event.mods;
+    if mods & sys::MOD_CTRL != 0 {
+        if mods & sys::MOD_SHIFT != 0 {
+            if event.code == 0x2E {
+                copy_selection();
+                return true;
+            }
+            if event.code == 0x2F {
+                paste_clipboard();
+                return true;
+            }
+        }
+        if event.code == 0x2E {
+            cancel_line();
+            return true;
+        }
+        return false;
+    }
+    if mods & sys::MOD_ALT != 0 {
+        return false;
+    }
+    match event.code {
+        0x1C => {
+            submit_line();
+            true
+        }
+        0x0E => {
+            backspace_echo();
+            true
+        }
+        0x0F => false,
+        0x01 => {
+            let t = term();
+            if t.sel_active || t.selecting {
+                t.sel_active = false;
+                t.selecting = false;
+                true
+            } else {
+                false
+            }
+        }
+        0x149 => {
+            let rows = rows_now() as i64;
+            scroll_by((rows - 1).max(1))
+        }
+        0x151 => {
+            let rows = rows_now() as i64;
+            scroll_by(-(rows - 1).max(1))
+        }
+        code => {
+            if let Some(character) = scancode_char(code, mods) {
+                type_char(character);
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn handle_message(message: &sys::Message) -> bool {
+    let event = decode_input(message);
+    match event.kind {
+        sys::INPUT_MOUSE_DOWN => {
+            if event.code != 0 {
+                return false;
+            }
+            start_selection(event.dx as i64, event.dy as i64)
+        }
+        sys::INPUT_MOUSE_MOVE => {
+            let t = term();
+            if !t.selecting {
+                return false;
+            }
+            update_selection(event.dx as i64, event.dy as i64)
+        }
+        sys::INPUT_MOUSE_UP => {
+            let t = term();
+            if !t.selecting {
+                return false;
+            }
+            update_selection(event.dx as i64, event.dy as i64);
+            term().selecting = false;
+            true
+        }
+        sys::INPUT_MOUSE_WHEEL => {
+            let delta = -(event.value as i64) * 3;
+            scroll_by(delta)
+        }
+        sys::INPUT_KEY_DOWN => handle_key(&event),
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme) {
+    canvas.clear(theme.color_field_bg);
+    let rows = rows_now();
+    let pad_v = pad();
+    let cw = cell_w();
+    let ch = cell_h();
+    let fs = font_scale();
+    let (top, total_lines, scroll_back, status_len) = {
+        let t = term();
+        let top = view_top(t);
+        (top, t.total_lines, t.scroll_back, t.status_len)
+    };
+    let mut row = 0usize;
+    while row < rows {
+        let abs = top + row as u64;
+        if abs >= total_lines {
+            break;
+        }
+        let slot = (abs % MAX_LINES as u64) as usize;
+        let line = {
+            let t = term();
+            t.lines[slot]
+        };
+        let y = pad_v + row as i64 * ch;
+        let len = line.len.min(MAX_COLS);
+        let mut any_selected = false;
+        let mut col = 0usize;
+        while col < len {
+            if cell_selected(abs, col) {
+                any_selected = true;
+                break;
+            }
+            col += 1;
+        }
+        if any_selected {
+            col = 0;
+            while col < len {
+                let selected = cell_selected(abs, col);
+                let x = pad_v + col as i64 * cw;
+                if selected {
+                    canvas.fill_rect(x, y, cw, ch, theme.color_selection);
+                }
+                let color = if selected {
+                    theme.color_selection_text
+                } else {
+                    theme.color_text
+                };
+                font::draw_text(
+                    canvas,
+                    font,
+                    x,
+                    y,
+                    &line.bytes[col..col + 1],
+                    fs,
+                    color,
+                );
+                col += 1;
+            }
+        } else if len != 0 {
+            font::draw_text(canvas, font, pad_v, y, &line.bytes[..len], fs, theme.color_text);
+        }
+        row += 1;
+    }
+    // Block cursor at the end of the input line while the view is at bottom.
+    if scroll_back == 0 {
+        let t = term();
+        let abs = t.total_lines - 1;
+        if abs >= top && abs < top + rows as u64 {
+            let row = (abs - top) as usize;
+            let x = pad_v + (t.col.min(MAX_COLS - 1)) as i64 * cw;
+            let y = pad_v + row as i64 * ch;
+            canvas.fill_rect(x, y, cw, ch, theme.color_cursor);
+            let slot = (abs % MAX_LINES as u64) as usize;
+            let line = t.lines[slot];
+            if t.col < line.len.min(MAX_COLS) {
+                font::draw_text(
+                    canvas,
+                    font,
+                    x,
+                    y,
+                    &line.bytes[t.col..t.col + 1],
+                    fs,
+                    theme.color_field_bg,
+                );
+            }
+        }
+    }
+    // Footer hint or status.
+    let footer = footer_h();
+    let fy = win_h() - footer;
+    canvas.fill_rect(0, fy, win_w(), footer, theme.color_surface_alt);
+    canvas.fill_rect(0, fy, win_w(), 1, theme.color_border);
+    let text: &[u8] = {
+        let t = term();
+        if status_len != 0 {
+            &t.status[..t.status_len]
+        } else {
+            HINT
+        }
+    };
+    let color = if status_len != 0 {
+        theme.color_text
+    } else {
+        theme.color_text_muted
+    };
+    let ty = fy + 1 + (footer - 1 - font::CELL_HEIGHT * fs).max(0) / 2;
+    font::draw_text_clipped(
+        canvas,
+        font,
+        pad_v,
+        ty,
+        text,
+        fs,
+        color,
+        Rect::new(pad_v, fy + 1, (win_w() - 2 * pad_v).max(1), (footer - 1).max(1)),
+    );
+}
+
+fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme) {
+    {
+        let mut canvas = client.canvas();
+        draw_all(&mut canvas, font, theme);
+    }
+    let mut damage = DamageList::new();
+    damage.add(Rect::new(0, 0, win_w(), win_h()));
+    let _ = client.flush(&damage);
+}
+
+fn log_ready(font: &Font) {
+    let rows = rows_now();
+    put(b"FORGEFRAME: m4h terminal ready window=1 w=");
+    put_u64(win_w() as u64);
+    put(b" h=");
+    put_u64(win_h() as u64);
+    put(b" cols=");
+    put_u64(MAX_COLS as u64);
+    put(b" rows=");
+    put_u64(rows as u64);
+    put(b" scale=");
+    put_u64(scale::percent() as u64);
+    put(b" font=");
+    put(if font.is_valid() { b"yes" } else { b"no" });
+    put(b"\r\n");
+}
+
+fn run_terminal() -> ! {
+    scale::set_percent(scale::from_sysinfo());
+    let mut client = match WindowClient::create(
+        WINDOW_ID,
+        win_x(),
+        win_y(),
+        win_w(),
+        win_h(),
+        TITLE,
+        true,
+    ) {
+        Ok(client) => client,
+        Err(code) => {
+            put(b"FORGEFRAME: m4h terminal create-failed ret=");
+            put_i64(code);
+            put(b"\r\n");
+            sys::exit(2);
+        }
+    };
+    let font = font::embedded_font();
+    let theme = theme::DARK.scaled(scale::percent());
+    term().out_bytes(shell_core::PROMPT);
+    redraw(&mut client, &font, &theme);
+    log_ready(&font);
+
+    loop {
+        let mut message = sys::Message::EMPTY;
+        let result = client.recv(&mut message);
+        if result != 0 {
+            put(b"FORGEFRAME: m4h terminal recv-error ret=");
+            put_i64(result);
+            put(b"\r\n");
+            sys::exit(4);
+        }
+        if message.kind == sys::MSG_PEER_GONE {
+            put(b"FORGEFRAME: m4h terminal peer-gone\r\n");
+            sys::exit(5);
+        }
+        if message.kind == sys::MSG_WINDOW_CLOSE {
+            put(b"FORGEFRAME: m4h terminal close-request window=1\r\n");
+            let ret = client.destroy_and_release();
+            put(b"FORGEFRAME: m4h terminal window-destroy ret=");
+            put_i64(ret);
+            put(b"\r\n");
+            sys::exit(0);
+        }
+        if message.kind != sys::MSG_INPUT {
+            continue;
+        }
+        let dirty = handle_message(&message);
+        if exit_pending() {
+            put(b"FORGEFRAME: m4h terminal exit\r\n");
+            let ret = client.destroy_and_release();
+            put(b"FORGEFRAME: m4h terminal window-destroy ret=");
+            put_i64(ret);
+            put(b"\r\n");
+            sys::exit(0);
+        }
+        if dirty {
+            redraw(&mut client, &font, &theme);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn user_main(_case: u64) -> ! {
+    run_terminal()
+}

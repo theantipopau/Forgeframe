@@ -182,6 +182,7 @@ const P_NEW_FOLDER: u8 = 1;
 const P_RENAME: u8 = 2;
 const P_COPY: u8 = 3;
 const P_DELETE: u8 = 4;
+const P_CLOSE: u8 = 5;
 
 const D_TOOLBAR: u8 = 1;
 const D_ACTIONS: u8 = 2;
@@ -322,6 +323,7 @@ static mut IO_BUF: [u8; 4096] = [0; 4096];
 static mut NAME_SCRATCH: [u8; 256] = [0; 256];
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
+static mut CLOSE_REQUESTED: bool = false;
 
 fn st() -> &'static mut State {
     // SAFETY: single-threaded user process; callers take short borrows.
@@ -1075,6 +1077,12 @@ fn close_prompt() {
 fn cancel_prompt() -> u8 {
     let s = st();
     let prompt = s.prompt;
+    if prompt == P_CLOSE {
+        close_prompt();
+        log_begin();
+        put(b"close-cancel state=copy-resumed\r\n");
+        return D_FULL;
+    }
     if prompt == P_DELETE {
         let idx = s.prompt_index;
         if idx < s.entry_count {
@@ -1239,6 +1247,40 @@ fn confirm_prompt() -> u8 {
     let prompt = s.prompt;
     if prompt == P_NONE {
         return 0;
+    }
+    if prompt == P_CLOSE {
+        let bytes = s.copy_bytes;
+        let dest_len = s.copy_dest_path_len;
+        let mut dest = [0u8; PATH_MAX];
+        dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+        close_copy_handles(s);
+        s.copy_active = false;
+        s.copy_chunks = 0;
+        s.prompt = P_NONE;
+        log_begin();
+        put(b"copy-cancel dest=");
+        put_quoted(&dest[..dest_len]);
+        put(b" bytes=");
+        put_u64(bytes);
+        put(b" result=cancelled\r\n");
+        let removed = sys::unlink(&dest[..dest_len]);
+        log_begin();
+        put(b"copy-cleanup dest=");
+        put_quoted(&dest[..dest_len]);
+        put(b" removed=");
+        put(if removed == 0 { b"yes" } else { b"no" });
+        put(b" code=");
+        put_i64(removed);
+        put(b"\r\n");
+        log_begin();
+        put(b"close-confirm removed=");
+        put(if removed == 0 { b"yes" } else { b"no" });
+        put(b"\r\n");
+        // SAFETY: single-threaded user process; the main loop consumes this.
+        unsafe {
+            *core::ptr::addr_of_mut!(CLOSE_REQUESTED) = true;
+        }
+        return D_FULL;
     }
     let idx = s.prompt_index;
     let text_buf = s.field.text;
@@ -2015,7 +2057,9 @@ fn button_from_point(x: i64, y: i64) -> u8 {
 fn modal_button_from_point(x: i64, y: i64) -> u8 {
     if modal_cancel_rect().contains(x, y) {
         BTN_CANCEL
-    } else if !st().copy_active && modal_confirm_rect().contains(x, y) {
+    } else if (!st().copy_active || st().prompt == P_CLOSE)
+        && modal_confirm_rect().contains(x, y)
+    {
         BTN_CONFIRM
     } else {
         BTN_NONE
@@ -2024,18 +2068,18 @@ fn modal_button_from_point(x: i64, y: i64) -> u8 {
 
 fn handle_mouse_down(x: i64, y: i64) -> u8 {
     let s = st();
-    if s.copy_active {
-        if modal_cancel_rect().contains(x, y) {
-            return cancel_copy_ui();
-        }
-        return 0;
-    }
     if s.prompt != P_NONE {
         if modal_confirm_rect().contains(x, y) {
             return confirm_prompt();
         }
         if modal_cancel_rect().contains(x, y) {
             return cancel_prompt();
+        }
+        return 0;
+    }
+    if s.copy_active {
+        if modal_cancel_rect().contains(x, y) {
+            return cancel_copy_ui();
         }
         return 0;
     }
@@ -2113,18 +2157,15 @@ fn handle_mouse_down(x: i64, y: i64) -> u8 {
 
 fn handle_key_down(event: &sys::InputEvent) -> u8 {
     let s = st();
-    if s.copy_active {
-        if event.code == 0x01 {
-            return cancel_copy_ui();
-        }
-        return 0;
-    }
     if s.prompt != P_NONE {
         if event.code == 0x01 {
             return cancel_prompt();
         }
         if event.code == 0x1C {
             return confirm_prompt();
+        }
+        if s.prompt == P_CLOSE {
+            return 0;
         }
         if event.code == 0x0E {
             if s.prompt != P_DELETE && s.field.backspace() {
@@ -2138,6 +2179,12 @@ fn handle_key_down(event: &sys::InputEvent) -> u8 {
                     return D_MODAL;
                 }
             }
+        }
+        return 0;
+    }
+    if s.copy_active {
+        if event.code == 0x01 {
+            return cancel_copy_ui();
         }
         return 0;
     }
@@ -2760,6 +2807,7 @@ fn modal_title(prompt: u8) -> &'static [u8] {
         P_RENAME => b"Rename",
         P_COPY => b"Copy File",
         P_DELETE => b"Delete",
+        P_CLOSE => b"Close Files",
         _ => b"",
     }
 }
@@ -2793,7 +2841,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
     );
     let heading_scale = theme.font_scale_heading;
     let body_scale = theme.font_scale_body;
-    if state.copy_active {
+    if state.copy_active && state.prompt == P_NONE {
         font::draw_text(canvas, font, p(96), p(122), b"Copying", heading_scale, theme.color_text);
         let dest = &state.copy_dest_name[..state.copy_dest_name_len];
         font::draw_text_clipped(
@@ -2845,7 +2893,27 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
 
     let prompt = state.prompt;
     font::draw_text(canvas, font, p(96), p(122), modal_title(prompt), heading_scale, theme.color_text);
-    if prompt == P_DELETE {
+    if prompt == P_CLOSE {
+        font::draw_text_clipped(
+            canvas,
+            font,
+            p(96),
+            p(162),
+            b"A copy is running. Stop it and close?",
+            body_scale,
+            theme.color_text,
+            Rect::new(p(96), p(158), p(320), p(22)),
+        );
+        font::draw_text(
+            canvas,
+            font,
+            p(96),
+            p(190),
+            b"The partial copy will be deleted.",
+            body_scale,
+            theme.color_text_muted,
+        );
+    } else if prompt == P_DELETE {
         let mut line = [0u8; 160];
         let mut len = 0usize;
         for &byte in b"Delete \"" {
@@ -2904,7 +2972,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         state,
         BTN_CONFIRM,
         modal_confirm_rect(),
-        b"Confirm",
+        if prompt == P_CLOSE { b"Close" } else { b"Confirm" },
         true,
     );
     draw_button(
@@ -3000,11 +3068,40 @@ fn dispatch_message(message: &sys::Message) -> u8 {
         put(b"peer-gone\r\n");
         sys::exit(5);
     }
+    if message.kind == sys::MSG_WINDOW_CLOSE {
+        let s = st();
+        if s.copy_active {
+            s.prompt = P_CLOSE;
+            s.hover_btn = BTN_NONE;
+            s.hover_row = None;
+            log_begin();
+            put(b"close-request state=confirm-copy\r\n");
+            return D_FULL;
+        }
+        log_begin();
+        put(b"close-request state=closing\r\n");
+        // SAFETY: single-threaded user process; the main loop consumes this.
+        unsafe {
+            *core::ptr::addr_of_mut!(CLOSE_REQUESTED) = true;
+        }
+        return 0;
+    }
     if message.kind == sys::MSG_INPUT {
         let _ = poll_children();
         return handle_input(message);
     }
     0
+}
+
+fn close_now(client: &mut WindowClient) -> ! {
+    log_begin();
+    put(b"close-now\r\n");
+    let ret = client.destroy_and_release();
+    log_begin();
+    put(b"window-destroy ret=");
+    put_i64(ret);
+    put(b"\r\n");
+    sys::exit(0);
 }
 
 fn run_files() -> ! {
@@ -3065,7 +3162,7 @@ fn run_files() -> ! {
             dirty |= D_LIST | D_STATUS;
         }
         let now = current_ticks();
-        if st().copy_active && now != last_copy_tick {
+        if st().copy_active && st().prompt == P_NONE && now != last_copy_tick {
             last_copy_tick = now;
             let step_dirty = copy_step();
             if step_dirty == D_FULL {
@@ -3080,7 +3177,9 @@ fn run_files() -> ! {
             dirty = 0;
             awaiting_ack = true;
         }
-        let active = st().listing_active || st().copy_active;
+        // A copy paused by the close-confirmation modal blocks on channel
+        // messages like an idle app, so it does not tick-spin while asking.
+        let active = st().listing_active || (st().copy_active && st().prompt == P_NONE);
         if active {
             let woke = sys::sleep_wakeable(1);
             if woke == 1 {
@@ -3095,6 +3194,10 @@ fn run_files() -> ! {
                     awaiting_ack = false;
                 }
                 dirty |= bits & !D_ACK;
+                // SAFETY: single-threaded user process.
+                if unsafe { *core::ptr::addr_of!(CLOSE_REQUESTED) } {
+                    close_now(&mut client);
+                }
             } else if woke < 0 {
                 sys::exit(4);
             }
@@ -3110,6 +3213,10 @@ fn run_files() -> ! {
                 awaiting_ack = false;
             }
             dirty |= bits & !D_ACK;
+            // SAFETY: single-threaded user process.
+            if unsafe { *core::ptr::addr_of!(CLOSE_REQUESTED) } {
+                close_now(&mut client);
+            }
         }
     }
 }

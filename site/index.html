@@ -101,7 +101,7 @@
         <div class="section-head">
           <p class="eyebrow">02 — What works today</p>
           <h2 id="today-title">What works today</h2>
-          <p class="lead">Every item below is backed by a passing gate in <code>scripts/test.sh</code>. Everything else is planned.</p>
+          <p class="lead">Every item below is backed by a passing gate. Everything else is planned.</p>
         </div>
         <ol class="card-grid">
           <li class="card">
@@ -179,6 +179,11 @@
             <h3>Tickless idle and display scaling</h3>
             <p>An idle desktop arms the APIC timer for the next deadline only (1 timer interrupt over 10 seconds instead of 1000). Scaling at 100, 125, 150 and 200 percent follows the framebuffer width or <code>forgeframe.scale=</code>, with scaled layouts and console font.</p>
           </li>
+          <li class="card">
+            <span class="card__num" aria-hidden="true">16</span>
+            <h3>Terminal window on the built-in shell</h3>
+            <p>A toolkit Terminal window runs the shell's built-in commands, such as <code>dir</code>, <code>type</code>, <code>copy</code> and <code>del</code>, with scrollback and in-window copy and paste. It is not a full terminal yet: output from programs launched from <code>/disk/bin</code> still goes to the kernel console until stdout routing exists.</p>
+          </li>
         </ol>
       </div>
     </section>
@@ -207,8 +212,8 @@
               <figcaption><strong>Quick Settings.</strong> Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.</figcaption>
             </figure>
             <figure class="shot">
-              <img src="assets/desktop-notification.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe Notifications flyout: the clock and December 2026 calendar above one notification from a failed Terminal launch.">
-              <figcaption><strong>Notifications.</strong> Clock and December 2026 calendar above one notification from a failed Terminal launch (Terminal is not installed yet).</figcaption>
+              <img src="assets/desktop-notification.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe Notifications flyout: the clock and December 2026 calendar above one notification from an earlier failed Terminal launch, before the Terminal app was added.">
+              <figcaption><strong>Notifications.</strong> Clock and December 2026 calendar above one notification from an earlier failed Terminal launch, before the Terminal app was added to clean disks.</figcaption>
             </figure>
           </div>
           <div class="shots__row">
@@ -223,8 +228,8 @@
           </div>
           <div class="shots__row">
             <figure class="shot">
-              <img src="assets/desktop-200.webp" width="1600" height="1200" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe desktop at 200% display scale and 1600x1200, with the scaled wallpaper, taskbar, icons, window chrome and Files window showing /disk with human-readable sizes.">
-              <figcaption><strong>200% display scale.</strong> Real QEMU capture at 1600x1200 with <code>forgeframe.scale=200</code>: scaled wallpaper, taskbar, icons, window chrome and Files window with no clipped controls.</figcaption>
+              <img src="assets/terminal-dir-args.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe desktop with the Terminal window open, showing the output of the built-in shell commands dir /disk and args alpha beta.">
+              <figcaption><strong>Terminal window.</strong> Pinned in Start and the taskbar: a toolkit window that runs the built-in shell commands with Forgeframe Console and scrollback, after <code>dir /disk</code> and <code>args alpha beta</code>. It is not a full terminal yet: output from programs launched from <code>/disk/bin</code> still goes to the kernel console until stdout routing exists.</figcaption>
             </figure>
             <figure class="shot">
               <img src="assets/shell-session.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Forgeframe shell session on a clean disk showing the output of dir /disk and type /disk/hello.txt.">
@@ -233,9 +238,15 @@
           </div>
           <div class="shots__row">
             <figure class="shot">
+              <img src="assets/desktop-200.webp" width="1600" height="1200" loading="lazy" decoding="async" alt="Real QEMU screenshot of the Forgeframe desktop at 200% display scale and 1600x1200, with the scaled wallpaper, taskbar, icons, window chrome and Files window showing /disk with human-readable sizes.">
+              <figcaption><strong>200% display scale.</strong> Real QEMU capture at 1600x1200 with <code>forgeframe.scale=200</code>: scaled wallpaper, taskbar, icons, window chrome and Files window with no clipped controls.</figcaption>
+            </figure>
+            <figure class="shot">
               <img src="assets/boot-screen.webp" width="1280" height="800" loading="lazy" decoding="async" alt="Forgeframe boot screen: the white frame-corner mark with an orange ember diamond above the Forgeframe OS wordmark on a dark background, with four Forgeframe Console status lines below.">
               <figcaption><strong>Boot screen.</strong> Real QEMU capture at 1280x800: the Forgeframe mark and wordmark on <code>#0c0f14</code>, with the Forgeframe Console status block below.</figcaption>
             </figure>
+          </div>
+          <div class="shots__row">
             <figure class="shot">
               <img src="assets/font-specimen.webp" width="720" height="870" loading="lazy" decoding="async" alt="Forgeframe Console font specimen: heading, hand-drawn 16x32 ASCII sheet, every glyph in ASCII, Latin-1, box drawing, block elements and the replacement glyph, plus a sample shell session.">
               <figcaption><strong>Forgeframe Console specimen.</strong> Heading, hand-drawn 16x32 ASCII sheet, every glyph in the font (ASCII, Latin-1, box drawing, block elements and the replacement glyph) and a sample shell session at 2x.</figcaption>
@@ -316,7 +327,7 @@
             <div class="milestone__body">
               <div class="milestone__meta"><span class="milestone__id">M4</span><span class="badge badge--done">Done</span></div>
               <h3>Desktop slice</h3>
-              <p>Compositor and window model, mouse and keyboard input, taskbar, Start menu, Quick Settings and notifications, shared toolkit and theme, Files app, tickless idle and display scaling at 100 to 200 percent.</p>
+              <p>Compositor and window model, mouse and keyboard input, taskbar, Start menu, Quick Settings and notifications, shared toolkit and theme, Files app, close protocol, a Terminal window for the built-in shell, tickless idle and display scaling at 100 to 200 percent.</p>
             </div>
           </li>
           <li class="milestone">

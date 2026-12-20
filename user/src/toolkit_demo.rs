@@ -833,6 +833,14 @@ fn run_demo() -> ! {
             put(b"FORGEFRAME: m4d demo peer-gone\r\n");
             sys::exit(5);
         }
+        if message.kind == sys::MSG_WINDOW_CLOSE {
+            put(b"FORGEFRAME: m4h demo close-request window=1\r\n");
+            let ret = client.destroy_and_release();
+            put(b"FORGEFRAME: m4h demo window-destroy ret=");
+            put_i64(ret);
+            put(b"\r\n");
+            sys::exit(0);
+        }
         if message.kind != sys::MSG_INPUT {
             continue;
         }

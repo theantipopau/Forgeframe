@@ -82,6 +82,7 @@ SOFTWARE.
 | `assets/desktop-notification.webp` | `imgs/desktop-notification.png` | Real QEMU capture with one notification, 1280x800, lossless WebP. |
 | `assets/files-disk.webp` | `imgs/files-disk.png` | Real QEMU capture of Files showing `/disk`, 1280x800, lossless WebP. |
 | `assets/files-copy.webp` | `imgs/files-copy.png` | Real QEMU capture of a Files copy in progress, 1280x800, lossless WebP. |
+| `assets/terminal-dir-args.webp` | `imgs/terminal-dir-args.png` | Real QEMU capture of the Terminal window running the built-in shell commands `dir /disk` and `args alpha beta`, 1280x800, lossless WebP. |
 | `assets/desktop-200.webp` | `imgs/desktop-200.png` | Real QEMU capture at 200% scale, 1600x1200, lossless WebP. |
 
 All brand images are rendered from the SVG sources in `assets/brand/src/` by
@@ -95,10 +96,10 @@ README and no mock-ups are used.
 
 ## First-load budget
 
-The first-load transfer is **57,614 bytes** (`index.html`, `styles.css`,
+The first-load transfer is **59,375 bytes** (`index.html`, `styles.css`,
 `site.js`, `favicon.png`, `mark.webp`, `wordmark.webp` and the hero
-`desktop.webp`) - about 11.5% of the 500 KB budget. All 10 gallery images use
-`loading="lazy"` and add 65,748 bytes when scrolled (123,362 bytes for the
+`desktop.webp`) - about 11.9% of the 500 KB budget. All 11 gallery images use
+`loading="lazy"` and add 72,202 bytes when scrolled (131,577 bytes for the
 whole page).
 
 The Forgeframe brand assets belong to the Forgeframe project. Code in the

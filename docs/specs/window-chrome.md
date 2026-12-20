@@ -57,13 +57,20 @@ high for a `w x h` client buffer. Client content starts at outer
   `color_surface`. A maximised window cannot be dragged.
 - **Title double-click:** toggles maximise and restore, same as the
   maximise/restore button.
-- **Close:** the compositor sends the client `MSG_WINDOW_CLOSE = 0x800C`
-  (`arg0` = window id; all other fields 0). The client destroys the window
-  with `MSG_WINDOW_DESTROY`. If the window still exists 500 ticks (5 s at
-  100 Hz) after the request is queued, the compositor destroys it itself
-  (unmap buffer, forget focus, remove window, tell the shell). If the request
-  cannot be queued (for example a dead or full channel), the compositor uses
-  the destroy path at once.
+- **Close:** the compositor sends the window owner a fixed 64-byte
+  `MSG_WINDOW_CLOSE` (kind `0x800C`, flags `0`, sender_pid `0`, arg0 = window
+  id, arg1..arg4 = `0`, handle `0`) through `channel_send` and logs
+  `window-action action=close close-request=sent`. The client owns the close:
+  the toolkit client, Files, Terminal and Editor destroy their own window with
+  `MSG_WINDOW_DESTROY`, the compositor logs `window-destroy`, and the client
+  exits. Files asks for confirmation first only when a copy is running:
+  Cancel resumes the copy; Close stops it, deletes the partial copy, destroys
+  the window and exits. If the window still exists 500 ticks (5 s at 100 Hz)
+  after the request is queued, the compositor destroys it itself (unmap
+  buffer, forget focus, remove window, tell the shell) and logs
+  `close-request=timeout`. If the request cannot be queued (for example a
+  dead or full channel), the compositor logs `close-request=failed ret=<code>`
+  and uses the destroy path at once.
 - Clicking a control button raises and focuses its window first, like a click
   on the title bar.
 
@@ -71,5 +78,7 @@ high for a `w x h` client buffer. Client content starts at outer
 
 The compositor logs:
 - `FORGEFRAME: m4g compositor window-action action=minimize|maximize|restore|close source=button|title-double-click owner=<pid> id=<id> ...`
-- `FORGEFRAME: m4a compositor window-destroy owner=<pid> id=<id>` for the
-  existing destroy path.
+- `FORGEFRAME: m4a compositor window-destroy owner=<pid> id=<id>` when the
+  window is destroyed.
+- `FORGEFRAME: m4c shell taskbar-run state=none name=<app>` when the shell
+  removes the taskbar running entry after the client destroys its window.

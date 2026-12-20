@@ -257,4 +257,45 @@ impl WindowClient {
     pub fn recv(&self, message: &mut sys::Message) -> i64 {
         sys::channel_recv(message)
     }
+
+    /// Ask the compositor to destroy this window, wait for its ACK and release
+    /// the client-side shared buffer mapping and handle. This is the client
+    /// half of the close protocol; the compositor destroy path stays as the
+    /// fallback when a close request cannot be delivered.
+    pub fn destroy_and_release(&mut self) -> i64 {
+        let message = sys::Message {
+            kind: sys::MSG_WINDOW_DESTROY,
+            flags: 0,
+            sender_pid: 0,
+            arg0: self.window_id,
+            arg1: 0,
+            arg2: 0,
+            arg3: 0,
+            arg4: 0,
+            handle: 0,
+        };
+        let sent = sys::channel_send(0, &message);
+        let mut result = if sent != 0 { sent } else { -5 };
+        if sent == 0 {
+            loop {
+                let mut reply = sys::Message::EMPTY;
+                if sys::channel_recv(&mut reply) != 0 {
+                    break;
+                }
+                if reply.kind == sys::MSG_PEER_GONE {
+                    break;
+                }
+                if reply.kind == sys::MSG_ACK && reply.arg0 == self.window_id {
+                    result = reply.arg1 as i64;
+                    break;
+                }
+            }
+        }
+        let _ = sys::shm_unmap(self.buffer);
+        let _ = sys::handle_close(self.handle);
+        self.buffer = 0;
+        self.handle = 0;
+        self.buffer_size = 0;
+        result
+    }
 }

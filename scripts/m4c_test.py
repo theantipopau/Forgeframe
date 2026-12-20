@@ -763,14 +763,14 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         "double-clicking the title bar toggled maximise and restore",
     )
     close_match = re.search(
-        r"FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending owner=(\d+) id=1",
+        r"FORGEFRAME: m4g compositor window-action action=close source=button close-request=sent owner=(\d+) id=1",
         log,
     )
     checks.ok(
         close_match is not None
         and f"FORGEFRAME: m4a compositor window-destroy owner={close_match.group(1)} id=1" in log
         and "FORGEFRAME: m4c shell taskbar-run state=none name=Forgeframe Toolkit" in log,
-        "close button requested close (pending protocol message) and used the destroy path",
+        "close button sent the close request and the client destroyed its window",
     )
     checks.ok(
         "max-windows=64 max-compositor-handles=72 max-compositor-mappings=72" in log
@@ -1490,10 +1490,10 @@ def main() -> int:
         checks.ok(driver.click_at(586, 118), "cursor moved to the top demo close button")
         checks.ok(
             driver.wait_count(
-                "FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending",
+                "FORGEFRAME: m4g compositor window-action action=close source=button close-request=sent",
                 1,
             ),
-            "close button requested close and reported pending close protocol",
+            "close button sent the close protocol request",
         )
         checks.ok(
             driver.wait_count(
