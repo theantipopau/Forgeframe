@@ -3347,9 +3347,17 @@ fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme, bits: u8) {
     }
 }
 
-fn dispatch_message(client: &WindowClient, message: &sys::Message) -> u8 {
+fn dispatch_message(client: &WindowClient, theme: &mut Theme, message: &sys::Message) -> u8 {
     if message.kind == sys::MSG_ACK {
         return D_ACK;
+    }
+    if message.kind == sys::MSG_THEME {
+        *theme = theme::from_index(message.arg0).scaled(scale::percent());
+        log_begin();
+        put(b"theme name=");
+        put(theme.name.as_bytes());
+        put(b"\r\n");
+        return D_FULL;
     }
     if message.kind == sys::MSG_PEER_GONE {
         log_begin();
@@ -3357,6 +3365,7 @@ fn dispatch_message(client: &WindowClient, message: &sys::Message) -> u8 {
         sys::exit(5);
     }
     if message.kind == sys::MSG_WINDOW_CLOSE {
+        let _ = close_context(b"close");
         let s = st();
         if s.copy_active {
             // The close needs a user decision: acknowledge it so the
@@ -3423,7 +3432,7 @@ fn run_files() -> ! {
     let font = font::embedded_font();
     *file_icons_mut() = icons::embedded();
     log_icons();
-    let theme = theme::DARK.scaled(scale::percent());
+    let mut theme = theme::DARK.scaled(scale::percent());
     {
         let s = st();
         s.path.bytes[..5].copy_from_slice(b"/disk");
@@ -3485,7 +3494,7 @@ fn run_files() -> ! {
                     put(b"recv-error\r\n");
                     sys::exit(4);
                 }
-                let bits = dispatch_message(&client, &message);
+                let bits = dispatch_message(&client, &mut theme, &message);
                 if bits & D_ACK != 0 {
                     awaiting_ack = false;
                 }
@@ -3504,7 +3513,7 @@ fn run_files() -> ! {
                 put(b"recv-error\r\n");
                 sys::exit(4);
             }
-            let bits = dispatch_message(&client, &message);
+            let bits = dispatch_message(&client, &mut theme, &message);
             if bits & D_ACK != 0 {
                 awaiting_ack = false;
             }

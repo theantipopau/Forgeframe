@@ -212,3 +212,13 @@ pub const HIGH_CONTRAST: Theme = Theme {
     motion_normal_ms: 160,
     motion_slow_ms: 220,
 };
+
+/// Map a desktop theme index to the toolkit theme: 0 dark, 1 light,
+/// 2 high-contrast. Other values fall back to dark.
+pub fn from_index(index: u64) -> Theme {
+    match index {
+        1 => LIGHT,
+        2 => HIGH_CONTRAST,
+        _ => DARK,
+    }
+}

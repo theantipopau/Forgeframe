@@ -1172,7 +1172,7 @@ fn run_terminal() -> ! {
         }
     };
     let font = font::embedded_font();
-    let theme = theme::DARK.scaled(scale::percent());
+    let mut theme = theme::DARK.scaled(scale::percent());
     let _ = clipboard::init();
     term().out_bytes(shell_core::PROMPT);
     redraw(&mut client, &font, &theme);
@@ -1192,6 +1192,7 @@ fn run_terminal() -> ! {
             sys::exit(5);
         }
         if message.kind == sys::MSG_WINDOW_CLOSE {
+            let _ = close_context(b"close");
             put(b"FORGEFRAME: m4h terminal close-request window=1\r\n");
             let ret = client.destroy_and_release();
             put(b"FORGEFRAME: m4h terminal window-destroy ret=");
@@ -1209,6 +1210,14 @@ fn run_terminal() -> ! {
             if apply_clipboard_data(&message) {
                 redraw(&mut client, &font, &theme);
             }
+            continue;
+        }
+        if message.kind == sys::MSG_THEME {
+            theme = theme::from_index(message.arg0).scaled(scale::percent());
+            put(b"FORGEFRAME: m4j terminal theme name=");
+            put(theme.name.as_bytes());
+            put(b"\r\n");
+            redraw(&mut client, &font, &theme);
             continue;
         }
         if message.kind != sys::MSG_INPUT {

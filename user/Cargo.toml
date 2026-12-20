@@ -98,6 +98,10 @@ name = "forgeframe-m4h-silent"
 path = "src/m4h_silent.rs"
 
 [[bin]]
+name = "forgeframe-m4j-clip-probe"
+path = "src/m4j_clip_probe.rs"
+
+[[bin]]
 name = "forgeframe-editor"
 path = "src/editor.rs"
 

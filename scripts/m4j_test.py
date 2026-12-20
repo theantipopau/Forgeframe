@@ -11,8 +11,12 @@ keyboard input drives Files, Editor and Terminal:
     unknown type gets the clear unsupported message;
   * shared desktop clipboard: Editor copy -> Terminal paste, Terminal copy ->
     Editor paste, and the clipboard is cleared when the owner exits;
+  * clipboard privacy: the compositor refuses reads from an unfocused probe
+    window, accepts one read after a user click, refuses a read with no fresh
+    input, and refuses reads from a minimised window;
   * context menus in Files, Editor and Terminal with mouse and keyboard
-    navigation, Escape/outside-click close and real screenshots;
+    navigation, Escape/outside-click close, close-request dismissal and real
+    dark, light and high-contrast screenshots;
   * keyboard shortcuts: Editor Ctrl+A/C/X/V/Z/Y/S and Ctrl+Shift+S, Terminal
     Ctrl+V paste and Ctrl+C cancel-line (command semantics preserved);
   * focus and input isolation between windows;
@@ -39,6 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
+import evidence  # noqa: E402
 import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
 import m4c_test as m4c  # noqa: E402
@@ -46,7 +51,7 @@ import m4i_test as m4i  # noqa: E402
 
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
 FAT32_CHECK = os.path.join(HERE, "fat32_check.py")
-STAGE_DIR = os.path.join(ROOT, "build", "user", "m4j-disk")
+STAGE_DIR = evidence.staging_dir("m4j-disk")
 SCRATCH_BYTES = 64 * 1024 * 1024
 
 SAMPLE = b"alpha\nbeta\ngamma\n"
@@ -87,7 +92,9 @@ def generate_scratch(path: str) -> None:
         raise RuntimeError(f"M4J staging directory missing: {STAGE_DIR}")
     for name in ("files", "editor", "terminal"):
         if not os.path.isfile(os.path.join(STAGE_DIR, "bin", name)):
-            raise RuntimeError(f"M4J staged app missing: build/user/m4j-disk/bin/{name}")
+            raise RuntimeError(f"M4J staged app missing: m4j-disk/bin/{name}")
+    if not os.path.isfile(os.path.join(STAGE_DIR, "docs", "clip-probe")):
+        raise RuntimeError("M4J staged probe missing: m4j-disk/docs/clip-probe")
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     if os.path.exists(path):
         os.remove(path)
@@ -145,6 +152,40 @@ def capture(driver: m4c.Driver, tag: str, w: int, h: int) -> str:
     return m4i.capture(driver, tag, tag, w, h)
 
 
+def capture_context_themes(
+    driver: m4c.Driver,
+    log_prefix: str,
+    base: str,
+    width: int,
+    height: int,
+    shots: dict[str, str],
+) -> None:
+    shots[base] = capture(driver, base, width, height)
+    for name, index, suffix in (
+        ("light", 1, "-light"),
+        ("high-contrast", 2, "-high-contrast"),
+        ("dark", 0, ""),
+    ):
+        theme_offset = m4i.mark(driver)
+        combo(driver, ["alt"], "t")
+        m4i.must_wait_after(
+            driver,
+            theme_offset,
+            f"FORGEFRAME: m4j compositor theme index={index} name={name}",
+            10.0,
+        )
+        m4i.must_wait_after(
+            driver,
+            theme_offset,
+            f"FORGEFRAME: m4c shell theme name={name}",
+            10.0,
+        )
+        m4i.must_wait_after(driver, theme_offset, f"{log_prefix}theme name={name}", 10.0)
+        time.sleep(0.25)
+        if suffix:
+            shots[base + suffix] = capture(driver, base + suffix, width, height)
+
+
 def find_pid(log: str, pattern: str) -> int:
     matches = re.findall(pattern, log)
     if not matches:
@@ -198,7 +239,14 @@ def check_fat32(checks: m4a.Checks, scratch: str, log_path: str) -> None:
         and renamed.get("sha256") == hashlib.sha256(SAMPLE).hexdigest(),
         "FAT32 checker: renamed.txt holds the renamed 17-byte copy",
     )
-    checks.ok("docs/empty.txt" not in entries, "FAT32 checker: deleted empty.txt is gone")
+    checks.ok(
+        report.get("fsinfo_free") == report.get("free_clusters"),
+        "FAT32 checker: FSInfo free count matches actual free clusters after cluster unlink",
+    )
+    checks.ok(
+        "docs/delete-me.txt" not in entries,
+        "FAT32 checker: deleted 1500-byte delete-me.txt is gone",
+    )
     checks.ok(
         "docs/sample copy.txt" not in entries,
         "FAT32 checker: no leftover sample copy.txt after rename",
@@ -272,15 +320,93 @@ def main() -> int:
         offset = m4i.mark(driver)
         m4i.double_click_files(driver, disk_entries["docs"][0])
         m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files nav path="/disk/docs" source=open', 15.0)
-        docs = m4i.wait_files_listing(driver, offset, "/disk/docs", 7)
+        docs = m4i.wait_files_listing(driver, offset, "/disk/docs", 8)
         checks.ok(
             set(docs)
-            == {"binary.txt", "crlf.cfg", "empty.txt", "helper", "notes.exe", "sample.txt", "unknown.bin"},
-            "/disk/docs lists the seven M4J fixtures",
+            == {
+                "binary.txt",
+                "clip-probe",
+                "crlf.cfg",
+                "delete-me.txt",
+                "helper",
+                "notes.exe",
+                "sample.txt",
+                "unknown.bin",
+            },
+            "/disk/docs lists the eight M4J fixtures",
         )
         log = driver.log()
         files_pid = find_pid(log, r"FORGEFRAME: m4b compositor click-focus owner=(\d+)")
         checks.ok(files_pid > 0, "Files window has a compositor owner pid")
+
+        # ---- Clipboard privacy: focused, visible and user-input gated ----
+        print("phase: clipboard privacy", flush=True)
+        offset = m4i.mark(driver)
+        m4i.double_click_files(driver, docs["clip-probe"][0])
+        m4i.must_wait_after(
+            driver,
+            offset,
+            'FORGEFRAME: m4e files open path="/disk/docs/clip-probe" result=spawned child=',
+            20.0,
+        )
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j clip-probe ready pid=", 15.0)
+        probe_pid = find_pid(driver.log()[offset:], r"m4j clip-probe ready pid=(\d+)")
+        checks.ok(probe_pid > 0 and probe_pid != files_pid, "privacy probe has its own pid")
+        m4i.must_wait_after(
+            driver,
+            offset,
+            f"FORGEFRAME: m4j clipboard refused action=get requester={probe_pid} reason=unfocused",
+            10.0,
+        )
+        checks.ok(True, "compositor refuses clipboard reads from an unfocused window")
+        focus_offset = m4i.mark(driver)
+        m4i.click_c(driver, 830, 420)
+        m4i.must_wait_after(
+            driver,
+            focus_offset,
+            f"FORGEFRAME: m4b compositor click-focus owner={probe_pid}",
+            10.0,
+        )
+        m4i.must_wait_after(
+            driver,
+            focus_offset,
+            f"FORGEFRAME: m4j clipboard get owner=0 requester={probe_pid} bytes=0",
+            10.0,
+        )
+        checks.ok(True, "clipboard read is accepted after a user click on the focused window")
+        m4i.must_wait_after(
+            driver,
+            focus_offset,
+            f"FORGEFRAME: m4j clipboard refused action=get requester={probe_pid} reason=no-input",
+            10.0,
+        )
+        checks.ok(True, "compositor refuses clipboard reads without a fresh user input event")
+        minimize_offset = m4i.mark(driver)
+        m4i.click_c(driver, 882, 318)
+        m4i.must_wait_after(
+            driver,
+            minimize_offset,
+            "FORGEFRAME: m4g compositor window-action action=minimize source=button",
+            10.0,
+        )
+        m4i.must_wait_after(
+            driver,
+            minimize_offset,
+            f"FORGEFRAME: m4j clipboard refused action=get requester={probe_pid} reason=minimized",
+            10.0,
+        )
+        checks.ok(True, "compositor refuses clipboard reads from a minimised window")
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j clip-probe done", 20.0)
+        checks.ok(True, "clipboard privacy probe exited cleanly")
+        time.sleep(0.3)
+        restore_offset = m4i.mark(driver)
+        m4i.click_c(driver, 300, 66)
+        m4i.must_wait_after(
+            driver,
+            restore_offset,
+            f"FORGEFRAME: m4b compositor click-focus owner={files_pid}",
+            10.0,
+        )
 
         # ---- Part 4: file associations ----
         offset = m4i.mark(driver)
@@ -433,7 +559,9 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4j compositor right-click owner={editor_pid}", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu open kind=context", 10.0)
         checks.ok(True, "right-click opens the Editor context menu with four items")
-        shots["editor-context"] = capture(driver, "editor-context", width, height)
+        capture_context_themes(
+            driver, "FORGEFRAME: m4i editor ", "editor-context", width, height, shots
+        )
         offset = m4i.mark(driver)
         key(driver, "esc")
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu close reason=escape", 10.0)
@@ -476,7 +604,7 @@ def main() -> int:
         # ---- Focus and input isolation ----
         offset = m4i.mark(driver)
         key(driver, "down")
-        m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files select name="unknown.bin" index=6', 10.0)
+        m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files select name="unknown.bin" index=7', 10.0)
         offset = m4i.mark(driver)
         m4i.tap_key(guest, harness, "x", wait_frame=False)
         combo(driver, ["ctrl"], "a")
@@ -537,7 +665,9 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4j compositor right-click owner={term_pid}", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j terminal menu open kind=context", 10.0)
         checks.ok(True, "right-click opens the Terminal context menu with three items")
-        shots["terminal-context"] = capture(driver, "terminal-context", width, height)
+        capture_context_themes(
+            driver, "FORGEFRAME: m4j terminal ", "terminal-context", width, height, shots
+        )
         key(driver, "down")
         key(driver, "down")
         key(driver, "down")
@@ -608,7 +738,11 @@ def main() -> int:
             10.0,
         )
         offset = m4i.mark(driver)
+        right_click(driver, *TERM_RIGHT)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j terminal menu open kind=context", 10.0)
+        offset = m4i.mark(driver)
         m4i.click_c(driver, *TERM_CLOSE)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j terminal menu close reason=close", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal close-request window=1", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal window-destroy ret=0", 10.0)
         m4i.must_wait_after(
@@ -656,7 +790,9 @@ def main() -> int:
         )
         m4i.must_wait_after(driver, offset, "items=5", 5.0)
         checks.ok(True, "right-click opens the Files context menu with five items")
-        shots["files-context"] = capture(driver, "files-context", width, height)
+        capture_context_themes(
+            driver, "FORGEFRAME: m4e files ", "files-context", width, height, shots
+        )
         offset = m4i.mark(driver)
         for _ in range(5):
             key(driver, "down")
@@ -727,7 +863,7 @@ def main() -> int:
             'FORGEFRAME: m4e files copy-result dest="/disk/docs/sample copy.txt" bytes=17 fsync=0 result=ok',
             15.0,
         )
-        entries = m4i.wait_files_listing(driver, offset, "/disk/docs", 8)
+        entries = m4i.wait_files_listing(driver, offset, "/disk/docs", 9)
         checks.ok("sample copy.txt" in entries, "Files context menu Copy created sample copy.txt")
 
         # Rename the copy via context menu and keyboard rename prompt.
@@ -755,17 +891,18 @@ def main() -> int:
             'FORGEFRAME: m4e files rename old="sample copy.txt" new="renamed.txt" result=ok',
             15.0,
         )
-        entries = m4i.wait_files_listing(driver, offset, "/disk/docs", 8)
+        entries = m4i.wait_files_listing(driver, offset, "/disk/docs", 9)
         checks.ok("renamed.txt" in entries, "Files context menu Rename renamed the copy")
 
-        # Delete empty.txt via context menu. It has no clusters, so the host
-        # FSInfo free count stays exact after the guest is stopped abruptly.
+        # Delete delete-me.txt (1500 bytes, three 512-byte clusters) via the
+        # context menu. Agent 1's unlink flush updates FSInfo; the host checker
+        # must pass and report fsinfo_free == free_clusters.
         offset = m4i.mark(driver)
-        right_click(driver, *files_row_point(entries["empty.txt"][0]))
+        right_click(driver, *files_row_point(entries["delete-me.txt"][0]))
         m4i.must_wait_after(
             driver,
             offset,
-            'FORGEFRAME: m4e files menu open kind=context name="empty.txt"',
+            'FORGEFRAME: m4e files menu open kind=context name="delete-me.txt"',
             10.0,
         )
         for _ in range(4):
@@ -777,11 +914,11 @@ def main() -> int:
         m4i.must_wait_after(
             driver,
             offset,
-            'FORGEFRAME: m4e files delete name="empty.txt" kind=file result=ok',
+            'FORGEFRAME: m4e files delete name="delete-me.txt" kind=file result=ok',
             15.0,
         )
-        entries = m4i.wait_files_listing(driver, offset, "/disk/docs", 7)
-        checks.ok("empty.txt" not in entries, "Files context menu Delete removed empty.txt")
+        entries = m4i.wait_files_listing(driver, offset, "/disk/docs", 8)
+        checks.ok("delete-me.txt" not in entries, "Files context menu Delete removed delete-me.txt")
 
         # ---- Close windows cleanly ----
         print("phase: close windows", flush=True)
@@ -794,7 +931,11 @@ def main() -> int:
             10.0,
         )
         offset = m4i.mark(driver)
-        m4i.close_editor(driver)
+        right_click(driver, *EDITOR_RIGHT)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu open kind=context", 10.0)
+        offset = m4i.mark(driver)
+        m4i.click_c(driver, *EDITOR_CLOSE)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu close reason=close", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor close-request state=closing dirty=no", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor window-destroy ret=0", 10.0)
         checks.ok(True, "Editor closed cleanly")
@@ -803,7 +944,16 @@ def main() -> int:
         m4i.click_c(driver, g0["pin0"][0] + 20, g0["pin0"][1] + 20)
         time.sleep(0.5)
         offset = m4i.mark(driver)
+        right_click(driver, *files_row_point(entries["sample.txt"][0]))
+        m4i.must_wait_after(
+            driver,
+            offset,
+            'FORGEFRAME: m4e files menu open kind=context name="sample.txt"',
+            10.0,
+        )
+        offset = m4i.mark(driver)
         m4i.click_c(driver, *FILES_CLOSE)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu close reason=close", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files close-request state=closing", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files window-destroy ret=0", 10.0)
         checks.ok(True, "Files closed cleanly")
@@ -812,7 +962,7 @@ def main() -> int:
         # ---- No leaks / no refused clipboard or handle operations ----
         log = driver.log()
         forbidden = [
-            "m4j clipboard refused",
+            "reason=no-buffer",
             "reason=handle-table-full",
             "reason=handle-pass",
             "reason=mapping-limit",
@@ -822,6 +972,18 @@ def main() -> int:
         ]
         for needle in forbidden:
             checks.ok(needle not in log, f"log has no {needle!r} failure")
+        refusals = re.findall(
+            r"FORGEFRAME: m4j clipboard refused action=get requester=(\d+) reason=([a-z-]+)", log
+        )
+        checks.ok(
+            all(int(pid) == probe_pid for pid, _ in refusals),
+            "clipboard refusals occur only for the privacy probe",
+        )
+        reasons = {reason for _, reason in refusals}
+        checks.ok(
+            {"unfocused", "no-input", "minimized"} <= reasons,
+            "clipboard refusals cover unfocused, no-input and minimized requests",
+        )
         checks.ok(
             f"m4j clipboard clear reason=owner-exit owner={term_pid}" in log,
             "Terminal clipboard owner exit was cleared",

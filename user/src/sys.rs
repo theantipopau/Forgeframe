@@ -117,6 +117,9 @@ pub const MSG_WINDOW_CLOSE_ACK: u32 = 0x800D;
 pub const MSG_CLIPBOARD_DATA: u32 = 0x800E;
 /// M4J compositor -> client: close transient popups (context menus).
 pub const MSG_POPUP_DISMISS: u32 = 0x800F;
+/// M4J compositor -> client: desktop theme changed. arg0 = theme index
+/// (0 = dark, 1 = light, 2 = high-contrast).
+pub const MSG_THEME: u32 = 0x8010;
 /// M4J desktop clipboard service messages (client -> compositor).
 /// SET: arg0 = length, passed handle = shared buffer with the text.
 /// GET: arg0 = maximum length, passed handle = shared buffer to fill.

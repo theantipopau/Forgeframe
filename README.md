@@ -75,13 +75,21 @@ complete**. M4A to M4F are implemented, verified and committed; **M4 is
 complete**, and M5 is next. M4I adds the Editor app on `design/m4i` with its
 own QMP and host FAT32 gate; see [`docs/specs/editor.md`](docs/specs/editor.md).
 M4J adds desktop usability on `design/m4j`: one shared 4 KiB UTF-8 clipboard
-owned by the compositor, Files/Editor/Terminal context menus from the shared
-toolkit, shortcuts, central file associations and the drag-and-drop design;
+owned by the compositor with focused-window privacy gating, Files/Editor/Terminal
+context menus from the shared toolkit, shortcuts (Alt+T cycles dark, light and
+high-contrast themes), central file associations and the drag-and-drop design;
 see [`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md),
 [`docs/specs/window-chrome.md`](docs/specs/window-chrome.md) and the real QEMU
-screenshots [`imgs/files-context.png`](imgs/files-context.png),
-[`imgs/editor-context.png`](imgs/editor-context.png) and
-[`imgs/terminal-context.png`](imgs/terminal-context.png).
+menu screenshots in dark, light and high-contrast themes:
+[`imgs/files-context.png`](imgs/files-context.png),
+[`imgs/files-context-light.png`](imgs/files-context-light.png),
+[`imgs/files-context-high-contrast.png`](imgs/files-context-high-contrast.png),
+[`imgs/editor-context.png`](imgs/editor-context.png),
+[`imgs/editor-context-light.png`](imgs/editor-context-light.png),
+[`imgs/editor-context-high-contrast.png`](imgs/editor-context-high-contrast.png),
+[`imgs/terminal-context.png`](imgs/terminal-context.png),
+[`imgs/terminal-context-light.png`](imgs/terminal-context-light.png) and
+[`imgs/terminal-context-high-contrast.png`](imgs/terminal-context-high-contrast.png).
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),

@@ -2753,12 +2753,12 @@ fn handle_input(message: &sys::Message) -> bool {
 }
 
 fn handle_close(s: &mut State) -> bool {
+    let _ = close_context(s, b"close");
+    s.menu_open = MENU_NONE;
     if s.dirty {
         if s.prompt != 0 {
             return false;
         }
-        s.menu_open = MENU_NONE;
-        let _ = close_context(s, b"close");
         s.picker.active = false;
         s.prompt = 1;
         s.exit_after_save = false;
@@ -3323,7 +3323,7 @@ fn run_editor(arg_path: &[u8]) -> ! {
         }
     };
     let font = font::embedded_font();
-    let theme = theme::DARK.scaled(scale::percent());
+    let mut theme = theme::DARK.scaled(scale::percent());
     let _ = clipboard::init();
     {
         let pk_field = &mut st().picker.field;
@@ -3385,6 +3385,13 @@ fn run_editor(arg_path: &[u8]) -> ! {
             dirty = close_context(st(), b"focus-lost");
         } else if message.kind == sys::MSG_CLIPBOARD_DATA {
             dirty = apply_clipboard_data(st(), &message);
+        } else if message.kind == sys::MSG_THEME {
+            theme = theme::from_index(message.arg0).scaled(scale::percent());
+            log_begin();
+            put(b"theme name=");
+            put(theme.name.as_bytes());
+            put(b"\n");
+            dirty = true;
         }
         if dirty {
             redraw(&mut client, &font, &theme);

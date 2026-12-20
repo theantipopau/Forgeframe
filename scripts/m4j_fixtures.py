@@ -13,7 +13,8 @@ Layout mirrored into a 64 MiB FAT32 scratch image by
   docs/notes.exe     text file with an executable-looking extension
   docs/binary.txt    real ELF program named .txt (Editor association wins)
   docs/unknown.bin   unknown binary type (unsupported message)
-  docs/empty.txt     empty text file deleted by the Files context menu
+  docs/delete-me.txt 1500-byte cluster-backed file deleted by the context menu
+  docs/clip-probe    test-only clipboard-privacy probe ELF
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ def main() -> int:
     parser.add_argument("--editor", required=True, help="built Editor ELF")
     parser.add_argument("--terminal", required=True, help="built Terminal ELF")
     parser.add_argument("--helper", required=True, help="small ELF helper program")
+    parser.add_argument("--probe", required=True, help="clipboard-privacy probe ELF")
     parser.add_argument("--out-dir", required=True, help="output staging directory")
     args = parser.parse_args()
     for label, path in (
@@ -36,12 +38,13 @@ def main() -> int:
         ("Editor", args.editor),
         ("Terminal", args.terminal),
         ("Helper", args.helper),
+        ("Probe", args.probe),
     ):
         if not os.path.isfile(path):
             raise SystemExit(f"missing {label} ELF: {path}")
     out = os.path.abspath(args.out_dir)
     if os.path.exists(out):
-        shutil.rmtree(out)
+        raise SystemExit(f"output directory already exists: {out}")
     os.makedirs(os.path.join(out, "bin"), exist_ok=True)
     os.makedirs(os.path.join(out, "docs"), exist_ok=True)
     shutil.copyfile(args.files, os.path.join(out, "bin", "files"))
@@ -58,8 +61,9 @@ def main() -> int:
     shutil.copyfile(args.helper, os.path.join(docs, "binary.txt"))
     with open(os.path.join(docs, "unknown.bin"), "wb") as handle:
         handle.write(b"\x00\x01\x02\x03 binary data \xff\xfe")
-    with open(os.path.join(docs, "empty.txt"), "wb") as handle:
-        pass
+    with open(os.path.join(docs, "delete-me.txt"), "wb") as handle:
+        handle.write((b"delete-me\n" * 167)[:1500])
+    shutil.copyfile(args.probe, os.path.join(docs, "clip-probe"))
     return 0
 
 
