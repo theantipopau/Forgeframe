@@ -1790,6 +1790,78 @@ fn copy_step() -> u8 {
 // Opening entries and child reaping
 // ---------------------------------------------------------------------------
 
+fn has_text_extension(path: &[u8]) -> bool {
+    let len = path.len();
+    if len < 5 {
+        return false;
+    }
+    let mut dot = len;
+    while dot > 0 {
+        if path[dot - 1] == b'/' {
+            return false;
+        }
+        if path[dot - 1] == b'.' {
+            break;
+        }
+        dot -= 1;
+    }
+    if dot == 0 || dot >= len - 1 {
+        return false;
+    }
+    let ext = &path[dot..];
+    (ext.len() == 3 && eq_ignore_ascii(ext, b"txt"))
+        || (ext.len() == 3 && eq_ignore_ascii(ext, b"cfg"))
+}
+
+fn launch_editor(path: &[u8]) -> u8 {
+    let _ = poll_children();
+    let mut free_slot = 2usize;
+    let mut slot = 0usize;
+    while slot < 2 {
+        if st().children[slot] == 0 {
+            free_slot = slot;
+            break;
+        }
+        slot += 1;
+    }
+    if free_slot == 2 {
+        log_begin();
+        put(b"open path=");
+        put_quoted(path);
+        put(b" result=too-many-children\r\n");
+        set_status(b"A program is already running");
+        return D_STATUS;
+    }
+    let mut arg = [0u8; PATH_MAX + 1];
+    let count = path.len().min(PATH_MAX);
+    arg[..count].copy_from_slice(&path[..count]);
+    arg[count] = 0;
+    let argv = [arg.as_ptr() as u64];
+    let result = sys::spawn(b"/disk/bin/editor", &argv);
+    if result >= 0 {
+        let pid = result as u64;
+        st().children[free_slot] = pid;
+        log_begin();
+        put(b"open path=");
+        put_quoted(path);
+        put(b" result=launched-editor name=Editor child=");
+        put_u64(pid);
+        put(b"\r\n");
+        set_status(b"Opened in Editor");
+        return D_STATUS;
+    }
+    log_begin();
+    put(b"open path=");
+    put_quoted(path);
+    put(b" result=editor-error code=");
+    put_i64(result);
+    put(b" status=");
+    put_quoted(b"Could not start Editor");
+    put(b"\r\n");
+    set_status(b"Could not start Editor");
+    D_STATUS
+}
+
 fn is_bin_program(path: &[u8]) -> bool {
     if path.len() <= 10 || !eq_ignore_ascii(&path[..10], b"/disk/bin/") {
         return false;
@@ -1900,6 +1972,9 @@ fn open_selected() -> u8 {
         put(b"\r\n");
         set_status(b"Could not start program");
         return D_STATUS;
+    }
+    if has_text_extension(&child[..child_len]) {
+        return launch_editor(&child[..child_len]);
     }
     log_begin();
     put(b"open path=");

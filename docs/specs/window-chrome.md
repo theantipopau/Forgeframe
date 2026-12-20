@@ -65,12 +65,13 @@ high for a `w x h` client buffer. Client content starts at outer
   `MSG_WINDOW_DESTROY`, the compositor logs `window-destroy`, and the client
   exits. Files asks for confirmation first only when a copy is running:
   Cancel resumes the copy; Close stops it, deletes the partial copy, destroys
-  the window and exits. If the window still exists 500 ticks (5 s at 100 Hz)
-  after the request is queued, the compositor destroys it itself (unmap
-  buffer, forget focus, remove window, tell the shell) and logs
-  `close-request=timeout`. If the request cannot be queued (for example a
-  dead or full channel), the compositor logs `close-request=failed ret=<code>`
-  and uses the destroy path at once.
+  the window and exits. Editor asks Save / Don't save / Cancel when the
+  document has unsaved changes; Terminal closes at once. If the window still
+  exists 500 ticks (5 s at 100 Hz) after the request is queued, the compositor
+  destroys it itself (unmap buffer, forget focus, remove window, tell the
+  shell) and logs `close-request=timeout`. If the request cannot be queued (for
+  example a dead or full channel), the compositor logs
+  `close-request=failed ret=<code>` and uses the destroy path at once.
 - Clicking a control button raises and focuses its window first, like a click
   on the title bar.
 

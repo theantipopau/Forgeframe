@@ -93,9 +93,21 @@ path = "src/m4f_stress.rs"
 name = "forgeframe-terminal"
 path = "src/terminal.rs"
 
+[[bin]]
+name = "forgeframe-editor"
+path = "src/editor.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2
 debug = false
 strip = "symbols"
 overflow-checks = true
+
+# Editor is optimized for size so its ELF stays under the kernel 256 KiB
+# spawn file limit (MAX_SPAWN_FILE_BYTES).
+[profile.editor]
+inherits = "release"
+opt-level = "z"
+codegen-units = 1
+strip = true

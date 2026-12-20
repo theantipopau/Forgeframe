@@ -450,9 +450,9 @@ def check_log(
         "Files opened the docs folder",
     )
     checks.ok(
-        'FORGEFRAME: m4e files open path="/disk/docs/notes.txt" result=no-app status="no app for this file type yet"'
+        'FORGEFRAME: m4e files open path="/disk/docs/notes.txt" result=editor-error code=-5 status="Could not start Editor"'
         in log,
-        "opening notes.txt showed the no-app message",
+        "opening notes.txt attempted to launch Editor and reported the missing Editor",
     )
     checks.ok(
         'FORGEFRAME: m4e files listing done path="/disk" count=3' in log
@@ -601,16 +601,16 @@ def check_log(
         "all /ram actions were refused with reason read-only",
     )
     checks.ok(
-        'FORGEFRAME: m4e files open path="/ram/hello.txt" result=no-app status="no app for this file type yet"'
+        'FORGEFRAME: m4e files open path="/ram/hello.txt" result=editor-error code=-5 status="Could not start Editor"'
         in log,
-        "opening /ram/hello.txt showed the no-app message",
+        "opening /ram/hello.txt attempted to launch Editor",
     )
 
     checks.ok(
-        'FORGEFRAME: m4e files open path="/disk/bin/readme.txt" result=no-app status="no app for this file type yet"'
+        'FORGEFRAME: m4e files open path="/disk/bin/readme.txt" result=editor-error code=-5 status="Could not start Editor"'
         in log
         and 'open path="/disk/bin/readme.txt" result=spawned' not in log,
-        "non-ELF /disk/bin/readme.txt showed no-app and spawned nothing",
+                    "non-ELF /disk/bin/readme.txt showed the missing-Editor message and spawned nothing",
     )
     spawn_match = re.search(
         r'FORGEFRAME: m4e files open path="/disk/bin/files" result=spawned child=(\d+)', log
@@ -1190,9 +1190,9 @@ def main() -> int:
             wait_after(
                 driver,
                 offset,
-                'FORGEFRAME: m4e files open path="/disk/docs/notes.txt" result=no-app status="no app for this file type yet"',
+                'FORGEFRAME: m4e files open path="/disk/docs/notes.txt" result=editor-error code=-5 status="Could not start Editor"',
             ),
-            "opening notes.txt logged the required no-app message",
+            "opening notes.txt attempted to launch Editor",
         )
 
         offset = mark(driver)
@@ -1638,9 +1638,9 @@ def main() -> int:
             wait_after(
                 driver,
                 offset,
-                'FORGEFRAME: m4e files open path="/ram/hello.txt" result=no-app status="no app for this file type yet"',
+                'FORGEFRAME: m4e files open path="/ram/hello.txt" result=editor-error code=-5 status="Could not start Editor"',
             ),
-            "opening /ram/hello.txt showed the no-app message",
+            "opening /ram/hello.txt attempted to launch Editor",
         )
         offset = mark(driver)
         checks.ok(click(driver, DISK_SIDE), "cursor moved to /disk sidebar item")
@@ -1680,9 +1680,9 @@ def main() -> int:
             wait_after(
                 driver,
                 offset,
-                'FORGEFRAME: m4e files open path="/disk/bin/readme.txt" result=no-app status="no app for this file type yet"',
+                'FORGEFRAME: m4e files open path="/disk/bin/readme.txt" result=editor-error code=-5 status="Could not start Editor"',
             ),
-            "opening non-ELF /disk/bin/readme.txt logged the no-app message",
+            "opening non-ELF /disk/bin/readme.txt attempted to launch Editor",
         )
         readme_text = text_after(driver, offset)
         checks.ok(
@@ -1690,7 +1690,7 @@ def main() -> int:
             and "bin/files" not in readme_text
             and "m2c spawn" not in readme_text
             and "m4e files ready" not in readme_text,
-            "non-ELF /disk/bin/readme.txt spawned nothing and opened no window",
+            "non-ELF /disk/bin/readme.txt did not spawn a program and opened no window",
         )
         offset = mark(driver)
         checks.ok(
