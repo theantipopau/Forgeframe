@@ -56,6 +56,9 @@ const FLYOUT_RADIUS: i64 = 12;
 const MAX_META: usize = 8;
 
 const MAX_WINDOWS: usize = 64;
+/// M4H bounded close timeout: 500 ticks = 5 s at 100 Hz (matches
+/// `WINDOW_CLOSE_TIMEOUT_TICKS` in kernel/src/ipc.rs and docs).
+const CLOSE_TIMEOUT_TICKS: u64 = 500;
 const MAX_DAMAGE: usize = 32;
 const MAX_WORK: usize = 16;
 const TITLE_MASK_COLS: usize = 512;
@@ -230,6 +233,7 @@ struct Window {
     maximized: bool,
     restore_x: i64,
     restore_y: i64,
+    close_deadline: u64,
 }
 
 impl Window {
@@ -252,6 +256,7 @@ impl Window {
         maximized: false,
         restore_x: 0,
         restore_y: 0,
+        close_deadline: 0,
     };
 
     fn outer_w(&self) -> i64 {
@@ -1809,6 +1814,7 @@ fn handle_create(message: &sys::Message) {
         maximized: false,
         restore_x: 0,
         restore_y: 0,
+        close_deadline: 0,
     };
     clear_title(index);
     *window_count() = index + 1;
@@ -2371,8 +2377,10 @@ fn close_window(index: usize) {
         return;
     }
     // M4H close protocol: ask the owner to close with MSG_WINDOW_CLOSE. The
-    // client destroys its own window (after any confirmation). If the request
-    // cannot be queued, fall back to the existing compositor destroy path.
+    // client destroys its own window (after any confirmation). A client that
+    // does not answer within CLOSE_TIMEOUT_TICKS is destroyed by the
+    // compositor fallback. If the request cannot be queued, fall back to the
+    // compositor destroy path at once.
     let request = sys::Message {
         kind: sys::MSG_WINDOW_CLOSE,
         flags: 0,
@@ -2391,6 +2399,9 @@ fn close_window(index: usize) {
         put(b" id=");
         put_u64(window.id);
         put(b"\r\n");
+        if windows()[index].close_deadline == 0 {
+            windows()[index].close_deadline = current_ticks().saturating_add(CLOSE_TIMEOUT_TICKS);
+        }
         return;
     }
     put(b"FORGEFRAME: m4g compositor window-action action=close source=button close-request=failed ret=");
@@ -2401,6 +2412,56 @@ fn close_window(index: usize) {
     put_u64(window.id);
     put(b"\r\n");
     destroy_window_at(index);
+}
+
+/// Earliest pending close deadline across live windows.
+fn next_close_deadline() -> Option<u64> {
+    let mut earliest: Option<u64> = None;
+    let count = *window_count();
+    let mut index = 0usize;
+    while index < count {
+        let window = windows()[index];
+        if window.used
+            && !window.shell
+            && window.close_deadline != 0
+            && (earliest.is_none() || window.close_deadline < earliest.unwrap_or(u64::MAX))
+        {
+            earliest = Some(window.close_deadline);
+        }
+        index += 1;
+    }
+    earliest
+}
+
+/// Fallback cleanup for a client that did not answer MSG_WINDOW_CLOSE within
+/// `CLOSE_TIMEOUT_TICKS`: destroy its window (unmap buffer, forget focus,
+/// remove window, tell the shell) and let the next redraw update the screen.
+/// Returns true when at least one window was destroyed.
+fn check_close_timeouts(now: u64) -> bool {
+    let mut destroyed = false;
+    let mut index = 0usize;
+    loop {
+        if index >= *window_count() {
+            break;
+        }
+        let window = windows()[index];
+        if window.used
+            && !window.shell
+            && window.close_deadline != 0
+            && now >= window.close_deadline
+        {
+            put(b"FORGEFRAME: m4g compositor window-action action=close source=timeout close-request=timeout owner=");
+            put_u64(window.owner);
+            put(b" id=");
+            put_u64(window.id);
+            put(b"\r\n");
+            destroy_window_at(index);
+            destroyed = true;
+            continue;
+        }
+        index += 1;
+    }
+    destroyed
 }
 
 fn handle_click(x: i64, y: i64, down: bool) -> bool {
@@ -3940,8 +4001,18 @@ pub extern "C" fn user_main(case: u64) -> ! {
             put(b" action=input-read-block\r\n");
             *idle_logged() = true;
         }
+        let now = current_ticks();
+        if check_close_timeouts(now) {
+            maybe_send_state();
+        }
+        // Only wait with a bounded timeout while a close request is pending;
+        // otherwise the compositor blocks in input_read as before.
+        let timeout = match next_close_deadline() {
+            Some(deadline) => deadline.saturating_sub(current_ticks()).max(1),
+            None => 0,
+        };
         let mut event = sys::InputEvent::EMPTY;
-        let input = sys::input_read(&mut event);
+        let input = sys::input_read_timeout(&mut event, timeout);
         if input == 0 {
             handle_input_event(&event);
             maybe_send_state();
@@ -3955,6 +4026,9 @@ pub extern "C" fn user_main(case: u64) -> ! {
                 sys::exit(3);
             }
             handle_message(&message);
+        } else if input == sys::INPUT_READ_TIMEOUT {
+            // Bounded close timeout expired: the top of the loop checks and
+            // runs the fallback destroy path.
         } else {
             put(b"FORGEFRAME: m4b compositor input-read-error ret=");
             put_i64(input);

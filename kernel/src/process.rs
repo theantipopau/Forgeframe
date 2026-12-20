@@ -160,8 +160,12 @@ pub const SYS_FB_MAP: u64 = 25;
 pub const SYS_SHM_SIZE: u64 = 26;
 /// M4A blocking sleep syscall: sleep(ticks).
 pub const SYS_SLEEP: u64 = 27;
-/// M4B compositor-only input event read: input_read(event_ptr, len).
+/// M4B compositor-only input event read: input_read(event_ptr, len, timeout_ticks).
+/// `rdx` is 0 to block until input or channel work, or a bounded 100 Hz tick
+/// timeout; `INPUT_READ_TIMEOUT` (2) is returned when the timeout expires.
 pub const SYS_INPUT_READ: u64 = 28;
+/// M4H compositor input_read return when its bounded timeout expired.
+pub const INPUT_READ_TIMEOUT: u64 = 2;
 /// M4C current process id: getpid() -> pid.
 pub const SYS_GETPID: u64 = 29;
 /// M4C non-blocking child poll: wait_nohang(pid, status_ptr).

@@ -184,6 +184,7 @@ struct Pcb {
     sleep_wake_channel: bool,
     input_pending: bool,
     input_ptr: u64,
+    input_deadline: u64,
     kernel_cont: KernelContinuation,
     kernel_resume: bool,
     disk_irq_gen: u64,
@@ -257,6 +258,7 @@ impl Pcb {
         sleep_wake_channel: false,
         input_pending: false,
         input_ptr: 0,
+        input_deadline: 0,
         kernel_cont: KernelContinuation::EMPTY,
         kernel_resume: false,
         disk_irq_gen: 0,
@@ -1642,7 +1644,9 @@ pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
 /// M4B compositor-only input read. Copies one fixed 32-byte event and returns
 /// 0, returns 1 without copying when channel work is pending, returns -1 bad
 /// length, -2 bad pointer or -3 for any non-compositor caller. Blocks in
-/// `BlockedInput` when neither input nor channel work is ready.
+/// `BlockedInput` when neither input nor channel work is ready. `rdx` is an
+/// optional bounded timeout in 100 Hz ticks (0 blocks indefinitely); when it
+/// expires the call returns `INPUT_READ_TIMEOUT` (2) without copying an event.
 pub fn syscall_input_current(frame: &SyscallFrame) -> u64 {
     let slot = current_slot();
     if slot >= MAX_PROCESSES {
@@ -1701,10 +1705,17 @@ pub fn syscall_input_current(frame: &SyscallFrame) -> u64 {
         return 1;
     }
     save_current_syscall_context(frame, 0);
+    let timeout = frame.rdx;
+    let deadline = if timeout == 0 {
+        0
+    } else {
+        crate::timer::ticks().saturating_add(timeout)
+    };
     let pcb = pcb_mut(slot);
     pcb.state = ProcessState::BlockedInput;
     pcb.input_pending = false;
     pcb.input_ptr = pointer;
+    pcb.input_deadline = deadline;
     enter_scheduler()
 }
 
@@ -1830,6 +1841,7 @@ fn complete_input_reads() {
             let pcb = pcb_mut(slot);
             pcb.input_pending = false;
             pcb.input_ptr = 0;
+            pcb.input_deadline = 0;
             pcb.saved.rax = result;
             continue;
         }
@@ -1837,12 +1849,39 @@ fn complete_input_reads() {
             let pcb = pcb_mut(slot);
             pcb.input_pending = false;
             pcb.input_ptr = 0;
+            pcb.input_deadline = 0;
             pcb.saved.rax = 1;
             continue;
         }
         let pcb = pcb_mut(slot);
         pcb.input_pending = false;
         pcb.state = ProcessState::BlockedInput;
+    }
+}
+
+/// Complete bounded input_read timeouts for the compositor. The call returns
+/// `INPUT_READ_TIMEOUT` (2) so the compositor can run its bounded close
+/// timeout fallback and then block again.
+fn complete_input_timeouts() {
+    let now = crate::timer::ticks();
+    for slot in 0..MAX_PROCESSES {
+        let (blocked, deadline, is_compositor) = {
+            let pcb = pcb_ref(slot);
+            (
+                pcb.state == ProcessState::BlockedInput,
+                pcb.input_deadline,
+                pcb.is_compositor,
+            )
+        };
+        if !blocked || !is_compositor || deadline == 0 || now < deadline {
+            continue;
+        }
+        let pcb = pcb_mut(slot);
+        pcb.input_deadline = 0;
+        pcb.input_pending = false;
+        pcb.input_ptr = 0;
+        pcb.state = ProcessState::Ready;
+        pcb.saved.rax = process::INPUT_READ_TIMEOUT;
     }
 }
 
@@ -2510,6 +2549,7 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.sleep_wake_channel = false;
         pcb.input_pending = false;
         pcb.input_ptr = 0;
+        pcb.input_deadline = 0;
         pcb.kernel_resume = false;
         pcb.disk_irq_gen = 0;
         pcb.disk_deadline = 0;
@@ -2867,7 +2907,8 @@ fn idle_halt_once() {
 
 /// Earliest timer deadline among sleeping processes. Interrupt-blocked
 /// processes (console, channel, input, fs-lock, child wait) have no timeout
-/// and therefore contribute no timer deadline.
+/// by default; the compositor's bounded input_read timeout is reported by
+/// `next_input_deadline`.
 fn next_sleep_deadline() -> Option<u64> {
     let mut earliest: Option<u64> = None;
     for slot in 0..MAX_PROCESSES {
@@ -2897,6 +2938,21 @@ fn next_disk_deadline() -> Option<u64> {
     earliest
 }
 
+/// Earliest bounded input_read timeout among the compositor's input waits.
+fn next_input_deadline() -> Option<u64> {
+    let mut earliest: Option<u64> = None;
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::BlockedInput && pcb.input_deadline != 0 {
+            earliest = Some(match earliest {
+                Some(current) => current.min(pcb.input_deadline),
+                None => pcb.input_deadline,
+            });
+        }
+    }
+    earliest
+}
+
 fn combine_deadline(first: Option<u64>, second: Option<u64>) -> Option<u64> {
     match (first, second) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -2914,7 +2970,7 @@ fn combine_deadline(first: Option<u64>, second: Option<u64>) -> Option<u64> {
 fn idle_wait(loop_deadline: Option<u64>) {
     let deadline = combine_deadline(
         combine_deadline(loop_deadline, next_sleep_deadline()),
-        next_disk_deadline(),
+        combine_deadline(next_disk_deadline(), next_input_deadline()),
     );
     if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
         // The earliest deadline is already due: re-run completions instead of
@@ -2972,6 +3028,7 @@ fn scheduler_loop(
         complete_channel_waits();
         complete_sleeps();
         complete_input_reads();
+        complete_input_timeouts();
         #[cfg(any(
             not(feature = "qemu-test-exit"),
             feature = "m3c-gate-test",
@@ -3198,7 +3255,10 @@ pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     let mut halts = 0u64;
     while timer::ticks() < target {
         // Treat the probe target as a deadline so one shot covers the gap.
-        let deadline = combine_deadline(Some(target), next_sleep_deadline());
+        let deadline = combine_deadline(
+            combine_deadline(Some(target), next_sleep_deadline()),
+            next_input_deadline(),
+        );
         if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
             continue;
         }

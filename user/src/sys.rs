@@ -40,8 +40,11 @@ pub const SYS_FB_MAP: u64 = 25;
 pub const SYS_SHM_SIZE: u64 = 26;
 /// M4A blocking sleep: sleep(ticks).
 pub const SYS_SLEEP: u64 = 27;
-/// M4B compositor-only input read: input_read(event_ptr, 32).
+/// M4B compositor-only input read: input_read(event_ptr, 32, timeout_ticks).
+/// `timeout_ticks` is 0 to block, or a bounded 100 Hz tick timeout.
 pub const SYS_INPUT_READ: u64 = 28;
+/// Return value of a compositor input read whose bounded timeout expired.
+pub const INPUT_READ_TIMEOUT: i64 = 2;
 /// M4C current process id: getpid() -> pid.
 pub const SYS_GETPID: u64 = 29;
 /// M4C non-blocking child poll: wait_nohang(pid, status_ptr).
@@ -564,18 +567,25 @@ pub fn sleep_wakeable(ticks: u64) -> i64 {
 }
 
 /// Compositor-only input read. Returns 0 when one 32-byte event was copied,
-/// 1 when channel work is pending (no event copied), or a negative error
-/// (`-1` bad length, `-2` bad pointer, `-3` not the compositor).
-pub fn input_read(event: &mut InputEvent) -> i64 {
-    // SAFETY: the kernel validates the destination and length before copying.
+/// 1 when channel work is pending (no event copied), 2 when a nonzero
+/// `timeout_ticks` bound expired (no event copied), or a negative error
+/// (`-1` bad length, `-2` bad pointer, `-3` not the compositor). A zero
+/// timeout blocks until input or channel work arrives.
+pub fn input_read_timeout(event: &mut InputEvent, timeout_ticks: u64) -> i64 {
+    // SAFETY: the kernel validates the destination, length and timeout before copying.
     unsafe {
         syscall3(
             SYS_INPUT_READ,
             event as *mut InputEvent as u64,
             INPUT_EVENT_BYTES,
-            0,
+            timeout_ticks,
         ) as i64
     }
+}
+
+/// Compositor-only input read with no timeout bound.
+pub fn input_read(event: &mut InputEvent) -> i64 {
+    input_read_timeout(event, 0)
 }
 
 pub fn exit(status: u64) -> ! {

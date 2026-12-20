@@ -388,7 +388,7 @@ the test range. All other numbers are reserved and return `-1`
 | 25 | assigned (M4A) | `fb_map(info_ptr, len)` | `rdi` 96-byte `FbInfo` destination, `rsi` length; only the first process started as compositor may map the framebuffer; maps uncached (PCD+PWT), NX, read/write user pages and suspends the kernel text console; returns `0`, `-1` short buffer, `-2` bad pointer, `-3` not compositor, `-5` no framebuffer, `-11` table/frame limit, `-12` more than 4096 pages |
 | 26 | assigned (M4A) | `shm_size(handle)` | `rdi` handle; returns the object size in bytes or `-1` bad handle |
 | 27 | assigned (M4A, M4C wakeable) | `sleep(ticks)` | `rdi` tick count; blocks in `BlockedSleep` until the tick deadline and returns `0`; zero ticks returns immediately. Bit 63 (M4C) requests wake-on-channel: a queued compositor message wakes the sleeper early with return `1` and a pending message returns `1` before blocking |
-| 28 | assigned (M4B, M4G ordering) | `input_read(event_ptr, len)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32); compositor only. Copies one queued input event and returns `0` first; when the input ring is empty and channel work is pending, returns `1` without copying. `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard or channel work wakes the compositor |
+| 28 | assigned (M4B, M4G ordering, M4H timeout) | `input_read(event_ptr, len, timeout_ticks)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32), `rdx` bounded timeout in 100 Hz ticks (0 = no timeout); compositor only. Copies one queued input event and returns `0` first; when the input ring is empty and channel work is pending, returns `1` without copying; returns `2` (`INPUT_READ_TIMEOUT`) without copying when a nonzero timeout expires. `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard, channel work wakes the compositor, or the optional tick deadline expires. A pending input deadline is included in the tickless idle deadline |
 | 29 | assigned (M4C) | `getpid()` | no arguments; returns the calling process pid |
 | 30 | assigned (M4C) | `wait_nohang(pid, status_ptr)` | `rdi` child pid, `rsi` status pointer; returns `0` after reaping an exited child into `status_ptr` (reap reason `wait-nohang`), `1` when the child is still live, `-2` bad status pointer, `-3` not this process's child |
 | 31..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
@@ -504,7 +504,10 @@ and print nothing; the input ring is 64 events of 32 bytes.
   reading a large file during a directory listing) cannot starve pointer and
   keyboard input. The compositor blocks in `ProcessState::BlockedInput` when no
   event or channel message is pending; an IRQ push or a channel send marks the
-  compositor ready again. The M4A channel receive path is unchanged for
+  compositor ready again. An optional `input_read` tick timeout (used for the
+  500-tick window close fallback) marks the compositor ready with return `2` at
+  its deadline; `next_input_deadline()` feeds the tickless idle deadline, so it
+  adds at most one timer IRQ while a close request is pending. The M4A channel receive path is unchanged for
   clients. When the compositor exits or dies, desktop input mode is disabled
   and the ring is cleared.
 - **Compositor behaviour**: a 12x18 software cursor is drawn and clamped to the
@@ -582,10 +585,17 @@ and system over-limit refusals and no leaks.
   Files app (M4E) replaces the M4C placeholder.
 - **Window close (`MSG_WINDOW_CLOSE = 0x800C`):** compositor to client.
   `arg0` is the window id; `arg1`..`arg4`, `flags` and `handle` are 0, and
-  `sender_pid` is the compositor pid. The client destroys the window with
-  `MSG_WINDOW_DESTROY`. If the window still exists 500 ticks (5 s at the
-  100 Hz tick, `WINDOW_CLOSE_TIMEOUT_TICKS`) after the close request is queued,
-  the compositor destroys the window itself.
+  `sender_pid` is the compositor pid (filled by the kernel on send). The client
+  destroys the window with `MSG_WINDOW_DESTROY`. The compositor logs
+  `window-action action=close close-request=sent` and sets a 500-tick deadline
+  (5 s at the 100 Hz tick, `CLOSE_TIMEOUT_TICKS`, matching
+  `WINDOW_CLOSE_TIMEOUT_TICKS` in `kernel/src/ipc.rs`). It waits for the
+  deadline with the bounded `input_read` timeout. If the window still exists
+  when the deadline expires, it logs `close-request=timeout` and destroys the
+  window itself (unmap buffer, forget focus, remove window, tell the shell);
+  the client is not blocked and the compositor keeps serving other windows. If
+  the request cannot be queued, it logs `close-request=failed ret=<code>` and
+  uses the destroy path at once.
 - **Shell messages (user-space protocol, kinds 10..14 and 0x8005..0x800B):**
   `MSG_WINDOW_ACTIVATE` (10), `MSG_WINDOW_MINIMIZE` (11), `MSG_SHELL_HELLO`
   (12), `MSG_TEST_NOTIFY` (13), `MSG_SHELL_READY` (14, shell to compositor);
