@@ -334,6 +334,9 @@ static mut TITLE_MASKS: [[u64; TITLE_MASK_WORDS]; TITLE_SLOT_COUNT] =
 static mut TITLE_SLOTS: [u8; MAX_WINDOWS] = [TITLE_SLOT_NONE; MAX_WINDOWS];
 static mut ICON_MASKS: [[u64; ICON_MASK_WORDS]; MAX_WINDOWS] =
     [[0; ICON_MASK_WORDS]; MAX_WINDOWS];
+static mut CYCLE_KEYS: [(u64, u64); MAX_WINDOWS] = [(0, 0); MAX_WINDOWS];
+static mut CYCLE_LEN: usize = 0;
+static mut CYCLE_POS: usize = 0;
 static mut WALLPAPER_R: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
 static mut WALLPAPER_G: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
 static mut WALLPAPER_B: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
@@ -2725,6 +2728,21 @@ fn handle_mouse_move(dx: i64, dy: i64) {
     put(b"\r\n");
 }
 
+fn cycle_keys() -> &'static mut [(u64, u64); MAX_WINDOWS] {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(CYCLE_KEYS) }
+}
+
+fn cycle_len() -> &'static mut usize {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(CYCLE_LEN) }
+}
+
+fn cycle_pos() -> &'static mut usize {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(CYCLE_POS) }
+}
+
 fn cycle_focus(direction: i64) {
     let state = ui();
     if state.desktop_shown {
@@ -2745,32 +2763,98 @@ fn cycle_focus(direction: i64) {
     if visible_count == 0 {
         return;
     }
-    let focused_pos = if state.focused_valid {
-        let mut found = None;
-        let mut pos = 0usize;
-        while pos < visible_count {
-            let candidate = windows()[visible[pos]];
-            if candidate.owner == state.focused_owner && candidate.id == state.focused_id {
-                found = Some(pos);
+    let keys = cycle_keys();
+    let len = cycle_len();
+    let pos = cycle_pos();
+    // Continue the snapshot only while focus is still on the window this cycle
+    // last selected and the visible window set is unchanged. Any other focus
+    // change starts a fresh z-order walk.
+    let mut continued = *len == visible_count && state.focused_valid;
+    if continued {
+        let current = keys[*pos];
+        if current.0 != state.focused_owner || current.1 != state.focused_id {
+            continued = false;
+        }
+    }
+    if continued {
+        let mut vi = 0usize;
+        while vi < visible_count {
+            let window = windows()[visible[vi]];
+            let mut found = false;
+            let mut ki = 0usize;
+            while ki < visible_count {
+                if keys[ki].0 == window.owner && keys[ki].1 == window.id {
+                    found = true;
+                    break;
+                }
+                ki += 1;
+            }
+            if !found {
+                continued = false;
                 break;
             }
-            pos += 1;
+            vi += 1;
         }
-        found
-    } else {
-        None
-    };
-    let target_pos = match focused_pos {
-        Some(pos) => {
-            if direction < 0 {
-                (pos + visible_count - 1) % visible_count
-            } else {
-                (pos + 1) % visible_count
+    }
+    let target_index;
+    if continued {
+        let next_pos = if direction < 0 {
+            (*pos + visible_count - 1) % visible_count
+        } else {
+            (*pos + 1) % visible_count
+        };
+        *pos = next_pos;
+        let target_key = keys[next_pos];
+        let mut found_index = None;
+        let mut vi = 0usize;
+        while vi < visible_count {
+            let candidate = windows()[visible[vi]];
+            if candidate.owner == target_key.0 && candidate.id == target_key.1 {
+                found_index = Some(visible[vi]);
+                break;
             }
+            vi += 1;
         }
-        None => visible_count - 1,
-    };
-    let target_index = visible[target_pos];
+        target_index = match found_index {
+            Some(value) => value,
+            None => return,
+        };
+    } else {
+        *len = visible_count;
+        let mut vi = 0usize;
+        while vi < visible_count {
+            let window = windows()[visible[vi]];
+            keys[vi] = (window.owner, window.id);
+            vi += 1;
+        }
+        let focused_pos = if state.focused_valid {
+            let mut found = None;
+            let mut vi = 0usize;
+            while vi < visible_count {
+                let candidate = windows()[visible[vi]];
+                if candidate.owner == state.focused_owner && candidate.id == state.focused_id {
+                    found = Some(vi);
+                    break;
+                }
+                vi += 1;
+            }
+            found
+        } else {
+            None
+        };
+        let next_pos = match focused_pos {
+            Some(found) => {
+                if direction < 0 {
+                    (found + visible_count - 1) % visible_count
+                } else {
+                    (found + 1) % visible_count
+                }
+            }
+            None => visible_count - 1,
+        };
+        *pos = next_pos;
+        target_index = visible[next_pos];
+    }
     let target = windows()[target_index];
     let old_owner = state.focused_owner;
     let old_id = state.focused_id;
@@ -3854,10 +3938,32 @@ fn handle_minimize(message: &sys::Message) {
     send_ack(sender, target_id, 0);
 }
 
+/// Client answered `MSG_WINDOW_CLOSE` with `MSG_WINDOW_CLOSE_ACK`: the client
+/// owns the close (for example while showing a confirmation prompt), so the
+/// compositor cancels this window's timeout. A silent client never sends this
+/// and is still cleaned up by `check_close_timeouts`.
+fn handle_close_ack(message: &sys::Message) {
+    let owner = message.sender_pid;
+    let id = message.arg0;
+    let Some(index) = find_window(owner, id) else {
+        return;
+    };
+    if windows()[index].shell || windows()[index].close_deadline == 0 {
+        return;
+    }
+    windows()[index].close_deadline = 0;
+    put(b"FORGEFRAME: m4g compositor window-action action=close source=client close-request=deferred owner=");
+    put_u64(owner);
+    put(b" id=");
+    put_u64(id);
+    put(b"\r\n");
+}
+
 fn handle_message(message: &sys::Message) {
     match message.kind {
         sys::MSG_WINDOW_CREATE => handle_create(message),
         sys::MSG_WINDOW_DESTROY => handle_destroy(message),
+        sys::MSG_WINDOW_CLOSE_ACK => handle_close_ack(message),
         sys::MSG_WINDOW_MOVE => handle_move(message),
         sys::MSG_WINDOW_RESIZE => handle_resize(message),
         sys::MSG_WINDOW_RAISE => handle_raise(message),

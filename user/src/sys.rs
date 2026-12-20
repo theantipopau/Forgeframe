@@ -102,6 +102,9 @@ pub const MSG_SHELL_REAP: u32 = 0x8009;
 pub const MSG_SHELL_STATE_ACK: u32 = 0x800B;
 /// M4H compositor -> client window close request: arg0 = window id.
 pub const MSG_WINDOW_CLOSE: u32 = 0x800C;
+/// M4H client -> compositor close acknowledgement: the client owns the close
+/// (for example while prompting) and the compositor cancels its deadline.
+pub const MSG_WINDOW_CLOSE_ACK: u32 = 0x800D;
 /// Test-only raw sector syscall in the reserved test range (0x7F00..=0x7FFF);
 /// exists only in the M3C gate kernel image.
 pub const SYS_BLOCK: u64 = 0x7F00;

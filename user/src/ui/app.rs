@@ -277,6 +277,26 @@ impl WindowClient {
         sys::channel_send(0, &message)
     }
 
+    /// Acknowledge `MSG_WINDOW_CLOSE` and take ownership of the close, for
+    /// example while showing a confirmation prompt. The compositor cancels
+    /// that window's close deadline and logs `close-request=deferred`; the
+    /// caller later destroys the window or keeps it open. Returns 0 when the
+    /// acknowledgement was queued.
+    pub fn ack_close(&self) -> i64 {
+        let message = sys::Message {
+            kind: sys::MSG_WINDOW_CLOSE_ACK,
+            flags: 0,
+            sender_pid: 0,
+            arg0: self.window_id,
+            arg1: 0,
+            arg2: 0,
+            arg3: 0,
+            arg4: 0,
+            handle: 0,
+        };
+        sys::channel_send(0, &message)
+    }
+
     /// Ask the compositor to destroy this window, wait for its ACK and release
     /// the client-side shared buffer mapping and handle. This is the client
     /// half of the close protocol; the compositor destroy path stays as the

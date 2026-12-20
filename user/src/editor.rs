@@ -3209,6 +3209,11 @@ fn run_editor(arg_path: &[u8]) -> ! {
         }
         let mut dirty = false;
         if message.kind == sys::MSG_WINDOW_CLOSE {
+            // Acknowledge the close request so the compositor cancels its
+            // timeout; the client owns the close and either exits now or
+            // shows the Save / Don't save / Cancel prompt for as long as the
+            // user needs. Cancel leaves the window open.
+            let _ = client.ack_close();
             dirty = handle_close(st());
         } else if message.kind == sys::MSG_INPUT {
             dirty = handle_input(&message);

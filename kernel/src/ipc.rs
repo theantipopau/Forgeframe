@@ -97,6 +97,12 @@ pub const MSG_PEER_GONE: u32 = 0x8002;
 /// If the window still exists `WINDOW_CLOSE_TIMEOUT_TICKS` after the request
 /// is queued, the compositor destroys it itself.
 pub const MSG_WINDOW_CLOSE: u32 = 0x800C;
+/// Client -> compositor: the client received `MSG_WINDOW_CLOSE` and owns the
+/// close (for example while showing a confirmation prompt). `arg0` is the
+/// window id; `arg1`..`arg4`, `flags` and `handle` are 0, and `sender_pid` is
+/// the client pid (filled by the kernel). The compositor cancels that
+/// window's close deadline; the client later destroys it or keeps it open.
+pub const MSG_WINDOW_CLOSE_ACK: u32 = 0x800D;
 /// Documented window close timeout in 100 Hz scheduler ticks (500 ticks = 5 s).
 pub const WINDOW_CLOSE_TIMEOUT_TICKS: u64 = 500;
 

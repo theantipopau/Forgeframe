@@ -2823,12 +2823,16 @@ fn create_directory_generic(
 pub fn unlink_entry(dir_cluster: u32, name: &[u8]) -> Result<(), &'static str> {
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
     {
-        let mut io = VirtioIo;
-        let Some(volume) = runtime_volume_mut() else {
-            return Err("not-mounted");
+        let result = {
+            let mut io = VirtioIo;
+            let Some(volume) = runtime_volume_mut() else {
+                return Err("not-mounted");
+            };
+            runtime_cache_namespace_reset(volume)?;
+            unlink_entry_generic(volume, &mut io, dir_cluster, name)
         };
-        runtime_cache_namespace_reset(volume)?;
-        unlink_entry_generic(volume, &mut io, dir_cluster, name)
+        result?;
+        sync_runtime()
     }
     #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test")))]
     {

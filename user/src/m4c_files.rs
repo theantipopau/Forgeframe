@@ -3134,7 +3134,7 @@ fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme, bits: u8) {
     }
 }
 
-fn dispatch_message(message: &sys::Message) -> u8 {
+fn dispatch_message(client: &WindowClient, message: &sys::Message) -> u8 {
     if message.kind == sys::MSG_ACK {
         return D_ACK;
     }
@@ -3146,6 +3146,11 @@ fn dispatch_message(message: &sys::Message) -> u8 {
     if message.kind == sys::MSG_WINDOW_CLOSE {
         let s = st();
         if s.copy_active {
+            // The close needs a user decision: acknowledge it so the
+            // compositor cancels its timeout and lets this client own the
+            // close. Cancel keeps the window and resumes the copy; Close
+            // destroys the window and exits.
+            let _ = client.ack_close();
             s.prompt = P_CLOSE;
             s.hover_btn = BTN_NONE;
             s.hover_row = None;
@@ -3264,7 +3269,7 @@ fn run_files() -> ! {
                     put(b"recv-error\r\n");
                     sys::exit(4);
                 }
-                let bits = dispatch_message(&message);
+                let bits = dispatch_message(&client, &message);
                 if bits & D_ACK != 0 {
                     awaiting_ack = false;
                 }
@@ -3283,7 +3288,7 @@ fn run_files() -> ! {
                 put(b"recv-error\r\n");
                 sys::exit(4);
             }
-            let bits = dispatch_message(&message);
+            let bits = dispatch_message(&client, &message);
             if bits & D_ACK != 0 {
                 awaiting_ack = false;
             }

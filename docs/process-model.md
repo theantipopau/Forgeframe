@@ -590,12 +590,18 @@ and system over-limit refusals and no leaks.
   `window-action action=close close-request=sent` and sets a 500-tick deadline
   (5 s at the 100 Hz tick, `CLOSE_TIMEOUT_TICKS`, matching
   `WINDOW_CLOSE_TIMEOUT_TICKS` in `kernel/src/ipc.rs`). It waits for the
-  deadline with the bounded `input_read` timeout. If the window still exists
-  when the deadline expires, it logs `close-request=timeout` and destroys the
-  window itself (unmap buffer, forget focus, remove window, tell the shell);
-  the client is not blocked and the compositor keeps serving other windows. If
-  the request cannot be queued, it logs `close-request=failed ret=<code>` and
-  uses the destroy path at once.
+  deadline with the bounded `input_read` timeout. A client that needs user
+  confirmation sends `MSG_WINDOW_CLOSE_ACK = 0x800D` (client to compositor;
+  `arg0` is the window id; `arg1`..`arg4`, `flags` and `handle` are 0, and
+  `sender_pid` is the client pid filled by the kernel) before prompting. The
+  compositor clears that window's deadline and logs `close-request=deferred`;
+  the client then owns the close and either destroys the window or keeps it
+  open when the user cancels. If a window still exists when its deadline
+  expires without an ACK or destroy, the compositor logs `close-request=timeout`
+  and destroys the window itself (unmap buffer, forget focus, remove window,
+  tell the shell); the client is not blocked and the compositor keeps serving
+  other windows. If the request cannot be queued, it logs
+  `close-request=failed ret=<code>` and uses the destroy path at once.
 - **Shell messages (user-space protocol, kinds 10..14 and 0x8005..0x800B):**
   `MSG_WINDOW_ACTIVATE` (10), `MSG_WINDOW_MINIMIZE` (11), `MSG_SHELL_HELLO`
   (12), `MSG_TEST_NOTIFY` (13), `MSG_SHELL_READY` (14, shell to compositor);
