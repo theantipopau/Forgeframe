@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Stage the combined desktop gate scratch directory.
+
+The directory is mirrored into a 64 MiB FAT32 scratch image by
+`scripts/fat32_image.py --minimal`. Layout:
+
+  bin/files       built M4E Files ELF
+  bin/terminal    built M4H Terminal ELF
+  bin/editor      built M4I Editor ELF
+  bin/silent      built M4H silent close probe (ignores MSG_WINDOW_CLOSE)
+  docs/sample.txt small text file
+  docs/large.bin  1 MiB file for the Files close-during-copy checks
+  docs/large2.bin second 1 MiB file with different content
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--files", required=True, help="built Files ELF")
+    parser.add_argument("--terminal", required=True, help="built Terminal ELF")
+    parser.add_argument("--editor", required=True, help="built Editor ELF")
+    parser.add_argument("--silent", required=True, help="built silent close probe ELF")
+    parser.add_argument("--out-dir", required=True, help="output staging directory")
+    args = parser.parse_args()
+    sources = (
+        ("Files", args.files, "files"),
+        ("Terminal", args.terminal, "terminal"),
+        ("Editor", args.editor, "editor"),
+        ("silent probe", args.silent, "silent"),
+    )
+    for label, path, _ in sources:
+        if not os.path.isfile(path):
+            raise SystemExit(f"missing {label} ELF: {path}")
+    out = os.path.abspath(args.out_dir)
+    # The caller removes its per-run staging directory first. Refuse an
+    # existing directory instead of deleting it: a shared or unexpected path
+    # must fail loudly, not race another build's cleanup.
+    os.makedirs(os.path.join(out, "bin"), exist_ok=False)
+    os.makedirs(os.path.join(out, "docs"), exist_ok=False)
+    for _, path, name in sources:
+        shutil.copyfile(path, os.path.join(out, "bin", name))
+    docs = os.path.join(out, "docs")
+    with open(os.path.join(docs, "sample.txt"), "wb") as handle:
+        handle.write(b"alpha\nbeta\ngamma\n")
+    with open(os.path.join(docs, "large.bin"), "wb") as handle:
+        block = b"0123456789abcdef" * 256
+        for _ in range(256):
+            handle.write(block)
+    with open(os.path.join(docs, "large2.bin"), "wb") as handle:
+        block = b"fedcba9876543210" * 256
+        for _ in range(256):
+            handle.write(block)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

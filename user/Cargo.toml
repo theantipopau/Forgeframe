@@ -94,6 +94,10 @@ name = "forgeframe-terminal"
 path = "src/terminal.rs"
 
 [[bin]]
+name = "forgeframe-m4h-silent"
+path = "src/m4h_silent.rs"
+
+[[bin]]
 name = "forgeframe-editor"
 path = "src/editor.rs"
 

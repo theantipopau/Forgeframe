@@ -1919,5 +1919,59 @@ echo ""
 echo "M4I GATE: PASS (Files opens Editor for .txt/.cfg; type/select/cut/paste/undo/redo/save/reopen; picker; Save/Don't save/Cancel prompt; LF/CRLF preserved; invalid UTF-8 kept; 64 KiB limit; /ram read-only; host FAT32 check)"
 echo ""
 echo "M4I: PASS (Editor app, Files launch for .txt/.cfg, screenshots, host FAT32 checks)"
+
+# ---------------------------------------------------------------------------
+# M4H: window close protocol, Terminal app, Files close confirmation and the
+# bounded non-responsive close timeout.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4H gate: Terminal built-ins/scrollback, Files copy close confirm/cancel, silent-client timeout =="
+python -u scripts/m4h_test.py \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --resolution 1280x800 \
+    --log-prefix "$RUN_DIR/m4h-gate" \
+    --png-prefix "$RUN_DIR/screenshots/m4h-gate" \
+    --scratch "$RUN_DIR/m4h-scratch.img" \
+    --timeout 360
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4H GATE: FAIL (see $RUN_DIR/m4h-gate.log, $RUN_DIR/m4h-gate-fat32.json and $RUN_DIR/screenshots/m4h-gate/)"
+    exit 1
+fi
+echo ""
+echo "M4H GATE: PASS (Terminal from Start with built-ins and scrollback; Files close Cancel resumes copy, Close removes partial; non-responsive client timed out and cleaned up; toolkit demo close covered by M4C chrome-close)"
+echo ""
+echo "M4H: PASS (close protocol, bounded timeout, Terminal, Files close confirmation)"
+
+# ---------------------------------------------------------------------------
+# Desktop integration: Files + Terminal + Editor together at 256/512 MiB and
+# 1280x800/800x600.
+# ---------------------------------------------------------------------------
+INTEG_FAIL=0
+for size in 256M 512M; do
+    for res in 1280x800 800x600; do
+        echo ""
+        echo "== Desktop integration ($size, $res): launch Files, Terminal and Editor together =="
+        python -u scripts/desktop_integration_test.py \
+            --image build/forgeframe-desktop.img \
+            --memory "$size" \
+            --resolution "$res" \
+            --log-prefix "$RUN_DIR/integration-$size-$res" \
+            --png-prefix "$RUN_DIR/screenshots/integration-$size-$res" \
+            --scratch "$RUN_DIR/integration-$size-$res-scratch.img" \
+            --timeout 300
+        if [[ $? -ne 0 ]]; then
+            INTEG_FAIL=1
+        fi
+    done
+done
+if [[ $INTEG_FAIL -ne 0 ]]; then
+    echo ""
+    echo "DESKTOP INTEGRATION: FAIL (see $RUN_DIR/integration-*.log and $RUN_DIR/screenshots/integration-*/)"
+    exit 1
+fi
+echo ""
+echo "DESKTOP INTEGRATION: PASS (256 MiB and 512 MiB at 1280x800 and 800x600: focus, Alt+Tab, minimise, restore, close, clean teardown)"
 echo ""
 echo "ALL GATES: PASS (evidence directory: $RUN_DIR)"
