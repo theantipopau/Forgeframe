@@ -421,10 +421,10 @@ privileged shortcut.
   pipes). Ends are reference counted per holding slot. `close`, normal exit and
   a fault release the caller's references; the pipe object is freed when both
   counts reach zero.
-  reference release wakes the opposite end.
+  Each reference release wakes the opposite end.
 - **Blocking and EOF.** A read on an empty pipe with at least one writer
   blocks in scheduler state `BlockedPipeRead`; a write to a full pipe with at
-  least one reader blocks in `BlockedPipeWrite` (a partial write fits are
+  least one reader blocks in `BlockedPipeWrite` (a partial write that fits is
   returned immediately). The scheduler loop completes woken pipe operations
   (`complete_pipe_waits`) outside interrupt context and re-blocks if the
   condition no longer holds, so a blocked pipe never spins or polls. The last
