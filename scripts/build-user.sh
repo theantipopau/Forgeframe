@@ -10,6 +10,8 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 mkdir -p build/user build/generated
+STAGE_ROOT="${FORGEFRAME_RUN_DIR:-$ROOT/build/user}"
+mkdir -p "$STAGE_ROOT"
 if [[ ! -f build/generated/console_font.bin ]]; then
     python scripts/font_asset.py \
         --out build/generated/console_font.bin \
@@ -53,19 +55,19 @@ python scripts/m2b_fixtures.py \
     --base build/user/user.elf \
     --out-dir build/user/malformed \
     --pack build/user/malformed.pack
-rm -rf build/user/m3e-disk
+rm -rf "$STAGE_ROOT/m3e-disk"
 python scripts/m3e_fixtures.py \
     --base build/user/user.elf \
     --args build/user/m3e-args.elf \
     --readfile build/user/m3e-read.elf \
-    --out-dir build/user/m3e-disk
+    --out-dir "$STAGE_ROOT/m3e-disk"
 python scripts/fat32_image.py \
     --bad-pack build/user/fat32_bad.pack \
     --bad-manifest build/user/fat32_bad_manifest.txt
-rm -rf build/user/m4c-disk
-mkdir -p build/user/m4c-disk/bin
-cp build/user/m4c-files.elf build/user/m4c-disk/bin/files
-rm -rf build/user/m4e-disk
+rm -rf "$STAGE_ROOT/m4c-disk"
+mkdir -p "$STAGE_ROOT/m4c-disk/bin"
+cp build/user/m4c-files.elf "$STAGE_ROOT/m4c-disk/bin/files"
+rm -rf "$STAGE_ROOT/m4e-disk"
 python scripts/m4e_fixtures.py \
     --files build/user/m4c-files.elf \
-    --out-dir build/user/m4e-disk
+    --out-dir "$STAGE_ROOT/m4e-disk"

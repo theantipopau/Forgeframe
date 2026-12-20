@@ -22,12 +22,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
+import evidence  # noqa: E402
 import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
 
 GATE_EXIT = 81  # (0x28 << 1) | 1
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
-STAGE_DIR = os.path.join(ROOT, "build", "user", "m4c-disk")
+STAGE_DIR = evidence.staging_dir("m4c-disk")
 SCRATCH_BYTES = 64 * 1024 * 1024
 
 DESKTOP = m4a.DESKTOP

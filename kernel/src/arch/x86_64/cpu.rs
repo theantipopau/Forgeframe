@@ -21,7 +21,9 @@ pub fn irq_handler_leave() {
     IN_IRQ_HANDLER.store(false, Ordering::Relaxed);
 }
 
-/// True while a hardware IRQ handler is running.
+/// True while a hardware IRQ handler is running. Called by the serial
+/// assertion in test builds that keep that assertion enabled.
+#[cfg(all(feature = "qemu-test-exit", not(feature = "m1g-irq-alloc-test")))]
 pub fn in_irq_handler() -> bool {
     IN_IRQ_HANDLER.load(Ordering::Relaxed)
 }

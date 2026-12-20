@@ -1012,7 +1012,7 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
     let number = frame.rax;
     let scheduled = crate::sched::current_pid().is_some();
     if scheduled {
-        crate::sched::note_syscall();
+        crate::sched::note_syscall(number);
     }
     let result = match number {
         SYS_EXIT => syscall_exit(frame.rdi),
@@ -1139,6 +1139,9 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
             E_INVALID_ARGUMENT
         }
     };
+    if scheduled {
+        crate::sched::note_syscall_result(number, result);
+    }
 
     // Test-only injection: force a non-canonical saved RCX so the return path
     // check is exercised by a real SYSCALL/SYSRET attempt.

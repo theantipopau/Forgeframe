@@ -34,10 +34,11 @@ def main() -> int:
     if not os.path.isfile(args.files):
         raise SystemExit(f"missing Files ELF: {args.files}")
     out = os.path.abspath(args.out_dir)
-    if os.path.exists(out):
-        shutil.rmtree(out)
-    os.makedirs(os.path.join(out, "bin"), exist_ok=True)
-    os.makedirs(os.path.join(out, "docs"), exist_ok=True)
+    # The caller removes its per-run staging directory first. Refuse an
+    # existing directory instead of deleting it: a shared or unexpected path
+    # must fail loudly, not race another build's cleanup.
+    os.makedirs(os.path.join(out, "bin"), exist_ok=False)
+    os.makedirs(os.path.join(out, "docs"), exist_ok=False)
     shutil.copyfile(args.files, os.path.join(out, "bin", "files"))
     with open(os.path.join(out, "bin", "readme.txt"), "wb") as handle:
         handle.write(b"Not a program\n")

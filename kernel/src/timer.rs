@@ -75,6 +75,13 @@ static ONE_SHOT_OK: AtomicBool = AtomicBool::new(false);
 /// shortened to consume the carried remainder, and the next tick restores it.
 #[cfg(not(feature = "legacy-pic-timer"))]
 static PERIODIC_AFTER_FIRST: AtomicBool = AtomicBool::new(false);
+/// When less than `PERIODIC_RELOAD / MIN_PERIODIC_FIRST_DIVISOR` counts remain
+/// to the next tick boundary, count that tick immediately and start a full
+/// periodic period instead of arming a near-zero periodic reload. A periodic
+/// reload of a few counts fires far faster than any useful tick; under QEMU
+/// TCG it starves the timer/IO loop and freezes the VM.
+#[cfg(not(feature = "legacy-pic-timer"))]
+const MIN_PERIODIC_FIRST_DIVISOR: u32 = 16;
 #[cfg(not(feature = "legacy-pic-timer"))]
 static TICKLESS_LOG_ONCE: AtomicBool = AtomicBool::new(false);
 static IDLE_PROGRAMS: AtomicU64 = AtomicU64::new(0);
@@ -213,7 +220,10 @@ fn enter_one_shot_mode() {
 
 /// Switch from one-shot back to periodic before a ready process runs. The
 /// first periodic period consumes any fractional remainder carried from the
-/// one-shot accounting; the timer IRQ then restores the full reload.
+/// one-shot accounting; the timer IRQ then restores the full reload. If the
+/// next tick boundary is closer than `cpt / MIN_PERIODIC_FIRST_DIVISOR`
+/// counts, that tick is counted immediately and the periodic timer starts at
+/// the full reload, so no near-zero periodic interval is ever programmed.
 #[cfg(not(feature = "legacy-pic-timer"))]
 fn enter_periodic_mode() {
     if !ONE_SHOT_MODE.load(Ordering::Relaxed) {
@@ -222,7 +232,14 @@ fn enter_periodic_mode() {
     let _ = sync_one_shot();
     let cpt = counts_per_tick();
     let residual = RESIDUAL_COUNTS.load(Ordering::Relaxed).min(cpt - 1);
-    let first = cpt - residual;
+    let remaining = cpt - residual;
+    let min_first = (cpt / MIN_PERIODIC_FIRST_DIVISOR).max(1);
+    let first = if remaining < min_first {
+        TICKS.fetch_add(1, Ordering::Relaxed);
+        cpt
+    } else {
+        remaining
+    };
     RESIDUAL_COUNTS.store(0, Ordering::Relaxed);
     ARMED_COUNTS.store(0, Ordering::Relaxed);
     PERIODIC_AFTER_FIRST.store(first != cpt, Ordering::Relaxed);
@@ -271,6 +288,7 @@ pub fn arm_running_tick() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IdleArm {
     /// Timer armed for a future deadline or the far-future free-running count.
+    #[cfg(not(feature = "legacy-pic-timer"))]
     Armed,
     /// The requested deadline is not in the future. The minimum count was armed
     /// for the hardware timebase, but the caller must NOT halt; it must run

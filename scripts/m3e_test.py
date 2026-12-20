@@ -32,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
+import evidence  # noqa: E402
 import m3b_test  # noqa: E402
 import m3c_test  # noqa: E402
 import serial_tail  # noqa: E402
@@ -39,7 +40,7 @@ import serial_tail  # noqa: E402
 GATE_EXIT = 71  # (0x23 << 1) | 1
 SCRATCH_BYTES = 64 * 1024 * 1024
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
-STAGE_DIR = os.path.join(ROOT, "build", "user", "m3e-disk")
+STAGE_DIR = evidence.staging_dir("m3e-disk")
 README_BYTES = b"forgeframe m3e readme payload"
 OVERSIZE_BYTES = 262145
 MALFORMED = [

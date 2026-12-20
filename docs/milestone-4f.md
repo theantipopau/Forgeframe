@@ -33,8 +33,11 @@ M4F closes M4 by adding the two remaining desktop items:
   `enter_periodic_mode()` and restores the periodic LVT through
   `lapic::start_periodic_count()`. The first shortened reload consumes the
   elapsed part of the current period; the next timer IRQ restores the full
-  reload. While two busy processes run, the timer therefore stays periodic and
-  the M2C round-robin fairness gate is unchanged.
+  reload. If fewer than `PERIODIC_RELOAD / 16` counts remain, that tick is
+  counted immediately and the full periodic reload starts, so a near-zero
+  periodic interval (which starves QEMU TCG's timer loop under parallel load)
+  is never programmed. While two busy processes run, the timer therefore stays
+  periodic and the M2C round-robin fairness gate is unchanged.
 - **Tick accounting.** One-shot arms convert elapsed APIC counts against the
   calibrated `PERIODIC_RELOAD` count into whole ticks and carry the remainder
   in `RESIDUAL_COUNTS`; the tick count stays monotonic across mode switches and
@@ -93,11 +96,12 @@ M4F closes M4 by adding the two remaining desktop items:
 
 - **Kernel gate (`kernel/src/m4f_tests.rs`).** At boot it checks the display
   rule boundaries, logs the active scale and console font, records a 10-second
-  (1000-tick) periodic baseline with the timer forced periodic, moves the tick
-  count near minute 1, and spawns the compositor and shell. It checks the shell
-  registered the clock deadline at tick 6000, measures a 20-tick idle gap before
-  the clock (one timer IRQ instead of 20), runs past the minute boundary and
-  verifies the clock wake and next deadline at 12000, runs a 1-second (100-tick)
+  (1000-tick) periodic baseline with the timer forced periodic, spawns the
+  compositor and shell at tick 0, and checks the shell registered the clock
+  deadline at tick 6000. It then moves the tick count to 5850, measures a
+  20-tick idle gap before the clock (one timer IRQ instead of 20), runs past
+  the minute boundary and verifies the clock wake and next deadline at 12000,
+  runs a 1-second (100-tick)
   sleep probe (`m4f-probe.elf`) with a +2-tick tolerance, then spawns Files and
   later the toolkit demo while logging phases `desktop`, `start`, `qs`, `notif`,
   `toolkit` and `final`. It then measures a 10-second (1000-tick) tickless

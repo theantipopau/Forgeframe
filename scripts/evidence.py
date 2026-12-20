@@ -27,6 +27,19 @@ def run_dir() -> str:
     return path
 
 
+def staging_dir(name: str) -> str:
+    """Return this run's private staging directory for a test fixture set.
+
+    `scripts/test.sh` exports a unique FORGEFRAME_RUN_DIR. Builds and gates use
+    the same directory, so two runs never remove or rewrite each other's staged
+    files. Standalone builds keep the historical build/user/<name> path.
+    """
+    configured = os.environ.get("FORGEFRAME_RUN_DIR")
+    if configured:
+        return os.path.join(os.path.abspath(configured), name)
+    return os.path.join(ROOT, "build", "user", name)
+
+
 def qmp_log_for(log_path: str) -> str:
     if log_path.endswith(".log"):
         return log_path[:-4] + "-qmp.log"

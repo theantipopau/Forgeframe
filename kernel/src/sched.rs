@@ -189,6 +189,20 @@ struct Pcb {
     disk_irq_gen: u64,
     disk_deadline: u64,
     disk_timed_out: bool,
+    #[cfg(feature = "qemu-test-exit")]
+    livelock_window: u64,
+    #[cfg(feature = "qemu-test-exit")]
+    livelock_syscalls: u64,
+    #[cfg(feature = "qemu-test-exit")]
+    livelock_switches: u64,
+    #[cfg(feature = "qemu-test-exit")]
+    livelock_last_syscall: u64,
+    #[cfg(feature = "qemu-test-exit")]
+    livelock_last_ret: i64,
+    #[cfg(feature = "qemu-test-exit")]
+    livelock_progress: u64,
+    #[cfg(feature = "qemu-test-exit")]
+    livelock_reported: bool,
 }
 
 const EMPTY_CWD: [u8; vfs::MAX_PATH_BYTES] = {
@@ -248,6 +262,20 @@ impl Pcb {
         disk_irq_gen: 0,
         disk_deadline: 0,
         disk_timed_out: false,
+        #[cfg(feature = "qemu-test-exit")]
+        livelock_window: u64::MAX,
+        #[cfg(feature = "qemu-test-exit")]
+        livelock_syscalls: 0,
+        #[cfg(feature = "qemu-test-exit")]
+        livelock_switches: 0,
+        #[cfg(feature = "qemu-test-exit")]
+        livelock_last_syscall: 0,
+        #[cfg(feature = "qemu-test-exit")]
+        livelock_last_ret: 0,
+        #[cfg(feature = "qemu-test-exit")]
+        livelock_progress: 0,
+        #[cfg(feature = "qemu-test-exit")]
+        livelock_reported: false,
     };
 }
 
@@ -306,6 +334,16 @@ static mut FORGEFRAME_SCHED_KERNEL_CR3: u64 = 0;
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 static TOTAL_SWITCHES: AtomicU64 = AtomicU64::new(0);
+/// Test-build livelock detector: window length in 100 Hz timer ticks (1 s) and
+/// the per-process syscall threshold that must be exceeded in one quiet window.
+#[cfg(feature = "qemu-test-exit")]
+const LIVELOCK_WINDOW_TICKS: u64 = 100;
+#[cfg(feature = "qemu-test-exit")]
+const LIVELOCK_SYSCALL_THRESHOLD: u64 = 2_000;
+/// Successful user writes reported in the current detector window. A gate
+/// progress marker is a successful user `write(1, ...)`.
+#[cfg(feature = "qemu-test-exit")]
+static PROGRESS_MARKERS: AtomicU64 = AtomicU64::new(0);
 static CONSOLE_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static IDLE_HALTS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_BLOCKS: AtomicU64 = AtomicU64::new(0);
@@ -1351,10 +1389,80 @@ fn save_current_syscall_context(frame: &SyscallFrame, return_rax: u64) {
     unsafe { pcb.fpu.save() };
 }
 
-pub fn note_syscall() {
+pub fn note_syscall(number: u64) {
     let slot = current_slot();
     if slot < MAX_PROCESSES {
-        pcb_mut(slot).syscalls += 1;
+        let pcb = pcb_mut(slot);
+        pcb.syscalls += 1;
+        #[cfg(feature = "qemu-test-exit")]
+        {
+            pcb.livelock_syscalls += 1;
+            pcb.livelock_last_syscall = number;
+        }
+        #[cfg(not(feature = "qemu-test-exit"))]
+        let _ = number;
+    }
+}
+
+/// Record the return value of a completed syscall and advance the progress
+/// marker counter for a successful user write. Test builds only.
+pub fn note_syscall_result(number: u64, result: u64) {
+    #[cfg(feature = "qemu-test-exit")]
+    {
+        let slot = current_slot();
+        if slot < MAX_PROCESSES {
+            let pcb = pcb_mut(slot);
+            pcb.livelock_last_syscall = number;
+            pcb.livelock_last_ret = result as i64;
+            if number == crate::process::SYS_WRITE && result > 0 {
+                PROGRESS_MARKERS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    #[cfg(not(feature = "qemu-test-exit"))]
+    {
+        let _ = (number, result);
+    }
+}
+
+/// Test-build livelock detector. A process that makes more than
+/// [`LIVELOCK_SYSCALL_THRESHOLD`] syscalls in a [`LIVELOCK_WINDOW_TICKS`]
+/// timer-tick window while no gate progress marker advances is logged once
+/// per episode from the scheduler path. It never stops the process.
+#[cfg(feature = "qemu-test-exit")]
+fn check_livelock() {
+    let now = crate::timer::ticks();
+    let window = now / LIVELOCK_WINDOW_TICKS;
+    let progress = PROGRESS_MARKERS.load(Ordering::Relaxed);
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_mut(slot);
+        if pcb.state == ProcessState::Empty {
+            continue;
+        }
+        if pcb.livelock_window == window {
+            continue;
+        }
+        let syscalls = pcb.livelock_syscalls;
+        let quiet = progress == pcb.livelock_progress;
+        if syscalls > LIVELOCK_SYSCALL_THRESHOLD && quiet {
+            if !pcb.livelock_reported {
+                kprintln!(
+                    "FORGEFRAME: livelock pid={} name={} syscall={} ret={} rate={}/window",
+                    pcb.pid,
+                    pcb.name,
+                    pcb.livelock_last_syscall,
+                    pcb.livelock_last_ret,
+                    syscalls
+                );
+                pcb.livelock_reported = true;
+            }
+        } else {
+            pcb.livelock_reported = false;
+        }
+        pcb.livelock_window = window;
+        pcb.livelock_syscalls = 0;
+        pcb.livelock_switches = 0;
+        pcb.livelock_progress = progress;
     }
 }
 
@@ -2690,6 +2798,10 @@ fn launch_slot(slot: usize) {
     pcb.state = ProcessState::Running;
     pcb.slice_used = 0;
     pcb.slices += 1;
+    #[cfg(feature = "qemu-test-exit")]
+    {
+        pcb.livelock_switches += 1;
+    }
     let resume_kernel = pcb.kernel_resume;
     pcb.kernel_resume = false;
     let kernel_stack_top = pcb.kernel_stack_top;
@@ -2852,6 +2964,8 @@ fn scheduler_loop(
     cpu::disable_interrupts();
     let deadline = stop_after_ticks.map(|ticks| crate::timer::ticks().saturating_add(ticks));
     loop {
+        #[cfg(feature = "qemu-test-exit")]
+        check_livelock();
         reap_deferred();
         complete_console_reads();
         complete_fs_waits();

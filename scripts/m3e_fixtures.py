@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,7 +54,6 @@ def fnv1a64(data: bytes) -> int:
 
 
 def write_file(path: str, data: bytes) -> None:
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "wb") as handle:
         handle.write(data)
 
@@ -97,9 +95,10 @@ def main() -> int:
     fixtures = m2b_fixtures.build_fixtures(base)
     by_name = {name: (expected, data) for name, expected, data in fixtures}
     bin_dir = os.path.join(args.out_dir, "bin")
-    if os.path.isdir(bin_dir):
-        shutil.rmtree(bin_dir)
-    os.makedirs(bin_dir, exist_ok=True)
+    # The caller removes its per-run staging directory first. Refuse an
+    # existing directory instead of deleting it: a shared or unexpected path
+    # must fail loudly, not race another build's cleanup.
+    os.makedirs(bin_dir, exist_ok=False)
 
     write_file(os.path.join(bin_dir, "args"), args_elf)
     write_file(os.path.join(bin_dir, "readfile"), readfile_elf)

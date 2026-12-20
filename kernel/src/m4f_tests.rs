@@ -256,12 +256,14 @@ pub fn run_gate() -> ! {
         base_delta_ticks.saturating_mul(1000) / timer::TICK_HZ
     );
 
-    // Move the clock near minute 1 so the shell's minute sleep deadline is a
-    // short 150 ticks, then spawn the desktop. Pin the wall-clock anchor to
-    // 2026-12-17 00:00 UTC at tick 0, so tick 6000 is 00:01 UTC plus the
-    // boot-configured fixed time-zone offset.
+    // Pin the wall-clock anchor to 2026-12-17 00:00 UTC at tick 0, so tick
+    // 6000 is 00:01 UTC plus the boot-configured fixed time-zone offset.
+    // Start the desktop at tick 0; its startup duration varies with host
+    // scheduling. After both processes block with the tick-6000 deadline
+    // recorded, move the tick counter to 5850 so the idle-before-clock window
+    // always has a fixed 150-tick gap before that deadline.
     crate::rtc::set_baseline_for_gate(crate::rtc::FIXED_EPOCH_SECONDS);
-    timer::set_ticks_for_gate(5850);
+    timer::set_ticks_for_gate(0);
     let comp_pid = spawn_or_fail(
         "compositor",
         process::COMPOSITOR_ELF,
@@ -292,6 +294,7 @@ pub fn run_gate() -> ! {
         &mut passed,
         &mut total,
     );
+    timer::set_ticks_for_gate(5850);
 
     // Idle gap before the clock deadline: 20 ticks must cost about one timer
     // interrupt instead of one per tick.

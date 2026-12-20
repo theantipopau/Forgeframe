@@ -614,7 +614,13 @@ and system over-limit refusals and no leaks.
   `FORGEFRAME: m4f tickless mode=oneshot available=yes vector=64 tick-hz=100 fallback=periodic-if-unavailable`.
   Before a ready process runs, `arm_running_tick()` calls `enter_periodic_mode()`
   to restore the periodic LVT; the first shortened reload consumes the carried
-  remainder and the next timer IRQ restores the full reload. While two busy
+  remainder and the next timer IRQ restores the full reload. When fewer than
+  `PERIODIC_RELOAD / 16` counts remain to the next tick boundary, that tick is
+  counted immediately and the periodic timer starts with the full reload: a
+  periodic reload of a few counts fires at hundreds of kilohertz to megahertz
+  rates, which starves QEMU TCG's timer/IO loop under parallel load and freezes
+  the VM. The early tick is at most 1/16 of a tick (about 0.6 ms) and keeps
+  sleep lateness inside the documented 2-tick tolerance. While two busy
   processes run, the timer stays periodic. A failed probe, or a build with the
   legacy PIT/8259 timer, keeps the periodic tick as the fallback.
 - **Tick accounting:** periodic mode still counts one tick per timer interrupt.
@@ -715,6 +721,15 @@ and system over-limit refusals and no leaks.
   `pick_ready()` with IF=0 before halting and treats `Expired` as no halt;
   console, input and disk IRQ wakes all note a pending reschedule.
   `sched::stress_sleep_stats()` records per-sleep lateness for the stress gate.
+- **Livelock detector (test builds).** In builds with `qemu-test-exit`,
+  `kernel/src/sched.rs` tracks per process the syscalls and context switches
+  in each 100-tick window (`LIVELOCK_WINDOW_TICKS`), the last syscall number and
+  return value, and the gate progress-marker count (successful user `write`).
+  When one process exceeds `LIVELOCK_SYSCALL_THRESHOLD = 2000` syscalls in a
+  window while no progress marker advances, the scheduler path logs once per
+  episode `FORGEFRAME: livelock pid=<p> name=<n> syscall=<nr> ret=<r>
+  rate=<n>/window` and continues. The detector runs only from
+  `scheduler_loop()`, never from interrupt context, and never stops the process.
 - **M4F stress gate** (`--m4f-stress`, feature `m4f-stress-test`,
   `user/src/m4f_stress.rs`, `kernel/src/m4f_stress_tests.rs`,
   `scripts/m4f_stress_test.py`): one-shot tickless idle is on; 7 sleepers run
@@ -798,8 +813,16 @@ and system over-limit refusals and no leaks.
   flight and that progress reaches 65536 bytes, then cancels and checks clean
   teardown. With `--compare-poll` it builds a second image with
   `forgeframe.blk=poll` and re-runs the full M4E flow, requiring the
-  interrupt run's 65536-byte milestone tick to be no worse than polling (one
-  tick of jitter allowed).
+  interrupt run's 65536-byte milestone tick to be no worse than polling. Each
+  elapsed tick count is quantised by up to one 100 Hz tick, so two independent
+  boots get a two-tick quantisation bound; a real interrupt-path slowdown is
+  still rejected.
+- **Per-run staging directories.** When `FORGEFRAME_RUN_DIR` is set by
+  `scripts/test.sh`, `scripts/build-user.sh` writes the M3E, M4C and M4E
+  fixture staging trees inside that unique run directory, and the matching
+  gates read the same paths. Standalone builds keep `build/user/<name>`.
+  Fixture generators refuse an existing staging directory instead of deleting
+  it, so an overlapping build fails clearly rather than racing a cleanup.
 
 ## Fault containment proof
 
