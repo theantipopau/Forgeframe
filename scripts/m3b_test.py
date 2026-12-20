@@ -133,6 +133,7 @@ class Guest:
                 test_exit=True,
                 memory=memory,
                 virtio_blk_disk=virtio_disk,
+                rtc_base=qemu_mod.GATE_RTC_BASE,
             ),
         ]
         self.process = subprocess.Popen(

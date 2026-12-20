@@ -49,6 +49,14 @@ pub const INPUT_READ_TIMEOUT: i64 = 2;
 pub const SYS_GETPID: u64 = 29;
 /// M4C non-blocking child poll: wait_nohang(pid, status_ptr).
 pub const SYS_WAIT_NOHANG: u64 = 30;
+/// M5A pipes and stdio redirection syscalls (single table in
+/// docs/process-model.md).
+/// pipe(fds_ptr) -> 0; writes two little-endian u64 fds (read, write).
+pub const SYS_PIPE: u64 = 31;
+/// spawn_stdio(path_ptr, path_len, argv_ptr, argc, stdio_ptr) -> child pid.
+pub const SYS_SPAWN_STDIO: u64 = 32;
+/// kill(pid) -> 0 when a parent kills its own direct child, else -3.
+pub const SYS_KILL: u64 = 33;
 
 /// M4B input event kinds and modifier bits (must match kernel/src/input.rs).
 pub const INPUT_KEY_DOWN: u32 = 1;
@@ -129,6 +137,7 @@ pub const E_IS_DIR: i64 = -9;
 pub const E_NOT_EMPTY: i64 = -10;
 pub const E_NO_SPACE: i64 = -11;
 pub const E_TOO_LARGE: i64 = -12;
+pub const E_BROKEN_PIPE: i64 = -13;
 pub const E_IO: i64 = -14;
 pub const E_BLK_PAST_END: i64 = -4;
 pub const E_BLK_ZERO_LENGTH: i64 = -5;
@@ -369,6 +378,45 @@ pub fn close(fd: u64) -> i64 {
     unsafe { syscall3(SYS_CLOSE, fd, 0, 0) as i64 }
 }
 
+/// Create a bounded 4 KiB pipe. The kernel writes two little-endian u64 fds
+/// (read end, write end) into `fds` and returns 0, or a negative error code.
+pub fn pipe(fds: &mut [u64; 2]) -> i64 {
+    // SAFETY: `fds` is a live 16-byte user buffer; the kernel validates it.
+    unsafe { syscall3(SYS_PIPE, fds.as_mut_ptr() as u64, 0, 0) as i64 }
+}
+
+/// Raw M5A spawn_stdio call: `stdio` points at three little-endian i64 fd
+/// numbers from the caller's table, each -1 for the default.
+pub fn spawn_stdio_raw(
+    path_ptr: u64,
+    path_len: u64,
+    argv_ptr: u64,
+    argc: u64,
+    stdio_ptr: u64,
+) -> i64 {
+    // SAFETY: the kernel validates every user pointer and argument limit.
+    unsafe { syscall5(SYS_SPAWN_STDIO, path_ptr, path_len, argv_ptr, argc, stdio_ptr) as i64 }
+}
+
+/// Spawn a `/disk` program with explicit stdio bindings (fds from this
+/// process's table, or -1 for the console default).
+pub fn spawn_stdio(path: &[u8], argv: &[u64], stdio: &[i64; 3]) -> i64 {
+    spawn_stdio_raw(
+        path.as_ptr() as u64,
+        path.len() as u64,
+        argv.as_ptr() as u64,
+        argv.len() as u64,
+        stdio.as_ptr() as u64,
+    )
+}
+
+/// M5A kill: a parent may terminate only its own direct children. Returns 0
+/// on success, -3 for any other target.
+pub fn kill(pid: u64) -> i64 {
+    // SAFETY: kill takes one process id and returns a result.
+    unsafe { syscall3(SYS_KILL, pid, 0, 0) as i64 }
+}
+
 pub fn readdir(index: u64, buffer: &mut [u8]) -> i64 {
     // SAFETY: the kernel validates the destination buffer before copying out.
     unsafe {
@@ -446,6 +494,27 @@ pub fn sysinfo_raw(pointer: *mut SysInfo, length: u64) -> i64 {
     // SAFETY: the caller supplies a writable SysInfo slot; the kernel checks
     // the pointer and length before copying the fixed structure out.
     unsafe { syscall3(SYS_SYSINFO, pointer as u64, length, 0) as i64 }
+}
+
+#[inline(always)]
+pub unsafe fn syscall5(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
+    let result: u64;
+    // SAFETY: the caller owns the syscall contract.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            in("rdi") a0,
+            in("rsi") a1,
+            in("rdx") a2,
+            in("r10") a3,
+            in("r8") a4,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack)
+        );
+    }
+    result
 }
 
 #[inline(always)]

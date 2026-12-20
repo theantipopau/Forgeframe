@@ -146,7 +146,7 @@ returned through `wait`:
   6-bit code in bits 5:0. The PCB also sets `killed = true` and stores the
   reason string in `kill_reason` for kernel logs and the supervisor
   (`reason=<name>`); `wait` does not copy the string, so the shell decodes
-  bits 5:0. Bit 62 is reserved for killed statuses; code 0 and codes 13..62
+  bits 5:0. Bit 62 is reserved for killed statuses; code 0 and codes 14..62
   are unassigned. Unknown reason strings (including other exception vectors)
   map to code 63.
 
@@ -164,11 +164,12 @@ returned through `wait`:
 | 10 | `page-fault` | other page fault not classified above |
 | 11 | `invalid-opcode` | #UD invalid opcode |
 | 12 | `general-protection` | #GP general protection fault |
+| 13 | `killed-by-parent` | M5A parent `kill(pid)` terminated its direct child; status `0x4000_0000_0000_000d` |
 | 63 | (default) | any other reason string, e.g. another exception vector |
 
 The shell prints `killed: <reason>` for a status with bit 62 set, for example
-`killed: divide-error` or `killed: page-fault`; codes outside 1..12 print
-`killed: unknown`.
+`killed: divide-error`, `killed: page-fault` or `killed: killed-by-parent`;
+codes outside 1..13 print `killed: unknown`.
 
 ## RAM filesystem (M3A)
 
@@ -344,7 +345,8 @@ programs today.
   small fixed set (`-1` invalid argument, `-2` bad pointer, `-3` not permitted,
   `-4` channel queue full (M4A), `-5` not found, `-6` descriptor table full, `-7` exists,
   `-8` not a directory, `-9` is a directory, `-10` not empty, `-11` no space,
-  `-12` too large, `-14` I/O error).
+  `-12` too large, `-13` broken pipe (M5A write with every read end closed),
+  `-14` I/O error).
 - No user pointer is dereferenced before validation. Copy-in and copy-out happen
   through kernel buffers or the validated HHDM copy-out helper.
 
@@ -361,12 +363,12 @@ the test range. All other numbers are reserved and return `-1`
 | Number | Category | Call / purpose | Arguments and status |
 | --- | --- | --- | --- |
 | 0 | assigned | `exit(status)` | `rdi` status; M2A, scheduler-aware zombie status in M2C |
-| 1 | assigned | `write(fd, buf, len)` | `rdi` fd, `rsi` buffer, `rdx` length; fd 1 serial (M2A/M2B), console (M3B), RAM/disk file write added by M3D (up to 4,096 bytes) |
-| 2 | assigned | `read(fd, buf, len)` | `rdi` fd, `rsi` buffer, `rdx` length; fd 0 blocking console (M3B), RAM files (M3A), `/disk` files and directories added by M3D (up to 4,096 bytes) |
+| 1 | assigned | `write(fd, buf, len)` | `rdi` fd, `rsi` buffer, `rdx` length; fd 1 serial (M2A/M2B), console (M3B), RAM/disk file write added by M3D (up to 4,096 bytes); M5A pipe write end: blocks in `BlockedPipeWrite` when the 4 KiB ring is full, returns the bytes written (partial writes allowed), or `-13` when no reader end is open |
+| 2 | assigned | `read(fd, buf, len)` | `rdi` fd, `rsi` buffer, `rdx` length; fd 0 blocking console (M3B), RAM files (M3A), `/disk` files and directories added by M3D (up to 4,096 bytes); M5A pipe read end: blocks in `BlockedPipeRead` when empty and a writer is open, returns `0` (EOF) when every write end is closed |
 | 3 | assigned | `yield()` | no arguments; M2C |
 | 4 | assigned | `wait(pid, status_ptr)` | `rdi` pid, `rsi` status pointer; M2C |
 | 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags: `1` read, `2` write, `4` create, `8` truncate, `16` append, `32` directory (`0` means read-only); M3A read-only RAM files, M3D adds VFS paths and `/disk` read/write/create |
-| 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; bad/closed fd returns `-1` |
+| 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; M5A closes pipe ends (releasing one reference and waking the other end) and bound stdio file/pipe slots 0..2; default console slots 0/1 and bad/closed fds return `-1` |
 | 7 | assigned | `readdir(index, buf, len)` | `rdi` index, `rsi` buffer, `rdx` length; M3B legacy `/ram` root listing, kept for M3B gates |
 | 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 152-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`, and stabilisation `serial_dropped`; 19 8-byte fields, no padding) |
 | 9 | planned | `map(size, prot)` | reserved for the later memory slice; returns `-1` today |
@@ -391,7 +393,10 @@ the test range. All other numbers are reserved and return `-1`
 | 28 | assigned (M4B, M4G ordering, M4H timeout) | `input_read(event_ptr, len, timeout_ticks)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32), `rdx` bounded timeout in 100 Hz ticks (0 = no timeout); compositor only. Copies one queued input event and returns `0` first; when the input ring is empty and channel work is pending, returns `1` without copying; returns `2` (`INPUT_READ_TIMEOUT`) without copying when a nonzero timeout expires. `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard, channel work wakes the compositor, or the optional tick deadline expires. A pending input deadline is included in the tickless idle deadline |
 | 29 | assigned (M4C) | `getpid()` | no arguments; returns the calling process pid |
 | 30 | assigned (M4C) | `wait_nohang(pid, status_ptr)` | `rdi` child pid, `rsi` status pointer; returns `0` after reaping an exited child into `status_ptr` (reap reason `wait-nohang`), `1` when the child is still live, `-2` bad status pointer, `-3` not this process's child |
-| 31..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 31 | assigned (M5A) | `pipe(fds_ptr)` | `rdi` pointer to a 16-byte writable buffer; creates a bounded 4 KiB ring pipe and writes two little-endian u64 descriptor numbers (read end, write end) from the caller's fd table 3..10. Returns `0`; `-2` bad pointer, `-11` per-process pipe-end cap (8 ends = 4 pipes) or system pipe table full (16 pipes), `-6` no free fd slots. Precedence: per-process cap, then free fds, then system table |
+| 32 | assigned (M5A) | `spawn_stdio(path_ptr, path_len, argv_ptr, argc, stdio_ptr)` | `rdi` path, `rsi` length, `rdx` argv pointer, `r10` argc, `r8` stdio pointer. `stdio_ptr` is `0` (or all three entries `-1`) for the default bindings, or points to three little-endian i64 fd numbers (stdin, stdout, stderr) selected from the caller's stdio slots 0..2 and fd table 3..10; each `-1` selects the default. Defaults are console input for fd 0 and console output for fds 1 and 2. The child receives the bindings as its own fds 0, 1, 2; each inherited pipe end adds one reference. Returns the child pid, `-1` bad/closed fd or bad spawn argument, `-2` bad pointer, `-3` wrong direction (stdin must be readable, stdout/stderr writable), `-9` directory, `-11` table/frames/pipe limit |
+| 33 | assigned (M5A) | `kill(pid)` | `rdi` target pid; a parent may terminate only its own direct children. Returns `0` and makes the child a zombie with killed status `0x4000_0000_0000_000d` (reason code 13, `killed-by-parent`); an already-zombie child returns `0` without changing its status. Self, a missing pid, or any process that is not a direct child (including a child targeting its parent) returns `-3` with no side effects |
+| 34..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -405,6 +410,66 @@ normal builds never dispatch the test range `0x7F00..=0x7FFF`.
 
 The shell, file manager and compositor use this same surface; none gets a
 privileged shortcut.
+
+### M5A pipes, stdio redirection and kill
+
+- **Pipes.** `SYS_PIPE` (31) creates a bounded 4 KiB byte ring and installs two
+  fd-table entries at the lowest free slots in 3..10: read end first, write end
+  second. The system has a fixed table of 16 pipes (`MAX_PIPES = 16`, static
+  64 KiB total, no heap) and each process may hold at most 8 pipe ends across
+  its fd table and stdio slots (`MAX_PIPE_ENDS_PER_PROCESS = 8`, i.e. four
+  pipes). Ends are reference counted per holding slot. `close`, normal exit and
+  a fault release the caller's references; the pipe object is freed when both
+  counts reach zero.
+  reference release wakes the opposite end.
+- **Blocking and EOF.** A read on an empty pipe with at least one writer
+  blocks in scheduler state `BlockedPipeRead`; a write to a full pipe with at
+  least one reader blocks in `BlockedPipeWrite` (a partial write fits are
+  returned immediately). The scheduler loop completes woken pipe operations
+  (`complete_pipe_waits`) outside interrupt context and re-blocks if the
+  condition no longer holds, so a blocked pipe never spins or polls. The last
+  writer closing makes readers see `0` (EOF) after the buffered bytes; the last
+  reader closing makes writers receive `-13` (`E_BROKEN_PIPE`), including a
+  writer already blocked on the full ring. Reads and writes copy at most 4,096
+  bytes per call through validated user-copy helpers.
+- **stdio redirection.** `SYS_SPAWN_STDIO` (32) adds a fifth argument `r8`,
+  `stdio_ptr`, to the M3E spawn layout. It points to three little-endian i64 fd
+  numbers from the caller's table (or is `0` for the defaults; any entry `-1`
+  selects the default). For a default entry, stdin is the console input and
+  stdout/stderr are the console output. Passing a bound console slot, file or
+  directory from the caller's table requires the right direction (stdin
+  readable, stdout/stderr writable). The child gets its bindings as its own
+  stdio slots 0, 1, 2; pipe ends add one reference each and bound file slots
+  can be closed with `close(0..2)`. A process spawned through legacy `spawn`
+  (17) keeps its old behaviour exactly: console input on fd 0, console output
+  on fd 1 and fd 2 closed.
+- **Kill.** `SYS_KILL` (33) lets a parent terminate only its own direct child.
+  The victim becomes a zombie immediately with killed status
+  `CRASH_STATUS_BASE | 13` (`0x4000_0000_0000_000d`, `killed-by-parent`); its
+  descriptors, including pipe ends, are closed and the opposite pipe ends are
+  woken. Killing an already-zombie child returns `0` without changing its
+  status. Any other target (self, a missing pid, a child asking to kill its
+  parent, or an unrelated process) returns `-3` and has no side effects.
+- **Out of scope:** ptys, signals, job control and line discipline are not
+  implemented; the Terminal keeps its own line editing and uses `/disk/bin`
+  programs through `spawn_stdio`.
+- **Gate evidence.** `scripts/m5a_test.py` boots the dedicated
+  `m5a-gate-test` image at 256M and 512M with a fresh 64 MiB FAT32 scratch disk
+  staged by `scripts/m5a_fixtures.py` (`/disk/bin/cat`, `bigout`, `crashout`,
+  `killprobe` and 200 `/disk/bench` files). The kernel gate runs the embedded
+  `m5a.elf` driver waves: a 12,288-byte output (`bigout`) read to EOF with FNV
+  check while the writer blocks, a 5,000-byte echo through `/disk/bin/cat` with
+  stdin/stdout pipes, EOF after the writer closes, a blocked reader woken by a
+  write, broken-pipe `-13` both before any write and for a writer blocked on a
+  full ring whose reader closes, `crashout` writing 100 bytes then dying with
+  `divide-error` (parent sees EOF and status `0x4000_0000_0000_0007`), parent
+  `kill` of a blocked child (`killed-by-parent` status), non-child kills
+  returning `-3`, per-process pipe cap `-11`, fd-table full `-6`, a 16-pipe
+  full-table wave refused with `-11`, and a parent exiting with pipes open
+  while an orphan cat inherits ends. Every wave checks frames, heap, process
+  table and pipe counts return to the boot baseline and logs `m5a NO-LEAK ...
+  pipes-active=0 pipe-ends=0 pipes-created=31 pipes-released=31
+  fat-full-scans=1` (created/released counts are per run).
 
 ### M4A shared memory, handles, channels and framebuffer grant
 
@@ -824,6 +889,16 @@ and system over-limit refusals and no leaks.
   still occur on cache refills and flushes. Namespace changes and failed
   flushes discard the caches; the M3C gate-only `SYS_BLOCK` syscall keeps its
   1..8-sector limit.
+- **FAT32 unlink without a FAT scan (M5A Gate 2).** The mounted volume keeps
+  an in-memory `free_clusters` count and `next_free_hint`, seeded by the single
+  full FAT scan at mount. Every FAT transition (allocate/free/chain length)
+  adjusts the count arithmetically and advances the hint; `unlink` frees a
+  chain and updates the hint without scanning the FAT. FSInfo is written from
+  the in-memory values at flush (file close), `fsync` and clean unmount. The
+  M5A gate logs `fat-full-scans=1` (mount only) and the host `fat32_check.py`
+  confirms FSInfo equals the actual free cluster count after the 200-file
+  benchmark; on the 256M run the deletion took 407 ticks before this change
+  and 284-296 ticks after.
 - **Files copy gate.** `scripts/m4e_test.py` streams a large copy in Files,
   checks that `idle-wait-halts` and `blocked-waits` increase while I/O is in
   flight and that progress reaches 65536 bytes, then cancels and checks clean

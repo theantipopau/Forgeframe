@@ -23,6 +23,10 @@ SMP = "1"
 # features explicitly. x2apic_test.py passes --cpu max instead.
 DEFAULT_CPU = "qemu64,+smep,+smap"
 TEST_EXIT_DEVICE = ("-device", "isa-debug-exit,iobase=0xf4,iosize=0x04")
+# Deterministic gate time. Only gate/test launchers pass this explicitly; the
+# default leaves QEMU on the host RTC so normal boots and screenshot captures
+# show real time.
+GATE_RTC_BASE = "2026-12-17T00:00:00"
 
 
 def find_qemu(explicit: str | None) -> str:
@@ -60,7 +64,7 @@ def guest_arguments(
     resolution: tuple[int, int] | None = None,
     virtio_blk_disk: str | None = None,
     machine: str | None = None,
-    rtc_base: str | None = "2026-12-17T00:00:00",
+    rtc_base: str | None = None,
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -72,6 +76,9 @@ def guest_arguments(
     socket continuously into the per-run log. QMP always uses its own socket.
     Without both, serial is multiplexed onto stdio. `test_exit` adds the
     QEMU-only exit device, so only the test image should ask for it.
+    `rtc_base` is opt-in: gate launchers pass `GATE_RTC_BASE` for a fixed
+    deterministic clock; normal boots and screenshot captures keep the host
+    RTC (real time).
     """
     arguments = [
         "-machine", f"{machine or MACHINE},accel={accel}",

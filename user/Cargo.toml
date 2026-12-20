@@ -101,6 +101,26 @@ path = "src/m4h_silent.rs"
 name = "forgeframe-editor"
 path = "src/editor.rs"
 
+[[bin]]
+name = "forgeframe-m5a"
+path = "src/m5a.rs"
+
+[[bin]]
+name = "forgeframe-m5a-cat"
+path = "src/m5a_cat.rs"
+
+[[bin]]
+name = "forgeframe-m5a-bigout"
+path = "src/m5a_bigout.rs"
+
+[[bin]]
+name = "forgeframe-m5a-crashout"
+path = "src/m5a_crashout.rs"
+
+[[bin]]
+name = "forgeframe-m5a-killprobe"
+path = "src/m5a_killprobe.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

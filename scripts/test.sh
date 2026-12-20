@@ -1945,6 +1945,39 @@ echo ""
 echo "M4H: PASS (close protocol, bounded timeout, Terminal, Files close confirmation)"
 
 # ---------------------------------------------------------------------------
+# M5A: FAT32 unlink without a FAT scan, pipes, stdio redirection and kill.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M5A gate: build the dedicated image =="
+if ! ./scripts/build.sh --m5a-gate; then
+    echo "M5A GATE: FAIL (gate image build)"
+    exit 1
+fi
+M5A_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M5A gate: $size (FAT32 unlink 200 files without a scan, pipes/stdio/kill, host FAT32, no leaks) =="
+    python -u scripts/m5a_test.py \
+        --image build/forgeframe-test-m5a-gate.img \
+        --memory "$size" \
+        --log-prefix "$RUN_DIR/m5a-gate-$size" \
+        --scratch "$RUN_DIR/m5a-scratch-$size.img" \
+        --timeout 300
+    if [[ $? -ne 0 ]]; then
+        M5A_FAIL=1
+    fi
+done
+if [[ $M5A_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M5A GATE: FAIL (see $RUN_DIR/m5a-gate-*.log and $RUN_DIR/m5a-gate-*-fat32.json)"
+    exit 1
+fi
+echo ""
+echo "M5A GATE: PASS (256 MiB and 512 MiB: FAT32 unlink without a scan, FSInfo matches actual free space, pipes/stdio/kill, no frame/heap/fd/pipe leaks)"
+echo ""
+echo "M5A: PASS (FAT32 unlink without scan, pipes, stdio redirection, kill)"
+
+# ---------------------------------------------------------------------------
 # Desktop integration: Files + Terminal + Editor together at 256/512 MiB and
 # 1280x800/800x600.
 # ---------------------------------------------------------------------------

@@ -69,11 +69,19 @@ pub const E_IS_DIR: i64 = -9;
 pub const E_NOT_EMPTY: i64 = -10;
 pub const E_NO_SPACE: i64 = -11;
 pub const E_TOO_LARGE: i64 = -12;
+pub const E_BROKEN_PIPE: i64 = -13;
 pub const E_IO: i64 = -14;
 
 #[derive(Clone, Copy)]
 pub enum FdKind {
     Closed,
+    /// Default console stdin/stdout slots. They are never closeable and exist
+    /// only in the three stdio slots, never in the fd table at 3..10.
+    ConsoleIn,
+    ConsoleOut,
+    /// Pipe ends. The index names a bounded pipe object in `crate::pipe`.
+    PipeRead { pipe: u16 },
+    PipeWrite { pipe: u16 },
     RamFile { file_index: u16, offset: u32 },
     RamDir,
     RootDir,
@@ -95,6 +103,16 @@ pub struct FdEntry {
     pub writable: bool,
 }
 
+/// Default stdio binding for processes spawned without redirection: fd 0 is
+/// the console input, fd 1 is the console output and fd 2 is closed (the
+/// legacy M2/M3/M4 behaviour). `spawn_stdio` with -1 selects the console for
+/// stdin/stdout and the console output for stderr.
+pub const DEFAULT_STDIO: [FdEntry; 3] = [
+    FdEntry::CONSOLE_IN,
+    FdEntry::CONSOLE_OUT,
+    FdEntry::CLOSED,
+];
+
 impl FdEntry {
     pub const CLOSED: Self = Self {
         kind: FdKind::Closed,
@@ -103,11 +121,56 @@ impl FdEntry {
         writable: false,
     };
 
+    pub const CONSOLE_IN: Self = Self {
+        kind: FdKind::ConsoleIn,
+        flags: 0,
+        readable: true,
+        writable: false,
+    };
+
+    pub const CONSOLE_OUT: Self = Self {
+        kind: FdKind::ConsoleOut,
+        flags: 0,
+        readable: false,
+        writable: true,
+    };
+
+    pub fn pipe_read(pipe: u16) -> Self {
+        Self {
+            kind: FdKind::PipeRead { pipe },
+            flags: 0,
+            readable: true,
+            writable: false,
+        }
+    }
+
+    pub fn pipe_write(pipe: u16) -> Self {
+        Self {
+            kind: FdKind::PipeWrite { pipe },
+            flags: 0,
+            readable: false,
+            writable: true,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         !matches!(self.kind, FdKind::Closed)
     }
 
-    fn is_dir(&self) -> bool {
+    /// A bound descriptor owns real state beyond the default console slots:
+    /// a file, directory or pipe end. Used for stdio slots 0..2.
+    pub fn is_bound(&self) -> bool {
+        !matches!(
+            self.kind,
+            FdKind::Closed | FdKind::ConsoleIn | FdKind::ConsoleOut
+        )
+    }
+
+    pub fn is_pipe(&self) -> bool {
+        matches!(self.kind, FdKind::PipeRead { .. } | FdKind::PipeWrite { .. })
+    }
+
+    pub fn is_dir(&self) -> bool {
         matches!(
             self.kind,
             FdKind::RamDir | FdKind::RootDir | FdKind::DiskDir { .. }
@@ -630,6 +693,20 @@ fn is_ram_or_mount_path(path: &[u8]) -> bool {
     path == b"/" || path == b"/ram" || path.starts_with(b"/ram/") || path == b"/disk"
 }
 
+/// Find two free descriptor slots in the 3..10 table for `pipe()`.
+pub fn find_two_free_fds(fds: &[FdEntry; MAX_FDS]) -> Option<(usize, usize)> {
+    let mut first: Option<usize> = None;
+    for index in 0..MAX_FDS {
+        if !fds[index].is_open() {
+            if let Some(a) = first {
+                return Some((a, index));
+            }
+            first = Some(index);
+        }
+    }
+    None
+}
+
 fn free_fd_index(fds: &[FdEntry; MAX_FDS]) -> Option<usize> {
     for (index, entry) in fds.iter().enumerate() {
         if !entry.is_open() {
@@ -982,27 +1059,48 @@ fn read_op(
     root: u64,
     pid: u64,
     fds: &mut [FdEntry; MAX_FDS],
+    stdio: &mut [FdEntry; 3],
     fd: u64,
     pointer: u64,
     length: u64,
 ) -> u64 {
-    if fd < FD_BASE || fd >= FD_BASE + MAX_FDS as u64 {
+    let entry: &mut FdEntry = if fd < FD_BASE {
+        let index = fd as usize;
+        if matches!(
+            stdio[index].kind,
+            FdKind::Closed
+                | FdKind::ConsoleIn
+                | FdKind::ConsoleOut
+                | FdKind::PipeRead { .. }
+                | FdKind::PipeWrite { .. }
+        ) {
+            kprintln!(
+                "FORGEFRAME: m3d fs read refused pid={} reason=bad-fd fd={} ret=-1",
+                pid,
+                fd
+            );
+            return E_INVALID_ARGUMENT as u64;
+        }
+        &mut stdio[index]
+    } else if fd < FD_BASE + MAX_FDS as u64 {
+        let index = (fd - FD_BASE) as usize;
+        if !fds[index].is_open() {
+            kprintln!(
+                "FORGEFRAME: m3d fs read refused pid={} reason=closed-fd fd={} ret=-1",
+                pid,
+                fd
+            );
+            return E_INVALID_ARGUMENT as u64;
+        }
+        &mut fds[index]
+    } else {
         kprintln!(
             "FORGEFRAME: m3d fs read refused pid={} reason=bad-fd fd={} ret=-1",
             pid,
             fd
         );
         return E_INVALID_ARGUMENT as u64;
-    }
-    let index = (fd - FD_BASE) as usize;
-    if !fds[index].is_open() {
-        kprintln!(
-            "FORGEFRAME: m3d fs read refused pid={} reason=closed-fd fd={} ret=-1",
-            pid,
-            fd
-        );
-        return E_INVALID_ARGUMENT as u64;
-    }
+    };
     if length > MAX_IO_BYTES as u64 {
         kprintln!(
             "FORGEFRAME: m3d fs read refused pid={} reason=length-too-large fd={} len={} max={} ret=-1",
@@ -1013,7 +1111,7 @@ fn read_op(
         );
         return E_INVALID_ARGUMENT as u64;
     }
-    if fds[index].is_dir() {
+    if entry.is_dir() {
         kprintln!(
             "FORGEFRAME: m3d fs read refused pid={} reason=is-a-directory fd={} ret=-9",
             pid,
@@ -1021,7 +1119,7 @@ fn read_op(
         );
         return E_IS_DIR as u64;
     }
-    if !fds[index].readable {
+    if !entry.readable {
         kprintln!(
             "FORGEFRAME: m3d fs read refused pid={} reason=write-only-fd fd={} ret=-3",
             pid,
@@ -1043,7 +1141,7 @@ fn read_op(
         return E_BAD_POINTER as u64;
     }
     let mut buffer = IoBuffer([0u8; MAX_IO_BYTES]);
-    let count = match fds[index].kind {
+    let count = match entry.kind {
         FdKind::RamFile { file_index, offset } => {
             let Some(file) = ramfs::file(file_index as usize) else {
                 return E_INVALID_ARGUMENT as u64;
@@ -1051,12 +1149,10 @@ fn read_op(
             let available = file.data.len().saturating_sub(offset as usize);
             let take = (length as usize).min(available);
             buffer.0[..take].copy_from_slice(&file.data[offset as usize..offset as usize + take]);
-            if let FdKind::RamFile { file_index, .. } = fds[index].kind {
-                fds[index].kind = FdKind::RamFile {
-                    file_index,
-                    offset: offset + take as u32,
-                };
-            }
+            entry.kind = FdKind::RamFile {
+                file_index,
+                offset: offset + take as u32,
+            };
             take
         }
         FdKind::DiskFile {
@@ -1087,41 +1183,22 @@ fn read_op(
                     return code as u64;
                 }
             };
-            if take != 0 && matches!(fds[index].kind, FdKind::DiskFile { .. }) {
-                if let FdKind::DiskFile {
+            if take != 0 {
+                entry.kind = FdKind::DiskFile {
                     dir_cluster,
                     short_slot,
-                    cursor: _,
-                    append: old_append,
-                    ..
-                } = fds[index].kind
-                {
-                    fds[index].kind = FdKind::DiskFile {
-                        dir_cluster,
-                        short_slot,
-                        cursor,
-                        offset: offset + take as u32,
-                        append: old_append || append,
-                    };
-                }
+                    cursor,
+                    offset: offset + take as u32,
+                    append: append || append,
+                };
             } else {
-                // Still store the updated cursor hint when no bytes remained.
-                if let FdKind::DiskFile {
+                entry.kind = FdKind::DiskFile {
                     dir_cluster,
                     short_slot,
-                    offset: old_offset,
-                    append: old_append,
-                    ..
-                } = fds[index].kind
-                {
-                    fds[index].kind = FdKind::DiskFile {
-                        dir_cluster,
-                        short_slot,
-                        cursor,
-                        offset: old_offset,
-                        append: old_append,
-                    };
-                }
+                    cursor,
+                    offset,
+                    append,
+                };
             }
             take
         }
@@ -1147,28 +1224,49 @@ fn write_op(
     root: u64,
     pid: u64,
     fds: &mut [FdEntry; MAX_FDS],
+    stdio: &mut [FdEntry; 3],
     fd: u64,
     pointer: u64,
     length: u64,
 ) -> u64 {
-    if fd < FD_BASE || fd >= FD_BASE + MAX_FDS as u64 {
+    let entry: &mut FdEntry = if fd < FD_BASE {
+        let index = fd as usize;
+        if matches!(
+            stdio[index].kind,
+            FdKind::Closed
+                | FdKind::ConsoleIn
+                | FdKind::ConsoleOut
+                | FdKind::PipeRead { .. }
+                | FdKind::PipeWrite { .. }
+        ) {
+            kprintln!(
+                "FORGEFRAME: m3d fs write refused pid={} reason=bad-fd fd={} ret=-1",
+                pid,
+                fd
+            );
+            return E_INVALID_ARGUMENT as u64;
+        }
+        &mut stdio[index]
+    } else if fd < FD_BASE + MAX_FDS as u64 {
+        let index = (fd - FD_BASE) as usize;
+        if !fds[index].is_open() {
+            kprintln!(
+                "FORGEFRAME: m3d fs write refused pid={} reason=closed-fd fd={} ret=-1",
+                pid,
+                fd
+            );
+            return E_INVALID_ARGUMENT as u64;
+        }
+        &mut fds[index]
+    } else {
         kprintln!(
             "FORGEFRAME: m3d fs write refused pid={} reason=bad-fd fd={} ret=-1",
             pid,
             fd
         );
         return E_INVALID_ARGUMENT as u64;
-    }
-    let index = (fd - FD_BASE) as usize;
-    if !fds[index].is_open() {
-        kprintln!(
-            "FORGEFRAME: m3d fs write refused pid={} reason=closed-fd fd={} ret=-1",
-            pid,
-            fd
-        );
-        return E_INVALID_ARGUMENT as u64;
-    }
-    match fds[index].kind {
+    };
+    match entry.kind {
         FdKind::RamFile { .. } | FdKind::RamDir => {
             kprintln!(
                 "FORGEFRAME: m3d fs write refused pid={} reason=read-only-filesystem fd={} ret=-3",
@@ -1186,9 +1284,13 @@ fn write_op(
             return E_IS_DIR as u64;
         }
         FdKind::DiskFile { .. } => {}
-        FdKind::Closed => return E_INVALID_ARGUMENT as u64,
+        FdKind::Closed
+        | FdKind::ConsoleIn
+        | FdKind::ConsoleOut
+        | FdKind::PipeRead { .. }
+        | FdKind::PipeWrite { .. } => return E_INVALID_ARGUMENT as u64,
     }
-    if !fds[index].writable {
+    if !entry.writable {
         kprintln!(
             "FORGEFRAME: m3d fs write refused pid={} reason=read-only-fd fd={} ret=-3",
             pid,
@@ -1221,7 +1323,7 @@ fn write_op(
         );
         return E_BAD_POINTER as u64;
     }
-    let (dir_cluster, short_slot, mut cursor, offset, append) = match fds[index].kind {
+    let (dir_cluster, short_slot, mut cursor, offset, append) = match entry.kind {
         FdKind::DiskFile {
             dir_cluster,
             short_slot,
@@ -1245,7 +1347,7 @@ fn write_op(
             } else {
                 offset + written as u32
             };
-            fds[index].kind = FdKind::DiskFile {
+            entry.kind = FdKind::DiskFile {
                 dir_cluster,
                 short_slot,
                 cursor,
@@ -1278,26 +1380,44 @@ fn write_op(
     }
 }
 
-fn close_op(pid: u64, fds: &mut [FdEntry; MAX_FDS], fd: u64) -> u64 {
-    if fd < FD_BASE || fd >= FD_BASE + MAX_FDS as u64 {
+fn close_op(pid: u64, fds: &mut [FdEntry; MAX_FDS], stdio: &mut [FdEntry; 3], fd: u64) -> u64 {
+    let entry: &mut FdEntry = if fd < FD_BASE {
+        let index = fd as usize;
+        if !stdio[index].is_bound() {
+            kprintln!(
+                "FORGEFRAME: m3d fs close refused pid={} reason=bad-fd fd={} ret=-1",
+                pid,
+                fd
+            );
+            return E_INVALID_ARGUMENT as u64;
+        }
+        &mut stdio[index]
+    } else if fd < FD_BASE + MAX_FDS as u64 {
+        let index = (fd - FD_BASE) as usize;
+        if !fds[index].is_open() {
+            kprintln!(
+                "FORGEFRAME: m3d fs close refused pid={} reason=closed-fd fd={} ret=-1",
+                pid,
+                fd
+            );
+            return E_INVALID_ARGUMENT as u64;
+        }
+        &mut fds[index]
+    } else {
         kprintln!(
             "FORGEFRAME: m3d fs close refused pid={} reason=bad-fd fd={} ret=-1",
             pid,
             fd
         );
         return E_INVALID_ARGUMENT as u64;
-    }
-    let index = (fd - FD_BASE) as usize;
-    if !fds[index].is_open() {
-        kprintln!(
-            "FORGEFRAME: m3d fs close refused pid={} reason=closed-fd fd={} ret=-1",
-            pid,
-            fd
-        );
+    };
+    if entry.is_pipe() {
+        // Pipe ends are closed by the scheduler so the pipe reference count is
+        // released; the VFS never owns a pipe reference.
         return E_INVALID_ARGUMENT as u64;
     }
-    let flush_needed = matches!(fds[index].kind, FdKind::DiskFile { .. })
-        && fds[index].writable
+    let flush_needed = matches!(entry.kind, FdKind::DiskFile { .. })
+        && entry.writable
         && !fat32::is_read_only();
     if flush_needed {
         if let Err(reason) = fat32::flush_runtime() {
@@ -1309,11 +1429,11 @@ fn close_op(pid: u64, fds: &mut [FdEntry; MAX_FDS], fd: u64) -> u64 {
                 fd,
                 code
             );
-            fds[index] = FdEntry::CLOSED;
+            *entry = FdEntry::CLOSED;
             return code as u64;
         }
     }
-    fds[index] = FdEntry::CLOSED;
+    *entry = FdEntry::CLOSED;
     kprintln!("FORGEFRAME: m3d fs close pid={} fd={} ok=yes", pid, fd);
     0
 }
@@ -1871,25 +1991,38 @@ fn rename_op(
     }
 }
 
-fn fsync_op(pid: u64, fds: &[FdEntry; MAX_FDS], fd: u64) -> u64 {
-    if fd < FD_BASE || fd >= FD_BASE + MAX_FDS as u64 {
+fn fsync_op(pid: u64, fds: &[FdEntry; MAX_FDS], stdio: &[FdEntry; 3], fd: u64) -> u64 {
+    let entry: &FdEntry = if fd < FD_BASE {
+        let index = fd as usize;
+        if !stdio[index].is_bound() || stdio[index].is_pipe() {
+            kprintln!(
+                "FORGEFRAME: m3d fs fsync refused pid={} reason=bad-fd fd={} ret=-1",
+                pid,
+                fd
+            );
+            return E_INVALID_ARGUMENT as u64;
+        }
+        &stdio[index]
+    } else if fd < FD_BASE + MAX_FDS as u64 {
+        let index = (fd - FD_BASE) as usize;
+        if !fds[index].is_open() {
+            kprintln!(
+                "FORGEFRAME: m3d fs fsync refused pid={} reason=closed-fd fd={} ret=-1",
+                pid,
+                fd
+            );
+            return E_INVALID_ARGUMENT as u64;
+        }
+        &fds[index]
+    } else {
         kprintln!(
             "FORGEFRAME: m3d fs fsync refused pid={} reason=bad-fd fd={} ret=-1",
             pid,
             fd
         );
         return E_INVALID_ARGUMENT as u64;
-    }
-    let index = (fd - FD_BASE) as usize;
-    if !fds[index].is_open() {
-        kprintln!(
-            "FORGEFRAME: m3d fs fsync refused pid={} reason=closed-fd fd={} ret=-1",
-            pid,
-            fd
-        );
-        return E_INVALID_ARGUMENT as u64;
-    }
-    match fds[index].kind {
+    };
+    match entry.kind {
         FdKind::RootDir | FdKind::RamDir | FdKind::DiskDir { .. } => {
             kprintln!(
                 "FORGEFRAME: m3d fs fsync refused pid={} reason=is-a-directory fd={} ret=-1",
@@ -1907,7 +2040,7 @@ fn fsync_op(pid: u64, fds: &[FdEntry; MAX_FDS], fd: u64) -> u64 {
             return E_NOT_PERMITTED as u64;
         }
         FdKind::DiskFile { .. } => {
-            if !fds[index].writable {
+            if !entry.writable {
                 kprintln!(
                     "FORGEFRAME: m3d fs fsync refused pid={} reason=read-only-fd fd={} ret=-3",
                     pid,
@@ -1924,7 +2057,11 @@ fn fsync_op(pid: u64, fds: &[FdEntry; MAX_FDS], fd: u64) -> u64 {
                 return E_NOT_PERMITTED as u64;
             }
         }
-        FdKind::Closed => return E_INVALID_ARGUMENT as u64,
+        FdKind::Closed
+        | FdKind::ConsoleIn
+        | FdKind::ConsoleOut
+        | FdKind::PipeRead { .. }
+        | FdKind::PipeWrite { .. } => return E_INVALID_ARGUMENT as u64,
     }
     match fat32::sync_runtime() {
         Ok(()) => {
@@ -2007,20 +2144,21 @@ pub fn dispatch(
     root: u64,
     pid: u64,
     fds: &mut [FdEntry; MAX_FDS],
+    stdio: &mut [FdEntry; 3],
     cwd: &mut [u8; MAX_PATH_BYTES],
     cwd_len: &mut u8,
 ) -> u64 {
     match number {
         SYS_OPEN => open_op(root, pid, fds, cwd, *cwd_len, args[0], args[1], args[2]),
-        SYS_READ => read_op(root, pid, fds, args[0], args[1], args[2]),
-        SYS_WRITE => write_op(root, pid, fds, args[0], args[1], args[2]),
-        SYS_CLOSE => close_op(pid, fds, args[0]),
+        SYS_READ => read_op(root, pid, fds, stdio, args[0], args[1], args[2]),
+        SYS_WRITE => write_op(root, pid, fds, stdio, args[0], args[1], args[2]),
+        SYS_CLOSE => close_op(pid, fds, stdio, args[0]),
         SYS_READDIR_FD => readdir_fd_op(root, pid, fds, args[0], args[1], args[2], args[3]),
         SYS_UNLINK => unlink_op(root, pid, cwd, *cwd_len, args[0], args[1]),
         SYS_MKDIR => mkdir_op(root, pid, cwd, *cwd_len, args[0], args[1]),
         SYS_RMDIR => rmdir_op(root, pid, cwd, *cwd_len, args[0], args[1]),
         SYS_RENAME => rename_op(root, pid, cwd, *cwd_len, args[0], args[1], args[2], args[3]),
-        SYS_FSYNC => fsync_op(pid, fds, args[0]),
+        SYS_FSYNC => fsync_op(pid, fds, stdio, args[0]),
         SYS_CHDIR => chdir_op(root, pid, cwd, cwd_len, args[0], args[1]),
         _ => E_INVALID_ARGUMENT as u64,
     }

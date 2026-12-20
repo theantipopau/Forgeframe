@@ -170,6 +170,15 @@ pub const INPUT_READ_TIMEOUT: u64 = 2;
 pub const SYS_GETPID: u64 = 29;
 /// M4C non-blocking child poll: wait_nohang(pid, status_ptr).
 pub const SYS_WAIT_NOHANG: u64 = 30;
+/// M5A pipes and stdio redirection syscalls (single table in
+/// docs/process-model.md).
+/// pipe(fds_ptr) -> 0; writes two little-endian u64 fds (read, write).
+pub const SYS_PIPE: u64 = 31;
+/// spawn_stdio(path_ptr, path_len, argv_ptr, argc, stdio_ptr) -> child pid.
+/// rdi, rsi, rdx, r10, r8; stdio_ptr is three little-endian i64 fds or 0.
+pub const SYS_SPAWN_STDIO: u64 = 32;
+/// kill(pid) -> 0 when a parent kills its own direct child, else -3.
+pub const SYS_KILL: u64 = 33;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -213,6 +222,8 @@ pub const E_NOT_EMPTY: u64 = (-10i64) as u64;
 pub const E_NO_SPACE: u64 = (-11i64) as u64;
 #[allow(dead_code)]
 pub const E_TOO_LARGE: u64 = (-12i64) as u64;
+/// M5A pipe write with every read end closed.
+pub const E_BROKEN_PIPE: u64 = (-13i64) as u64;
 #[allow(dead_code)]
 pub const E_IO: u64 = (-14i64) as u64;
 pub const MAX_WRITE_BYTES: usize = 256;
@@ -266,6 +277,7 @@ pub fn kill_status(reason: &'static str) -> u64 {
         "page-fault" => 10,
         "invalid-opcode" => 11,
         "general-protection" => 12,
+        "killed-by-parent" => 13,
         _ => 63,
     };
     CRASH_STATUS_BASE | code
@@ -307,6 +319,9 @@ pub static M3D_ELF: &[u8] = include_bytes!("../../build/user/m3d.elf");
 /// M3E exec-from-disk gate user program, embedded only in the M3E gate image.
 #[cfg(feature = "m3e-gate-test")]
 pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
+/// M5A FAT32/pipe gate driver, embedded only in the M5A gate image.
+#[cfg(feature = "m5a-gate-test")]
+pub static M5A_ELF: &[u8] = include_bytes!("../../build/user/m5a.elf");
 /// M4A compositor and demo clients, embedded for the desktop profile and the
 /// M4A gate/crash images.
 #[cfg(any(
@@ -869,8 +884,8 @@ pub fn copy_to_user_in_root(
 }
 
 fn syscall_write(fd: u64, pointer: u64, length: u64) -> u64 {
-    let pid = active_pid();
     if fd != 1 {
+        let pid = active_pid();
         kprintln!(
             "FORGEFRAME: m2a syscall write refused pid={} reason=bad-fd fd={} ret=-3",
             pid,
@@ -878,6 +893,13 @@ fn syscall_write(fd: u64, pointer: u64, length: u64) -> u64 {
         );
         return E_NOT_PERMITTED;
     }
+    syscall_console_write(1, pointer, length)
+}
+
+/// M5A scheduled console output used when a stdio slot (fd 1, or fd 2 bound to
+/// the console by spawn_stdio) holds a console-output binding.
+pub fn syscall_console_write(fd: u64, pointer: u64, length: u64) -> u64 {
+    let pid = active_pid();
     if length > MAX_WRITE_BYTES as u64 {
         kprintln!(
             "FORGEFRAME: m2a syscall write refused pid={} reason=length-too-large len={} max={} ret=-1",
@@ -904,6 +926,7 @@ fn syscall_write(fd: u64, pointer: u64, length: u64) -> u64 {
         #[cfg(any(not(feature = "qemu-test-exit"), feature = "framebuffer-console"))]
         crate::framebuffer::terminal_user_byte(*byte);
     }
+    let _ = fd;
     length
 }
 
@@ -1021,10 +1044,10 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
     let result = match number {
         SYS_EXIT => syscall_exit(frame.rdi),
         SYS_WRITE => {
-            if frame.rdi == 1 || !scheduled {
-                syscall_write(frame.rdi, frame.rsi, frame.rdx)
+            if scheduled {
+                crate::sched::syscall_write_current(frame)
             } else {
-                crate::sched::syscall_vfs_current(frame, SYS_WRITE)
+                syscall_write(frame.rdi, frame.rsi, frame.rdx)
             }
         }
         SYS_READ => {
@@ -1043,7 +1066,28 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         }
         SYS_CLOSE => {
             if scheduled {
-                crate::sched::syscall_vfs_current(frame, SYS_CLOSE)
+                crate::sched::syscall_close_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_PIPE => {
+            if scheduled {
+                crate::sched::syscall_pipe_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_SPAWN_STDIO => {
+            if scheduled {
+                crate::sched::syscall_spawn_stdio_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_KILL => {
+            if scheduled {
+                crate::sched::syscall_kill_current(frame)
             } else {
                 E_NOT_PERMITTED
             }

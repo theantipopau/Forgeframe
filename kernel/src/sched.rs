@@ -44,6 +44,7 @@ static mut SPAWN_ELF_BUFFER: [u8; process::MAX_SPAWN_FILE_BYTES] =
     [0u8; process::MAX_SPAWN_FILE_BYTES];
 static mut SPAWN_ARG_PAGE: [u8; process::USER_ARG_PAGE_SIZE] =
     [0u8; process::USER_ARG_PAGE_SIZE];
+use crate::pipe;
 use crate::ramfs;
 use crate::vfs;
 #[cfg(any(
@@ -52,7 +53,7 @@ use crate::vfs;
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"
 ))]
 use crate::timer;
 
@@ -108,6 +109,8 @@ pub enum ProcessState {
     BlockedSleep,
     BlockedInput,
     BlockedDisk,
+    BlockedPipeRead,
+    BlockedPipeWrite,
     Zombie,
 }
 
@@ -174,7 +177,14 @@ struct Pcb {
     fs_pending: bool,
     fs_nr: u64,
     fs_args: [u64; 4],
+    fs_aux: u64,
     fds: [vfs::FdEntry; vfs::MAX_FDS],
+    stdio: [vfs::FdEntry; 3],
+    pipe_pending: bool,
+    pipe_write: bool,
+    pipe_id: u16,
+    pipe_ptr: u64,
+    pipe_len: u64,
     is_compositor: bool,
     channel_pending: bool,
     channel_ptr: u64,
@@ -248,7 +258,14 @@ impl Pcb {
         fs_pending: false,
         fs_nr: 0,
         fs_args: [0; 4],
+        fs_aux: 0,
         fds: [vfs::FdEntry::CLOSED; vfs::MAX_FDS],
+        stdio: vfs::DEFAULT_STDIO,
+        pipe_pending: false,
+        pipe_write: false,
+        pipe_id: 0,
+        pipe_ptr: 0,
+        pipe_len: 0,
         is_compositor: false,
         channel_pending: false,
         channel_ptr: 0,
@@ -347,6 +364,7 @@ const LIVELOCK_SYSCALL_THRESHOLD: u64 = 2_000;
 #[cfg(feature = "qemu-test-exit")]
 static PROGRESS_MARKERS: AtomicU64 = AtomicU64::new(0);
 static CONSOLE_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static PIPE_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static IDLE_HALTS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_WAITERS: AtomicU64 = AtomicU64::new(0);
@@ -363,7 +381,8 @@ static STRESS_SLEEP_MAX_LATE: AtomicU64 = AtomicU64::new(0);
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
 #[cfg(any(
@@ -373,7 +392,8 @@ static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 #[cfg(any(
@@ -383,7 +403,8 @@ static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 static DISK_TIMEOUT_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
@@ -394,7 +415,8 @@ static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 const DISK_WAIT_TIMEOUT_TICKS: u64 = 200;
 static mut FS_LOCK_HELD: bool = false;
@@ -523,7 +545,8 @@ extern "C" {
         feature = "m3e-gate-test",
         feature = "m4c-gate-test",
         feature = "m4e-gate-test",
-        feature = "m4f-gate-test"
+        feature = "m4f-gate-test",
+        feature = "m5a-gate-test"
     ))]
     fn forgeframe_save_continuation(continuation: *mut KernelContinuation) -> u64;
     fn forgeframe_resume_kernel_continuation(
@@ -636,7 +659,8 @@ pub fn current_root() -> Option<u64> {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 pub fn can_block_on_disk() -> bool {
     if heap::in_interrupt_context() {
@@ -656,7 +680,8 @@ pub fn can_block_on_disk() -> bool {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 #[inline(never)]
 pub fn block_current_on_disk(irq_generation: u64) -> bool {
@@ -704,7 +729,8 @@ pub fn block_current_on_disk(irq_generation: u64) -> bool {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 fn complete_disk_waits() {
     let _ = complete_disk_waits_at(crate::timer::ticks());
@@ -719,7 +745,8 @@ fn complete_disk_waits() {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 fn complete_disk_waits_at(now: u64) -> bool {
     let generation = crate::virtio_blk::irq_generation();
@@ -764,7 +791,8 @@ fn complete_disk_waits_at(now: u64) -> bool {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 pub fn wake_disk_waiters_from_irq() -> bool {
     complete_disk_waits_at(crate::timer::ticks())
@@ -777,7 +805,8 @@ pub fn wake_disk_waiters_from_irq() -> bool {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 pub fn disk_block_count() -> u64 {
     DISK_BLOCKS.load(Ordering::Relaxed)
@@ -790,7 +819,8 @@ pub fn disk_block_count() -> u64 {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 pub fn disk_irq_wakeup_count() -> u64 {
     DISK_IRQ_WAKEUPS.load(Ordering::Relaxed)
@@ -803,7 +833,8 @@ pub fn disk_irq_wakeup_count() -> u64 {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 pub fn disk_timeout_wakeup_count() -> u64 {
     DISK_TIMEOUT_WAKEUPS.load(Ordering::Relaxed)
@@ -816,7 +847,8 @@ pub fn disk_timeout_wakeup_count() -> u64 {
     feature = "m3e-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 pub fn disk_idle_halt_count() -> u64 {
     DISK_WAIT_HALTS.load(Ordering::Relaxed)
@@ -852,7 +884,9 @@ pub fn live_count() -> u64 {
             | ProcessState::BlockedChannel
             | ProcessState::BlockedSleep
             | ProcessState::BlockedInput
-            | ProcessState::BlockedDisk => count += 1,
+            | ProcessState::BlockedDisk
+            | ProcessState::BlockedPipeRead
+            | ProcessState::BlockedPipeWrite => count += 1,
             _ => {}
         }
     }
@@ -870,7 +904,7 @@ pub fn zombie_count() -> u64 {
 }
 
 /// Number of runnable processes (excludes the halt-only idle task).
-#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
 pub fn ready_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -922,7 +956,7 @@ pub fn init() -> bool {
         feature = "m4a-crash-test",
         feature = "m4b-gate-test",
         feature = "m4d-gate-test",
-        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"
+        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"
     ))]
     crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
@@ -1217,8 +1251,160 @@ pub fn syscall_spawn_current(frame: &SyscallFrame) -> u64 {
 
 /// Spawn body shared by the direct syscall and `complete_fs_waits`. The caller
 /// holds the filesystem lock for the full ELF read and process creation, and
-/// the lock remains held if the read blocks on disk I/O.
+/// the lock remains held if the read blocks on disk I/O. `stdio_ptr` is
+/// `Some(pointer)` for `spawn_stdio` and `None` for the legacy `spawn`.
 fn spawn_from_args(slot: usize, pid: u64, args: [u64; 4]) -> u64 {
+    spawn_program(slot, pid, args, None)
+}
+
+fn spawn_stdio_from_args(slot: usize, pid: u64, args: [u64; 4], stdio_ptr: u64) -> u64 {
+    spawn_program(slot, pid, args, Some(stdio_ptr))
+}
+
+/// M5A syscall: spawn a `/disk` program with redirected stdio.
+/// `spawn_stdio(path_ptr, path_len, argv_ptr, argc, stdio_ptr)`; `stdio_ptr`
+/// points at three little-endian i64 fd numbers (stdin, stdout, stderr) taken
+/// from the caller's table, each -1 for the default (console-input,
+/// console-output, console-output).
+pub fn syscall_spawn_stdio_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("spawn_stdio without a running process");
+    }
+    let args = [frame.rdi, frame.rsi, frame.rdx, frame.r10];
+    let stdio_ptr = frame.r8;
+    if !fs_lock_try_acquire() {
+        let pid = pcb_ref(slot).pid;
+        save_current_syscall_context(frame, 0);
+        let pcb = pcb_mut(slot);
+        pcb.state = ProcessState::BlockedFsLock;
+        pcb.fs_pending = true;
+        pcb.fs_nr = process::SYS_SPAWN_STDIO;
+        pcb.fs_args = args;
+        pcb.fs_aux = stdio_ptr;
+        FS_LOCK_BLOCKS.fetch_add(1, Ordering::Relaxed);
+        FS_LOCK_WAITERS.fetch_add(1, Ordering::Relaxed);
+        kprintln!(
+            "FORGEFRAME: m3d fs-lock blocked pid={} nr={} state=blocked-fs-lock lock-held=yes wait=yes",
+            pid,
+            process::SYS_SPAWN_STDIO
+        );
+        enter_scheduler()
+    }
+    let pid = pcb_ref(slot).pid;
+    let result = spawn_stdio_from_args(slot, pid, args, stdio_ptr);
+    fs_lock_release();
+    result
+}
+
+fn describe_stdio(entry: &vfs::FdEntry) -> &'static str {
+    match entry.kind {
+        vfs::FdKind::Closed => "closed",
+        vfs::FdKind::ConsoleIn => "console-in",
+        vfs::FdKind::ConsoleOut => "console-out",
+        vfs::FdKind::PipeRead { .. } => "pipe-read",
+        vfs::FdKind::PipeWrite { .. } => "pipe-write",
+        vfs::FdKind::RamFile { .. } => "ram-file",
+        vfs::FdKind::RamDir => "ram-dir",
+        vfs::FdKind::RootDir => "root-dir",
+        vfs::FdKind::DiskDir { .. } => "disk-dir",
+        vfs::FdKind::DiskFile { .. } => "disk-file",
+    }
+}
+
+/// Validate the three `spawn_stdio` fd numbers against the caller's table and
+/// resolve the child's stdio bindings. No pipe references are added here; the
+/// caller adds one reference per inherited pipe end after the spawn succeeds.
+fn resolve_stdio_bindings(
+    slot: usize,
+    pid: u64,
+    root: u64,
+    stdio_ptr: u64,
+) -> Result<[vfs::FdEntry; 3], u64> {
+    let mut requested = [-1i64; 3];
+    if stdio_ptr != 0 {
+        let mut raw = [0u8; 24];
+        if process::copy_from_user_in_root(root, &mut raw, stdio_ptr).is_err() {
+            kprintln!(
+                "FORGEFRAME: m5a spawn-stdio refused pid={} reason=bad-stdio-pointer ptr=0x{:016x} ret=-2",
+                pid,
+                stdio_ptr
+            );
+            return Err(process::E_BAD_POINTER);
+        }
+        for index in 0..3 {
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&raw[index * 8..index * 8 + 8]);
+            requested[index] = i64::from_le_bytes(bytes);
+        }
+    }
+    let defaults = [
+        vfs::FdEntry::CONSOLE_IN,
+        vfs::FdEntry::CONSOLE_OUT,
+        vfs::FdEntry::CONSOLE_OUT,
+    ];
+    let mut bindings = [vfs::FdEntry::CLOSED; 3];
+    for index in 0..3 {
+        let requested_fd = requested[index];
+        if requested_fd == -1 {
+            bindings[index] = defaults[index];
+            continue;
+        }
+        let limit = (vfs::FD_BASE + vfs::MAX_FDS as u64) as i64;
+        if requested_fd < 0 || requested_fd >= limit {
+            kprintln!(
+                "FORGEFRAME: m5a spawn-stdio refused pid={} reason=bad-fd slot={} fd={} ret=-1",
+                pid,
+                index,
+                requested_fd
+            );
+            return Err(process::E_INVALID_ARGUMENT);
+        }
+        let fd = requested_fd as u64;
+        let entry = if fd < vfs::FD_BASE {
+            pcb_ref(slot).stdio[fd as usize]
+        } else {
+            pcb_ref(slot).fds[(fd - vfs::FD_BASE) as usize]
+        };
+        if !entry.is_open() {
+            kprintln!(
+                "FORGEFRAME: m5a spawn-stdio refused pid={} reason=closed-fd slot={} fd={} ret=-1",
+                pid,
+                index,
+                fd
+            );
+            return Err(process::E_INVALID_ARGUMENT);
+        }
+        let want_read = index == 0;
+        if (want_read && !entry.readable) || (!want_read && !entry.writable) {
+            kprintln!(
+                "FORGEFRAME: m5a spawn-stdio refused pid={} reason=wrong-direction slot={} fd={} ret=-3",
+                pid,
+                index,
+                fd
+            );
+            return Err(process::E_NOT_PERMITTED);
+        }
+        if entry.is_dir() {
+            kprintln!(
+                "FORGEFRAME: m5a spawn-stdio refused pid={} reason=is-a-directory slot={} fd={} ret=-9",
+                pid,
+                index,
+                fd
+            );
+            return Err(process::E_IS_DIR);
+        }
+        bindings[index] = entry;
+    }
+    Ok(bindings)
+}
+
+fn spawn_program(
+    slot: usize,
+    pid: u64,
+    args: [u64; 4],
+    stdio_ptr: Option<u64>,
+) -> u64 {
     let path_pointer = args[0];
     let path_length = args[1];
     let argv_pointer = args[2];
@@ -1266,10 +1452,46 @@ fn spawn_from_args(slot: usize, pid: u64, args: [u64; 4]) -> u64 {
         Err((code, _reason)) => return code as u64,
     };
     let path = core::str::from_utf8(&normalized_path[..normalized_len]).unwrap_or("?");
+    // M5A: resolve the optional stdio bindings before creating the child. The
+    // caller's table is stable while the syscall runs, and no pipe reference
+    // is added until the child exists.
+    let bindings = match stdio_ptr {
+        Some(pointer) => match resolve_stdio_bindings(slot, pid, root, pointer) {
+            Ok(bindings) => Some(bindings),
+            Err(code) => return code,
+        },
+        None => None,
+    };
     let image = unsafe { core::slice::from_raw_parts(elf_pointer as *const u8, size) };
     let arg_page = unsafe { &*core::ptr::addr_of!(SPAWN_ARG_PAGE) };
     match spawn_configured("disk-program", image, "disk.elf", 0, pid, Some(arg_page), argc, false) {
-        Ok(child) => child,
+        Ok(child) => {
+            if let Some(bindings) = bindings {
+                if let Some(child_slot) = slot_for_pid(child) {
+                    pcb_mut(child_slot).stdio = bindings;
+                    for entry in bindings.iter() {
+                        match entry.kind {
+                            vfs::FdKind::PipeRead { pipe: id } => {
+                                pipe::add_reader(id as usize);
+                            }
+                            vfs::FdKind::PipeWrite { pipe: id } => {
+                                pipe::add_writer(id as usize);
+                            }
+                            _ => {}
+                        }
+                    }
+                    kprintln!(
+                        "FORGEFRAME: m5a spawn-stdio pid={} child={} stdin={} stdout={} stderr={} state=ready",
+                        pid,
+                        child,
+                        describe_stdio(&bindings[0]),
+                        describe_stdio(&bindings[1]),
+                        describe_stdio(&bindings[2])
+                    );
+                }
+            }
+            child
+        }
         Err(SpawnError::ElfRefused(reason)) => {
             kprintln!(
                 "FORGEFRAME: m3e spawn refused pid={} path=\"{}\" argc={} reason=elf-refused code={} ret=-1",
@@ -1967,6 +2189,7 @@ pub fn syscall_vfs_current(frame: &SyscallFrame, number: u64) -> u64 {
             root,
             pid,
             &mut pcb.fds,
+            &mut pcb.stdio,
             &mut pcb.cwd,
             &mut pcb.cwd_len,
         )
@@ -1994,12 +2217,14 @@ fn complete_fs_waits() {
         if !fs_lock_try_acquire() {
             return;
         }
-        let (number, args, root, pid) = {
+        let (number, args, aux, root, pid) = {
             let pcb = pcb_ref(slot);
-            (pcb.fs_nr, pcb.fs_args, pcb.root, pcb.pid)
+            (pcb.fs_nr, pcb.fs_args, pcb.fs_aux, pcb.root, pcb.pid)
         };
         let result = if number == process::SYS_SPAWN {
             spawn_from_args(slot, pid, args)
+        } else if number == process::SYS_SPAWN_STDIO {
+            spawn_stdio_from_args(slot, pid, args, aux)
         } else {
             let pcb = pcb_mut(slot);
             vfs::dispatch(
@@ -2008,6 +2233,7 @@ fn complete_fs_waits() {
                 root,
                 pid,
                 &mut pcb.fds,
+                &mut pcb.stdio,
                 &mut pcb.cwd,
                 &mut pcb.cwd_len,
             )
@@ -2017,6 +2243,7 @@ fn complete_fs_waits() {
         pcb.fs_pending = false;
         pcb.fs_nr = 0;
         pcb.fs_args = [0; 4];
+        pcb.fs_aux = 0;
         pcb.state = ProcessState::Ready;
         pcb.saved.rax = result;
         FS_LOCK_WAITERS.fetch_sub(1, Ordering::Relaxed);
@@ -2367,39 +2594,677 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
     0
 }
 
-/// Read from one descriptor into a validated user buffer. fd 0 is the
-/// blocking raw console; file descriptors go through the VFS (RAM and disk).
+/// Descriptor binding for `fd`: stdio slots 0..2 live in the PCB stdio array,
+/// descriptor slots 3..10 in the fd table. Returns None for out-of-range fds.
+fn fd_kind_for(slot: usize, fd: u64) -> Option<vfs::FdKind> {
+    if fd < vfs::FD_BASE {
+        Some(pcb_ref(slot).stdio[fd as usize].kind)
+    } else if fd < vfs::FD_BASE + vfs::MAX_FDS as u64 {
+        Some(pcb_ref(slot).fds[(fd - vfs::FD_BASE) as usize].kind)
+    } else {
+        None
+    }
+}
+
+fn clear_fd_entry(slot: usize, fd: u64) {
+    let pcb = pcb_mut(slot);
+    if fd < vfs::FD_BASE {
+        pcb.stdio[fd as usize] = vfs::FdEntry::CLOSED;
+    } else if fd < vfs::FD_BASE + vfs::MAX_FDS as u64 {
+        pcb.fds[(fd - vfs::FD_BASE) as usize] = vfs::FdEntry::CLOSED;
+    }
+}
+
+/// Wake blocked pipe readers when data is available or every writer is closed,
+/// and blocked writers when space is available or every reader is closed.
+/// Called with IF=0; it only changes scheduler state (no allocation or print).
+fn wake_pipe_waiters(pipe_id: u16) {
+    let index = pipe_id as usize;
+    if !pipe::is_active(index) {
+        return;
+    }
+    let available = pipe::available(index);
+    let free = pipe::free_space(index);
+    let readers = pipe::readers(index);
+    let writers = pipe::writers(index);
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_mut(slot);
+        if !pcb.pipe_pending || pcb.pipe_id != pipe_id {
+            continue;
+        }
+        if pcb.state == ProcessState::BlockedPipeRead && (available > 0 || writers == 0) {
+            pcb.state = ProcessState::Ready;
+        } else if pcb.state == ProcessState::BlockedPipeWrite && (free > 0 || readers == 0) {
+            pcb.state = ProcessState::Ready;
+        }
+    }
+}
+
+fn syscall_pipe_read_current(frame: &SyscallFrame, slot: usize, pipe_id: u16) -> u64 {
+    let pid = pcb_ref(slot).pid;
+    let root = pcb_ref(slot).root;
+    let pointer = frame.rsi;
+    let length = frame.rdx;
+    let index = pipe_id as usize;
+    if !pipe::is_active(index) {
+        kprintln!(
+            "FORGEFRAME: m5a pipe eof pid={} pipe={} role=reader bytes=0 ret=0",
+            pid,
+            pipe_id
+        );
+        return 0;
+    }
+    if length > vfs::MAX_IO_BYTES as u64 {
+        kprintln!(
+            "FORGEFRAME: m5a pipe read refused pid={} pipe={} reason=length-too-large len={} max={} ret=-1",
+            pid,
+            pipe_id,
+            length,
+            vfs::MAX_IO_BYTES
+        );
+        return process::E_INVALID_ARGUMENT;
+    }
+    if length == 0 {
+        return 0;
+    }
+    if let Err(reason) = process::validate_user_write(root, pointer, length) {
+        kprintln!(
+            "FORGEFRAME: m5a pipe read refused pid={} pipe={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            pipe_id,
+            reason,
+            pointer,
+            length
+        );
+        return process::E_BAD_POINTER;
+    }
+    if pipe::available(index) > 0 {
+        let mut buffer = [0u8; vfs::MAX_IO_BYTES];
+        let count = pipe::pop(index, &mut buffer[..length as usize]);
+        if let Err(reason) = process::copy_to_user_in_root(root, pointer, &buffer[..count]) {
+            kprintln!(
+                "FORGEFRAME: m5a pipe read refused pid={} pipe={} reason={} ptr=0x{:016x} len={} ret=-2",
+                pid,
+                pipe_id,
+                reason,
+                pointer,
+                count
+            );
+            return process::E_BAD_POINTER;
+        }
+        wake_pipe_waiters(pipe_id);
+        kprintln!(
+            "FORGEFRAME: m5a pipe read pid={} pipe={} bytes={} ret={} available-left={}",
+            pid,
+            pipe_id,
+            count,
+            count,
+            pipe::available(index)
+        );
+        return count as u64;
+    }
+    if pipe::writers(index) == 0 {
+        kprintln!(
+            "FORGEFRAME: m5a pipe eof pid={} pipe={} role=reader bytes=0 ret=0",
+            pid,
+            pipe_id
+        );
+        return 0;
+    }
+    save_current_syscall_context(frame, 0);
+    let pcb = pcb_mut(slot);
+    pcb.state = ProcessState::BlockedPipeRead;
+    pcb.pipe_pending = true;
+    pcb.pipe_write = false;
+    pcb.pipe_id = pipe_id;
+    pcb.pipe_ptr = pointer;
+    pcb.pipe_len = length;
+    PIPE_BLOCKS.fetch_add(1, Ordering::Relaxed);
+    kprintln!(
+        "FORGEFRAME: m5a pipe block pid={} pipe={} role=reader len={} available=0 writers={} state=blocked-pipe-read",
+        pid,
+        pipe_id,
+        length,
+        pipe::writers(index)
+    );
+    enter_scheduler()
+}
+
+fn syscall_pipe_write_current(frame: &SyscallFrame, slot: usize, pipe_id: u16) -> u64 {
+    let pid = pcb_ref(slot).pid;
+    let root = pcb_ref(slot).root;
+    let pointer = frame.rsi;
+    let length = frame.rdx;
+    let index = pipe_id as usize;
+    if length > vfs::MAX_IO_BYTES as u64 {
+        kprintln!(
+            "FORGEFRAME: m5a pipe write refused pid={} pipe={} reason=length-too-large len={} max={} ret=-1",
+            pid,
+            pipe_id,
+            length,
+            vfs::MAX_IO_BYTES
+        );
+        return process::E_INVALID_ARGUMENT;
+    }
+    if length == 0 {
+        return 0;
+    }
+    if !pipe::is_active(index) || pipe::readers(index) == 0 {
+        kprintln!(
+            "FORGEFRAME: m5a pipe write refused pid={} pipe={} reason=broken-pipe ret=-13",
+            pid,
+            pipe_id
+        );
+        return process::E_BROKEN_PIPE;
+    }
+    let free = pipe::free_space(index);
+    if free > 0 {
+        let want = (length as usize).min(free);
+        let mut buffer = [0u8; vfs::MAX_IO_BYTES];
+        if let Err(reason) = process::copy_from_user_in_root(root, &mut buffer[..want], pointer) {
+            kprintln!(
+                "FORGEFRAME: m5a pipe write refused pid={} pipe={} reason={} ptr=0x{:016x} len={} ret=-2",
+                pid,
+                pipe_id,
+                reason,
+                pointer,
+                want
+            );
+            return process::E_BAD_POINTER;
+        }
+        let written = pipe::push(index, &buffer[..want]);
+        wake_pipe_waiters(pipe_id);
+        kprintln!(
+            "FORGEFRAME: m5a pipe write pid={} pipe={} bytes={} requested={} ret={} free-left={}",
+            pid,
+            pipe_id,
+            written,
+            length,
+            written,
+            pipe::free_space(index)
+        );
+        return written as u64;
+    }
+    // The pipe is full. Validate the source buffer before blocking so a bad
+    // pointer fails immediately, then sleep in the scheduler.
+    let mut probe = [0u8; vfs::MAX_IO_BYTES];
+    if let Err(reason) = process::copy_from_user_in_root(root, &mut probe[..length as usize], pointer)
+    {
+        kprintln!(
+            "FORGEFRAME: m5a pipe write refused pid={} pipe={} reason={} ptr=0x{:016x} len={} ret=-2",
+            pid,
+            pipe_id,
+            reason,
+            pointer,
+            length
+        );
+        return process::E_BAD_POINTER;
+    }
+    save_current_syscall_context(frame, 0);
+    let pcb = pcb_mut(slot);
+    pcb.state = ProcessState::BlockedPipeWrite;
+    pcb.pipe_pending = true;
+    pcb.pipe_write = true;
+    pcb.pipe_id = pipe_id;
+    pcb.pipe_ptr = pointer;
+    pcb.pipe_len = length;
+    PIPE_BLOCKS.fetch_add(1, Ordering::Relaxed);
+    kprintln!(
+        "FORGEFRAME: m5a pipe block pid={} pipe={} role=writer len={} free=0 readers={} state=blocked-pipe-write",
+        pid,
+        pipe_id,
+        length,
+        pipe::readers(index)
+    );
+    enter_scheduler()
+}
+
+/// Complete pipe reads and writes that were woken in `wake_pipe_waiters`.
+/// Runs in the scheduler loop outside interrupt context. If the condition no
+/// longer holds (another end took the data or filled the space), the process
+/// blocks again rather than spinning.
+fn complete_pipe_waits() {
+    for slot in 0..MAX_PROCESSES {
+        let (ready, pending) = {
+            let pcb = pcb_ref(slot);
+            (
+                pcb.state == ProcessState::Ready && pcb.pipe_pending,
+                pcb.pipe_pending,
+            )
+        };
+        if !ready || !pending {
+            continue;
+        }
+        let (pid, root, pipe_id, is_write, pointer, length) = {
+            let pcb = pcb_ref(slot);
+            (
+                pcb.pid,
+                pcb.root,
+                pcb.pipe_id,
+                pcb.pipe_write,
+                pcb.pipe_ptr,
+                pcb.pipe_len,
+            )
+        };
+        let index = pipe_id as usize;
+        if !pipe::is_active(index) {
+            let pcb = pcb_mut(slot);
+            pcb.pipe_pending = false;
+            pcb.pipe_id = 0;
+            pcb.pipe_ptr = 0;
+            pcb.pipe_len = 0;
+            pcb.saved.rax = if is_write {
+                process::E_BROKEN_PIPE
+            } else {
+                0
+            };
+            continue;
+        }
+        if !is_write {
+            let writers = pipe::writers(index);
+            if pipe::available(index) == 0 && writers != 0 {
+                pcb_mut(slot).state = ProcessState::BlockedPipeRead;
+                continue;
+            }
+            let want = (length as usize).min(vfs::MAX_IO_BYTES);
+            let mut buffer = [0u8; vfs::MAX_IO_BYTES];
+            let count = pipe::pop(index, &mut buffer[..want]);
+            let result = if count == 0 {
+                kprintln!(
+                    "FORGEFRAME: m5a pipe eof pid={} pipe={} role=reader bytes=0 ret=0 path=wake",
+                    pid,
+                    pipe_id
+                );
+                0u64
+            } else {
+                match process::copy_to_user_in_root(root, pointer, &buffer[..count]) {
+                    Ok(()) => count as u64,
+                    Err(_) => process::E_BAD_POINTER,
+                }
+            };
+            {
+                let pcb = pcb_mut(slot);
+                pcb.pipe_pending = false;
+                pcb.pipe_id = 0;
+                pcb.pipe_ptr = 0;
+                pcb.pipe_len = 0;
+                pcb.saved.rax = result;
+            }
+            if count != 0 {
+                wake_pipe_waiters(pipe_id);
+            }
+            kprintln!(
+                "FORGEFRAME: m5a pipe wake-complete pid={} pipe={} role=reader bytes={} ret={}",
+                pid,
+                pipe_id,
+                count,
+                result as i64
+            );
+            continue;
+        }
+        let readers = pipe::readers(index);
+        if readers == 0 {
+            let pcb = pcb_mut(slot);
+            pcb.pipe_pending = false;
+            pcb.pipe_id = 0;
+            pcb.pipe_ptr = 0;
+            pcb.pipe_len = 0;
+            pcb.saved.rax = process::E_BROKEN_PIPE;
+            kprintln!(
+                "FORGEFRAME: m5a pipe wake-complete pid={} pipe={} role=writer bytes=0 ret=-13 reason=broken-pipe",
+                pid,
+                pipe_id
+            );
+            continue;
+        }
+        let free = pipe::free_space(index);
+        if free == 0 {
+            pcb_mut(slot).state = ProcessState::BlockedPipeWrite;
+            continue;
+        }
+        let want = (length as usize).min(free).min(vfs::MAX_IO_BYTES);
+        let mut buffer = [0u8; vfs::MAX_IO_BYTES];
+        let result = match process::copy_from_user_in_root(root, &mut buffer[..want], pointer) {
+            Ok(()) => {
+                let written = pipe::push(index, &buffer[..want]);
+                written as u64
+            }
+            Err(_) => process::E_BAD_POINTER,
+        };
+        {
+            let pcb = pcb_mut(slot);
+            pcb.pipe_pending = false;
+            pcb.pipe_id = 0;
+            pcb.pipe_ptr = 0;
+            pcb.pipe_len = 0;
+            pcb.saved.rax = result;
+        }
+        wake_pipe_waiters(pipe_id);
+        kprintln!(
+            "FORGEFRAME: m5a pipe wake-complete pid={} pipe={} role=writer bytes={} ret={}",
+            pid,
+            pipe_id,
+            result,
+            result as i64
+        );
+    }
+}
+
+/// Read from one descriptor into a validated user buffer. Pipe read ends block
+/// in the scheduler; fd 0 defaults to the blocking raw console; file
+/// descriptors go through the VFS (RAM and disk).
 pub fn syscall_read_current(frame: &SyscallFrame) -> u64 {
     let slot = current_slot();
     if slot >= MAX_PROCESSES {
         fatal("read without a running process");
     }
-    if frame.rdi == 0 {
-        return syscall_console_read_current(frame, slot);
+    let fd = frame.rdi;
+    match fd_kind_for(slot, fd) {
+        Some(vfs::FdKind::PipeRead { pipe: pipe_id }) => {
+            syscall_pipe_read_current(frame, slot, pipe_id)
+        }
+        Some(vfs::FdKind::PipeWrite { .. }) => {
+            let pid = pcb_ref(slot).pid;
+            kprintln!(
+                "FORGEFRAME: m5a pipe read refused pid={} fd={} reason=wrong-direction ret=-3",
+                pid,
+                fd
+            );
+            E_NOT_PERMITTED
+        }
+        Some(vfs::FdKind::ConsoleIn) if fd == 0 => syscall_console_read_current(frame, slot),
+        _ => syscall_vfs_current(frame, vfs::SYS_READ),
     }
-    syscall_vfs_current(frame, vfs::SYS_READ)
 }
 
-/// Close every open descriptor on process exit or fault. No allocation, no
-/// frames; only the per-process descriptor table is cleared.
+/// Write from a validated user buffer. Pipe write ends block in the scheduler;
+/// the console output slot writes to the serial/framebuffer console; files go
+/// through the VFS.
+pub fn syscall_write_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("write without a running process");
+    }
+    let fd = frame.rdi;
+    match fd_kind_for(slot, fd) {
+        Some(vfs::FdKind::PipeWrite { pipe: pipe_id }) => {
+            syscall_pipe_write_current(frame, slot, pipe_id)
+        }
+        Some(vfs::FdKind::PipeRead { .. }) => {
+            let pid = pcb_ref(slot).pid;
+            kprintln!(
+                "FORGEFRAME: m5a pipe write refused pid={} fd={} reason=wrong-direction ret=-3",
+                pid,
+                fd
+            );
+            E_NOT_PERMITTED
+        }
+        Some(vfs::FdKind::ConsoleOut) => {
+            process::syscall_console_write(fd, frame.rsi, frame.rdx)
+        }
+        _ => syscall_vfs_current(frame, vfs::SYS_WRITE),
+    }
+}
+
+/// Close a descriptor. Pipe ends release their reference and wake the other
+/// end; all other descriptors use the VFS close path.
+pub fn syscall_close_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("close without a running process");
+    }
+    let fd = frame.rdi;
+    let pid = pcb_ref(slot).pid;
+    match fd_kind_for(slot, fd) {
+        Some(vfs::FdKind::PipeRead { pipe: pipe_id }) => {
+            clear_fd_entry(slot, fd);
+            let closed = pipe::close_reader(pipe_id as usize);
+            wake_pipe_waiters(pipe_id);
+            kprintln!(
+                "FORGEFRAME: m5a pipe close pid={} pipe={} role=reader fd={} closed={} readers={} writers={} active={}",
+                pid,
+                pipe_id,
+                fd,
+                yes_no(closed),
+                pipe::readers(pipe_id as usize),
+                pipe::writers(pipe_id as usize),
+                yes_no(pipe::is_active(pipe_id as usize))
+            );
+            0
+        }
+        Some(vfs::FdKind::PipeWrite { pipe: pipe_id }) => {
+            clear_fd_entry(slot, fd);
+            let closed = pipe::close_writer(pipe_id as usize);
+            wake_pipe_waiters(pipe_id);
+            kprintln!(
+                "FORGEFRAME: m5a pipe close pid={} pipe={} role=writer fd={} closed={} readers={} writers={} active={}",
+                pid,
+                pipe_id,
+                fd,
+                yes_no(closed),
+                pipe::readers(pipe_id as usize),
+                pipe::writers(pipe_id as usize),
+                yes_no(pipe::is_active(pipe_id as usize))
+            );
+            0
+        }
+        _ => syscall_vfs_current(frame, vfs::SYS_CLOSE),
+    }
+}
+
+/// M5A syscall: pipe(fds_ptr) creates a bounded 4 KiB pipe and writes two
+/// descriptors (read end, write end) as little-endian u64 values to fds_ptr.
+/// Per-process pipe-end cap (-11), free fd slots (-6), then the system pipe
+/// table (-11) are checked in that order.
+pub fn syscall_pipe_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("pipe without a running process");
+    }
+    let pid = pcb_ref(slot).pid;
+    let root = pcb_ref(slot).root;
+    let fds_pointer = frame.rdi;
+    if let Err(reason) = process::validate_user_write(root, fds_pointer, 8) {
+        kprintln!(
+            "FORGEFRAME: m5a pipe create refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid,
+            reason,
+            fds_pointer
+        );
+        return process::E_BAD_POINTER;
+    }
+    let (free_a, free_b, held_ends) = {
+        let pcb = pcb_ref(slot);
+        let free = vfs::find_two_free_fds(&pcb.fds);
+        let mut ends = 0usize;
+        for entry in pcb.fds.iter() {
+            if entry.is_pipe() {
+                ends += 1;
+            }
+        }
+        for entry in pcb.stdio.iter() {
+            if entry.is_pipe() {
+                ends += 1;
+            }
+        }
+        (
+            free.map(|pair| pair.0),
+            free.map(|pair| pair.1),
+            ends,
+        )
+    };
+    if held_ends + 2 > pipe::MAX_PIPE_ENDS_PER_PROCESS {
+        kprintln!(
+            "FORGEFRAME: m5a pipe create refused pid={} reason=per-process-pipe-limit open={} max={} ret=-11",
+            pid,
+            held_ends,
+            pipe::MAX_PIPE_ENDS_PER_PROCESS
+        );
+        return process::E_NO_SPACE;
+    }
+    let (Some(read_slot), Some(write_slot)) = (free_a, free_b) else {
+        kprintln!(
+            "FORGEFRAME: m5a pipe create refused pid={} reason=fd-table-full max-fds={} ret=-6",
+            pid,
+            vfs::MAX_FDS
+        );
+        return process::E_NO_FDS;
+    };
+    let Some(pipe_id) = pipe::create() else {
+        kprintln!(
+            "FORGEFRAME: m5a pipe create refused pid={} reason=system-pipe-limit max-pipes={} ret=-11",
+            pid,
+            pipe::MAX_PIPES
+        );
+        return process::E_NO_SPACE;
+    };
+    pipe::add_reader(pipe_id as usize);
+    pipe::add_writer(pipe_id as usize);
+    let read_fd = vfs::FD_BASE + read_slot as u64;
+    let write_fd = vfs::FD_BASE + write_slot as u64;
+    {
+        let pcb = pcb_mut(slot);
+        pcb.fds[read_slot] = vfs::FdEntry::pipe_read(pipe_id);
+        pcb.fds[write_slot] = vfs::FdEntry::pipe_write(pipe_id);
+    }
+    let mut out = [0u8; 16];
+    out[0..8].copy_from_slice(&read_fd.to_le_bytes());
+    out[8..16].copy_from_slice(&write_fd.to_le_bytes());
+    if let Err(reason) = process::copy_to_user_in_root(root, fds_pointer, &out) {
+        {
+            let pcb = pcb_mut(slot);
+            pcb.fds[read_slot] = vfs::FdEntry::CLOSED;
+            pcb.fds[write_slot] = vfs::FdEntry::CLOSED;
+        }
+        pipe::close_reader(pipe_id as usize);
+        pipe::close_writer(pipe_id as usize);
+        wake_pipe_waiters(pipe_id);
+        kprintln!(
+            "FORGEFRAME: m5a pipe create refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid,
+            reason,
+            fds_pointer
+        );
+        return process::E_BAD_POINTER;
+    }
+    kprintln!(
+        "FORGEFRAME: m5a pipe create pid={} pipe={} read-fd={} write-fd={} active={} ends={}",
+        pid,
+        pipe_id,
+        read_fd,
+        write_fd,
+        pipe::active_count(),
+        pipe::total_ends()
+    );
+    0
+}
+
+/// M5A syscall: kill(pid). A parent may kill only its own direct children; the
+/// victim becomes a zombie with status CRASH_STATUS_BASE | 13
+/// (`killed-by-parent`). Any other target returns -3 without side effects.
+pub fn syscall_kill_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("kill without a running process");
+    }
+    let parent_pid = pcb_ref(slot).pid;
+    let target_pid = frame.rdi;
+    let Some(child_slot) = slot_for_pid(target_pid) else {
+        kprintln!(
+            "FORGEFRAME: m5a kill refused parent={} target={} reason=not-child ret=-3",
+            parent_pid,
+            target_pid
+        );
+        return E_NOT_PERMITTED;
+    };
+    if target_pid == parent_pid || pcb_ref(child_slot).parent_pid != parent_pid {
+        kprintln!(
+            "FORGEFRAME: m5a kill refused parent={} target={} reason=not-child ret=-3",
+            parent_pid,
+            target_pid
+        );
+        return E_NOT_PERMITTED;
+    }
+    if pcb_ref(child_slot).state == ProcessState::Zombie {
+        kprintln!(
+            "FORGEFRAME: m5a kill parent={} child={} result=already-zombie ret=0 status=0x{:x}",
+            parent_pid,
+            target_pid,
+            pcb_ref(child_slot).exit_status
+        );
+        return 0;
+    }
+    let status = process::kill_status("killed-by-parent");
+    mark_zombie(child_slot, status, true, "killed-by-parent");
+    kprintln!(
+        "FORGEFRAME: m5a kill parent={} child={} result=killed status=0x{:x} reason=killed-by-parent ret=0",
+        parent_pid,
+        target_pid,
+        status
+    );
+    0
+}
+
+/// Close every open descriptor on process exit or fault, releasing pipe end
+/// references and waking the opposite ends. No allocation, no frames.
 fn close_open_fds(slot: usize, reason: &'static str) -> usize {
     let pcb = pcb_mut(slot);
     let mut open = 0usize;
+    let mut pipe_ends = 0usize;
     for entry in pcb.fds.iter_mut() {
         if entry.is_open() {
+            if release_pipe_entry(entry) {
+                pipe_ends += 1;
+            }
             *entry = vfs::FdEntry::CLOSED;
             open += 1;
         }
     }
+    for entry in pcb.stdio.iter_mut() {
+        if entry.is_bound() {
+            if release_pipe_entry(entry) {
+                pipe_ends += 1;
+            }
+            *entry = vfs::FdEntry::CLOSED;
+            open += 1;
+        }
+    }
+    let pid = pcb.pid;
     if open != 0 {
         kprintln!(
             "FORGEFRAME: m3a fds-closed pid={} open={} reason={}",
-            pcb.pid,
+            pid,
             open,
             reason
         );
     }
+    if pipe_ends != 0 {
+        kprintln!(
+            "FORGEFRAME: m5a pipe release pid={} pipe-ends={} reason={} active={} ends={}",
+            pid,
+            pipe_ends,
+            reason,
+            pipe::active_count(),
+            pipe::total_ends()
+        );
+    }
     open
+}
+
+fn release_pipe_entry(entry: &vfs::FdEntry) -> bool {
+    match entry.kind {
+        vfs::FdKind::PipeRead { pipe: pipe_id } => {
+            pipe::close_reader(pipe_id as usize);
+            wake_pipe_waiters(pipe_id);
+            true
+        }
+        vfs::FdKind::PipeWrite { pipe: pipe_id } => {
+            pipe::close_writer(pipe_id as usize);
+            wake_pipe_waiters(pipe_id);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn copy_status_out(parent_root: u64, pointer: u64, status: u64) -> Result<(), &'static str> {
@@ -2555,12 +3420,18 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.disk_irq_gen = 0;
         pcb.disk_deadline = 0;
         pcb.disk_timed_out = false;
+        pcb.pipe_pending = false;
+        pcb.pipe_write = false;
+        pcb.pipe_id = 0;
+        pcb.pipe_ptr = 0;
+        pcb.pipe_len = 0;
         if pcb.fs_pending {
             FS_LOCK_WAITERS.fetch_sub(1, Ordering::Relaxed);
         }
         pcb.fs_pending = false;
         pcb.fs_nr = 0;
         pcb.fs_args = [0; 4];
+        pcb.fs_aux = 0;
     }
     // M4A: release channel queues and mark the compositor dead immediately.
     // This only updates bounded static state; no allocation or frame free.
@@ -2788,6 +3659,8 @@ fn parent_alive(parent_pid: u64) -> bool {
                 | ProcessState::BlockedSleep
                 | ProcessState::BlockedInput
                 | ProcessState::BlockedDisk
+                | ProcessState::BlockedPipeRead
+                | ProcessState::BlockedPipeWrite
         ),
         None => false,
     }
@@ -3027,6 +3900,7 @@ fn scheduler_loop(
         complete_console_reads();
         complete_fs_waits();
         complete_channel_waits();
+        complete_pipe_waits();
         complete_sleeps();
         complete_input_reads();
         complete_input_timeouts();
@@ -3037,7 +3911,8 @@ fn scheduler_loop(
             feature = "m3e-gate-test",
             feature = "m4c-gate-test",
             feature = "m4e-gate-test",
-            feature = "m4f-gate-test"
+            feature = "m4f-gate-test",
+            feature = "m5a-gate-test"
         ))]
         complete_disk_waits();
         if let Some(pid) = stop_pid {
@@ -3125,7 +4000,8 @@ pub fn run_for_ticks(ticks: u64) {
     feature = "m4d-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
@@ -3140,7 +4016,8 @@ pub fn run_until_all_blocked() {
     feature = "m4d-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m5a-gate-test"
 ))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
@@ -3247,7 +4124,7 @@ pub fn idle_forever() -> ! {
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();

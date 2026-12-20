@@ -76,6 +76,7 @@ def main() -> int:
             test_exit=True,
             memory="256M",
             cpu=args.cpu,
+            rtc_base=qemu_mod.GATE_RTC_BASE,
         ),
     ]
 

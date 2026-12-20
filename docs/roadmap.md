@@ -15,7 +15,7 @@ verified at 256 MiB and 512 MiB and committed as `e09a672` (see
 `docs/milestone-3e.md`); **M3 is complete.** M4A to M4F are implemented,
 verified and committed (see `docs/milestone-4a.md` through
 `docs/milestone-4f.md`); **M4 is complete.** M5 is split into M5A to M5D,
-with M5A implemented and ready for verification; M6 to M8 are **planned**.
+with M5A implemented and verified; M6 to M8 are **planned**.
 
 ## M0 - First boot (done)
 
@@ -348,7 +348,7 @@ workflow end to end, not screen by screen.
 
 ## M5 - Networking, storage and bare metal (M5A-M5D)
 
-### M5A - Clock and disk interrupts (implemented, awaiting verification)
+### M5A - Clock, disk interrupts, FAT32 unlink, pipes and stdio (verified)
 
 - **CMOS RTC wall clock.** Read the RTC at boot with BCD/binary and 12/24-hour
   decoding, update-in-progress handling and two matching reads. Reject
@@ -371,6 +371,22 @@ workflow end to end, not screen by screen.
   (interrupt throughput must be no worse than polling). Adaptive chunk sizing
   with a frame-time budget and a persistent on-disk filesystem remain follow-on
   storage work in this slice.
+- **FAT32 unlink without a FAT scan (Gate 2).** The runtime volume keeps the
+  free-cluster count and next-free hint in memory from the one mount-time FAT
+  scan; `unlink` adjusts them arithmetically by the chain length and FSInfo is
+  written from memory at flush, `fsync` and clean unmount. Gate evidence logs
+  `fat-full-scans=1` and the host FAT32 checker confirms FSInfo equals actual
+  free clusters. Deleting 200 small files at 256M measured 407 ticks before
+  and 284-296 ticks after.
+- **Pipes and stdio redirection (Gate 3).** Syscalls 31 `pipe`, 32
+  `spawn_stdio` and 33 `kill`; bounded 4 KiB rings (16 system-wide, 8 pipe ends
+  per process), scheduler blocking for full writers and empty readers, EOF on
+  last writer close, `-13` broken pipe on last reader close, `spawn_stdio`
+  binds caller fds or -1 defaults to child fds 0..2 with reference-counted
+  pipe ends released on exit/fault, legacy `spawn` unchanged, and parent-only
+  `kill` with `killed-by-parent` reason code 13 (`0x4000_0000_0000_000d`) and
+  `-3` for any non-child. Gate runs at 256M and 512M with no frame, heap, fd or
+  pipe leaks; ptys, signals, job control and line discipline stay out of scope.
 - **Limits/errors:** `SysInfo` is 19 8-byte fields (152 bytes including the
   stabilisation `serial_dropped` field); an RTC timeout,
   unstable read, malformed BCD or impossible date logs `source=fixed` with the
@@ -439,11 +455,11 @@ workflow end to end, not screen by screen.
 
 ## Recommended next task
 
-**Verify M5A (clock and disk interrupts), then start M5B (virtio-net and
-IPv4/UDP/DHCP).** M4A to M4F are implemented, verified and committed; M5 is
-split into M5A to M5D. M5A adds the CMOS RTC wall clock, the fixed time-zone
-boot option, `SysInfo` wall time, and MSI-X/INTx virtio-blk completion with
-blocking disk waits, idle halts and the polling fallback gate.
+**Start M5B (virtio-net and IPv4/UDP/DHCP).** M4A to M4F are implemented,
+verified and committed; M5 is split into M5A to M5D. M5A is complete: CMOS RTC
+wall clock with the fixed time-zone boot option, `SysInfo` wall time, MSI-X/INTx
+virtio-blk completion with blocking disk waits and the polling fallback gate,
+FAT32 unlink without a full FAT scan, and pipes, `spawn_stdio` and `kill` with
+stdio redirection verified at 256M and 512M.
 
-Reason: M5A is the first slice of M5 and must be verified before networking
-builds on the interrupt and DMA infrastructure.
+Reason: M5B builds on the verified interrupt, DMA and process infrastructure.

@@ -105,6 +105,7 @@ def run_boot(
                 memory=memory,
                 virtio_blk_disk=scratch,
                 machine=machine,
+                rtc_base=qemu_mod.GATE_RTC_BASE,
             ),
         ]
         with open(stderr_path, "w", encoding="utf-8", errors="replace") as stderr:

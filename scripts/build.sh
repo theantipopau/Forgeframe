@@ -42,6 +42,7 @@
 #   scripts/build.sh --m4e-gate         -> build/forgeframe-test-m4e-gate.img
 #   scripts/build.sh --m4f-gate         -> build/forgeframe-test-m4f-gate.img
 #   scripts/build.sh --m4f-stress       -> build/forgeframe-test-m4f-stress.img
+#   scripts/build.sh --m5a-gate         -> build/forgeframe-test-m5a-gate.img
 #   scripts/build.sh --serial-drop-test -> build/forgeframe-serial-drop.img
 #
 # Test images add the QEMU test exit device and are never for hardware. An
@@ -76,6 +77,7 @@ HEAP_IRQ_ALLOC=0
 HEAP_UAF=0
 HEAP_OOM_PANIC=0
 M4F_STRESS=0
+M5A_GATE=0
 SERIAL_DROP=0
 M2A_GATE=0
 M2A_NEG_USER_BIT=0
@@ -96,7 +98,7 @@ M4C_GATE=0
 M4E_GATE=0
 M4F_GATE=0
 CONFIG="boot/limine.conf"
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--m4c-gate] [--m4e-gate] [--m4f-gate] [--m4f-stress] [--serial-drop-test] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--m4c-gate] [--m4e-gate] [--m4f-gate] [--m4f-stress] [--m5a-gate] [--serial-drop-test] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -132,6 +134,7 @@ while [[ $# -gt 0 ]]; do
         --m4e-gate) M4E_GATE=1 ;;
         --m4f-gate) M4F_GATE=1 ;;
         --m4f-stress) M4F_STRESS=1 ;;
+        --m5a-gate) M5A_GATE=1 ;;
         --serial-drop-test) SERIAL_DROP=1 ;;
         --exception)
             EXCEPTION="${2:-}"
@@ -149,7 +152,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE + M4C_GATE + M4E_GATE + M4F_GATE + M4F_STRESS + SERIAL_DROP))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE + M4C_GATE + M4E_GATE + M4F_GATE + M4F_STRESS + M5A_GATE + SERIAL_DROP))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
     echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --m4a-gate, --m4a-crash, --m4b-gate, --m4d-gate, --m4c-gate, --m4e-gate, --m4f-gate, --m4f-stress, --serial-drop-test, --exception" >&2
     exit 2
@@ -295,6 +298,10 @@ elif [[ $M4F_STRESS -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-m4f-stress.img"
     FEATURES=(--features qemu-test-exit,framebuffer-console,m4f-stress-test)
+elif [[ $M5A_GATE -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m5a-gate.img"
+    FEATURES=(--features qemu-test-exit,m5a-gate-test)
 elif [[ $SERIAL_DROP -eq 1 ]]; then
     IMAGE="build/forgeframe-serial-drop.img"
     FEATURES=(--features serial-drop-test)

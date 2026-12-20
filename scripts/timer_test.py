@@ -110,6 +110,7 @@ def run(args) -> tuple[str, int | None, bool, float, dict[str, float]]:
             serial_path=args.log,
             test_exit=True,
             memory=args.memory,
+            rtc_base=qemu_mod.GATE_RTC_BASE,
         ),
     ]
 

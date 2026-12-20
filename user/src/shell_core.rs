@@ -485,6 +485,7 @@ fn put_kill_reason(w: &mut Writer, code: u64) {
         10 => b"page-fault",
         11 => b"invalid-opcode",
         12 => b"general-protection",
+        13 => b"killed-by-parent",
         _ => b"unknown",
     };
     w.put(reason);
