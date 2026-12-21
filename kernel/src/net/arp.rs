@@ -10,8 +10,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::kprintln;
 
 use super::{
-    eth, note_arp_expired, note_arp_hit, note_arp_miss, note_arp_reply, note_arp_request,
-    note_malformed, read_be16, GATEWAY_IP, LOCAL_IP,
+    eth, local_ip, note_arp_expired, note_arp_hit, note_arp_miss, note_arp_reply,
+    note_arp_request, note_malformed, read_be16,
 };
 
 pub const CACHE_SIZE: usize = 8;
@@ -172,7 +172,7 @@ fn send_packet(destination_mac: [u8; 6], opcode: u16, target_mac: [u8; 6], targe
     super::write_be16(&mut packet, 6, opcode);
     let source = crate::virtio_net::mac();
     packet[8..14].copy_from_slice(&source);
-    packet[14..18].copy_from_slice(&LOCAL_IP);
+    packet[14..18].copy_from_slice(&local_ip());
     packet[18..24].copy_from_slice(&target_mac);
     packet[24..28].copy_from_slice(&target_ip);
     eth::send(destination_mac, super::eth::ETHERTYPE_ARP, &packet)
@@ -191,7 +191,7 @@ pub fn send_request(ip: [u8; 4]) -> bool {
 fn handle_request(sender_mac: [u8; 6], sender_ip: [u8; 4], target_ip: [u8; 4]) {
     note_arp_request();
     learn(sender_ip, sender_mac);
-    if target_ip != LOCAL_IP {
+    if local_ip() == [0; 4] || target_ip != local_ip() {
         return;
     }
     let replied = send_packet(sender_mac, ARP_REPLY, sender_mac, sender_ip);
@@ -215,7 +215,6 @@ fn handle_reply(sender_mac: [u8; 6], sender_ip: [u8; 4], target_ip: [u8; 4]) {
         target_ip[0], target_ip[1], target_ip[2], target_ip[3],
         if cached { "yes" } else { "no" }
     );
-    let _ = GATEWAY_IP;
 }
 
 /// Parse and handle one ARP frame (Ethernet header included).

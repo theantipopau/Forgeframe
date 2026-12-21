@@ -1,24 +1,46 @@
-//! Milestone 5B: IPv4 without fragmentation.
+//! Milestone 5B-2: IPv4 without fragmentation, with dynamic configuration.
 //!
 //! Only version 4, header lengths 20..60 bytes, total lengths that fit inside
 //! the received frame, and fragment-free packets (MF clear, offset zero) are
 //! accepted. Fragments are refused cleanly and counted. Header checksums are
-//! verified. Only ICMP (protocol 1) addressed to this host is dispatched.
+//! verified. ICMP (protocol 1) and UDP (protocol 17) addressed to this host or
+//! to a broadcast address are dispatched.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::kprintln;
 
 use super::{
-    arp, checksum, icmp, next_hop, note_bad_checksum, note_dropped, note_fragment_refused,
-    note_malformed, read_be16, write_be16, LOCAL_IP, MAX_FRAME_BYTES,
+    arp, checksum, configured, gateway_ip, icmp, local_ip, next_hop, note_bad_checksum,
+    note_dropped, note_fragment_refused, note_malformed, read_be16, subnet_broadcast, udp,
+    write_be16, MAX_FRAME_BYTES,
 };
 
 pub const PROTOCOL_ICMP: u8 = 1;
+pub const PROTOCOL_UDP: u8 = 17;
 const MIN_HEADER_BYTES: usize = 20;
 const MAX_HEADER_BYTES: usize = 60;
 const MAX_PAYLOAD_BYTES: usize = 1500;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn is_broadcast(destination: [u8; 4]) -> bool {
+    destination == [255, 255, 255, 255]
+        || (configured() && destination == subnet_broadcast())
+}
+
+/// True when a unicast destination's next hop is already in the ARP cache.
+/// Broadcast destinations need no neighbor resolution.
+pub fn neighbor_ready(destination: [u8; 4]) -> bool {
+    if is_broadcast(destination) {
+        return true;
+    }
+    let hop = if configured() {
+        next_hop(destination)
+    } else {
+        gateway_ip()
+    };
+    arp::resolved(hop)
+}
 
 /// Parse and handle one IPv4 frame (Ethernet header included).
 pub fn handle(frame: &[u8]) {
@@ -63,22 +85,34 @@ pub fn handle(frame: &[u8]) {
     source.copy_from_slice(&packet[12..16]);
     let mut destination = [0u8; 4];
     destination.copy_from_slice(&packet[16..20]);
-    if destination != LOCAL_IP {
+    let protocol = packet[9];
+    let payload = &packet[ihl..total_len];
+    let dhcp_while_unconfigured = protocol == PROTOCOL_UDP
+        && payload.len() >= 4
+        && read_be16(payload, 2) == 68
+        && !configured();
+    if destination != local_ip() && !is_broadcast(destination) && !dhcp_while_unconfigured {
         note_dropped();
         return;
     }
-    let protocol = packet[9];
-    let payload = &packet[ihl..total_len];
     if protocol == PROTOCOL_ICMP {
         icmp::handle(source, payload);
+    } else if protocol == PROTOCOL_UDP {
+        udp::handle(source, &packet[..total_len], payload);
     } else {
         note_dropped();
     }
 }
 
-/// Build and transmit one IPv4 packet. Returns false when the next-hop MAC is
-/// not cached (an ARP request is sent) or the frame would exceed the limit.
-pub fn send(destination: [u8; 4], protocol: u8, payload: &[u8]) -> bool {
+/// Build and transmit one IPv4 packet with an explicit source address. Returns
+/// false when the next-hop MAC is not cached (an ARP request is sent) or the
+/// frame would exceed the limit. Broadcast destinations bypass ARP.
+pub fn send_from(
+    source: [u8; 4],
+    destination: [u8; 4],
+    protocol: u8,
+    payload: &[u8],
+) -> bool {
     if payload.len() > MAX_PAYLOAD_BYTES {
         return false;
     }
@@ -87,10 +121,19 @@ pub fn send(destination: [u8; 4], protocol: u8, payload: &[u8]) -> bool {
     if frame_len > MAX_FRAME_BYTES {
         return false;
     }
-    let hop = next_hop(destination);
-    let Some(destination_mac) = arp::lookup(hop) else {
-        arp::send_request(hop);
-        return false;
+    let destination_mac = if is_broadcast(destination) {
+        [0xff; 6]
+    } else {
+        let hop = if configured() {
+            next_hop(destination)
+        } else {
+            gateway_ip()
+        };
+        let Some(mac) = arp::lookup(hop) else {
+            arp::send_request(hop);
+            return false;
+        };
+        mac
     };
     let mut packet = [0u8; MAX_PAYLOAD_BYTES + MIN_HEADER_BYTES];
     packet[0] = 0x45;
@@ -102,10 +145,15 @@ pub fn send(destination: [u8; 4], protocol: u8, payload: &[u8]) -> bool {
     packet[8] = 64;
     packet[9] = protocol;
     write_be16(&mut packet, 10, 0);
-    packet[12..16].copy_from_slice(&LOCAL_IP);
+    packet[12..16].copy_from_slice(&source);
     packet[16..20].copy_from_slice(&destination);
     let header_checksum = checksum(&packet[..MIN_HEADER_BYTES]);
     write_be16(&mut packet, 10, header_checksum);
     packet[MIN_HEADER_BYTES..total_len].copy_from_slice(payload);
     super::eth::send(destination_mac, super::eth::ETHERTYPE_IPV4, &packet[..total_len])
+}
+
+/// Build and transmit one IPv4 packet from the configured address.
+pub fn send(destination: [u8; 4], protocol: u8, payload: &[u8]) -> bool {
+    send_from(local_ip(), destination, protocol, payload)
 }

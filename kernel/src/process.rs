@@ -187,6 +187,12 @@ pub const SYS_SHUTDOWN: u64 = 35;
 pub const SYS_PROCESS_LIST: u64 = 36;
 /// M5P wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout_ticks) -> mask.
 pub const SYS_WAIT_EVENT: u64 = 37;
+/// M5B-2 network syscalls. net_info(ptr, len) -> 0;
+/// icmp_echo(addr, payload_len, timeout_ticks) -> round-trip ticks or error;
+/// dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks) -> address count or error.
+pub const SYS_NET_INFO: u64 = 38;
+pub const SYS_ICMP_ECHO: u64 = 39;
+pub const SYS_DNS_RESOLVE: u64 = 40;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -276,9 +282,98 @@ pub struct SysInfo {
     pub net_arp_cache_misses: u64,
     pub net_arp_expired: u64,
     pub net_fragments_refused: u64,
+    /// M5B-2 configuration for the taskbar network icon: link state, DHCP
+    /// state, packed IPv4/mask/gateway/DNS/server, lease seconds and remaining
+    /// ticks, and whether DHCP supplied the configuration.
+    pub net_link_up: u64,
+    pub net_config_state: u64,
+    pub net_ipv4: u64,
+    pub net_netmask: u64,
+    pub net_gateway: u64,
+    pub net_dns: u64,
+    pub net_dhcp_server: u64,
+    pub net_lease_seconds: u64,
+    pub net_lease_remaining_ticks: u64,
+    pub net_dhcp_enabled: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<SysInfo>() == 240);
+const _: () = assert!(core::mem::size_of::<SysInfo>() == 320);
+
+/// M5B-2 read-only network snapshot copied out by `SYS_NET_INFO` (67 u64
+/// fields, 536 bytes). Layout matches `user/src/sys.rs::NetInfo`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NetInfo {
+    pub link: u64,
+    pub state: u64,
+    pub mac: u64,
+    pub ipv4: u64,
+    pub netmask: u64,
+    pub gateway: u64,
+    pub dns: u64,
+    pub dhcp_server: u64,
+    pub dhcp_enabled: u64,
+    pub lease_seconds: u64,
+    pub lease_remaining_ticks: u64,
+    pub lease_t1_ticks: u64,
+    pub lease_t2_ticks: u64,
+    pub lease_start_epoch: u64,
+    pub lease_expires_epoch: u64,
+    pub rx_frames: u64,
+    pub tx_frames: u64,
+    pub rx_dropped: u64,
+    pub bad_checksum: u64,
+    pub malformed: u64,
+    pub arp_requests: u64,
+    pub arp_replies: u64,
+    pub arp_cache_hits: u64,
+    pub arp_cache_misses: u64,
+    pub arp_expired: u64,
+    pub fragments_refused: u64,
+    pub dhcp_tx: u64,
+    pub dhcp_rx: u64,
+    pub dhcp_offers: u64,
+    pub dhcp_acks: u64,
+    pub dhcp_naks: u64,
+    pub dhcp_bad_xid: u64,
+    pub dhcp_bad_mac: u64,
+    pub dhcp_bad_option: u64,
+    pub dhcp_oversize: u64,
+    pub dhcp_missing_end: u64,
+    pub dhcp_bad_type: u64,
+    pub dhcp_drops: u64,
+    pub dhcp_timeouts: u64,
+    pub dhcp_fallbacks: u64,
+    pub dhcp_renewals: u64,
+    pub dhcp_rebinds: u64,
+    pub dhcp_expired: u64,
+    pub udp_tx: u64,
+    pub udp_rx: u64,
+    pub udp_bad_checksum: u64,
+    pub udp_queue_drops: u64,
+    pub udp_no_port: u64,
+    pub udp_unreachable_sent: u64,
+    pub udp_malformed: u64,
+    pub udp_tx_drops: u64,
+    pub dns_queries: u64,
+    pub dns_replies: u64,
+    pub dns_retries: u64,
+    pub dns_timeouts: u64,
+    pub dns_bad_id: u64,
+    pub dns_bad_source: u64,
+    pub dns_drops_format: u64,
+    pub dns_cache_hits: u64,
+    pub dns_cache_misses: u64,
+    pub dns_cache_expired: u64,
+    pub dns_cache_evictions: u64,
+    pub dns_cache_entries: u64,
+    pub icmp_echo_sent: u64,
+    pub icmp_echo_replies: u64,
+    pub icmp_unreachable_rx: u64,
+    pub icmp_unreachable_sent: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<NetInfo>() == 536);
 
 /// M5B network counter snapshot; also the layout used by `SysInfo`.
 #[repr(C)]
@@ -389,9 +484,12 @@ pub static M5C_BUSY_ELF: &[u8] = include_bytes!("../../build/user/m5c-busy.elf")
 pub static M5P_ELF: &[u8] = include_bytes!("../../build/user/m5p.elf");
 #[cfg(feature = "m5p-gate-test")]
 pub static M5P_COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/m5p-compositor.elf");
-/// M5B network flood scheduler probe, embedded only in the M5B gate image.
-#[cfg(feature = "m5b-gate-test")]
+/// M5B network flood scheduler probe, embedded in the M5B and M5B-2 gates.
+#[cfg(any(feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
 pub static M5B_BUSY_ELF: &[u8] = include_bytes!("../../build/user/m5b-busy.elf");
+/// M5B-2 user network syscall and sysinfo probe, embedded in its gate image.
+#[cfg(feature = "m5b2-gate-test")]
+pub static M5B2_ELF: &[u8] = include_bytes!("../../build/user/m5b2.elf");
 /// M4A compositor and demo clients, embedded for the desktop profile and the
 /// M4A gate/crash images.
 #[cfg(any(
@@ -1179,6 +1277,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_WAIT_EVENT => {
             if scheduled {
                 crate::sched::syscall_wait_event_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_NET_INFO | SYS_ICMP_ECHO | SYS_DNS_RESOLVE => {
+            if scheduled {
+                crate::sched::syscall_net_current(frame, number)
             } else {
                 E_NOT_PERMITTED
             }

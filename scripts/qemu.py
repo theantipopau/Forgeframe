@@ -68,6 +68,8 @@ def guest_arguments(
     net_socket_port: int | None = None,
     net_pcap: str | None = None,
     net_mac: str = "52:54:00:12:34:56",
+    net_user: bool = True,
+    net_socket: bool | None = None,
     no_reboot: bool = True,
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
@@ -123,18 +125,29 @@ def guest_arguments(
             "-device", "virtio-blk-pci,drive=m3cscratch,disable-legacy=on",
         ]
     if net_socket_port is not None or net_pcap is not None:
-        # M5B: user-mode slirp (10.0.2.15, gateway 10.0.2.2) and a localhost
-        # socket peer share a hub with the modern virtio-net device. The pcap
-        # filter-dump sits on the device port so it records both directions.
-        if net_socket_port is None:
-            raise ValueError("net_socket_port is required with net_pcap")
-        arguments += [
-            "-netdev", "user,id=u0",
-            "-netdev", f"socket,id=s0,listen=127.0.0.1:{net_socket_port}",
-            "-netdev", "hubport,id=hp0,hubid=0,netdev=u0",
-            "-netdev", "hubport,id=hp1,hubid=0,netdev=s0",
-            "-netdev", "hubport,id=hp2,hubid=0",
-        ]
+        # M5B/M5B-2: optional user-mode slirp (10.0.2.15, gateway 10.0.2.2)
+        # and/or a localhost socket peer share a hub with the modern virtio-net
+        # device. The pcap filter-dump sits on the device port so it records
+        # both directions. `net_user=False` gives a socket-only hub (peer DHCP
+        # and DNS fixtures, or a silent fallback run); `net_socket=False` gives
+        # user-mode networking only.
+        if net_socket is None:
+            net_socket = net_socket_port is not None
+        if net_socket and net_socket_port is None:
+            raise ValueError("net_socket requires net_socket_port")
+        if not net_user and not net_socket:
+            raise ValueError("network needs net_user or net_socket")
+        arguments += ["-netdev", "hubport,id=hp2,hubid=0"]
+        if net_user:
+            arguments += [
+                "-netdev", "user,id=u0",
+                "-netdev", "hubport,id=hp0,hubid=0,netdev=u0",
+            ]
+        if net_socket:
+            arguments += [
+                "-netdev", f"socket,id=s0,listen=127.0.0.1:{net_socket_port}",
+                "-netdev", "hubport,id=hp1,hubid=0,netdev=s0",
+            ]
         if net_pcap is not None:
             arguments += [
                 "-object", f"filter-dump,id=f0,netdev=hp2,file={net_pcap}",

@@ -584,7 +584,7 @@ fn apic_dispatch(vector: u64) {
         // moves completed RX buffers into a bounded queue and bumps the
         // completion generation; it allocates and prints nothing.
         sync_hardware_interrupt();
-        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
         crate::virtio_net::handle_irq();
         lapic::eoi();
     } else if (32..=47).contains(&vector) {

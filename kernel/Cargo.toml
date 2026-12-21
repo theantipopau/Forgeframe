@@ -121,6 +121,10 @@ m5a-gate-test = ["qemu-test-exit"]
 # evidence, malformed fixtures, a bounded-queue flood and tickless idle.
 # Serial-only; never enable this for hardware.
 m5b-gate-test = ["qemu-test-exit"]
+# Milestone 5B-2 gate: DHCP client, kernel UDP, DNS resolver and network
+# syscalls with QEMU user-mode networking, a socket-hub peer and pcaps.
+# Serial-only; never enable this for hardware.
+m5b2-gate-test = ["qemu-test-exit"]
 # M5C gate: FAT32 timestamps/stat, ACPI shutdown/restart, process list and kill.
 m5c-gate-test = ["qemu-test-exit"]
 m5p-gate-test = ["qemu-test-exit"]

@@ -720,7 +720,7 @@ pub fn map_active_4k(virt: u64, phys: u64, perms: Permissions, hhdm: u64) -> boo
 /// allocated from M1B frames, claimed as kernel-owned and zeroed; the PDE is
 /// written with `PS=1` and the requested attributes, then `invlpg` and the
 /// page walker verify the result. Existing non-matching mappings are refused.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
 pub fn map_active_2m(virt: u64, phys: u64, perms: Permissions, hhdm: u64) -> bool {
     if virt & (MIB2 - 1) != 0 || phys & (MIB2 - 1) != 0 {
         return false;

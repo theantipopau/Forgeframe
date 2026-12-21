@@ -396,7 +396,7 @@ extern "C" {
     /// One virtio-blk completion handler at vector 68.
     static disk_vector_table: [u64; 1];
     /// One virtio-net completion handler at vector 69.
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
     static net_vector_table: [u64; 1];
 }
 
@@ -675,7 +675,7 @@ pub unsafe fn install_ioapic_gates(include_mouse: bool) -> bool {
 /// # Safety
 /// Must run once at CPL0 with interrupts disabled, after [`init`], before the
 /// device interrupt is enabled or `sti` executes.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
 pub unsafe fn install_net_gate() -> bool {
     // SAFETY: single-threaded boot code owns the static and interrupts are
     // disabled while the gate is written.

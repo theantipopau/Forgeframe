@@ -248,6 +248,18 @@ pub fn run_gate() -> ! {
         LOCAL_IP[0], LOCAL_IP[1], LOCAL_IP[2], LOCAL_IP[3],
         GATEWAY_IP[0], GATEWAY_IP[1], GATEWAY_IP[2], GATEWAY_IP[3]
     );
+    // M5B-2: the stack now acquires its address by DHCP before ARP/ICMP tests.
+    let dhcp_bound = wait_net(600, || net::config_state() == net::STATE_BOUND && net::dhcp_enabled());
+    require(dhcp_bound, "dhcp-bound", &mut passed, &mut total);
+    let bound_config = net::extended_counters();
+    kprintln!(
+        "FORGEFRAME: m5b dhcp bound ip={}.{}.{}.{} netmask={}.{}.{}.{} gateway={}.{}.{}.{} dns={}.{}.{}.{} lease-seconds={}",
+        net::local_ip()[0], net::local_ip()[1], net::local_ip()[2], net::local_ip()[3],
+        net::netmask()[0], net::netmask()[1], net::netmask()[2], net::netmask()[3],
+        net::gateway_ip()[0], net::gateway_ip()[1], net::gateway_ip()[2], net::gateway_ip()[3],
+        net::dns_ip()[0], net::dns_ip()[1], net::dns_ip()[2], net::dns_ip()[3],
+        bound_config.lease_seconds
+    );
     record_baseline();
     log_stats("begin");
 

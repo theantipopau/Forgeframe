@@ -440,13 +440,13 @@ pub fn enumerate(hhdm: u64) {
         );
     }
 
-    #[cfg_attr(feature = "m5b-gate-test", allow(unused_mut))]
+    #[cfg_attr(any(feature = "m5b-gate-test", feature = "m5b2-gate-test"), allow(unused_mut))]
     let mut bound_virtio = false;
-    #[cfg_attr(feature = "m5b-gate-test", allow(unused_mut))]
+    #[cfg_attr(any(feature = "m5b-gate-test", feature = "m5b2-gate-test"), allow(unused_mut))]
     let mut saw_virtio_blk = false;
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
     let mut bound_net = false;
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
     let mut saw_virtio_net = false;
     for index in 0..count {
         let device = devices[index];
@@ -455,7 +455,7 @@ pub fn enumerate(hhdm: u64) {
         let mut reason: &'static str = "no-driver";
         #[allow(unused_mut)]
         let mut handled = false;
-        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
         if device.is_modern_virtio_net() {
             handled = true;
             saw_virtio_net = true;
@@ -528,7 +528,7 @@ pub fn enumerate(hhdm: u64) {
             source
         );
     }
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
     {
         let _ = saw_virtio_net;
         if !bound_net && saw_virtio_net {

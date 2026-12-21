@@ -2591,10 +2591,8 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
     let frame_stats = crate::memory::frames::stats();
     let heap_stats = crate::heap::stats();
     let (wall_seconds, wall_fraction, timezone_minutes, rtc_valid) = crate::rtc::wall_time();
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
     let net_counters = crate::net::counters();
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test")))]
-    let net_counters = process::NetCounters::ZERO;
+    let net_config = crate::net::extended_counters();
     let info = process::SysInfo {
         free_frames: frame_stats.map(|stats| stats.free).unwrap_or(0),
         total_frames: frame_stats.map(|stats| stats.total).unwrap_or(0),
@@ -2626,8 +2624,18 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
         net_arp_cache_misses: net_counters.arp_cache_misses,
         net_arp_expired: net_counters.arp_expired,
         net_fragments_refused: net_counters.fragments_refused,
+        net_link_up: net_config.link,
+        net_config_state: net_config.state,
+        net_ipv4: net_config.ipv4,
+        net_netmask: net_config.netmask,
+        net_gateway: net_config.gateway,
+        net_dns: net_config.dns,
+        net_dhcp_server: net_config.dhcp_server,
+        net_lease_seconds: net_config.lease_seconds,
+        net_lease_remaining_ticks: net_config.lease_remaining_ticks,
+        net_dhcp_enabled: net_config.dhcp_enabled,
     };
-    // SAFETY: SysInfo is repr(C) with 30 plain 8-byte fields (240 bytes) and
+    // SAFETY: SysInfo is repr(C) with 40 plain 8-byte fields (320 bytes) and
     // no padding; the pointer is valid for the duration of this copy.
     let bytes = unsafe {
         core::slice::from_raw_parts(&info as *const process::SysInfo as *const u8, size as usize)
@@ -2643,6 +2651,129 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
         return E_BAD_POINTER;
     }
     0
+}
+
+/// M5B-2 network syscalls. Validates every user pointer and argument before
+/// copying or touching the network. ICMP echo and DNS resolve block in tickless
+/// idle inside the syscall until their tick deadline or a reply arrives.
+pub fn syscall_net_current(frame: &SyscallFrame, number: u64) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("net syscall without a running process");
+    }
+    let pid = pcb_ref(slot).pid;
+    let root = pcb_ref(slot).root;
+    match number {
+        process::SYS_NET_INFO => {
+            let pointer = frame.rdi;
+            let length = frame.rsi;
+            let size = core::mem::size_of::<process::NetInfo>() as u64;
+            if length < size {
+                kprintln!(
+                    "FORGEFRAME: m5b net_info refused pid={} reason=short-buffer len={} need={} ret=-1",
+                    pid, length, size
+                );
+                return E_INVALID_ARGUMENT;
+            }
+            if let Err(reason) = process::validate_user_write(root, pointer, size) {
+                kprintln!(
+                    "FORGEFRAME: m5b net_info refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
+                    pid, reason, pointer, length
+                );
+                return E_BAD_POINTER;
+            }
+            let info = crate::net::extended_counters();
+            // SAFETY: NetInfo is repr(C) with 67 plain u64 fields and no padding.
+            let bytes = unsafe {
+                core::slice::from_raw_parts(&info as *const process::NetInfo as *const u8, size as usize)
+            };
+            if let Err(reason) = process::copy_to_user_in_root(root, pointer, bytes) {
+                kprintln!(
+                    "FORGEFRAME: m5b net_info refused pid={} reason={} ptr=0x{:016x} ret=-2",
+                    pid, reason, pointer
+                );
+                return E_BAD_POINTER;
+            }
+            0
+        }
+        process::SYS_ICMP_ECHO => {
+            let raw_addr = frame.rdi;
+            let payload_len = frame.rsi;
+            let timeout_ticks = frame.rdx;
+            if raw_addr > u32::MAX as u64 || payload_len > crate::net::icmp::MAX_ECHO_PAYLOAD as u64 {
+                return E_INVALID_ARGUMENT;
+            }
+            let destination = [
+                ((raw_addr >> 24) & 0xff) as u8,
+                ((raw_addr >> 16) & 0xff) as u8,
+                ((raw_addr >> 8) & 0xff) as u8,
+                (raw_addr & 0xff) as u8,
+            ];
+            let result = crate::net::icmp::echo_request(destination, payload_len as usize, timeout_ticks);
+            kprintln!(
+                "FORGEFRAME: m5b icmp_echo syscall pid={} dst={}.{}.{}.{} payload={} timeout={} ret={}",
+                pid, destination[0], destination[1], destination[2], destination[3],
+                payload_len, timeout_ticks, result
+            );
+            result as u64
+        }
+        process::SYS_DNS_RESOLVE => {
+            let name_ptr = frame.rdi;
+            let name_len = frame.rsi;
+            let out_ptr = frame.rdx;
+            let timeout_ticks = frame.r10;
+            if name_len == 0 || name_len > crate::net::dns::MAX_NAME_BYTES as u64 {
+                kprintln!(
+                    "FORGEFRAME: m5b dns_resolve refused pid={} reason=bad-name-length len={} ret=-1",
+                    pid, name_len
+                );
+                return E_INVALID_ARGUMENT;
+            }
+            let mut name = [0u8; crate::net::dns::MAX_NAME_BYTES + 1];
+            if let Err(reason) = process::copy_from_user_in_root(root, &mut name[..name_len as usize], name_ptr) {
+                kprintln!(
+                    "FORGEFRAME: m5b dns_resolve refused pid={} reason={} ptr=0x{:016x} ret=-2",
+                    pid, reason, name_ptr
+                );
+                return E_BAD_POINTER;
+            }
+            let out_size = (crate::net::dns::MAX_ADDRESSES * 4) as u64;
+            if let Err(reason) = process::validate_user_write(root, out_ptr, out_size) {
+                kprintln!(
+                    "FORGEFRAME: m5b dns_resolve refused pid={} reason={} out=0x{:016x} ret=-2",
+                    pid, reason, out_ptr
+                );
+                return E_BAD_POINTER;
+            }
+            let mut addresses = [[0u8; 4]; crate::net::dns::MAX_ADDRESSES];
+            let result = crate::net::dns::resolve(&name[..name_len as usize], timeout_ticks, &mut addresses);
+            let code = match result {
+                Ok(count) => {
+                    let bytes = (count * 4) as usize;
+                    // SAFETY: `addresses` is a live stack array and `bytes` is
+                    // at most its full 16-byte size (count <= MAX_ADDRESSES).
+                    let address_bytes = unsafe {
+                        core::slice::from_raw_parts(addresses.as_ptr() as *const u8, bytes)
+                    };
+                    if let Err(reason) = process::copy_to_user_in_root(root, out_ptr, address_bytes) {
+                        kprintln!(
+                            "FORGEFRAME: m5b dns_resolve refused pid={} reason={} out=0x{:016x} ret=-2",
+                            pid, reason, out_ptr
+                        );
+                        return E_BAD_POINTER;
+                    }
+                    count as i64
+                }
+                Err(error) => error.code(),
+            };
+            kprintln!(
+                "FORGEFRAME: m5b dns_resolve syscall pid={} name-len={} timeout={} ret={}",
+                pid, name_len, timeout_ticks, code
+            );
+            code as u64
+        }
+        _ => E_INVALID_ARGUMENT,
+    }
 }
 
 /// Descriptor binding for `fd`: stdio slots 0..2 live in the PCB stdio array,
@@ -4388,11 +4519,14 @@ fn combine_deadline(first: Option<u64>, second: Option<u64>) -> Option<u64> {
 /// counts into ticks before the loop resumes.
 fn idle_wait(loop_deadline: Option<u64>) {
     let deadline = combine_deadline(
-        combine_deadline(loop_deadline, next_sleep_deadline()),
         combine_deadline(
-            combine_deadline(next_disk_deadline(), next_input_deadline()),
-            next_wait_event_deadline(),
+            combine_deadline(loop_deadline, next_sleep_deadline()),
+            combine_deadline(
+                combine_deadline(next_disk_deadline(), next_input_deadline()),
+                next_wait_event_deadline(),
+            ),
         ),
+        crate::net::next_deadline(),
     );
     if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
         // The earliest deadline is already due: re-run completions instead of
@@ -4444,7 +4578,6 @@ fn scheduler_loop(
     loop {
         #[cfg(feature = "qemu-test-exit")]
         check_livelock();
-        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
         crate::net::poll();
         reap_deferred();
         complete_console_reads();
@@ -4663,7 +4796,6 @@ pub fn run_until_fs_lock_blocked() -> Option<u64> {
 #[allow(dead_code)]
 pub fn idle_forever() -> ! {
     loop {
-        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
         crate::net::poll();
         idle_wait(None);
     }
@@ -4688,7 +4820,10 @@ pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
         // Treat the probe target as a deadline so one shot covers the gap.
         let deadline = combine_deadline(
             combine_deadline(Some(target), next_sleep_deadline()),
-            combine_deadline(next_input_deadline(), next_wait_event_deadline()),
+            combine_deadline(
+                combine_deadline(next_input_deadline(), next_wait_event_deadline()),
+                crate::net::next_deadline(),
+            ),
         );
         if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
             continue;
