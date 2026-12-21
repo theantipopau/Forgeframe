@@ -202,7 +202,6 @@ pub unsafe fn outl(port: u16, value: u32) {
 /// # Safety
 /// Same contract as [`inb`].
 #[inline]
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
 pub unsafe fn inl(port: u16) -> u32 {
     let value: u32;
     // SAFETY: `in` reads DX into EAX. No memory is accessed, no flags change.

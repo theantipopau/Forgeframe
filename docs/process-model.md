@@ -924,7 +924,8 @@ and system over-limit refusals and no leaks.
 - **Counters.** `SysInfo` fields 20..30 expose frames received/transmitted,
   frames dropped (processing drops plus bounded-queue full drops), bad
   checksum, malformed, ARP requests/replies/cache hits/cache misses/expiries
-  and fragments refused (240 bytes, 30 fields).
+  and fragments refused. M5B-2 appends configuration fields 30..39; `SysInfo`
+  is 320 bytes (40 fields).
 - **Gate.** The `m5b-gate-test` image runs at 256 MiB and 512 MiB with user-mode
   slirp, a localhost socket peer on a hub and a pcap filter-dump on the device
   port: ARP resolves the gateway, ping to the gateway gets a reply, the kernel
@@ -1169,8 +1170,9 @@ and system over-limit refusals and no leaks.
   ticks, exposed through `SYS_SYSINFO` as `wall_time_seconds`,
   `wall_time_fraction_ticks`, `timezone_offset_minutes` and
   `wall_time_rtc_valid`; the stabilisation change adds `serial_dropped` as
-  field 19; M5B adds eleven network counters as fields 20..30 (240-byte
-  struct, 30 `u64` fields, no padding). The
+  field 19; M5B adds eleven network counters as fields 20..30 and M5B-2 adds
+  ten configuration fields as fields 30..39 (320-byte struct, 40 `u64`
+  fields, no padding). The
   boot option `forgeframe.tz=UTC|+HH:MM|-HH:MM` selects a fixed offset in
   -12:00..+14:00 (default +10:00 (AEST, Queensland; fixed offset, no daylight
   saving)); malformed or out-of-range values are logged as

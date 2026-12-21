@@ -45,7 +45,9 @@ mod input;
 mod ioapic;
 mod keyboard;
 mod ps2mouse;
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
+// virtio-net and the M5B-2 network stack are built into every kernel, and the
+// driver depends on PCI enumeration, so `pci` is always compiled (including
+// qemu-test-exit builds without a gate feature).
 #[cfg_attr(not(feature = "m3c-gate-test"), allow(dead_code))]
 mod pci;
 #[cfg(feature = "m3c-gate-test")]
