@@ -53,7 +53,7 @@ use crate::vfs;
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 use crate::timer;
 
@@ -186,6 +186,7 @@ struct Pcb {
     pipe_ptr: u64,
     pipe_len: u64,
     is_compositor: bool,
+    is_shell: bool,
     channel_pending: bool,
     channel_ptr: u64,
     sleep_deadline: u64,
@@ -267,6 +268,7 @@ impl Pcb {
         pipe_ptr: 0,
         pipe_len: 0,
         is_compositor: false,
+        is_shell: false,
         channel_pending: false,
         channel_ptr: 0,
         sleep_deadline: 0,
@@ -382,7 +384,7 @@ static STRESS_SLEEP_MAX_LATE: AtomicU64 = AtomicU64::new(0);
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
 #[cfg(any(
@@ -393,7 +395,7 @@ static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 #[cfg(any(
@@ -404,7 +406,7 @@ static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 static DISK_TIMEOUT_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
@@ -416,7 +418,7 @@ static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 const DISK_WAIT_TIMEOUT_TICKS: u64 = 200;
 static mut FS_LOCK_HELD: bool = false;
@@ -546,7 +548,7 @@ extern "C" {
         feature = "m4c-gate-test",
         feature = "m4e-gate-test",
         feature = "m4f-gate-test",
-        feature = "m5a-gate-test"
+        feature = "m5a-gate-test", feature = "m5c-gate-test"
     ))]
     fn forgeframe_save_continuation(continuation: *mut KernelContinuation) -> u64;
     fn forgeframe_resume_kernel_continuation(
@@ -660,7 +662,7 @@ pub fn current_root() -> Option<u64> {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn can_block_on_disk() -> bool {
     if heap::in_interrupt_context() {
@@ -681,7 +683,7 @@ pub fn can_block_on_disk() -> bool {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 #[inline(never)]
 pub fn block_current_on_disk(irq_generation: u64) -> bool {
@@ -730,7 +732,7 @@ pub fn block_current_on_disk(irq_generation: u64) -> bool {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 fn complete_disk_waits() {
     let _ = complete_disk_waits_at(crate::timer::ticks());
@@ -746,7 +748,7 @@ fn complete_disk_waits() {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 fn complete_disk_waits_at(now: u64) -> bool {
     let generation = crate::virtio_blk::irq_generation();
@@ -792,7 +794,7 @@ fn complete_disk_waits_at(now: u64) -> bool {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn wake_disk_waiters_from_irq() -> bool {
     complete_disk_waits_at(crate::timer::ticks())
@@ -806,7 +808,7 @@ pub fn wake_disk_waiters_from_irq() -> bool {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn disk_block_count() -> u64 {
     DISK_BLOCKS.load(Ordering::Relaxed)
@@ -820,7 +822,7 @@ pub fn disk_block_count() -> u64 {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn disk_irq_wakeup_count() -> u64 {
     DISK_IRQ_WAKEUPS.load(Ordering::Relaxed)
@@ -834,7 +836,7 @@ pub fn disk_irq_wakeup_count() -> u64 {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn disk_timeout_wakeup_count() -> u64 {
     DISK_TIMEOUT_WAKEUPS.load(Ordering::Relaxed)
@@ -848,7 +850,7 @@ pub fn disk_timeout_wakeup_count() -> u64 {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn disk_idle_halt_count() -> u64 {
     DISK_WAIT_HALTS.load(Ordering::Relaxed)
@@ -904,7 +906,7 @@ pub fn zombie_count() -> u64 {
 }
 
 /// Number of runnable processes (excludes the halt-only idle task).
-#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 pub fn ready_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -956,7 +958,7 @@ pub fn init() -> bool {
         feature = "m4a-crash-test",
         feature = "m4b-gate-test",
         feature = "m4d-gate-test",
-        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"
+        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"
     ))]
     crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
@@ -1002,7 +1004,20 @@ pub fn spawn(
     case: u64,
     parent_pid: u64,
 ) -> Result<u64, SpawnError> {
-    spawn_configured(name, image, elf_label, case, parent_pid, None, 0, false)
+    spawn_configured(name, image, elf_label, case, parent_pid, None, 0, false, false)
+}
+
+/// M5C: spawn a process with the shell role (may shut down/restart and kill
+/// non-system processes). The supervisor uses this for the shell.
+#[allow(dead_code)]
+pub fn spawn_shell(
+    name: &'static str,
+    image: &[u8],
+    elf_label: &'static str,
+    case: u64,
+    parent_pid: u64,
+) -> Result<u64, SpawnError> {
+    spawn_configured(name, image, elf_label, case, parent_pid, None, 0, false, true)
 }
 
 /// Spawn the first process with the M4A compositor role. A second call spawns
@@ -1015,7 +1030,7 @@ pub fn spawn_compositor(
     case: u64,
     parent_pid: u64,
 ) -> Result<u64, SpawnError> {
-    spawn_configured(name, image, elf_label, case, parent_pid, None, 0, true)
+    spawn_configured(name, image, elf_label, case, parent_pid, None, 0, true, false)
 }
 
 /// M3E spawn path with an optional argument page. The existing internal
@@ -1029,6 +1044,7 @@ fn spawn_configured(
     args_page: Option<&[u8; process::USER_ARG_PAGE_SIZE]>,
     argc: u64,
     compositor_role: bool,
+    shell_role: bool,
 ) -> Result<u64, SpawnError> {
     if !INITIALIZED.load(Ordering::SeqCst) {
         return Err(SpawnError::Invariant("scheduler-uninitialised"));
@@ -1118,6 +1134,7 @@ fn spawn_configured(
             false
         };
         pcb.is_compositor = assigned;
+        pcb.is_shell = shell_role;
         if compositor_role {
             kprintln!(
                 "FORGEFRAME: m4a compositor role pid={} slot={} assigned={}",
@@ -1464,7 +1481,7 @@ fn spawn_program(
     };
     let image = unsafe { core::slice::from_raw_parts(elf_pointer as *const u8, size) };
     let arg_page = unsafe { &*core::ptr::addr_of!(SPAWN_ARG_PAGE) };
-    match spawn_configured("disk-program", image, "disk.elf", 0, pid, Some(arg_page), argc, false) {
+    match spawn_configured("disk-program", image, "disk.elf", 0, pid, Some(arg_page), argc, false, false) {
         Ok(child) => {
             if let Some(bindings) = bindings {
                 if let Some(child_slot) = slot_for_pid(child) {
@@ -3221,6 +3238,90 @@ pub fn syscall_kill_current(frame: &SyscallFrame) -> u64 {
     0
 }
 
+fn stop_compositor_for_shutdown() -> bool {
+    for slot in 0..MAX_PROCESSES {
+        let stop = {
+            let pcb = pcb_ref(slot);
+            pcb.is_compositor
+                && pcb.state != ProcessState::Empty
+                && pcb.state != ProcessState::Zombie
+        };
+        if stop {
+            let pid = pcb_ref(slot).pid;
+            mark_zombie(slot, 0, false, "shutdown-stop");
+            kprintln!(
+                "FORGEFRAME: m5c shutdown compositor pid={} stopped=yes reason=clean-stop",
+                pid
+            );
+            return true;
+        }
+    }
+    false
+}
+
+/// M5C shutdown(mode): 1 = power off, 2 = restart. Allowed only for the shell
+/// role; every other caller gets -3. Flushes/unmounts FAT32 cleanly, stops the
+/// compositor, logs the path, then powers off or resets the machine.
+pub fn syscall_shutdown_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("shutdown without a running process");
+    }
+    let (pid, is_shell) = {
+        let pcb = pcb_ref(slot);
+        (pcb.pid, pcb.is_shell)
+    };
+    if !is_shell {
+        kprintln!(
+            "FORGEFRAME: m5c shutdown refused pid={} reason=not-shell ret=-3",
+            pid
+        );
+        return E_NOT_PERMITTED;
+    }
+    let mode = frame.rdi;
+    if mode != 1 && mode != 2 {
+        kprintln!(
+            "FORGEFRAME: m5c shutdown refused pid={} reason=bad-mode mode={} ret=-1",
+            pid, mode
+        );
+        return E_INVALID_ARGUMENT;
+    }
+    let mode_name = if mode == 1 { "power-off" } else { "restart" };
+    kprintln!(
+        "FORGEFRAME: m5c shutdown start pid={} mode={} action=flush-fat32-clean",
+        pid, mode_name
+    );
+    let fat = match crate::fat32::flush_runtime() {
+        Ok(()) => "flushed",
+        Err(reason) => {
+            kprintln!("FORGEFRAME: m5c shutdown fat-flush result=skipped reason={}", reason);
+            "skipped"
+        }
+    };
+    let clean = match crate::fat32::unmount_clean() {
+        Ok(()) => "yes",
+        Err(reason) => {
+            kprintln!("FORGEFRAME: m5c shutdown fat-unmount result=skipped reason={}", reason);
+            "no"
+        }
+    };
+    let compositor_stopped = stop_compositor_for_shutdown();
+    kprintln!(
+        "FORGEFRAME: m5c shutdown prepared pid={} mode={} fat-flush={} fat-clean={} compositor-stopped={} action={}",
+        pid,
+        mode_name,
+        fat,
+        clean,
+        yes_no(compositor_stopped),
+        mode_name
+    );
+    if mode == 1 {
+        crate::acpi::power_off()
+    } else {
+        crate::acpi::restart()
+    }
+}
+
 /// Close every open descriptor on process exit or fault, releasing pipe end
 /// references and waking the opposite ends. No allocation, no frames.
 fn close_open_fds(slot: usize, reason: &'static str) -> usize {
@@ -3930,7 +4031,7 @@ fn scheduler_loop(
             feature = "m4c-gate-test",
             feature = "m4e-gate-test",
             feature = "m4f-gate-test",
-            feature = "m5a-gate-test"
+            feature = "m5a-gate-test", feature = "m5c-gate-test"
         ))]
         complete_disk_waits();
         if let Some(pid) = stop_pid {
@@ -4019,7 +4120,7 @@ pub fn run_for_ticks(ticks: u64) {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
@@ -4035,7 +4136,7 @@ pub fn run_until_all_blocked() {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
@@ -4144,7 +4245,7 @@ pub fn idle_forever() -> ! {
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();
@@ -4179,3 +4280,4 @@ pub fn stress_sleep_stats() -> (u64, u64) {
 pub fn total_switches() -> u64 {
     TOTAL_SWITCHES.load(Ordering::Relaxed)
 }
+

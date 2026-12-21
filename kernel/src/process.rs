@@ -181,6 +181,8 @@ pub const SYS_SPAWN_STDIO: u64 = 32;
 pub const SYS_KILL: u64 = 33;
 /// M5C filesystem metadata: stat(path_ptr, path_len, stat_ptr) -> 0.
 pub const SYS_STAT: u64 = 34;
+/// M5C shutdown(mode): 1 power off, 2 restart. Shell role only, else -3.
+pub const SYS_SHUTDOWN: u64 = 35;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -327,6 +329,7 @@ pub fn kill_status(reason: &'static str) -> u64 {
         "invalid-opcode" => 11,
         "general-protection" => 12,
         "killed-by-parent" => 13,
+        "shutdown-stop" => 15,
         _ => 63,
     };
     CRASH_STATUS_BASE | code
@@ -1140,6 +1143,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_KILL => {
             if scheduled {
                 crate::sched::syscall_kill_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_SHUTDOWN => {
+            if scheduled {
+                crate::sched::syscall_shutdown_current(frame)
             } else {
                 E_NOT_PERMITTED
             }

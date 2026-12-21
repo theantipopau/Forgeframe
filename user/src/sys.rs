@@ -27,6 +27,7 @@ pub const SYS_FSYNC: u64 = 14;
 pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
 pub const SYS_STAT: u64 = 34;
+pub const SYS_SHUTDOWN: u64 = 35;
 /// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
 pub const SYS_SPAWN: u64 = 17;
 /// M4A shared-memory, handle, channel and framebuffer syscalls.
@@ -515,6 +516,12 @@ pub fn stat(path: &[u8], out: &mut VfsStat) -> i64 {
             out as *mut VfsStat as u64,
         ) as i64
     }
+}
+
+/// M5C shutdown: mode 1 = power off, 2 = restart. Shell role only.
+pub fn shutdown(mode: u64) -> i64 {
+    // SAFETY: one argument syscall.
+    unsafe { syscall3(SYS_SHUTDOWN, mode, 0, 0) as i64 }
 }
 
 pub fn unlink(path: &[u8]) -> i64 {
