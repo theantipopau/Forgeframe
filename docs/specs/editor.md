@@ -26,9 +26,22 @@ All logical coordinates scale with the compositor display scale.
   1-based line and column numbers, and columns count UTF-8 characters.
 - **Selection:** hold Shift with movement keys and Home/End, or drag with the
   left mouse button. A normal click or non-Shift move clears the selection.
-- **Clipboard:** Cut (`Ctrl+X`), Copy (`Ctrl+C`) and Paste (`Ctrl+V`) use an
-  in-app clipboard owned by the Editor process until a system clipboard
-  exists. The clipboard holds up to 64 KiB.
+- **Clipboard:** Cut (`Ctrl+X`), Copy (`Ctrl+C`), Paste (`Ctrl+V`) and
+  Select All (`Ctrl+A`) use the shared desktop clipboard service in the
+  compositor. The clipboard holds plain UTF-8 text up to 4096 bytes, has an
+  explicit owner process and is cleared when the owner exits. Editor sends
+  its text through its own 4 KiB shared-memory page; the compositor maps a
+  copy and never reads Editor memory. Paste is asynchronous: Editor requests
+  the text, then applies `MSG_CLIPBOARD_DATA`. An empty clipboard logs
+  `paste bytes=0` and shows `Clipboard is empty`.
+- **Context menu:** right-click inside the text area opens a four-item menu
+  (Cut, Copy, Paste, Select All) drawn with the shared toolkit `ContextMenu`
+  component and theme tokens. The selection is kept. Up/Down moves the
+  highlight, Enter activates, Escape closes, and a left click outside the menu
+  or a focus change closes it. The menu is clamped to the window bounds.
+- **Shortcuts:** `Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+S`,
+  `Ctrl+Shift+S` (Save As), `Ctrl+Z` and `Ctrl+Y` are active in Editor; the
+  Edit and File menus keep working.
 - **Undo/redo:** `Ctrl+Z` and `Ctrl+Y` (also Edit menu). Up to 16 operations
   per stack are kept as byte deltas. Each stack has a 12 KiB data slab; when
   the slab is full the oldest undo or redo entries are dropped. A single
@@ -53,11 +66,12 @@ All logical coordinates scale with the compositor display scale.
 - **`/ram` files:** files under `/ram` open read-only. Editing is refused with
   `Read-only: use Save As`, and Save opens Save As to write a copy under
   `/disk`. After a successful Save As the document becomes that `/disk` file.
-- **Opening from Files:** Files launches `/disk/bin/editor` with the selected
-  path as its argument for `.txt` and `.cfg` files (extension matched without
-  case). Other file types keep the Files no-app message. If the Editor ELF is
-  missing or cannot be started, Files logs `editor-error` and shows
-  `Could not start Editor`.
+- **Opening from Files:** the shared association table
+  (`user/src/file_assoc.rs`) maps `.txt` and `.cfg` (extension matched
+  without case) to `/disk/bin/editor`, launched with the selected path as its
+  argument. Other file types use the table's program or unsupported result.
+  If the Editor ELF is missing or cannot be started, Files logs
+  `editor-error` and shows `Could not start Editor`.
 
 ## Size limit
 
@@ -100,7 +114,10 @@ The Editor logs `FORGEFRAME: m4i editor ...` lines: `layout`, `open`,
 `picker-select`, `picker-open`, `picker-save`, `picker-cancel`,
 `select`, `copy`, `cut`, `paste`, `undo`, `redo`, `select-all`, `wrap`,
 `page`, `edit-refused`, `close-request state=prompt|closing`, `prompt-save`,
-`close-cancel`, `close-discard`, `close-save`, and `window-destroy`.
+`close-cancel`, `close-discard`, `close-save`, `window-destroy`, and the M4J
+menu lines `menu open kind=context x=<x> y=<y> items=4`,
+`menu close reason=escape|outside-click|key|focus-lost|close`, and
+`menu action=cut|copy|paste|select-all`.
 
 ## Gate
 

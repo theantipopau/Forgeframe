@@ -127,7 +127,10 @@ implementation may pick names, but the gate must prove the behaviour.
    - A lone Win press and release (no other key held and no Win shortcut fired)
      toggles Start. Win+A toggles Quick Settings and Win+N toggles the
      notification flyout. Win+D closes any open flyout. Win+E, Win+arrows,
-     Win+X and Win+L keep their existing behaviour.
+     Win+X and Win+L keep their existing behaviour. Alt+T cycles dark, light
+     and high-contrast themes as an interim shortcut, temporary until a
+     Settings app exists; the compositor consumes it and never sends it to an
+     app. No other undocumented shortcuts are claimed.
 6. **Wall-clock source.** The taskbar clock and calendar need local wall time.
    The kernel exposes wall time through `SYS_SYSINFO` (M5A: `wall_time_seconds`,
    `wall_time_fraction_ticks`, `timezone_offset_minutes`,
@@ -278,6 +281,8 @@ screenshots to check:
   clock, shows the notification row, row dismissal and Clear all produce the
   empty state and defined focus result;
 - Alt+Tab while a flyout is open closes it with reason `focus`;
+- Alt+T cycles dark, light and high-contrast themes without reaching an app
+  (interim shortcut, temporary until a Settings app exists);
 - clicking a taskbar app button while a flyout is open closes it with reason
   `taskbar` or `launch` and performs the app action;
 - a running app window gets a taskbar button; clicking activates and

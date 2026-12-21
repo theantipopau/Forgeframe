@@ -96,6 +96,28 @@ impl Theme {
     }
 }
 
+impl Theme {
+    /// Shared context-menu fill token used by Files, Editor and Terminal.
+    pub fn menu_fill(&self) -> Color {
+        self.color_surface_alt
+    }
+
+    /// Shared context-menu border token used by Files, Editor and Terminal.
+    pub fn menu_border(&self) -> Color {
+        self.color_border
+    }
+
+    /// Shared context-menu focused-item fill, matching list selection.
+    pub fn menu_selection(&self) -> Color {
+        self.color_selection
+    }
+
+    /// Shared context-menu focused-item text, matching list selection text.
+    pub fn menu_selection_text(&self) -> Color {
+        self.color_selection_text
+    }
+}
+
 pub const DARK: Theme = Theme {
     name: "dark",
     color_bg: 0x001B_2430,
@@ -212,3 +234,13 @@ pub const HIGH_CONTRAST: Theme = Theme {
     motion_normal_ms: 160,
     motion_slow_ms: 220,
 };
+
+/// Map a desktop theme index to the toolkit theme: 0 dark, 1 light,
+/// 2 high-contrast. Other values fall back to dark.
+pub fn from_index(index: u64) -> Theme {
+    match index {
+        1 => LIGHT,
+        2 => HIGH_CONTRAST,
+        _ => DARK,
+    }
+}

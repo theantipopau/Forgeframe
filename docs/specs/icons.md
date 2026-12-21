@@ -168,10 +168,17 @@ by `scripts/logo_asset.py` from the rendered white mark
 These files do not change: `imgs/shell-session.png` and
 `imgs/shell-session-800x600.png` (terminal captures),
 `site/assets/shell-session.webp` and `site/assets/font-specimen.webp`.
-The M4 desktop screenshots (`imgs/desktop.png`, `desktop-start.png`,
+The M4 desktop and app screenshots (`imgs/desktop.png`, `desktop-start.png`,
 `desktop-quick-settings.png`, `desktop-notification.png`, `files-disk.png`,
-`files-copy.png`, `desktop-200.png`) are real QEMU screendumps; their
-`site/assets/*.webp` copies are lossless WebP encodings, not brand renders.
+`files-copy.png`, `terminal-dir-args.png`, `editor-open.png`,
+`editor-unsaved.png`, `desktop-200.png`) are real QEMU screendumps captured
+with the host RTC on a clean sample disk by `scripts/m4j_screenshots.py`, so
+the taskbar shows real time; their `site/assets/*.webp` copies are lossless
+WebP encodings written by the same script, not brand renders. The M4J context
+and arrow-key focused menu screenshots
+(`imgs/{files,editor,terminal}-context{,-light,-high-contrast,-focus,-focus-light,-focus-high-contrast}.png`)
+come from the same clean sample disk and script, showing the Program, TXT
+file and File type column.
 `assets/brand/reference/old-boot-screen.png` and
 `assets/brand/reference/old-wordmark.png` keep the pre-v2 1280x800 QEMU
 capture and the old raster wordmark only for the old-versus-new comparisons

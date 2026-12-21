@@ -80,6 +80,55 @@ high for a `w x h` client buffer. Client content starts at outer
 - Clicking a control button raises and focuses its window first, like a click
   on the title bar.
 
+## M4J desktop integration
+
+- **Right-click routing:** the compositor routes right-button presses to the
+  window under the pointer, raises and focuses it, and logs
+  `FORGEFRAME: m4j compositor right-click owner=<pid> id=<id> x=<x> y=<y>`.
+  The app opens its toolkit context menu. A press on the shell, desktop or
+  taskbar, or any focus change, sends the previously focused app
+  `MSG_POPUP_DISMISS` (`0x800F`) and logs
+  `popup-dismiss owner=<pid> id=<id> reason=outside-click|focus-change`.
+  A window close request closes any open context menu with `reason=close`
+  before the close flow starts.
+- **Clipboard privacy:** only the focused, visible window may read the
+  clipboard, and only after a qualifying user input event (Ctrl+V, a menu
+  activation key, or a left click). One read consumes the grant; focus changes,
+  minimise and window teardown clear it. Refused reads log
+  `FORGEFRAME: m4j clipboard refused action=get requester=<pid> reason=unfocused|minimized|no-input`,
+  close the passed handle and return an empty `MSG_CLIPBOARD_DATA` reply.
+- **Theme selector:** Alt+T cycles dark, light and high-contrast themes. The
+  compositor logs `FORGEFRAME: m4j compositor theme index=<0|1|2> name=<dark|light|high-contrast>`,
+  sends `MSG_THEME` (`0x8010`, arg0 = theme index) to each window owner and
+  repaints its own chrome; the shell and apps redraw in the new theme. The
+  wallpaper follows the theme (dark or light wallpaper; high contrast uses a
+  plain solid `color_bg` from the high-contrast tokens, no pattern). The switch
+  redraws the whole screen once, then returns to idle with 0 pixels copied.
+  Alt+T is an interim shortcut, temporary until a Settings app exists, and is
+  consumed by the compositor so apps never receive it. Context menus in Files,
+  Editor and Terminal all draw from one shared token source (`Theme::menu_fill`,
+  `menu_border`, `menu_selection`, `menu_selection_text`); high-contrast focus
+  matches list selection (yellow fill with black text). Rounded window corners
+  clip only the window and leave the pixels behind them untouched.
+- **Shared clipboard service:** the compositor owns the only clipboard copy:
+  plain UTF-8 text up to 4096 bytes with an explicit owner pid. Apps publish
+  with `MSG_CLIPBOARD_SET` (arg0 = length, one 4 KiB shm handle passed with
+  `MSG_FLAG_PASS_HANDLE`) and read with `MSG_CLIPBOARD_GET` (arg0 = maximum,
+  same handle-pass pattern). The compositor maps the caller's shm object,
+  copies the bytes, unmaps and closes the handle; it never reads app private
+  memory. Replies use `MSG_CLIPBOARD_DATA` (arg0 = bytes, arg1 = owner pid,
+  arg2 = generation); see the privacy rule above. When the owner exits the
+  compositor clears the clipboard (`reason=owner-exit`); shell exit clears it
+  with `reason=session-end`. No kernel change is needed.
+- **File associations:** one table in `user/src/file_assoc.rs` is shared by
+  the desktop file launcher (Files). `.txt` and `.cfg` (case-insensitive) go
+  to `/disk/bin/editor`. Otherwise the file header is checked as a static
+  ELF64 executable and, if it matches, launched through the existing
+  `SYS_SPAWN` path where the kernel ELF loader validates it. Any other file
+  gets the clear no-app status `no app for this file type yet`; an extension
+  such as `.exe` never causes execution.
+- **Drag and drop:** design only; see [`drag-and-drop.md`](drag-and-drop.md).
+
 ## Log lines
 
 The compositor logs:

@@ -19,6 +19,8 @@
 
 #[path = "sys.rs"]
 mod sys;
+#[path = "file_assoc.rs"]
+mod file_assoc;
 #[path = "ui/mod.rs"]
 mod ui;
 
@@ -29,7 +31,9 @@ use ui::font::{self, Font};
 use ui::icons;
 use ui::scale;
 use ui::theme::{self, Theme};
-use ui::widgets::{Button, ButtonState, TextField};
+use ui::widgets::{
+    Button, ButtonState, ContextMenu, TextField, MENU_KEY_ACTIVATE, MENU_KEY_CONSUMED,
+};
 
 global_asm!(
     r#"
@@ -183,6 +187,7 @@ const P_RENAME: u8 = 2;
 const P_COPY: u8 = 3;
 const P_DELETE: u8 = 4;
 const P_CLOSE: u8 = 5;
+const P_PROPERTIES: u8 = 6;
 
 const D_TOOLBAR: u8 = 1;
 const D_ACTIONS: u8 = 2;
@@ -212,6 +217,10 @@ impl Path {
     }
 }
 
+const TYPE_FILE: u8 = 0;
+const TYPE_TEXT: u8 = 1;
+const TYPE_PROGRAM: u8 = 2;
+
 #[derive(Clone, Copy)]
 struct Entry {
     name: [u8; MAX_NAME],
@@ -219,6 +228,7 @@ struct Entry {
     size: u64,
     state: u8,
     is_dir: bool,
+    type_kind: u8,
 }
 
 impl Entry {
@@ -228,6 +238,7 @@ impl Entry {
         size: 0,
         state: 0,
         is_dir: false,
+        type_kind: TYPE_FILE,
     };
 
     fn name_bytes(&self) -> &[u8] {
@@ -257,6 +268,11 @@ struct State {
     copy_dest_name_len: usize,
     copy_dest_path: [u8; PATH_MAX],
     copy_dest_path_len: usize,
+    context: ContextMenu,
+    props_name: [u8; MAX_NAME],
+    props_name_len: usize,
+    props_kind: u8,
+    props_size: u64,
     list_fd: u64,
     scan_index: u64,
     scan_done: bool,
@@ -298,6 +314,11 @@ impl State {
             copy_dest_name_len: 0,
             copy_dest_path: [0; PATH_MAX],
             copy_dest_path_len: 0,
+            context: ContextMenu::new(),
+            props_name: [0; MAX_NAME],
+            props_name_len: 0,
+            props_kind: 0,
+            props_size: 0,
             list_fd: 0,
             scan_index: 0,
             scan_done: false,
@@ -898,6 +919,14 @@ fn log_entry(idx: usize) {
         put(&human[..human_len]);
         put(b"\"");
     }
+    if !entry.is_dir {
+        put(b" type=");
+        put(match entry.type_kind {
+            TYPE_TEXT => b"text",
+            TYPE_PROGRAM => b"program",
+            _ => b"file",
+        });
+    }
     if entry.state == 4 {
         put(b" stat=error");
     }
@@ -1026,10 +1055,17 @@ fn listing_step() -> bool {
                 budget -= 1;
             } else {
                 let _ = sys::close(fd);
-                let s = st();
-                s.stat_fd = 0;
-                s.entries[idx].state = if n < 0 { 4 } else { 3 };
-                s.stat_index += 1;
+                let state = if n < 0 { 4 } else { 3 };
+                {
+                    let s = st();
+                    s.stat_fd = 0;
+                    s.entries[idx].state = state;
+                    s.stat_index += 1;
+                }
+                if state == 3 {
+                    let kind = classify_entry_type(idx);
+                    st().entries[idx].type_kind = kind;
+                }
                 log_entry(idx);
                 return true;
             }
@@ -1068,6 +1104,7 @@ fn open_prompt(prompt: u8, initial: &[u8]) {
     s.hover_btn = BTN_NONE;
     s.hover_row = None;
     s.last_click_index = None;
+    s.context.close();
 }
 
 fn close_prompt() {
@@ -1280,6 +1317,12 @@ fn confirm_prompt() -> u8 {
         unsafe {
             *core::ptr::addr_of_mut!(CLOSE_REQUESTED) = true;
         }
+        return D_FULL;
+    }
+    if prompt == P_PROPERTIES {
+        close_prompt();
+        log_begin();
+        put(b"properties-close\r\n");
         return D_FULL;
     }
     let idx = s.prompt_index;
@@ -1790,29 +1833,6 @@ fn copy_step() -> u8 {
 // Opening entries and child reaping
 // ---------------------------------------------------------------------------
 
-fn has_text_extension(path: &[u8]) -> bool {
-    let len = path.len();
-    if len < 5 {
-        return false;
-    }
-    let mut dot = len;
-    while dot > 0 {
-        if path[dot - 1] == b'/' {
-            return false;
-        }
-        if path[dot - 1] == b'.' {
-            break;
-        }
-        dot -= 1;
-    }
-    if dot == 0 || dot >= len - 1 {
-        return false;
-    }
-    let ext = &path[dot..];
-    (ext.len() == 3 && eq_ignore_ascii(ext, b"txt"))
-        || (ext.len() == 3 && eq_ignore_ascii(ext, b"cfg"))
-}
-
 fn launch_editor(path: &[u8]) -> u8 {
     let _ = poll_children();
     let mut free_slot = 2usize;
@@ -1862,28 +1882,47 @@ fn launch_editor(path: &[u8]) -> u8 {
     D_STATUS
 }
 
-fn is_bin_program(path: &[u8]) -> bool {
-    if path.len() <= 10 || !eq_ignore_ascii(&path[..10], b"/disk/bin/") {
-        return false;
-    }
-    let mut index = 10usize;
-    while index < path.len() {
-        if path[index] == b'/' {
-            return false;
+fn launch_program(path: &[u8]) -> u8 {
+    let _ = poll_children();
+    let mut free_slot = 2usize;
+    let mut slot = 0usize;
+    while slot < 2 {
+        if st().children[slot] == 0 {
+            free_slot = slot;
+            break;
         }
-        index += 1;
+        slot += 1;
     }
-    // Only ELF executables under /disk/bin count as programs; other files
-    // there fall through to the no-app message.
-    let fd = sys::open(path);
-    if fd < 0 {
-        return false;
+    if free_slot == 2 {
+        log_begin();
+        put(b"open path=");
+        put_quoted(path);
+        put(b" result=too-many-children\r\n");
+        set_status(b"A program is already running");
+        return D_STATUS;
     }
-    let fd = fd as u64;
-    let mut magic = [0u8; 4];
-    let n = sys::read(fd, &mut magic);
-    let _ = sys::close(fd);
-    n == 4 && magic == *b"\x7fELF"
+    let argv: [u64; 0] = [];
+    let result = sys::spawn(path, &argv);
+    if result >= 0 {
+        let pid = result as u64;
+        st().children[free_slot] = pid;
+        log_begin();
+        put(b"open path=");
+        put_quoted(path);
+        put(b" result=spawned child=");
+        put_u64(pid);
+        put(b"\r\n");
+        set_status(b"Program started");
+        return D_STATUS;
+    }
+    log_begin();
+    put(b"open path=");
+    put_quoted(path);
+    put(b" result=error code=");
+    put_i64(result);
+    put(b"\r\n");
+    set_status(b"Could not start program");
+    D_STATUS
 }
 
 fn poll_children() -> bool {
@@ -1931,59 +1970,20 @@ fn open_selected() -> u8 {
         navigate_to(&child[..child_len], true, b"open");
         return D_FULL;
     }
-    if is_bin_program(&child[..child_len]) {
-        let _ = poll_children();
-        let mut free_slot = 2usize;
-        let mut slot = 0usize;
-        while slot < 2 {
-            if st().children[slot] == 0 {
-                free_slot = slot;
-                break;
-            }
-            slot += 1;
-        }
-        if free_slot == 2 {
+    match file_assoc::classify(&child[..child_len]) {
+        file_assoc::EDITOR => launch_editor(&child[..child_len]),
+        file_assoc::PROGRAM => launch_program(&child[..child_len]),
+        _ => {
             log_begin();
             put(b"open path=");
             put_quoted(&child[..child_len]);
-            put(b" result=too-many-children\r\n");
-            set_status(b"A program is already running");
-            return D_STATUS;
-        }
-        let argv: [u64; 0] = [];
-        let result = sys::spawn(&child[..child_len], &argv);
-        if result >= 0 {
-            let pid = result as u64;
-            st().children[free_slot] = pid;
-            log_begin();
-            put(b"open path=");
-            put_quoted(&child[..child_len]);
-            put(b" result=spawned child=");
-            put_u64(pid);
+            put(b" result=no-app status=");
+            put_quoted(file_assoc::UNSUPPORTED_STATUS);
             put(b"\r\n");
-            set_status(b"Program started");
-            return D_STATUS;
+            set_status(file_assoc::UNSUPPORTED_STATUS);
+            D_STATUS
         }
-        log_begin();
-        put(b"open path=");
-        put_quoted(&child[..child_len]);
-        put(b" result=error code=");
-        put_i64(result);
-        put(b"\r\n");
-        set_status(b"Could not start program");
-        return D_STATUS;
     }
-    if has_text_extension(&child[..child_len]) {
-        return launch_editor(&child[..child_len]);
-    }
-    log_begin();
-    put(b"open path=");
-    put_quoted(&child[..child_len]);
-    put(b" result=no-app status=");
-    put_quoted(b"no app for this file type yet");
-    put(b"\r\n");
-    set_status(b"no app for this file type yet");
-    D_STATUS
 }
 
 // ---------------------------------------------------------------------------
@@ -2239,7 +2239,7 @@ fn handle_key_down(event: &sys::InputEvent) -> u8 {
         if event.code == 0x1C {
             return confirm_prompt();
         }
-        if s.prompt == P_CLOSE {
+        if s.prompt == P_CLOSE || s.prompt == P_PROPERTIES {
             return 0;
         }
         if event.code == 0x0E {
@@ -2262,6 +2262,30 @@ fn handle_key_down(event: &sys::InputEvent) -> u8 {
             return cancel_copy_ui();
         }
         return 0;
+    }
+
+    if st().context.open {
+        let mut menu = st().context;
+        let was_open = menu.open;
+        let result = menu.handle_key(event.code);
+        let now_open = menu.open;
+        st().context = menu;
+        if result == MENU_KEY_ACTIVATE {
+            if let Some(index) = st().context.activation_index() {
+                return trigger_context_item(index);
+            }
+            return 0;
+        }
+        if result == MENU_KEY_CONSUMED {
+            if was_open && !now_open {
+                log_begin();
+                put(b"menu close reason=escape\r\n");
+            }
+            return D_FULL;
+        }
+        if now_open {
+            return close_context(b"key");
+        }
     }
 
     if event.code == 0x10 && event.mods & (sys::MOD_CTRL | sys::MOD_ALT) == 0 {
@@ -2314,12 +2338,155 @@ fn handle_key_down(event: &sys::InputEvent) -> u8 {
     0
 }
 
+fn open_context(index: usize, x: i64, y: i64) -> u8 {
+    let s = st();
+    if index >= s.entry_count {
+        return 0;
+    }
+    let entry = s.entries[index];
+    s.selected = Some(index);
+    let disk = current_is_disk();
+    let is_dir = entry.is_dir;
+    s.context.set_items(&[
+        (b"Open", true),
+        (b"Copy", disk && !is_dir),
+        (b"Rename", disk),
+        (b"Delete", disk),
+        (b"Properties", true),
+    ]);
+    let bounds = Rect::new(0, 0, win_w(), win_h());
+    s.context.open_at(x, y, p(140), p(24), p(12), bounds);
+    log_begin();
+    put(b"menu open kind=context name=");
+    put_quoted(entry.name_bytes());
+    put(b" index=");
+    put_u64(index as u64);
+    put(b" x=");
+    put_i64(x);
+    put(b" y=");
+    put_i64(y);
+    put(b" items=5\r\n");
+    D_FULL
+}
+
+fn close_context(reason: &[u8]) -> u8 {
+    if !st().context.open {
+        return 0;
+    }
+    st().context.close();
+    log_begin();
+    put(b"menu close reason=");
+    put(reason);
+    put(b"\r\n");
+    D_FULL
+}
+
+fn open_properties() -> u8 {
+    let s = st();
+    let Some(idx) = s.selected else {
+        return 0;
+    };
+    if idx >= s.entry_count {
+        return 0;
+    }
+    let entry = s.entries[idx];
+    let mut child = [0u8; PATH_MAX];
+    let Some(len) = make_child_path(s.path.as_slice(), entry.name_bytes(), &mut child) else {
+        return 0;
+    };
+    let mut size = 0u64;
+    if !entry.is_dir {
+        let fd = sys::open(&child[..len]);
+        if fd >= 0 {
+            let fd = fd as u64;
+            let mut buf = [0u8; 256];
+            loop {
+                let n = sys::read(fd, &mut buf);
+                if n <= 0 {
+                    break;
+                }
+                size += n as u64;
+            }
+            let _ = sys::close(fd);
+        }
+    }
+    s.props_name_len = entry.name_len.min(MAX_NAME);
+    s.props_name[..s.props_name_len].copy_from_slice(&entry.name[..s.props_name_len]);
+    s.props_kind = if entry.is_dir { 1 } else { 0 };
+    s.props_size = size;
+    open_prompt(P_PROPERTIES, b"");
+    log_begin();
+    put(b"properties name=");
+    put_quoted(entry.name_bytes());
+    put(b" kind=");
+    put(if entry.is_dir { b"dir" } else { b"file" });
+    put(b" size=");
+    put_u64(size);
+    put(b"\r\n");
+    D_FULL
+}
+
+fn trigger_context_item(index: usize) -> u8 {
+    st().context.close();
+    match index {
+        0 => {
+            log_begin();
+            put(b"menu action=open\r\n");
+            open_selected()
+        }
+        1 => {
+            log_begin();
+            put(b"menu action=copy\r\n");
+            trigger_action(BTN_COPY)
+        }
+        2 => {
+            log_begin();
+            put(b"menu action=rename\r\n");
+            trigger_action(BTN_RENAME)
+        }
+        3 => {
+            log_begin();
+            put(b"menu action=delete\r\n");
+            trigger_action(BTN_DELETE)
+        }
+        4 => {
+            log_begin();
+            put(b"menu action=properties\r\n");
+            open_properties()
+        }
+        _ => 0,
+    }
+}
+
+fn handle_right_click(x: i64, y: i64) -> u8 {
+    if modal_active() {
+        return 0;
+    }
+    if st().context.open {
+        let _ = close_context(b"outside-click");
+    }
+    if x < list_x() || x >= list_x() + list_w() {
+        return 0;
+    }
+    let s = st();
+    let Some(index) = row_at(y, s.scroll, s.entry_count) else {
+        return 0;
+    };
+    open_context(index, x, y)
+}
+
 fn handle_input(message: &sys::Message) -> u8 {
     let event = decode_input(message);
     match event.kind {
         sys::INPUT_MOUSE_MOVE => {
             let x = event.dx as i64;
             let y = event.dy as i64;
+            if st().context.open {
+                let mut menu = st().context;
+                let changed = menu.hover_at(x, y);
+                st().context = menu;
+                return if changed { D_FULL } else { 0 };
+            }
             let s = st();
             let old_btn = s.hover_btn;
             let old_row = s.hover_row;
@@ -2345,11 +2512,22 @@ fn handle_input(message: &sys::Message) -> u8 {
             dirty
         }
         sys::INPUT_MOUSE_DOWN => {
+            let x = event.dx as i64;
+            let y = event.dy as i64;
+            if event.code == sys::MOUSE_RIGHT {
+                return handle_right_click(x, y);
+            }
             if event.code != 0 {
                 return 0;
             }
-            let x = event.dx as i64;
-            let y = event.dy as i64;
+            if st().context.open {
+                let menu = st().context;
+                let row = menu.row_at(x, y);
+                if let Some(index) = row {
+                    return trigger_context_item(index);
+                }
+                return close_context(b"outside-click");
+            }
             handle_mouse_down(x, y)
         }
         sys::INPUT_MOUSE_WHEEL => {
@@ -2645,25 +2823,43 @@ fn draw_sidebar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
     draw_side_item(canvas, font, theme, ram_item_rect(), b"/ram", ram_selected);
 }
 
+fn classify_entry_type(idx: usize) -> u8 {
+    let s = st();
+    if idx >= s.entry_count {
+        return TYPE_FILE;
+    }
+    let entry = s.entries[idx];
+    let mut child = [0u8; PATH_MAX];
+    let Some(child_len) = make_child_path(s.path.as_slice(), entry.name_bytes(), &mut child) else {
+        return TYPE_FILE;
+    };
+    match file_assoc::classify(&child[..child_len]) {
+        file_assoc::PROGRAM => TYPE_PROGRAM,
+        file_assoc::EDITOR => {
+            let name = entry.name_bytes();
+            let mut index = name.len();
+            while index > 0 && name[index - 1] != b'.' {
+                index -= 1;
+            }
+            let ext = &name[index..];
+            if eq_ignore_ascii(ext, b"txt") {
+                TYPE_TEXT
+            } else {
+                TYPE_FILE
+            }
+        }
+        _ => TYPE_FILE,
+    }
+}
+
 fn entry_type_text(entry: &Entry) -> &'static [u8] {
     if entry.is_dir {
         return b"Folder";
     }
-    if entry.state != 3 {
-        return b"File";
-    }
-    let name = entry.name_bytes();
-    let mut index = name.len();
-    while index > 0 && name[index - 1] != b'.' {
-        index -= 1;
-    }
-    let ext = &name[index..];
-    if eq_ignore_ascii(ext, b"txt") {
-        b"TXT file"
-    } else if eq_ignore_ascii(ext, b"bin") {
-        b"BIN file"
-    } else {
-        b"File"
+    match entry.type_kind {
+        TYPE_TEXT => b"TXT file",
+        TYPE_PROGRAM => b"Program",
+        _ => b"File",
     }
 }
 
@@ -3028,6 +3224,52 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             body_scale,
             theme.color_text_muted,
         );
+    } else if prompt == P_PROPERTIES {
+        font::draw_text_clipped(
+            canvas,
+            font,
+            p(96),
+            p(154),
+            &state.props_name[..state.props_name_len],
+            body_scale,
+            theme.color_text,
+            Rect::new(p(96), p(150), p(320), p(22)),
+        );
+        font::draw_text(
+            canvas,
+            font,
+            p(96),
+            p(178),
+            if state.props_kind == 1 {
+                b"Kind: Folder"
+            } else {
+                b"Kind: File"
+            },
+            body_scale,
+            theme.color_text_muted,
+        );
+        let mut info = [0u8; 48];
+        let mut len = 0usize;
+        for &byte in b"Size: " {
+            info[len] = byte;
+            len += 1;
+        }
+        len += size_text(state.props_size, &mut info[len..]);
+        for &byte in b" bytes" {
+            if len < info.len() {
+                info[len] = byte;
+                len += 1;
+            }
+        }
+        font::draw_text(
+            canvas,
+            font,
+            p(96),
+            p(198),
+            &info[..len],
+            body_scale,
+            theme.color_text_muted,
+        );
     } else {
         font::draw_text(
             canvas,
@@ -3047,7 +3289,13 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         state,
         BTN_CONFIRM,
         modal_confirm_rect(),
-        if prompt == P_CLOSE { b"Close" } else { b"Confirm" },
+        if prompt == P_CLOSE {
+            b"Close"
+        } else if prompt == P_PROPERTIES {
+            b"OK"
+        } else {
+            b"Confirm"
+        },
         true,
     );
     draw_button(
@@ -3071,6 +3319,10 @@ fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
     draw_status(canvas, font, theme, state);
     if state.prompt != P_NONE || state.copy_active {
         draw_modal(canvas, font, theme, state);
+    }
+    if state.context.open {
+        let ctx = state.context;
+        ctx.draw(canvas, font, theme);
     }
 }
 
@@ -3134,9 +3386,17 @@ fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme, bits: u8) {
     }
 }
 
-fn dispatch_message(client: &WindowClient, message: &sys::Message) -> u8 {
+fn dispatch_message(client: &WindowClient, theme: &mut Theme, message: &sys::Message) -> u8 {
     if message.kind == sys::MSG_ACK {
         return D_ACK;
+    }
+    if message.kind == sys::MSG_THEME {
+        *theme = theme::from_index(message.arg0).scaled(scale::percent());
+        log_begin();
+        put(b"theme name=");
+        put(theme.name.as_bytes());
+        put(b"\r\n");
+        return D_FULL;
     }
     if message.kind == sys::MSG_PEER_GONE {
         log_begin();
@@ -3144,6 +3404,7 @@ fn dispatch_message(client: &WindowClient, message: &sys::Message) -> u8 {
         sys::exit(5);
     }
     if message.kind == sys::MSG_WINDOW_CLOSE {
+        let _ = close_context(b"close");
         let s = st();
         if s.copy_active {
             // The close needs a user decision: acknowledge it so the
@@ -3165,6 +3426,9 @@ fn dispatch_message(client: &WindowClient, message: &sys::Message) -> u8 {
             *core::ptr::addr_of_mut!(CLOSE_REQUESTED) = true;
         }
         return 0;
+    }
+    if message.kind == sys::MSG_POPUP_DISMISS {
+        return close_context(b"focus-lost");
     }
     if message.kind == sys::MSG_INPUT {
         let _ = poll_children();
@@ -3207,7 +3471,7 @@ fn run_files() -> ! {
     let font = font::embedded_font();
     *file_icons_mut() = icons::embedded();
     log_icons();
-    let theme = theme::DARK.scaled(scale::percent());
+    let mut theme = theme::DARK.scaled(scale::percent());
     {
         let s = st();
         s.path.bytes[..5].copy_from_slice(b"/disk");
@@ -3269,7 +3533,7 @@ fn run_files() -> ! {
                     put(b"recv-error\r\n");
                     sys::exit(4);
                 }
-                let bits = dispatch_message(&client, &message);
+                let bits = dispatch_message(&client, &mut theme, &message);
                 if bits & D_ACK != 0 {
                     awaiting_ack = false;
                 }
@@ -3288,7 +3552,7 @@ fn run_files() -> ! {
                 put(b"recv-error\r\n");
                 sys::exit(4);
             }
-            let bits = dispatch_message(&client, &message);
+            let bits = dispatch_message(&client, &mut theme, &message);
             if bits & D_ACK != 0 {
                 awaiting_ack = false;
             }

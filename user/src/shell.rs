@@ -1162,7 +1162,7 @@ fn draw_placeholder(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, co
             // Generic running window.
             canvas.stroke_rounded_rect(x + off + unit, y + off + 2 * unit, 14 * unit, 12 * unit, 2 * unit, color);
             icon_rect(canvas, x, y, unit, off, 2, 3, 12, 3, color);
-            icon_rect(canvas, x, y, unit, off, 4, 4, 2, 1, theme::DARK.color_surface);
+            icon_rect(canvas, x, y, unit, off, 4, 4, 2, 1, th().color_surface);
         }
         7 => {
             // Start mark: four panes.
@@ -3847,6 +3847,24 @@ fn handle_notify_message(message: &sys::Message) {
     add_notif(&title[..tl], &body[..bl]);
 }
 
+fn apply_theme(index: u64) {
+    *th_mut() = theme::from_index(index).scaled(scale::percent());
+    let mut i = 0usize;
+    while i < 4 {
+        let id = (i + 1) as u8;
+        redraw_surface(id);
+        let surface = st().surfaces[i];
+        if surface.w > 0 && surface.h > 0 {
+            let _ = send_update_rect(id, Rect::new(0, 0, surface.w, surface.h));
+        }
+        i += 1;
+    }
+    log_begin();
+    put(b"theme name=");
+    put(th().name.as_bytes());
+    put(b"\r\n");
+}
+
 fn handle_message(message: &sys::Message) {
     match message.kind {
         sys::MSG_SHELL_SCREEN => {}
@@ -3863,6 +3881,7 @@ fn handle_message(message: &sys::Message) {
             }
         }
         sys::MSG_SHELL_COMMAND => handle_shell_command(message.arg0),
+        sys::MSG_THEME => apply_theme(message.arg0),
         sys::MSG_SHELL_NOTIFY => handle_notify_message(message),
         sys::MSG_SHELL_REAP => handle_reap(message.arg0),
         sys::MSG_INPUT => handle_input(message),

@@ -98,6 +98,10 @@ name = "forgeframe-m4h-silent"
 path = "src/m4h_silent.rs"
 
 [[bin]]
+name = "forgeframe-m4j-clip-probe"
+path = "src/m4j_clip_probe.rs"
+
+[[bin]]
 name = "forgeframe-editor"
 path = "src/editor.rs"
 
@@ -135,3 +139,12 @@ inherits = "release"
 opt-level = "z"
 codegen-units = 1
 strip = true
+
+# Compositor is size-optimized so its ELF stays under the kernel 64-page
+# (256 KiB) image limit with the M4J clipboard service included.
+[profile.compositor]
+inherits = "release"
+opt-level = "s"
+codegen-units = 1
+strip = true
+overflow-checks = false

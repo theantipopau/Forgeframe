@@ -1921,6 +1921,39 @@ echo ""
 echo "M4I: PASS (Editor app, Files launch for .txt/.cfg, screenshots, host FAT32 checks)"
 
 # ---------------------------------------------------------------------------
+# M4J: Desktop usability (shared clipboard, context menus, shortcuts, file
+# associations, drag-and-drop design doc, host FAT32 check).
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4J Desktop usability gate: build user programs and desktop image =="
+if ! ./scripts/build-user.sh; then
+    echo "M4J GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4J GATE: FAIL (desktop image build)"
+    exit 1
+fi
+echo ""
+echo "== M4J Desktop usability gate: QMP flow, screenshots, host FAT32 check =="
+python -u scripts/m4j_test.py \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --resolution 1280x800 \
+    --log-prefix "$RUN_DIR/m4j-gate" \
+    --png-prefix "$RUN_DIR/screenshots/m4j-gate" \
+    --scratch "$RUN_DIR/m4j-scratch.img" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4J GATE: FAIL (see $RUN_DIR/m4j-gate.log, $RUN_DIR/m4j-gate-fat32.json and $RUN_DIR/screenshots/m4j-gate/)"
+    exit 1
+fi
+echo ""
+echo "M4J GATE: PASS (shared clipboard Editor/Terminal and owner exit; Files/Editor/Terminal context menus with mouse and keyboard and screenshots; Editor shortcuts and Save As; Terminal Ctrl+V paste and Ctrl+C cancel-line; central file associations and unsupported message; focus isolation; no leak errors; host FAT32 check)"
+echo ""
+echo "M4J: PASS (desktop usability, screenshots, host FAT32 checks)"
+
 # M4H: window close protocol, Terminal app, Files close confirmation and the
 # bounded non-responsive close timeout.
 # ---------------------------------------------------------------------------

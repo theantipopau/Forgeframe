@@ -485,6 +485,295 @@ impl List {
     }
 }
 
+pub const MAX_CONTEXT_ITEMS: usize = 8;
+pub const MENU_KEY_NONE: u8 = 0;
+pub const MENU_KEY_CONSUMED: u8 = 1;
+pub const MENU_KEY_ACTIVATE: u8 = 2;
+
+/// Shared right-click context menu used by Files, Editor and Terminal.
+/// It draws only with theme tokens, keeps its rectangle inside the bounds
+/// passed to `open_at`, supports mouse hover and keyboard navigation, and
+/// closes on Escape or when the app reports an outside click.
+#[derive(Clone, Copy)]
+pub struct ContextMenu {
+    pub open: bool,
+    pub rect: Rect,
+    items: [&'static [u8]; MAX_CONTEXT_ITEMS],
+    enabled: [bool; MAX_CONTEXT_ITEMS],
+    count: usize,
+    pub selected: usize,
+    pub has_selection: bool,
+    pub hover: Option<usize>,
+    pub row_h: i64,
+    pub label_pad: i64,
+}
+
+impl ContextMenu {
+    pub const fn new() -> Self {
+        Self {
+            open: false,
+            rect: Rect::EMPTY,
+            items: [&[]; MAX_CONTEXT_ITEMS],
+            enabled: [true; MAX_CONTEXT_ITEMS],
+            count: 0,
+            selected: 0,
+            has_selection: false,
+            hover: None,
+            row_h: 24,
+            label_pad: 10,
+        }
+    }
+
+    pub fn set_items(&mut self, items: &[(&'static [u8], bool)]) {
+        let mut count = 0usize;
+        while count < items.len() && count < MAX_CONTEXT_ITEMS {
+            self.items[count] = items[count].0;
+            self.enabled[count] = items[count].1;
+            count += 1;
+        }
+        self.count = count;
+    }
+
+    /// Open the menu at (x, y), clamped so the whole menu stays inside
+    /// `bounds` (the window client area, which is always on screen).
+    pub fn open_at(
+        &mut self,
+        x: i64,
+        y: i64,
+        width: i64,
+        row_h: i64,
+        label_pad: i64,
+        bounds: Rect,
+    ) {
+        if self.count == 0 {
+            self.open = false;
+            return;
+        }
+        let row_h = row_h.max(1);
+        let w = width.min(bounds.w.max(1)).max(1);
+        let h = ((self.count as i64) * row_h).min(bounds.h.max(1)).max(1);
+        let mut mx = x;
+        let mut my = y;
+        if mx + w > bounds.x + bounds.w {
+            mx = bounds.x + bounds.w - w;
+        }
+        if my + h > bounds.y + bounds.h {
+            my = bounds.y + bounds.h - h;
+        }
+        if mx < bounds.x {
+            mx = bounds.x;
+        }
+        if my < bounds.y {
+            my = bounds.y;
+        }
+        self.rect = Rect::new(mx, my, w, h);
+        self.row_h = row_h;
+        self.label_pad = label_pad;
+        self.selected = 0;
+        self.has_selection = false;
+        self.hover = None;
+        self.open = true;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.has_selection = false;
+        self.hover = None;
+    }
+
+    pub fn is_enabled(&self, index: usize) -> bool {
+        index < self.count && self.enabled[index]
+    }
+
+    pub fn row_at(&self, x: i64, y: i64) -> Option<usize> {
+        if !self.open || !self.rect.contains(x, y) {
+            return None;
+        }
+        let row = ((y - self.rect.y) / self.row_h.max(1)) as usize;
+        if row < self.count && self.enabled[row] {
+            Some(row)
+        } else {
+            None
+        }
+    }
+
+    pub fn hover_at(&mut self, x: i64, y: i64) -> bool {
+        let next = self.row_at(x, y);
+        if next != self.hover {
+            self.hover = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn activation_index(&self) -> Option<usize> {
+        if self.has_selection {
+            if self.is_enabled(self.selected) {
+                return Some(self.selected);
+            }
+            return None;
+        }
+        if let Some(index) = self.hover {
+            if self.is_enabled(index) {
+                return Some(index);
+            }
+        }
+        let mut index = 0usize;
+        while index < self.count {
+            if self.enabled[index] {
+                return Some(index);
+            }
+            index += 1;
+        }
+        None
+    }
+
+    fn first_enabled(&self) -> Option<usize> {
+        let mut index = 0usize;
+        while index < self.count {
+            if self.enabled[index] {
+                return Some(index);
+            }
+            index += 1;
+        }
+        None
+    }
+
+    fn last_enabled(&self) -> Option<usize> {
+        let mut index = self.count;
+        while index > 0 {
+            index -= 1;
+            if self.enabled[index] {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    fn step(&mut self, delta: i64) {
+        if !self.has_selection {
+            let index = if delta < 0 {
+                self.last_enabled()
+            } else {
+                self.first_enabled()
+            };
+            if let Some(index) = index {
+                self.selected = index;
+                self.has_selection = true;
+            }
+            return;
+        }
+        let mut index = self.selected as i64;
+        loop {
+            index += delta;
+            if index < 0 || index >= self.count as i64 {
+                return;
+            }
+            if self.enabled[index as usize] {
+                self.selected = index as usize;
+                return;
+            }
+        }
+    }
+
+    fn select_edge(&mut self, end: bool) {
+        let index = if end {
+            self.last_enabled()
+        } else {
+            self.first_enabled()
+        };
+        if let Some(index) = index {
+            self.selected = index;
+            self.has_selection = true;
+        }
+    }
+
+    /// Keyboard navigation: Escape closes, Up/Down/Home/End move the
+    /// highlight over enabled items, Enter/Space activates the highlight.
+    pub fn handle_key(&mut self, code: u32) -> u8 {
+        if !self.open {
+            return MENU_KEY_NONE;
+        }
+        match code {
+            0x01 => {
+                self.close();
+                MENU_KEY_CONSUMED
+            }
+            0x148 => {
+                self.step(-1);
+                MENU_KEY_CONSUMED
+            }
+            0x150 => {
+                self.step(1);
+                MENU_KEY_CONSUMED
+            }
+            0x147 => {
+                self.select_edge(false);
+                MENU_KEY_CONSUMED
+            }
+            0x14F => {
+                self.select_edge(true);
+                MENU_KEY_CONSUMED
+            }
+            0x1C | 0x39 => {
+                if self.activation_index().is_some() {
+                    MENU_KEY_ACTIVATE
+                } else {
+                    MENU_KEY_CONSUMED
+                }
+            }
+            _ => MENU_KEY_NONE,
+        }
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, font: &Font, theme: &Theme) {
+        if !self.open {
+            return;
+        }
+        let r = self.rect;
+        canvas.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.menu_fill());
+        canvas.stroke_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.menu_border());
+        let scale = theme.font_scale_body;
+        let old = canvas.clip();
+        canvas.set_clip(r);
+        let mut index = 0usize;
+        while index < self.count {
+            let row_y = r.y + index as i64 * self.row_h;
+            let highlighted = (self.has_selection && self.selected == index)
+                || self.hover == Some(index);
+            if highlighted && self.enabled[index] {
+                canvas.fill_rect(
+                    r.x + 1,
+                    row_y + 1,
+                    (r.w - 2).max(1),
+                    (self.row_h - 2).max(1),
+                    theme.menu_selection(),
+                );
+            }
+            let color = if !self.enabled[index] {
+                theme.color_text_muted
+            } else if highlighted {
+                theme.menu_selection_text()
+            } else {
+                theme.color_text
+            };
+            let ty = row_y + (self.row_h - font::CELL_HEIGHT * scale).max(0) / 2;
+            font::draw_text(
+                canvas,
+                font,
+                r.x + self.label_pad,
+                ty,
+                self.items[index],
+                scale,
+                color,
+            );
+            index += 1;
+        }
+        canvas.set_clip(old);
+    }
+}
+
 pub struct TitleBar;
 
 impl TitleBar {

@@ -21,6 +21,8 @@
 mod sys;
 #[path = "args.rs"]
 mod args;
+#[path = "clipboard.rs"]
+mod clipboard;
 #[path = "ui/mod.rs"]
 mod ui;
 
@@ -30,7 +32,7 @@ use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::scale;
 use ui::theme::{self, Theme};
-use ui::widgets::TextField;
+use ui::widgets::{ContextMenu, TextField, MENU_KEY_ACTIVATE, MENU_KEY_CONSUMED};
 
 global_asm!(
     r#"
@@ -193,8 +195,9 @@ struct State {
     redo_count: usize,
     undo_used: usize,
     redo_used: usize,
-    clipboard: [u8; MAX_FILE],
-    clipboard_len: usize,
+    scratch: [u8; MAX_FILE],
+    paste_pending: bool,
+    context: ContextMenu,
     menu_open: u8,
     picker: Picker,
     prompt: u8,
@@ -229,8 +232,9 @@ impl State {
             redo_count: 0,
             undo_used: 0,
             redo_used: 0,
-            clipboard: [0; MAX_FILE],
-            clipboard_len: 0,
+            scratch: [0; MAX_FILE],
+            paste_pending: false,
+            context: ContextMenu::new(),
             menu_open: MENU_NONE,
             picker: Picker::empty(),
             prompt: 0,
@@ -1133,14 +1137,20 @@ fn copy_selection(s: &mut State) -> bool {
         set_status(b"No selection");
         return false;
     };
-    let count = (end - start).min(MAX_FILE);
-    s.clipboard[..count].copy_from_slice(&s.buf[start..start + count]);
-    s.clipboard_len = count;
+    let count = (end - start).min(MAX_FILE).min(clipboard::MAX);
+    let hash = hash_bytes(&s.buf[start..start + count]);
+    let buf = clipboard::buffer_mut();
+    if buf.len() < count {
+        set_status(b"Clipboard unavailable");
+        return false;
+    }
+    buf[..count].copy_from_slice(&s.buf[start..start + count]);
+    let _ = clipboard::publish(count);
     log_begin();
     put(b"copy bytes=");
     put_u64(count as u64);
     put(b" hash=");
-    put_hex64(hash_bytes(&s.clipboard[..count]));
+    put_hex64(hash);
     put(b"\n");
     return true;
 }
@@ -1155,30 +1165,59 @@ fn cut_selection(s: &mut State) -> bool {
     if !can_edit(s) {
         return false;
     }
-    let count = end - start;
-    s.clipboard[..count].copy_from_slice(&s.buf[start..end]);
-    s.clipboard_len = count;
+    let count = (end - start).min(clipboard::MAX);
+    let hash = hash_bytes(&s.buf[start..start + count]);
+    let buf = clipboard::buffer_mut();
+    if buf.len() < count {
+        set_status(b"Clipboard unavailable");
+        return false;
+    }
+    buf[..count].copy_from_slice(&s.buf[start..start + count]);
+    let _ = clipboard::publish(count);
     let removed = delete_range(s, start, end);
     log_begin();
     put(b"cut bytes=");
     put_u64(count as u64);
     put(b" hash=");
-    put_hex64(hash_bytes(&s.clipboard[..count]));
+    put_hex64(hash);
     put(b"\n");
     removed
 }
 
+/// Ask the desktop clipboard service for its text. The reply arrives as
+/// `MSG_CLIPBOARD_DATA` and is applied by `apply_clipboard_data`.
 fn paste_clipboard(s: &mut State) -> bool {
-    let count = s.clipboard_len.min(MAX_FILE);
-    if count == 0 {
+    if !clipboard::init() || !clipboard::request(MAX_FILE.min(clipboard::MAX)) {
         log_begin();
         put(b"paste bytes=0\n");
         set_status(b"Clipboard is empty");
         return false;
     }
-    if !can_edit(s) {
+    s.paste_pending = true;
+    true
+}
+
+fn apply_clipboard_data(s: &mut State, message: &sys::Message) -> bool {
+    if !s.paste_pending {
         return false;
     }
+    s.paste_pending = false;
+    let len = (message.arg0 as usize)
+        .min(clipboard::MAX)
+        .min(clipboard::buffer().len());
+    if s.prompt != 0 || s.picker.active {
+        return false;
+    }
+    if len == 0 {
+        log_begin();
+        put(b"paste bytes=0\n");
+        set_status(b"Clipboard is empty");
+        return true;
+    }
+    if !can_edit(s) {
+        return true;
+    }
+    let count = len;
     let (start, end) = match selection_bounds(s) {
         Some((a, b)) => (a, b),
         None => (s.cursor, s.cursor),
@@ -1188,15 +1227,14 @@ fn paste_clipboard(s: &mut State) -> bool {
         set_status(b"File is full (max 64 KB)");
         log_begin();
         put(b"edit-refused reason=full\n");
-        return false;
+        return true;
     }
     let _ = push_undo_op(s, start, removed, count, true);
     shift_replace(s, start, removed, count);
-    // Copy from the clipboard byte by byte so source and destination never
-    // alias even if a caller reuses the buffer.
+    let data = clipboard::buffer();
     let mut i = 0usize;
     while i < count {
-        s.buf[start + i] = s.clipboard[i];
+        s.buf[start + i] = data[i];
         i += 1;
     }
     s.cursor = start + count;
@@ -1275,6 +1313,8 @@ fn reset_document(s: &mut State, path: &[u8], readonly: bool) {
     s.undo_used = 0;
     s.redo_used = 0;
     s.menu_open = MENU_NONE;
+    s.context.close();
+    s.paste_pending = false;
     s.dirty = false;
     s.saved_hash = hash_bytes(&s.buf[..s.len]);
     s.title_dirty = true;
@@ -1306,7 +1346,7 @@ fn open_path(s: &mut State, path: &[u8]) -> bool {
     let mut too_large = false;
     while total < MAX_FILE {
         let want = (MAX_FILE - total).min(4096);
-        let n = sys::read(fd, &mut s.clipboard[total..total + want]);
+        let n = sys::read(fd, &mut s.scratch[total..total + want]);
         if n < 0 {
             error_code = n;
             break;
@@ -1351,7 +1391,7 @@ fn open_path(s: &mut State, path: &[u8]) -> bool {
     let len = total;
     let mut copy_index = 0usize;
     while copy_index < len {
-        s.buf[copy_index] = s.clipboard[copy_index];
+        s.buf[copy_index] = s.scratch[copy_index];
         copy_index += 1;
     }
     s.len = len;
@@ -2274,6 +2314,69 @@ fn trigger_edit_item(s: &mut State, item: usize) {
     }
 }
 
+const CTX_WIDTH: i64 = 132;
+const CTX_ROW_H: i64 = 24;
+const CTX_PAD: i64 = 10;
+
+fn open_context(s: &mut State, x: i64, y: i64) -> bool {
+    s.context.set_items(&[
+        (b"Cut", true),
+        (b"Copy", true),
+        (b"Paste", true),
+        (b"Select All", s.len > 0),
+    ]);
+    let bounds = Rect::new(0, 0, win_w(), win_h());
+    s.context
+        .open_at(x, y, p(CTX_WIDTH), p(CTX_ROW_H), p(CTX_PAD), bounds);
+    log_begin();
+    put(b"menu open kind=context x=");
+    put_u64(x as u64);
+    put(b" y=");
+    put_u64(y as u64);
+    put(b" items=4\n");
+    true
+}
+
+fn close_context(s: &mut State, reason: &[u8]) -> bool {
+    if !s.context.open {
+        return false;
+    }
+    s.context.close();
+    log_begin();
+    put(b"menu close reason=");
+    put(reason);
+    put(b"\n");
+    true
+}
+
+fn trigger_context_item(s: &mut State, index: usize) -> bool {
+    s.context.close();
+    match index {
+        0 => {
+            log_begin();
+            put(b"menu action=cut\n");
+            cut_selection(s);
+        }
+        1 => {
+            log_begin();
+            put(b"menu action=copy\n");
+            copy_selection(s);
+        }
+        2 => {
+            log_begin();
+            put(b"menu action=paste\n");
+            paste_clipboard(s);
+        }
+        3 => {
+            log_begin();
+            put(b"menu action=select-all\n");
+            select_all(s);
+        }
+        _ => {}
+    }
+    true
+}
+
 fn prompt_button_at(x: i64, y: i64) -> u8 {
     if sr(PROMPT_SAVE).contains(x, y) {
         1
@@ -2420,6 +2523,28 @@ fn handle_picker_key(s: &mut State, event: &sys::InputEvent) -> bool {
     }
 }
 
+fn handle_right_click(s: &mut State, event: &sys::InputEvent) -> bool {
+    if s.prompt != 0 || s.picker.active {
+        return false;
+    }
+    let x = event.dx as i64;
+    let y = event.dy as i64;
+    if s.menu_open != MENU_NONE {
+        s.menu_open = MENU_NONE;
+    }
+    if !text_rect().contains(x, y) {
+        return close_context(s, b"outside-click");
+    }
+    if !s.sel_active {
+        let offset = offset_for_hit(x, y, false);
+        s.cursor = offset;
+        s.anchor = offset;
+        s.selecting = false;
+        ensure_cursor_visible(s);
+    }
+    open_context(s, x, y)
+}
+
 fn handle_mouse_down(s: &mut State, event: &sys::InputEvent) -> bool {
     let x = event.dx as i64;
     let y = event.dy as i64;
@@ -2428,6 +2553,13 @@ fn handle_mouse_down(s: &mut State, event: &sys::InputEvent) -> bool {
     }
     if s.picker.active {
         return handle_picker_click(s, x, y);
+    }
+    if s.context.open {
+        if let Some(index) = s.context.row_at(x, y) {
+            return trigger_context_item(s, index);
+        }
+        let _ = close_context(s, b"outside-click");
+        return true;
     }
     if s.menu_open != MENU_NONE {
         let rect = sr(if s.menu_open == MENU_FILE {
@@ -2482,11 +2614,14 @@ fn handle_mouse_down(s: &mut State, event: &sys::InputEvent) -> bool {
 }
 
 fn handle_mouse_move(s: &mut State, event: &sys::InputEvent) -> bool {
+    let x = event.dx as i64;
+    let y = event.dy as i64;
+    if s.context.open {
+        return s.context.hover_at(x, y);
+    }
     if !s.selecting || s.prompt != 0 || s.picker.active {
         return false;
     }
-    let x = event.dx as i64;
-    let y = event.dy as i64;
     let offset = offset_for_hit(x, y, true);
     if offset != s.cursor {
         s.cursor = offset;
@@ -2497,7 +2632,7 @@ fn handle_mouse_move(s: &mut State, event: &sys::InputEvent) -> bool {
 }
 
 fn handle_mouse_up(s: &mut State, event: &sys::InputEvent) -> bool {
-    if !s.selecting {
+    if s.context.open || !s.selecting {
         return false;
     }
     let x = event.dx as i64;
@@ -2570,6 +2705,26 @@ fn handle_input(message: &sys::Message) -> bool {
             if s.picker.active {
                 return handle_picker_key(s, &event);
             }
+            if s.context.open {
+                let was_open = s.context.open;
+                let result = s.context.handle_key(event.code);
+                if result == MENU_KEY_ACTIVATE {
+                    if let Some(index) = s.context.activation_index() {
+                        return trigger_context_item(s, index);
+                    }
+                    return true;
+                }
+                if result == MENU_KEY_CONSUMED {
+                    if was_open && !s.context.open {
+                        log_begin();
+                        put(b"menu close reason=escape\n");
+                    }
+                    return true;
+                }
+                if s.context.open {
+                    let _ = close_context(s, b"key");
+                }
+            }
             if s.menu_open != MENU_NONE && event.code == 0x01 {
                 s.menu_open = MENU_NONE;
                 return true;
@@ -2577,6 +2732,9 @@ fn handle_input(message: &sys::Message) -> bool {
             handle_key(s, &event)
         }
         sys::INPUT_MOUSE_DOWN => {
+            if event.code == sys::MOUSE_RIGHT {
+                return handle_right_click(s, &event);
+            }
             if event.code != 0 {
                 return false;
             }
@@ -2595,11 +2753,12 @@ fn handle_input(message: &sys::Message) -> bool {
 }
 
 fn handle_close(s: &mut State) -> bool {
+    let _ = close_context(s, b"close");
+    s.menu_open = MENU_NONE;
     if s.dirty {
         if s.prompt != 0 {
             return false;
         }
-        s.menu_open = MENU_NONE;
         s.picker.active = false;
         s.prompt = 1;
         s.exit_after_save = false;
@@ -3057,6 +3216,10 @@ fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme) {
             rect,
         );
     }
+    if s.context.open {
+        let ctx = s.context;
+        ctx.draw(canvas, font, theme);
+    }
     if s.picker.active {
         draw_picker(canvas, font, theme, s);
     }
@@ -3160,7 +3323,8 @@ fn run_editor(arg_path: &[u8]) -> ! {
         }
     };
     let font = font::embedded_font();
-    let theme = theme::DARK.scaled(scale::percent());
+    let mut theme = theme::DARK.scaled(scale::percent());
+    let _ = clipboard::init();
     {
         let pk_field = &mut st().picker.field;
         pk_field.rect = sr(PICKER_FIELD);
@@ -3217,6 +3381,17 @@ fn run_editor(arg_path: &[u8]) -> ! {
             dirty = handle_close(st());
         } else if message.kind == sys::MSG_INPUT {
             dirty = handle_input(&message);
+        } else if message.kind == sys::MSG_POPUP_DISMISS {
+            dirty = close_context(st(), b"focus-lost");
+        } else if message.kind == sys::MSG_CLIPBOARD_DATA {
+            dirty = apply_clipboard_data(st(), &message);
+        } else if message.kind == sys::MSG_THEME {
+            theme = theme::from_index(message.arg0).scaled(scale::percent());
+            log_begin();
+            put(b"theme name=");
+            put(theme.name.as_bytes());
+            put(b"\n");
+            dirty = true;
         }
         if dirty {
             redraw(&mut client, &font, &theme);

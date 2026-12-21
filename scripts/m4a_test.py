@@ -141,6 +141,7 @@ class Guest:
         resolution: tuple[int, int] | None = None,
         virtio_blk_disk: str | None = None,
         serial_input: bool = False,
+        rtc_base: str | None = qemu_mod.GATE_RTC_BASE,
     ) -> None:
         self.image = image
         self.memory = memory
@@ -178,7 +179,7 @@ class Guest:
                 memory=memory,
                 resolution=resolution,
                 virtio_blk_disk=virtio_blk_disk,
-                rtc_base=qemu_mod.GATE_RTC_BASE,
+                rtc_base=rtc_base,
             ),
         ]
         self.process = subprocess.Popen(

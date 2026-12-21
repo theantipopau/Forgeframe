@@ -59,6 +59,7 @@ tests and how to send changes.
 | M4G | Desktop polish | **Done** | Window chrome, wallpaper, icons and Start/taskbar polish |
 | M4H | Close protocol and Terminal | **Done** | `MSG_WINDOW_CLOSE` client close flow; Terminal window runs the shell's built-in commands with scrollback and copy/paste. It is not a full terminal yet: output from programs launched from `/disk/bin` still goes to the kernel console until stdout routing exists |
 | M4I | Editor | **Done** | Notepad-style Editor app on the toolkit: typing, selection, cut/copy/paste with an in-app clipboard, undo/redo, word wrap, File New/Open/Save/Save As with a Files-style picker, `/ram` read-only, unsaved-changes prompt, UTF-8 with U+FFFD for invalid bytes, LF/CRLF preservation, status bar and a documented 64 KiB file limit; Files launches it for `.txt` and `.cfg` |
+| M4J | Desktop usability | **Done** | Shared desktop clipboard between Editor and Terminal, shared-toolkit right-click context menus, consistent app shortcuts, central file associations and the drag-and-drop protocol design ([`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md)) |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
@@ -73,6 +74,36 @@ disk) is implemented, verified at 256 and 512 MiB and committed; **M3 is
 complete**. M4A to M4F are implemented, verified and committed; **M4 is
 complete**, and M5 is next. M4I adds the Editor app on `design/m4i` with its
 own QMP and host FAT32 gate; see [`docs/specs/editor.md`](docs/specs/editor.md).
+M4J adds desktop usability on `design/m4j`: one shared 4 KiB UTF-8 clipboard
+owned by the compositor with focused-window privacy gating, Files/Editor/Terminal
+context menus from the shared toolkit, shortcuts (Alt+T cycles dark, light and
+high-contrast themes as an interim shortcut, temporary until a Settings app
+exists), central file associations, shared menu tokens, focused menu states,
+theme-following wallpaper and clean rounded corners, and the drag-and-drop design;
+see [`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md),
+[`docs/specs/window-chrome.md`](docs/specs/window-chrome.md) and the real QEMU
+menu screenshots in dark, light and high-contrast themes:
+[`imgs/files-context.png`](imgs/files-context.png),
+[`imgs/files-context-light.png`](imgs/files-context-light.png),
+[`imgs/files-context-high-contrast.png`](imgs/files-context-high-contrast.png),
+[`imgs/editor-context.png`](imgs/editor-context.png),
+[`imgs/editor-context-light.png`](imgs/editor-context-light.png),
+[`imgs/editor-context-high-contrast.png`](imgs/editor-context-high-contrast.png),
+[`imgs/terminal-context.png`](imgs/terminal-context.png),
+[`imgs/terminal-context-light.png`](imgs/terminal-context-light.png) and
+[`imgs/terminal-context-high-contrast.png`](imgs/terminal-context-high-contrast.png).
+The arrow-key focused menu states use a clean sample disk
+(`scripts/m4j_screenshots.py`, with a docs folder, a pictures folder, three
+text files and one ELF program, and no gate fixtures):
+[`imgs/files-context-focus.png`](imgs/files-context-focus.png),
+[`imgs/files-context-focus-light.png`](imgs/files-context-focus-light.png),
+[`imgs/files-context-focus-high-contrast.png`](imgs/files-context-focus-high-contrast.png),
+[`imgs/editor-context-focus.png`](imgs/editor-context-focus.png),
+[`imgs/editor-context-focus-light.png`](imgs/editor-context-focus-light.png),
+[`imgs/editor-context-focus-high-contrast.png`](imgs/editor-context-focus-high-contrast.png),
+[`imgs/terminal-context-focus.png`](imgs/terminal-context-focus.png),
+[`imgs/terminal-context-focus-light.png`](imgs/terminal-context-focus-light.png) and
+[`imgs/terminal-context-focus-high-contrast.png`](imgs/terminal-context-focus-high-contrast.png).
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),
@@ -224,15 +255,20 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
 Real QEMU screendumps (QMP `screendump`) from a normal `scripts/build.sh
 --desktop` boot with a clean FAT32 disk (no test fixtures), 256 MiB, QEMU TCG.
 No mock-ups. The desktop starts with no demo window. The 200% image uses
-`forgeframe.scale=200` at 1600x1200 so the scaled layout is not clipped.
+`forgeframe.scale=200` at 1600x1200 so the scaled layout is not clipped. The
+screenshots use the host RTC (as `scripts/screenshot.py` does), so the taskbar
+shows real time. They come from `scripts/m4j_screenshots.py` on that clean
+sample disk: a docs folder, a pictures folder, three text files and one ELF
+program, with no test fixtures. The same script writes the lossless
+`site/assets/*.webp` copies.
 
 | Desktop with taskbar | Start menu open |
 | --- | --- |
 | ![Forgeframe desktop with taskbar](imgs/desktop.png)<br>*Default desktop at 1280x800: the original dark Forgeframe wallpaper, with the centred taskbar (Start, Search, pinned apps, tray, clock) and no auto-launched demo window.* | ![Forgeframe Start menu open](imgs/desktop-start.png)<br>*Start menu opened from the taskbar Start button: search field, six pinned apps and the Recommended area.* |
 | Quick Settings | Notifications |
-| ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from an earlier failed Terminal launch, before the Terminal app was added to clean disks.* |
+| ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from an earlier failed Browser launch on the clean sample disk, where Browser is not installed.* |
 | Files showing /disk | Files copy in progress |
-| ![Forgeframe Files app showing /disk](imgs/files-disk.png)<br>*Files at `/disk`: a clean FAT32 disk listed with Name, Type and human-readable Size (B, KB, MB, GB), a left-aligned title with the Files icon and minimise, maximise and close buttons, and `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `release.bin` copying to `release copy.bin` in 4 KiB chunks with a human-readable progress line, progress bar and Cancel.* |
+| ![Forgeframe Files app showing /disk/docs](imgs/files-disk.png)<br>*Files at `/disk/docs` on a clean sample disk: Name, Type and human-readable Size (B, KB, MB, GB). `program` (3.9 MB) is shown as Program (valid ELF), the `.txt` files as TXT file and `settings.cfg` as File; the left-aligned title has the Files icon and minimise, maximise and close buttons, with `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `program` copying to `program copy` in `/disk/docs` in 4 KiB chunks with a human-readable progress line (3.9 MB total), progress bar and Cancel.* |
 
 ![Forgeframe Terminal running dir and args](imgs/terminal-dir-args.png)
 
@@ -240,11 +276,11 @@ No mock-ups. The desktop starts with no demo window. The 200% image uses
 
 | Editor with a file open | Editor unsaved-changes prompt |
 | --- | --- |
-| ![Forgeframe Editor with saved.txt open](imgs/editor-open.png)<br>*Editor with `saved.txt` reopened from File > Open: toolkit window with File/Edit menus, word-wrap toggle, UTF-8 text and a status bar showing line, column, LF line ending, UTF-8 and 38 bytes.* | ![Forgeframe Editor unsaved-changes prompt](imgs/editor-unsaved.png)<br>*Editor with unsaved edits: the title shows `saved.txt *` and closing through `MSG_WINDOW_CLOSE` asks Save / Don't save / Cancel before saving, discarding or keeping the window.* |
+| ![Forgeframe Editor with notes.txt open](imgs/editor-open.png)<br>*Editor with `notes.txt` opened from Files: toolkit window with File/Edit menus, word-wrap toggle, UTF-8 text and a status bar showing line, column, LF line ending, UTF-8 and 17 bytes.* | ![Forgeframe Editor unsaved-changes prompt](imgs/editor-unsaved.png)<br>*Editor with unsaved edits to `notes.txt`: the title shows `notes.txt *` and closing asks Save / Don't save / Cancel before saving, discarding or keeping the window.* |
 
 ![Forgeframe desktop at 200% display scale](imgs/desktop-200.png)
 
-*200% display scale at 1600x1200 (`forgeframe.scale=200`): scaled wallpaper, taskbar, icons, window chrome and Files window with no clipped controls.*
+*200% display scale at 1600x1200 (`forgeframe.scale=200`): scaled wallpaper, taskbar, icons, window chrome and Files window showing `/disk/docs` with human-readable sizes and no clipped controls.*
 
 ### Detailed evidence
 
@@ -529,6 +565,10 @@ python scripts/fat32_image.py --minimal --out build/logs/capture-clean.img --add
 
 # Capture the shell after a clean-disk listing and file read (real QEMU screendump)
 python scripts/screenshot.py --image build/forgeframe.img --png imgs/shell-session.png --disk build/logs/capture-clean.img --send "dir /disk" --send "type /disk/hello.txt"
+
+# Recapture the public desktop, Files, Terminal, Editor and M4J menu screenshots
+# on a clean sample disk with the host RTC, and re-encode site/assets/*.webp
+python scripts/m4j_screenshots.py
 ```
 
 `scripts/build.sh` writes `build/forgeframe.img`. The test image uses
@@ -660,7 +700,7 @@ the ICO, the site WebPs, the boot logo input and the review sheet from them
 | `imgs/desktop-start.png` | 1280x800 | Real QEMU desktop capture with the Start menu open |
 | `imgs/desktop-quick-settings.png` | 1280x800 | Real QEMU desktop capture with Quick Settings open |
 | `imgs/desktop-notification.png` | 1280x800 | Real QEMU desktop capture with one notification in the Notifications flyout |
-| `imgs/files-disk.png` | 1280x800 | Real QEMU desktop capture of Files showing `/disk` |
+| `imgs/files-disk.png` | 1280x800 | Real QEMU desktop capture of Files showing `/disk/docs` |
 | `imgs/files-copy.png` | 1280x800 | Real QEMU desktop capture of one Files copy in progress |
 | `imgs/terminal-dir-args.png` | 1280x800 | Real QEMU desktop capture of the Terminal window running the built-in shell commands `dir /disk` and `args alpha beta` with Forgeframe Console (disk program output still goes to the kernel console) |
 | `imgs/desktop-200.png` | 1600x1200 | Real QEMU desktop capture at 200% display scale (`forgeframe.scale=200`) |

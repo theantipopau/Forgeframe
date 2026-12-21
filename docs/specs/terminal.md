@@ -39,11 +39,24 @@ pinned Terminal shortcut on desktop disks that include the binary.
 - Mouse down starts a drag selection over character cells of the visible
   scrollback; dragging extends it, and the selection stays anchored to lines
   while scrolling.
-- Ctrl+Shift+C copies the selection to an in-window 4096-byte clipboard.
-  Lines are separated by CRLF. Ctrl+Shift+V pastes into the prompt; CR, LF and
-  CRLF submit the current line, printable bytes are inserted up to the
-  64-byte limit, and the view returns to the bottom. The clipboard lives only
-  in the Terminal process.
+- Copy (`Ctrl+Shift+C`, also the context menu Copy item) sends the selection
+  to the shared desktop clipboard in the compositor (plain UTF-8, 4096-byte
+  bound, explicit Terminal owner) through Terminal's own shared-memory page.
+  Lines are separated by CRLF. Copying other apps' text into Terminal with
+  `Ctrl+V`, `Ctrl+Shift+V` or the context menu Paste item requests the shared
+  clipboard asynchronously; CR, LF and CRLF submit the current line, printable
+  bytes are inserted up to the 64-byte limit, and the view returns to the
+  bottom. An empty clipboard does not change the line and shows
+  `Clipboard is empty`. When Terminal exits its clipboard ownership is
+  cleared by the compositor.
+- `Ctrl+C` keeps command semantics: it cancels the current input line and does
+  not interrupt a process. Ctrl+A/X/S/Z/Y stay inactive in Terminal.
+- **Context menu:** right-click in the Terminal client opens a three-item
+  menu (Copy, Paste, Clear) drawn with the shared toolkit `ContextMenu`
+  component and theme tokens. Up/Down moves the highlight, Enter activates,
+  Escape closes, and a left click outside the menu or a focus change closes
+  it. The menu is clamped to the window bounds. Clear resets the scrollback to
+  one prompt and logs `FORGEFRAME: m4j terminal cleared`.
 
 ## Hosted shell
 
@@ -76,3 +89,7 @@ pinned Terminal shortcut on desktop disks that include the binary.
 - `FORGEFRAME: m4h terminal copy bytes=<n> lines=<m>`
 - `FORGEFRAME: m4h terminal paste bytes=<n>`
 - `FORGEFRAME: m4h terminal close-request window=1` and `window-destroy ret=<code>`
+- `FORGEFRAME: m4j terminal shortcut name=ctrl-c action=cancel-line|paste|copy`
+- `FORGEFRAME: m4j terminal menu open kind=context x=<x> y=<y> items=3`,
+  `menu close reason=<reason>`, `menu action=copy|paste|clear`
+- `FORGEFRAME: m4j terminal cleared`

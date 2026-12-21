@@ -337,16 +337,66 @@ static mut ICON_MASKS: [[u64; ICON_MASK_WORDS]; MAX_WINDOWS] =
 static mut CYCLE_KEYS: [(u64, u64); MAX_WINDOWS] = [(0, 0); MAX_WINDOWS];
 static mut CYCLE_LEN: usize = 0;
 static mut CYCLE_POS: usize = 0;
-static mut WALLPAPER_R: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
-static mut WALLPAPER_G: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
-static mut WALLPAPER_B: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
-static mut WALLPAPER_LENGTHS: [u16; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
-static mut WALLPAPER_ROW_START: [u16; WALLPAPER_MAX_H] = [0; WALLPAPER_MAX_H];
-static mut WALLPAPER_ROW_END: [u16; WALLPAPER_MAX_H] = [0; WALLPAPER_MAX_H];
+struct WallpaperCache {
+    ready: bool,
+    w: i64,
+    h: i64,
+    runs: usize,
+    r: [u8; WALLPAPER_MAX_RUNS],
+    g: [u8; WALLPAPER_MAX_RUNS],
+    b: [u8; WALLPAPER_MAX_RUNS],
+    lengths: [u16; WALLPAPER_MAX_RUNS],
+    row_start: [u16; WALLPAPER_MAX_H],
+    row_end: [u16; WALLPAPER_MAX_H],
+}
+
+impl WallpaperCache {
+    const EMPTY: Self = Self {
+        ready: false,
+        w: 0,
+        h: 0,
+        runs: 0,
+        r: [0; WALLPAPER_MAX_RUNS],
+        g: [0; WALLPAPER_MAX_RUNS],
+        b: [0; WALLPAPER_MAX_RUNS],
+        lengths: [0; WALLPAPER_MAX_RUNS],
+        row_start: [0; WALLPAPER_MAX_H],
+        row_end: [0; WALLPAPER_MAX_H],
+    };
+}
+
+/// Cached wallpaper runs for the two pattern themes: 0 dark, 1 light.
+static mut WALLPAPERS: [WallpaperCache; 2] =
+    [WallpaperCache::EMPTY, WallpaperCache::EMPTY];
 static mut WALLPAPER_ROW_BUF: [u32; WALLPAPER_ROW_W] = [0; WALLPAPER_ROW_W];
-static mut WALLPAPER_W: i64 = 0;
-static mut WALLPAPER_H: i64 = 0;
-static mut WALLPAPER_RUNS: usize = 0;
+
+const CLIP_MAX: usize = sys::CLIPBOARD_MAX;
+
+/// M4J desktop clipboard service state. The compositor owns the only copy of
+/// the clipboard text. `owner` is the pid that published it; the clipboard is
+/// cleared when that process or the desktop session ends.
+struct Clipboard {
+    owner: u64,
+    len: usize,
+    generation: u64,
+    data: [u8; CLIP_MAX],
+}
+
+impl Clipboard {
+    const EMPTY: Self = Self {
+        owner: 0,
+        len: 0,
+        generation: 0,
+        data: [0; CLIP_MAX],
+    };
+}
+
+static mut CLIPBOARD: Clipboard = Clipboard::EMPTY;
+
+fn clipboard() -> &'static mut Clipboard {
+    // SAFETY: single-threaded compositor process; borrows stay short.
+    unsafe { &mut *core::ptr::addr_of_mut!(CLIPBOARD) }
+}
 
 struct UiState {
     focused_valid: bool,
@@ -390,6 +440,9 @@ struct UiState {
     last_title_ticks: u64,
     last_title_owner: u64,
     last_title_id: u64,
+    clipboard_grant: bool,
+    clipboard_grant_owner: u64,
+    clipboard_grant_id: u64,
 }
 
 impl UiState {
@@ -435,6 +488,9 @@ impl UiState {
         last_title_ticks: 0,
         last_title_owner: 0,
         last_title_id: 0,
+        clipboard_grant: false,
+        clipboard_grant_owner: 0,
+        clipboard_grant_id: 0,
     };
 }
 
@@ -456,6 +512,16 @@ static mut SHELL_STATE: ShellState = ShellState {
 };
 
 static mut TEST_NOTIFY_ENABLED: bool = false;
+static mut THEME_INDEX: u64 = 0;
+
+fn theme_index() -> u64 {
+    // SAFETY: single-threaded user process.
+    unsafe { *core::ptr::addr_of!(THEME_INDEX) }
+}
+
+fn current_theme() -> theme::Theme {
+    theme::from_index(theme_index())
+}
 
 fn test_notify_enabled() -> bool {
     // SAFETY: single-threaded user process; set once from the spawn case.
@@ -497,6 +563,66 @@ fn send_shell_command(command: u64) {
         handle: 0,
     };
     let _ = sys::channel_send(owner, &message);
+}
+
+fn send_theme_message(owner: u64, index: u64) {
+    let message = sys::Message {
+        kind: sys::MSG_THEME,
+        flags: 0,
+        sender_pid: 0,
+        arg0: index,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let _ = sys::channel_send(owner, &message);
+}
+
+/// Select the desktop theme (0 dark, 1 light, 2 high-contrast), notify every
+/// live client once and repaint the screen. Alt+T cycles the theme.
+fn apply_theme(index: u64) {
+    let index = index % 3;
+    // SAFETY: single-threaded user process.
+    unsafe {
+        *core::ptr::addr_of_mut!(THEME_INDEX) = index;
+    }
+    wallpaper_prepare(index);
+    let mut owners = [0u64; MAX_WINDOWS];
+    let mut owner_count = 0usize;
+    let count = *window_count();
+    let mut i = 0usize;
+    while i < count {
+        let window = windows()[i];
+        if window.used && window.owner != 0 {
+            let mut seen = false;
+            let mut j = 0usize;
+            while j < owner_count {
+                if owners[j] == window.owner {
+                    seen = true;
+                    break;
+                }
+                j += 1;
+            }
+            if !seen {
+                owners[owner_count] = window.owner;
+                owner_count += 1;
+                send_theme_message(window.owner, index);
+            }
+        }
+        i += 1;
+    }
+    let screen = display();
+    add_damage(0, 0, screen.width, screen.height);
+    present();
+    mark_state_dirty();
+    let selected = theme::from_index(index);
+    put(b"FORGEFRAME: m4j compositor theme index=");
+    put_u64(index);
+    put(b" name=");
+    put(selected.name.as_bytes());
+    put(b"\r\n");
 }
 
 fn send_shell_dismiss(reason: u64) -> bool {
@@ -751,7 +877,7 @@ fn rebuild_icon_mask(index: usize) {
         clear += 1;
     }
     let mut canvas = Canvas::new(&mut scratch[..], TITLE_SCRATCH_W as i64, TITLE_SCRATCH_H as i64);
-    let scaled_theme = theme::DARK.scaled(scale::percent());
+    let scaled_theme = current_theme().scaled(scale::percent());
     let drawn = ui::icons::embedded().draw_box(
         &mut canvas,
         0,
@@ -1023,11 +1149,39 @@ struct MappedShape {
     alpha: u8,
 }
 
-fn wallpaper_init() {
+fn wallpaper_cache(index: usize) -> &'static WallpaperCache {
+    // SAFETY: single-threaded user process; caches are built once and read only.
+    unsafe { &*core::ptr::addr_of!(WALLPAPERS[index]) }
+}
+
+fn wallpaper_cache_mut(index: usize) -> &'static mut WallpaperCache {
+    // SAFETY: single-threaded user process; only one cache is built at a time.
+    unsafe { &mut *core::ptr::addr_of_mut!(WALLPAPERS[index]) }
+}
+
+/// Dark and light use the SVG run cache; high contrast uses a plain solid
+/// colour from its token set, so it needs no cache build.
+fn wallpaper_prepare(index: u64) {
+    if index == 1 {
+        wallpaper_build(1);
+    } else if index != 2 {
+        wallpaper_build(0);
+    }
+}
+
+fn wallpaper_build(cache_index: usize) {
+    let cache = wallpaper_cache_mut(cache_index);
+    if cache.ready {
+        return;
+    }
     let screen = display();
     let cw = screen.width.clamp(1, WALLPAPER_MAX_W as i64);
     let ch = screen.height.clamp(1, WALLPAPER_MAX_H as i64);
-    let data = &wallpaper_data::DARK;
+    let data = if cache_index == 1 {
+        &wallpaper_data::LIGHT
+    } else {
+        &wallpaper_data::DARK
+    };
     let top_r = ((data.bg_top >> 16) & 0xff) as u8;
     let top_g = ((data.bg_top >> 8) & 0xff) as u8;
     let top_b = (data.bg_top & 0xff) as u8;
@@ -1150,35 +1304,23 @@ fn wallpaper_init() {
             while x < cw && row[x as usize] == color && (x - run_start) < 65535 {
                 x += 1;
             }
-            // SAFETY: single-threaded process; total_runs is bounded above.
-            unsafe {
-                let reds = &mut *core::ptr::addr_of_mut!(WALLPAPER_R);
-                let greens = &mut *core::ptr::addr_of_mut!(WALLPAPER_G);
-                let blues = &mut *core::ptr::addr_of_mut!(WALLPAPER_B);
-                let lengths = &mut *core::ptr::addr_of_mut!(WALLPAPER_LENGTHS);
-                reds[total_runs] = ((color >> 16) & 0xff) as u8;
-                greens[total_runs] = ((color >> 8) & 0xff) as u8;
-                blues[total_runs] = (color & 0xff) as u8;
-                lengths[total_runs] = (x - run_start) as u16;
-            }
+            cache.r[total_runs] = ((color >> 16) & 0xff) as u8;
+            cache.g[total_runs] = ((color >> 8) & 0xff) as u8;
+            cache.b[total_runs] = (color & 0xff) as u8;
+            cache.lengths[total_runs] = (x - run_start) as u16;
             total_runs += 1;
         }
-        // SAFETY: single-threaded process; row indices are in bounds.
-        unsafe {
-            let starts = &mut *core::ptr::addr_of_mut!(WALLPAPER_ROW_START);
-            let ends = &mut *core::ptr::addr_of_mut!(WALLPAPER_ROW_END);
-            starts[y as usize] = row_start as u16;
-            ends[y as usize] = total_runs as u16;
-        }
+        cache.row_start[y as usize] = row_start as u16;
+        cache.row_end[y as usize] = total_runs as u16;
         y += 1;
     }
-    // SAFETY: single-threaded process; read once before use.
-    unsafe {
-        *core::ptr::addr_of_mut!(WALLPAPER_W) = cw;
-        *core::ptr::addr_of_mut!(WALLPAPER_H) = ch;
-        *core::ptr::addr_of_mut!(WALLPAPER_RUNS) = total_runs;
-    }
-    put(b"FORGEFRAME: m4g compositor wallpaper source=svg theme=dark size=");
+    cache.w = cw;
+    cache.h = ch;
+    cache.runs = total_runs;
+    cache.ready = true;
+    put(b"FORGEFRAME: m4g compositor wallpaper source=svg theme=");
+    put(if cache_index == 1 { b"light" } else { b"dark" });
+    put(b" size=");
     put_i64(cw);
     put(b"x");
     put_i64(ch);
@@ -1188,44 +1330,31 @@ fn wallpaper_init() {
 }
 
 fn wallpaper_pixel(screen: &Display, px: i64, py: i64) -> u32 {
-    // SAFETY: single-threaded process; read-only after wallpaper_init.
-    let (cw, ch) = unsafe {
-        (
-            *core::ptr::addr_of!(WALLPAPER_W),
-            *core::ptr::addr_of!(WALLPAPER_H),
-        )
-    };
-    if px >= 0 && py >= 0 && px < cw && py < ch {
-        // SAFETY: bounds checked above; cache arrays are read-only here.
-        let found = unsafe {
-            let starts = &*core::ptr::addr_of!(WALLPAPER_ROW_START);
-            let ends = &*core::ptr::addr_of!(WALLPAPER_ROW_END);
-            let reds = &*core::ptr::addr_of!(WALLPAPER_R);
-            let greens = &*core::ptr::addr_of!(WALLPAPER_G);
-            let blues = &*core::ptr::addr_of!(WALLPAPER_B);
-            let lengths = &*core::ptr::addr_of!(WALLPAPER_LENGTHS);
-            let start = starts[py as usize] as usize;
-            let end = (ends[py as usize] as usize).min(WALLPAPER_MAX_RUNS);
-            let mut pos = 0i64;
-            let mut found = None;
-            let mut idx = start;
-            while idx < end {
-                let len = lengths[idx] as i64;
-                if px < pos + len {
-                    found = Some(
-                        ((reds[idx] as u32) << 16)
-                            | ((greens[idx] as u32) << 8)
-                            | (blues[idx] as u32),
-                    );
-                    break;
-                }
-                pos += len;
-                idx += 1;
+    let selected = theme_index();
+    if selected == 2 {
+        // High contrast removes the wallpaper pattern and uses one opaque
+        // colour from the high-contrast token set.
+        return pack_color(screen, theme::HIGH_CONTRAST.color_bg);
+    }
+    let cache = wallpaper_cache(if selected == 1 { 1 } else { 0 });
+    if !cache.ready {
+        return pack_color(screen, DESKTOP_COLOR);
+    }
+    if px >= 0 && py >= 0 && px < cache.w && py < cache.h {
+        let start = cache.row_start[py as usize] as usize;
+        let end = (cache.row_end[py as usize] as usize).min(cache.runs);
+        let mut pos = 0i64;
+        let mut idx = start;
+        while idx < end {
+            let len = cache.lengths[idx] as i64;
+            if px < pos + len {
+                let rgb = ((cache.r[idx] as u32) << 16)
+                    | ((cache.g[idx] as u32) << 8)
+                    | (cache.b[idx] as u32);
+                return pack_color(screen, rgb);
             }
-            found
-        };
-        if let Some(rgb) = found {
-            return pack_color(screen, rgb);
+            pos += len;
+            idx += 1;
         }
     }
     pack_color(screen, DESKTOP_COLOR)
@@ -1365,9 +1494,9 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
     let th = title_h_px();
     let focused = is_focused(window);
     let border_color = if focused {
-        theme::DARK.color_accent
+        current_theme().color_accent
     } else {
-        theme::DARK.color_border
+        current_theme().color_border
     };
     if lx < b || lx >= outer_w - b || ly < b || ly >= outer_h - b {
         return pack_color(screen, border_color);
@@ -1385,11 +1514,11 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
             let (bx, by, bw, bh) = button_rect_local(window, btn);
             let (hovered, pressed) = button_state(window, btn);
             let fill = if pressed {
-                theme::DARK.color_pressed
+                current_theme().color_pressed
             } else if hovered {
-                theme::DARK.color_hover
+                current_theme().color_hover
             } else {
-                theme::DARK.color_title_bg
+                current_theme().color_title_bg
             };
             let ux = lx - bx;
             let uy = ly - by;
@@ -1398,18 +1527,18 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
             let gy = (bh - g) / 2;
             if ux >= gx && ux < gx + g && uy >= gy && uy < gy + g && button_glyph(btn, ux - gx, uy - gy) {
                 let ink = if focused || hovered || pressed {
-                    theme::DARK.color_title_text
+                    current_theme().color_title_text
                 } else {
-                    theme::DARK.color_text_muted
+                    current_theme().color_text_muted
                 };
                 return pack_color(screen, ink);
             }
             return pack_color(screen, fill);
         }
         let ink = if focused {
-            theme::DARK.color_title_text
+            current_theme().color_title_text
         } else {
-            theme::DARK.color_text_muted
+            current_theme().color_text_muted
         };
         let icon_box = icon_size_px();
         let ix = b + scale::px(8);
@@ -1453,7 +1582,7 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
                 }
             }
         }
-        return pack_color(screen, theme::DARK.color_title_bg);
+        return pack_color(screen, current_theme().color_title_bg);
     }
     let cx = lx - b;
     let cy = ly - b - th;
@@ -1472,7 +1601,7 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
         }
     }
     if window.maximized {
-        return pack_color(screen, theme::DARK.color_surface);
+        return pack_color(screen, current_theme().color_surface);
     }
     pack_color(screen, border_color)
 }
@@ -1515,6 +1644,13 @@ fn compose_base_pixel(px: i64, py: i64) -> u32 {
                 && px < window.x + window.outer_w()
                 && py < window.y + window.outer_h()
             {
+                let lx = px - window.x;
+                let ly = py - window.y;
+                if !in_rounded_r(lx, ly, window.outer_w(), window.outer_h(), radius_px()) {
+                    // Rounded-corner clip is transparent: keep looking at the
+                    // windows behind so their pixels are untouched.
+                    continue;
+                }
                 base = window_pixel(index, &window, px, py);
                 break;
             }
@@ -1848,6 +1984,9 @@ fn handle_create(message: &sys::Message) {
     put_u64(index as u64);
     put(b"\r\n");
     send_ack(owner, id, 0);
+    if !shell && theme_index() != 0 {
+        send_theme_message(owner, theme_index());
+    }
 }
 
 fn destroy_window_at(index: usize) -> Window {
@@ -2083,6 +2222,276 @@ fn handle_set_title(message: &sys::Message) {
     send_ack(owner, id, 0);
 }
 
+/// Ask a client to close transient popups (context menus) because focus or the
+/// pointer moved outside its window or the desktop shell was clicked.
+fn notify_popup_dismiss(owner: u64, id: u64, reason: &[u8]) {
+    if owner == 0 {
+        return;
+    }
+    if find_window(owner, id).is_none() {
+        return;
+    }
+    let message = sys::Message {
+        kind: sys::MSG_POPUP_DISMISS,
+        flags: 0,
+        sender_pid: 0,
+        arg0: id,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    if sys::channel_send(owner, &message) == 0 {
+        put(b"FORGEFRAME: m4j compositor popup-dismiss owner=");
+        put_u64(owner);
+        put(b" id=");
+        put_u64(id);
+        put(b" reason=");
+        put(reason);
+        put(b"\r\n");
+    }
+}
+
+fn handle_clipboard_set(message: &sys::Message) {
+    let owner = message.sender_pid;
+    let requested = message.arg0.min(usize::MAX as u64) as usize;
+    if owner == 0 || message.flags & sys::MSG_FLAG_PASS_HANDLE == 0 {
+        put(b"FORGEFRAME: m4j clipboard refused action=set owner=");
+        put_u64(owner);
+        put(b" reason=no-buffer\r\n");
+        return;
+    }
+    let handle = message.handle;
+    let size = sys::shm_size(handle);
+    if size < 0 {
+        let _ = sys::handle_close(handle);
+        put(b"FORGEFRAME: m4j clipboard refused action=set owner=");
+        put_u64(owner);
+        put(b" reason=bad-handle\r\n");
+        return;
+    }
+    let addr = sys::shm_map(handle);
+    if addr < 0 {
+        let _ = sys::handle_close(handle);
+        put(b"FORGEFRAME: m4j clipboard refused action=set owner=");
+        put_u64(owner);
+        put(b" reason=map-failed\r\n");
+        return;
+    }
+    let available = (size as usize).min(CLIP_MAX);
+    let len = requested.min(CLIP_MAX).min(available);
+    let clip = clipboard();
+    if len > 0 {
+        // SAFETY: the kernel mapped the shared object read/write for this
+        // process and `len` is clamped to the object size and the clipboard bound.
+        let source = unsafe { core::slice::from_raw_parts(addr as *const u8, len) };
+        clip.data[..len].copy_from_slice(source);
+    }
+    clip.owner = owner;
+    clip.len = len;
+    clip.generation = clip.generation.wrapping_add(1);
+    let _ = sys::shm_unmap(addr as u64);
+    let _ = sys::handle_close(handle);
+    put(b"FORGEFRAME: m4j clipboard set owner=");
+    put_u64(owner);
+    put(b" bytes=");
+    put_u64(len as u64);
+    put(b" requested=");
+    put_u64(requested as u64);
+    put(b" max=");
+    put_u64(CLIP_MAX as u64);
+    put(b" gen=");
+    put_u64(clip.generation);
+    put(b"\r\n");
+}
+
+fn clipboard_reply_empty(requester: u64) {
+    let reply = sys::Message {
+        kind: sys::MSG_CLIPBOARD_DATA,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 0,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let _ = sys::channel_send(requester, &reply);
+}
+
+fn clear_clipboard_grant() {
+    let state = ui();
+    state.clipboard_grant = false;
+    state.clipboard_grant_owner = 0;
+    state.clipboard_grant_id = 0;
+}
+
+/// Record that the focused window received a user input event that can cause
+/// a paste: Ctrl+V, a menu activation key, or a left mouse click. The grant is
+/// consumed by the next successful clipboard read and cleared on focus change,
+/// minimise and window teardown.
+fn grant_clipboard_input(owner: u64, id: u64) {
+    {
+        let state = ui();
+        let focused = state.focused_valid
+            && state.focused_owner == owner
+            && state.focused_id == id
+            && !state.desktop_shown;
+        if !focused {
+            return;
+        }
+    }
+    let Some(index) = find_window(owner, id) else {
+        return;
+    };
+    let window = windows()[index];
+    if window.shell || !window.visible || window.minimized {
+        return;
+    }
+    let state = ui();
+    state.clipboard_grant = true;
+    state.clipboard_grant_owner = owner;
+    state.clipboard_grant_id = id;
+}
+
+fn handle_clipboard_get(message: &sys::Message) {
+    let requester = message.sender_pid;
+    let has_handle = message.flags & sys::MSG_FLAG_PASS_HANDLE != 0;
+    if requester == 0 || !has_handle {
+        put(b"FORGEFRAME: m4j clipboard refused action=get requester=");
+        put_u64(requester);
+        put(b" reason=no-buffer\r\n");
+        return;
+    }
+    let handle = message.handle;
+    let (allowed, reason): (bool, &'static [u8]) = {
+        let state = ui();
+        let count = *window_count();
+        let mut index = 0usize;
+        let mut found: Option<usize> = None;
+        while index < count {
+            let window = windows()[index];
+            if window.used && !window.shell && window.owner == requester {
+                let focused_here = state.focused_valid
+                    && state.focused_owner == requester
+                    && state.focused_id == window.id;
+                if found.is_none() || focused_here {
+                    found = Some(index);
+                }
+                if focused_here {
+                    break;
+                }
+            }
+            index += 1;
+        }
+        match found {
+            None => (false, &b"unfocused"[..]),
+            Some(index) => {
+                let window = windows()[index];
+                let focused_here = !state.desktop_shown
+                    && state.focused_valid
+                    && state.focused_owner == requester
+                    && state.focused_id == window.id;
+                if window.minimized || !window.visible {
+                    (false, &b"minimized"[..])
+                } else if !focused_here {
+                    (false, &b"unfocused"[..])
+                } else if !state.clipboard_grant
+                    || state.clipboard_grant_owner != requester
+                    || state.clipboard_grant_id != window.id
+                {
+                    (false, &b"no-input"[..])
+                } else {
+                    (true, &b""[..])
+                }
+            }
+        }
+    };
+    if !allowed {
+        let _ = sys::handle_close(handle);
+        clipboard_reply_empty(requester);
+        put(b"FORGEFRAME: m4j clipboard refused action=get requester=");
+        put_u64(requester);
+        put(b" reason=");
+        put(reason);
+        put(b"\r\n");
+        return;
+    }
+    clear_clipboard_grant();
+    let size = sys::shm_size(handle);
+    if size < 0 {
+        let _ = sys::handle_close(handle);
+        clipboard_reply_empty(requester);
+        return;
+    }
+    let addr = sys::shm_map(handle);
+    if addr < 0 {
+        let _ = sys::handle_close(handle);
+        clipboard_reply_empty(requester);
+        return;
+    }
+    let requested = message.arg0.min(CLIP_MAX as u64) as usize;
+    let clip = clipboard();
+    let len = clip
+        .len
+        .min(requested)
+        .min((size as usize).min(CLIP_MAX));
+    if len > 0 {
+        // SAFETY: the kernel mapped the shared object read/write for this
+        // process and `len` is clamped to both object size and `clip.len`.
+        let target = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
+        target.copy_from_slice(&clip.data[..len]);
+    }
+    let owner = clip.owner;
+    let generation = clip.generation;
+    let _ = sys::shm_unmap(addr as u64);
+    let _ = sys::handle_close(handle);
+    let reply = sys::Message {
+        kind: sys::MSG_CLIPBOARD_DATA,
+        flags: 0,
+        sender_pid: 0,
+        arg0: len as u64,
+        arg1: owner,
+        arg2: generation,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    let sent = sys::channel_send(requester, &reply);
+    put(b"FORGEFRAME: m4j clipboard get owner=");
+    put_u64(owner);
+    put(b" requester=");
+    put_u64(requester);
+    put(b" bytes=");
+    put_u64(len as u64);
+    put(b" sent=");
+    put_u64(if sent == 0 { 1 } else { 0 });
+    put(b"\r\n");
+}
+
+fn clipboard_clear(reason: &[u8], owner: u64) {
+    let clip = clipboard();
+    if clip.owner == 0 && clip.len == 0 {
+        return;
+    }
+    let bytes = clip.len;
+    let previous = clip.owner;
+    clip.owner = 0;
+    clip.len = 0;
+    clip.generation = clip.generation.wrapping_add(1);
+    put(b"FORGEFRAME: m4j clipboard clear reason=");
+    put(reason);
+    put(b" owner=");
+    put_u64(owner);
+    put(b" previous-owner=");
+    put_u64(previous);
+    put(b" bytes=");
+    put_u64(bytes as u64);
+    put(b"\r\n");
+}
+
 fn handle_update(message: &sys::Message) {
     let owner = message.sender_pid;
     let id = message.arg0;
@@ -2140,7 +2549,14 @@ fn handle_peer_gone(message: &sys::Message) {
             index += 1;
         }
     }
+    if owner != 0 {
+        let clip = clipboard();
+        if clip.owner == owner {
+            clipboard_clear(b"owner-exit", owner);
+        }
+    }
     if was_shell {
+        clipboard_clear(b"session-end", owner);
         let shell = shell_state();
         shell.owner = 0;
         shell.ready = false;
@@ -2177,6 +2593,14 @@ fn handle_peer_gone(message: &sys::Message) {
 }
 
 fn forget_window_state(owner: u64, id: u64) {
+    {
+        let state = ui();
+        if state.clipboard_grant_owner == owner && state.clipboard_grant_id == id {
+            state.clipboard_grant = false;
+            state.clipboard_grant_owner = 0;
+            state.clipboard_grant_id = 0;
+        }
+    }
     let was_focused = {
         let state = ui();
         state.focused_valid && state.focused_owner == owner && state.focused_id == id
@@ -2293,6 +2717,7 @@ fn minimize_window(index: usize, source: &[u8]) {
     if window.shell || !window.visible {
         return;
     }
+    clear_clipboard_grant();
     add_damage(window.x, window.y, window.outer_w(), window.outer_h());
     window.visible = false;
     window.minimized = true;
@@ -2467,6 +2892,80 @@ fn check_close_timeouts(now: u64) -> bool {
     destroyed
 }
 
+/// M4J right-button press: raise and focus the app window under the pointer
+/// and send the right-button event to it. Right-click on the desktop shell or
+/// empty desktop only dismisses open app popups.
+fn handle_right_click(x: i64, y: i64) -> bool {
+    if find_shell_target(x, y).is_some() || visible_flyout().is_some() || ui().desktop_shown {
+        let state = ui();
+        if state.focused_valid {
+            let owner = state.focused_owner;
+            let id = state.focused_id;
+            notify_popup_dismiss(owner, id, b"outside-click");
+        }
+        return true;
+    }
+    let Some(index) = find_pointer_target(x, y) else {
+        let state = ui();
+        if state.focused_valid {
+            let owner = state.focused_owner;
+            let id = state.focused_id;
+            notify_popup_dismiss(owner, id, b"outside-click");
+        }
+        return true;
+    };
+    let count = *window_count();
+    let clicked = windows()[index];
+    let was_top = index + 1 == count;
+    if !was_top {
+        add_damage(clicked.x, clicked.y, clicked.outer_w(), clicked.outer_h());
+        raise_window(index);
+    }
+    let top_index = count - 1;
+    let window = windows()[top_index];
+    let state = ui();
+    let focus_changed = !state.focused_valid
+        || state.focused_owner != window.owner
+        || state.focused_id != window.id;
+    if focus_changed {
+        state.clipboard_grant = false;
+        state.clipboard_grant_owner = 0;
+        state.clipboard_grant_id = 0;
+        if state.focused_valid {
+            let old_owner = state.focused_owner;
+            let old_id = state.focused_id;
+            if old_owner != window.owner || old_id != window.id {
+                notify_popup_dismiss(old_owner, old_id, b"focus-change");
+            }
+            release_focus_modifiers(old_owner, old_id);
+            if let Some(old_index) = find_window(old_owner, old_id) {
+                let old = windows()[old_index];
+                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+            }
+        }
+        let state = ui();
+        state.focused_valid = true;
+        state.focused_owner = window.owner;
+        state.focused_id = window.id;
+        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        mark_state_dirty();
+    }
+    if focus_changed || !was_top {
+        present();
+    }
+    let (lx, ly) = pointer_local(&window, x, y);
+    put(b"FORGEFRAME: m4j compositor right-click owner=");
+    put_u64(window.owner);
+    put(b" id=");
+    put_u64(window.id);
+    put(b" x=");
+    put_i64(lx);
+    put(b" y=");
+    put_i64(ly);
+    put(b"\r\n");
+    false
+}
+
 fn handle_click(x: i64, y: i64, down: bool) -> bool {
     if !down {
         let (pressed, po, pid) = {
@@ -2529,11 +3028,24 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
         return false;
     }
     if find_shell_target(x, y).is_some() {
-        // Shell surfaces never change app focus or z-order.
+        // Shell surfaces never change app focus or z-order. An open app popup
+        // closes because the click landed outside the app window.
+        let state = ui();
+        if state.focused_valid {
+            let owner = state.focused_owner;
+            let id = state.focused_id;
+            notify_popup_dismiss(owner, id, b"outside-click");
+        }
         return false;
     }
     if visible_flyout().is_some() {
         // Pointer press outside an open flyout dismisses it; press is consumed.
+        let state = ui();
+        if state.focused_valid {
+            let owner = state.focused_owner;
+            let id = state.focused_id;
+            notify_popup_dismiss(owner, id, b"outside-click");
+        }
         let _ = send_shell_dismiss(5);
         return true;
     }
@@ -2547,6 +3059,7 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
         if state.focused_valid {
             let old_owner = state.focused_owner;
             let old_id = state.focused_id;
+            notify_popup_dismiss(old_owner, old_id, b"outside-click");
             release_focus_modifiers(old_owner, old_id);
             let state = ui();
             if let Some(old_index) = find_window(old_owner, old_id) {
@@ -2576,9 +3089,13 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
         || state.focused_owner != window.owner
         || state.focused_id != window.id;
     if focus_changed {
+        state.clipboard_grant = false;
+        state.clipboard_grant_owner = 0;
+        state.clipboard_grant_id = 0;
         if state.focused_valid {
             let old_owner = state.focused_owner;
             let old_id = state.focused_id;
+            notify_popup_dismiss(old_owner, old_id, b"focus-change");
             release_focus_modifiers(old_owner, old_id);
             if let Some(old_index) = find_window(old_owner, old_id) {
                 let old = windows()[old_index];
@@ -2898,6 +3415,9 @@ fn toggle_desktop() {
     state.desktop_shown = !state.desktop_shown;
     let shown = state.desktop_shown;
     state.drag_active = false;
+    state.clipboard_grant = false;
+    state.clipboard_grant_owner = 0;
+    state.clipboard_grant_id = 0;
     let screen = display();
     add_damage(0, 0, screen.width, screen.height);
     present();
@@ -2921,6 +3441,20 @@ fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
         handle: 0,
     };
     let result = sys::channel_send(owner, &message);
+    if result == 0 {
+        let qualifying = match event.kind {
+            sys::INPUT_KEY_DOWN => {
+                (event.mods & sys::MOD_CTRL != 0 && event.code == 0x2F)
+                    || event.code == 0x1C
+                    || event.code == 0x39
+            }
+            sys::INPUT_MOUSE_DOWN => event.code == 0,
+            _ => false,
+        };
+        if qualifying {
+            grant_clipboard_input(owner, id);
+        }
+    }
     put(b"FORGEFRAME: m4b compositor key-route owner=");
     put_u64(owner);
     put(b" id=");
@@ -3321,6 +3855,14 @@ fn handle_key(event: &sys::InputEvent) {
             let state = ui();
             (state.alt_down, state.win_down)
         };
+        if alt_down && event.code == 0x14 {
+            consume_modifier_for_shortcut(true);
+            ui().shortcut_key = event.code;
+            put(b"FORGEFRAME: m4j compositor shortcut-action name=alt-t");
+            put(b"\r\n");
+            apply_theme((theme_index() + 1) % 3);
+            return;
+        }
         if alt_down && event.code == 0x0F {
             consume_modifier_for_shortcut(true);
             ui().shortcut_key = event.code;
@@ -3601,6 +4143,14 @@ fn handle_input_event(event: &sys::InputEvent) {
                 if !suppress {
                     route_pointer_down(x, y, event.code);
                 }
+            } else if event.code == sys::MOUSE_RIGHT {
+                let state = ui();
+                let x = state.cursor_x;
+                let y = state.cursor_y;
+                let suppress = handle_right_click(x, y);
+                if !suppress {
+                    route_pointer_down(x, y, event.code);
+                }
             }
         }
         sys::INPUT_MOUSE_UP => {
@@ -3609,6 +4159,11 @@ fn handle_input_event(event: &sys::InputEvent) {
                 let x = state.cursor_x;
                 let y = state.cursor_y;
                 handle_click(x, y, false);
+                route_pointer_up(x, y, event.code);
+            } else if event.code == sys::MOUSE_RIGHT {
+                let state = ui();
+                let x = state.cursor_x;
+                let y = state.cursor_y;
                 route_pointer_up(x, y, event.code);
             }
         }
@@ -3640,7 +4195,9 @@ fn focus_window_index(index: usize) -> bool {
     if valid && old_owner == window.owner && old_id == window.id {
         return false;
     }
+    clear_clipboard_grant();
     if valid {
+        notify_popup_dismiss(old_owner, old_id, b"focus-change");
         release_focus_modifiers(old_owner, old_id);
         if let Some(old_index) = find_window(old_owner, old_id) {
             let old = windows()[old_index];
@@ -3663,6 +4220,8 @@ fn clear_focus() -> bool {
     if !valid {
         return false;
     }
+    clear_clipboard_grant();
+    notify_popup_dismiss(old_owner, old_id, b"focus-change");
     release_focus_modifiers(old_owner, old_id);
     if let Some(old_index) = find_window(old_owner, old_id) {
         let old = windows()[old_index];
@@ -3977,6 +4536,8 @@ fn handle_message(message: &sys::Message) {
         sys::MSG_SHELL_STATE_ACK => handle_state_ack(),
         sys::MSG_TEST_NOTIFY => handle_test_notify(message),
         sys::MSG_PEER_GONE => handle_peer_gone(message),
+        sys::MSG_CLIPBOARD_SET => handle_clipboard_set(message),
+        sys::MSG_CLIPBOARD_GET => handle_clipboard_get(message),
         sys::MSG_NOOP => {}
         _ => {
             put(b"FORGEFRAME: m4a compositor unknown-message kind=");
@@ -4092,7 +4653,7 @@ pub extern "C" fn user_main(case: u64) -> ! {
     put(font().reason().as_bytes());
     put(b"\r\n");
 
-    wallpaper_init();
+    wallpaper_build(0);
     add_damage(0, 0, info.width as i64, info.height as i64);
     present();
 
