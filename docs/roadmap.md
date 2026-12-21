@@ -401,19 +401,33 @@ workflow end to end, not screen by screen.
   frames; runtime data caches are 32 KiB read-ahead and 64 KiB write-behind,
   and `SYS_BLOCK` keeps its 1..8-sector gate limit.
 
-### M5B - virtio-net, ARP and ICMP echo (M5B-1 verified; DHCP next)
+### M5B - virtio-net, DHCP, UDP, DNS and network tools (M5B-1 and M5B-2 verified; TCP/sockets next)
 
 - **M5B-1 (verified):** modern virtio-net PCI driver with MSI-X/INTx interrupt
   completion, driver-owned DMA buffers, bounded 8-slot RX queue and a
   scheduler-visible poll path; no_std Ethernet, ARP (bounded 8-entry cache,
   200-tick expiry), IPv4 without fragmentation and ICMP echo echo request/reply
-  handling; static 10.0.2.15/24 gateway 10.0.2.2; eleven network counters in
-  the 240-byte/30-field `SysInfo` (rx/tx/dropped, bad checksum, malformed, ARP
-  events, fragments refused). Gate at 256M and 512M with pcap evidence, host
-  socket peer, malformed fixtures, bounded-queue flood during a runnable user
-  process, tickless idle, no leaks and an absent-device boot.
-- **Next slices:** DHCP client configuration, then UDP, TCP and sockets; DNS
-  and IPv6 stay out of M5B-1.
+  handling; eleven network counters in `SysInfo` (rx/tx/dropped, bad checksum,
+  malformed, ARP events, fragments refused). Gate at 256M and 512M with pcap
+  evidence, host socket peer, malformed fixtures, bounded-queue flood during a
+  runnable user process, tickless idle, no leaks and an absent-device boot.
+- **M5B-2 (verified):** DHCP client (random xid, DISCOVER/OFFER/REQUEST/ACK,
+  untrusted option parsing, address/mask/gateway/DNS/lease, T1 renew, T2
+  rebind, expiry to unconfigured, 300-tick acquisition timeout and logged
+  static QEMU fallback); kernel UDP (checksum validation, closed-port ICMP
+  unreachable, 8-port bounded queues with drop counters); DNS resolver over
+  UDP (A records, random IDs, 3 attempts, TTL-capped 8-entry cache, untrusted
+  parser with backward-only pointers/loop limit, bounded names and CNAME
+  chains); `net_info` (38), `icmp_echo` (39) and `dns_resolve` (40) syscalls;
+  `SysInfo` extended to 320 bytes with link/config/lease fields for the
+  taskbar icon; `/disk/bin` `ping`, `ipconfig`, `ipconfig /all`, `nslookup`
+  and `hostname` with shell and Terminal `help` entries. Gates at 256M and
+  512M with pcap per run: online slirp, socket-hub peer DHCP/DNS/fixture
+  server, and silent fallback; plus normal-shell tool output checks. Out of
+  scope: TCP, sockets API, IPv6, TLS, server services, DNS over TCP, DHCP
+  relay/static UI.
+- **Next slices:** TCP and the sockets API (M5C); TCP, sockets, IPv6 and
+  server services remain out of M5B-2.
 
 ### M5P - Windows-parity kernel items (verified)
 
@@ -493,11 +507,10 @@ workflow end to end, not screen by screen.
 
 ## Recommended next task
 
-**Start M5B (virtio-net and IPv4/UDP/DHCP).** M4A to M4F are implemented,
-verified and committed; M5 is split into M5A to M5D. M5A is complete: CMOS RTC
-wall clock with the fixed time-zone boot option, `SysInfo` wall time, MSI-X/INTx
-virtio-blk completion with blocking disk waits and the polling fallback gate,
-FAT32 unlink without a full FAT scan, and pipes, `spawn_stdio` and `kill` with
-stdio redirection verified at 256M and 512M.
+**Start M5C (TCP and sockets).** M5A, M5B-1 and M5B-2 are implemented,
+verified and committed; M5 is split into M5A to M5D. M5B-2 completes DHCP,
+kernel UDP, DNS, the network syscalls and the `/disk/bin` network tools. M5C
+adds TCP and the sockets API, building on the verified network configuration,
+packet parsing and bounded-queue infrastructure.
 
-Reason: M5B builds on the verified interrupt, DMA and process infrastructure.
+Reason: TCP and sockets need the verified M5B-2 DHCP, UDP and syscall layers.

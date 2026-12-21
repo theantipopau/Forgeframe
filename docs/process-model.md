@@ -373,7 +373,7 @@ the test range. All other numbers are reserved and return `-1`
 | 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags: `1` read, `2` write, `4` create, `8` truncate, `16` append, `32` directory (`0` means read-only); M3A read-only RAM files, M3D adds VFS paths and `/disk` read/write/create |
 | 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; M5A closes pipe ends (releasing one reference and waking the other end) and bound stdio file/pipe slots 0..2; default console slots 0/1 and bad/closed fds return `-1` |
 | 7 | assigned | `readdir(index, buf, len)` | `rdi` index, `rsi` buffer, `rdx` length; M3B legacy `/ram` root listing, kept for M3B gates |
-| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 240-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`, stabilisation `serial_dropped`, and M5B `net_rx_frames`, `net_tx_frames`, `net_rx_dropped`, `net_bad_checksum`, `net_malformed`, `net_arp_requests`, `net_arp_replies`, `net_arp_cache_hits`, `net_arp_cache_misses`, `net_arp_expired`, `net_fragments_refused`; 30 8-byte fields, no padding) |
+| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 320-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`, stabilisation `serial_dropped`, M5B `net_rx_frames`, `net_tx_frames`, `net_rx_dropped`, `net_bad_checksum`, `net_malformed`, `net_arp_requests`, `net_arp_replies`, `net_arp_cache_hits`, `net_arp_cache_misses`, `net_arp_expired`, `net_fragments_refused`, and M5B-2 `net_link_up`, `net_config_state`, `net_ipv4`, `net_netmask`, `net_gateway`, `net_dns`, `net_dhcp_server`, `net_lease_seconds`, `net_lease_remaining_ticks`, `net_dhcp_enabled`; 40 8-byte fields, no padding) |
 | 9 | planned | `map(size, prot)` | reserved for the later memory slice; returns `-1` today |
 | 10 | assigned (M3D) | `unlink(path, len, 0)` | `rdi` path, `rsi` length; remove a file and free its chain; directories return `-9` |
 | 11 | assigned (M3D) | `mkdir(path, len, 0)` | `rdi` path, `rsi` length; create a directory with `.`/`..`; existing `-7`, missing parent `-5`, read-only `-3` |
@@ -403,6 +403,9 @@ the test range. All other numbers are reserved and return `-1`
 | 35 | assigned (M5P) | `shutdown(mode)` | `rdi` mode: `1` power off, `2` restart. Allowed only for the shell role; every other caller gets `-3`. Any other mode returns `-1`. Before power-off/restart: flush FAT32, clear the dirty bit with clean unmount, stop the compositor (`shutdown-stop`, status reason 15), log, then use ACPI |
 | 36 | assigned (M5P) | `process_list(entries_ptr, max_entries)` | `rdi` buffer, `rsi` maximum entries (clamped to 8); writes up to `max_entries` 64-byte `ProcessEntry` records (below) and returns the count, or `-1` zero entries / `-2` bad pointer. Read-only |
 | 37 | assigned (M5P) | `wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout_ticks)` | `rdi` 0 or writable 64-byte message buffer, `rsi` 0 or 64, `rdx` pointer to 1..4 little-endian i64 pipe fds, `r10` fd count 0..=4, `r8` timeout ticks (`0` poll, `u64::MAX` no timeout, otherwise 100 Hz ticks). Returns bitmask: bit 0 message, bit (1 + i) fd i ready (read end: bytes/EOF; write end: space/broken pipe), `0` timeout/poll. `msg_ptr = 0` reports a queued message without consuming it; with a pointer the message is copied and consumed. Errors: `-1` invalid argument/fd (validate all fds before blocking), `-2` bad pointer, `-3` no compositor channel when `msg_ptr != 0`. Blocks in `BlockedWaitEvent` after a final readiness check with interrupts disabled; re-checks after every wake; wakes on channel send, pipe write/close/exit/fault/kill and deadline included in tickless idle |
+| 38 | assigned (M5B-2) | `net_info(ptr, len)` | `rdi` writable buffer, `rsi` length; copies the read-only 536-byte `NetInfo` snapshot (67 u64 fields, below); returns `0`, `-1` length below 536, `-2` bad pointer. No network I/O or blocking |
+| 39 | assigned (M5B-2) | `icmp_echo(addr, payload_len, timeout_ticks)` | `rdi` packed IPv4 address (first octet in bits 31..24; must fit in 32 bits), `rsi` payload 0..=1400 bytes, `rdx` timeout 1..=3000 ticks. Returns round-trip ticks `>= 0`, `-1` invalid argument (payload/address/range/timeout), `-20` no link, `-23` unconfigured, `-21` timeout. Synchronous: retries the echo request every 25 ticks (10 while ARP resolves) until the reply or deadline and blocks in tickless idle |
+| 40 | assigned (M5B-2) | `dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks)` | `rdi` name bytes, `rsi` name length 1..=253, `rdx` writable output pointer (16 bytes are validated; up to 4 packed IPv4 addresses written in order as `count * 4` bytes), `r10` overall timeout 1..=3000 ticks. Returns address count 1..=4 or an error (below). Blocks in tickless idle until a response or deadline |
 | 38..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
@@ -933,6 +936,224 @@ and system over-limit refusals and no leaks.
   to baseline, and teardown returns all 30 DMA frames. A no-device boot logs the
   absent line and continues. Out of scope for this slice: DHCP, UDP, TCP,
   sockets, DNS and IPv6.
+
+### M5B-2 DHCP, UDP, DNS and network tools
+
+- **Configuration states.** `NetInfo.state` and `SysInfo.net_config_state`
+  report `0` unconfigured, `1` discovering, `2` requesting, `3` bound, `4`
+  renewing, `5` rebinding and `6` static fallback. Packed IPv4 fields store
+  the first octet in bits 31..24, the second in 23..16, the third in 15..8 and
+  the fourth in 7..0. The MAC field stores octet 0 in bits 7..0 through octet
+  5 in bits 47..40.
+- **DHCP client.** Starts when the virtio-net driver is ready and sends
+  DISCOVER with a random 32-bit transaction ID from UDP port 68 to broadcast
+  port 67. It completes DISCOVER/OFFER/REQUEST/ACK; OFFER and ACK must match
+  the transaction ID and guest MAC. Replies are parsed as untrusted input:
+  the message must be at least 300 bytes and at most 576 bytes (larger
+  datagrams are counted `oversize`), the 236-byte fixed header plus magic
+  cookie must fit, every option length is bounds-checked against the packet,
+  option parsing stops at END (`255`), overruns, missing END, missing/invalid
+  message type, truncated options and bad option lengths are dropped and
+  counted (`dhcp_drops`, plus per-reason counters). Address, mask, gateway,
+  DNS server, DHCP server and lease time are validated and applied. T1/T2
+  default to lease/2 and 7/8 lease when the server omits options 58/59, and an
+  invalid lease or timing is dropped as `bad-lease`. Lease timestamps record
+  the boot wall-clock epoch at acquisition. At T1 the client enters renewing
+  and sends a unicast REQUEST to the DHCP server; at T2 it enters rebinding
+  and broadcasts the REQUEST; a NAK restarts discovery. At lease expiry
+  (`lease_deadline`) it clears the address to `0.0.0.0`, gateway/DNS/server to
+  zero and returns to `unconfigured`. Retries: DISCOVER every 40 ticks,
+  REQUEST/lease retries every 25 ticks. If no lease is acquired within
+  `LEASE_TIMEOUT_TICKS = 300` (3 seconds at 100 Hz), the kernel logs
+  `FORGEFRAME: m5b dhcp fallback ip=10.0.2.15 netmask=255.255.255.0
+  gateway=10.0.2.2 dns=10.0.2.3 reason=timeout ...`, sets the documented QEMU
+  static configuration, state `6`, `dhcp_enabled = 0`, lease 0, and counts
+  `dhcp_fallbacks`/`dhcp_timeouts`. All DHCP/lease/retry deadlines are
+  included in tickless idle and in scheduler `net::next_deadline`, so an
+  otherwise idle system wakes only at a DHCP deadline.
+- **UDP.** Kernel-only (no sockets API). The port table holds up to 8 bound
+  ports. Each port has a fixed FIFO queue of 8 datagrams of at most 1024
+  payload bytes; a datagram larger than 1024 bytes or arriving when the queue
+  is full is dropped and counted in `udp_queue_drops` and the port's own drop
+  counter. Incoming datagrams are bounds-checked (length 8..=65535, header and
+  payload fit the IPv4 payload, header length). A non-zero UDP checksum is
+  validated over the IPv4 pseudo-header and UDP datagram and a mismatch is
+  dropped and counted (`udp_bad_checksum`); checksum 0 is accepted as "no
+  checksum" per IPv4 UDP. Outgoing datagrams compute and write the checksum
+  (a computed 0 is transmitted as `0xffff`). A datagram addressed to an
+  unbound port increments `udp_no_port` and sends ICMP destination
+  unreachable, code 3 (port unreachable), using the cached next-hop MAC;
+  `udp_unreachable_sent` counts the reply. Malformed UDP and transmit drops
+  have separate counters. Queues and the port table are static, bounded and
+  cleared when the driver shuts down.
+- **DNS resolver and cache.** Sends standard recursive A queries over UDP to
+  the configured DNS server address port 53 from an ephemeral port in
+  49152..65535. Query names must be non-empty, at most 253 bytes after
+  stripping one optional trailing dot, with labels 1..=63 bytes containing
+  ASCII letters/digits/hyphen/underscore; letters are lower-cased for the
+  cache key. A random 16-bit transaction ID is generated for each attempt;
+  `timeout_ticks` is the overall bound and is split across `ATTEMPTS = 3`
+  attempts (initial query plus two retries), each waiting up to
+  `timeout_ticks / 3` ticks for a reply. ARP resolution is waited for before
+  an attempt is counted, and retries are not delayed after a malformed reply.
+  Only replies whose source IP is the configured DNS server and source port
+  is 53 are accepted; wrong source and wrong ID are counted
+  (`dns_bad_source`, `dns_bad_id`) and ignored. Responses are parsed as
+  untrusted input: 12-byte header, QR response bit, opcode 0, TC clear,
+  QDCOUNT <= 4, ANCOUNT <= 16, every name bounded by the packet, every
+  label/RDATA length checked with checked arithmetic, compression pointers
+  must point strictly backwards, pointer chains are limited to 16 jumps and
+  loops are rejected, names over 255 wire bytes are rejected, and CNAME
+  records in the answer section are limited to 8. A, CNAME and other answer
+  types skip their RDATA with bounds checks; A records must have RDLENGTH 4.
+  Up to 4 addresses are returned. NXDOMAIN (`rcode 3`) returns `-25`; other
+  non-zero rcodes return `-26`. Format drops are counted in
+  `dns_drops_format` and logged with reasons such as `pointer-loop`,
+  `forward-pointer`, `truncated-answer`, `name-too-long`,
+  `cname-chain-too-long`, `wrong-id` and `wrong-source`; log lines are
+  capped. The cache holds 8 entries keyed by the lower-cased name with up to
+  4 addresses each. TTL is the minimum TTL among accepted A records, capped at
+  `TTL_CAP_SECONDS = 3600` (360000 ticks) and never stored for TTL 0. Finding
+  an expired entry removes it and counts `dns_cache_expired`; inserting a new
+  name when full evicts the entry that expires soonest and counts
+  `dns_cache_evictions`. Hits, misses and current entry count are counted in
+  `dns_cache_hits`, `dns_cache_misses` and `dns_cache_entries`. Cache expiry
+  deadlines participate in tickless idle alongside DHCP deadlines. DNS client
+  errors map to: `-20` no link, `-21` timeout (all attempts exhausted),
+  `-23` unconfigured, `-24` invalid name or timeout argument, `-25` no data
+  (NXDOMAIN), `-26` DNS server failure, `-27` send/bind failure, plus `-1`
+  invalid syscall length and `-2` bad pointer.
+- **`NetInfo` layout (536 bytes, 67 little-endian u64 fields, no padding).**
+  `SYS_NET_INFO` returns a snapshot of this read-only layout; `NetInfo` is also
+  the source of `SysInfo`'s M5B-2 fields and the tool output.
+
+  | Offset | Field | Meaning |
+  |---:|---|---|
+  | 0 | `link` | 1 when virtio-net is initialized and link is up |
+  | 8 | `state` | configuration state 0..6 (above) |
+  | 16 | `mac` | 6-byte MAC, octet 0 in bits 7..0 |
+  | 24 | `ipv4` | packed IPv4 address |
+  | 32 | `netmask` | packed subnet mask |
+  | 40 | `gateway` | packed default gateway |
+  | 48 | `dns` | packed DNS server address |
+  | 56 | `dhcp_server` | packed DHCP server address |
+  | 64 | `dhcp_enabled` | 1 when configuration came from DHCP |
+  | 72 | `lease_seconds` | configured lease length in seconds (0 when none) |
+  | 80 | `lease_remaining_ticks` | ticks remaining in the current lease (0 when expired/fallback) |
+  | 88 | `lease_t1_ticks` | T1 interval in ticks |
+  | 96 | `lease_t2_ticks` | T2 interval in ticks |
+  | 104 | `lease_start_epoch` | Unix epoch seconds when the lease was acquired |
+  | 112 | `lease_expires_epoch` | Unix epoch seconds when the lease expires |
+  | 120 | `rx_frames` | Ethernet frames received and polled |
+  | 128 | `tx_frames` | Ethernet frames transmitted |
+  | 136 | `rx_dropped` | frames dropped by frame/queue/processing paths |
+  | 144 | `bad_checksum` | IPv4/ICMP/UDP checksum failures |
+  | 152 | `malformed` | malformed frames/packets dropped |
+  | 160 | `arp_requests` | ARP requests sent/received |
+  | 168 | `arp_replies` | ARP replies sent/received |
+  | 176 | `arp_cache_hits` | ARP cache hits |
+  | 184 | `arp_cache_misses` | ARP cache misses |
+  | 192 | `arp_expired` | ARP entries expired |
+  | 200 | `fragments_refused` | fragmented IPv4 packets refused |
+  | 208 | `dhcp_tx` | DHCP datagrams sent |
+  | 216 | `dhcp_rx` | DHCP datagrams received on port 68 |
+  | 224 | `dhcp_offers` | valid OFFERs accepted |
+  | 232 | `dhcp_acks` | valid ACKs accepted |
+  | 240 | `dhcp_naks` | NAKs received |
+  | 248 | `dhcp_bad_xid` | replies dropped for wrong transaction ID |
+  | 256 | `dhcp_bad_mac` | replies dropped for wrong MAC/client address |
+  | 264 | `dhcp_bad_option` | replies dropped for bad/truncated options or bad lease |
+  | 272 | `dhcp_oversize` | DHCP payloads over 576 bytes |
+  | 280 | `dhcp_missing_end` | option lists without END |
+  | 288 | `dhcp_bad_type` | DHCP message type option invalid |
+  | 296 | `dhcp_drops` | total DHCP drops (sum of the drop reasons) |
+  | 304 | `dhcp_timeouts` | acquisition timeouts leading to fallback |
+  | 312 | `dhcp_fallbacks` | static fallbacks applied |
+  | 320 | `dhcp_renewals` | T1 renewal transitions |
+  | 328 | `dhcp_rebinds` | T2 rebind transitions |
+  | 336 | `dhcp_expired` | leases that expired to unconfigured |
+  | 344 | `udp_tx` | UDP datagrams sent |
+  | 352 | `udp_rx` | UDP datagrams received (valid) |
+  | 360 | `udp_bad_checksum` | UDP datagrams dropped for bad checksum |
+  | 368 | `udp_queue_drops` | datagrams dropped because a port queue was full or oversize |
+  | 376 | `udp_no_port` | datagrams to unbound ports |
+  | 384 | `udp_unreachable_sent` | ICMP port-unreachable replies sent |
+  | 392 | `udp_malformed` | malformed UDP datagrams |
+  | 400 | `udp_tx_drops` | outgoing datagrams dropped at transmit |
+  | 408 | `dns_queries` | DNS queries transmitted |
+  | 416 | `dns_replies` | DNS replies received from the server |
+  | 424 | `dns_retries` | DNS retry attempts beyond the first |
+  | 432 | `dns_timeouts` | DNS resolves that returned timeout |
+  | 440 | `dns_bad_id` | DNS replies dropped for wrong ID |
+  | 448 | `dns_bad_source` | DNS replies dropped for wrong source IP/port |
+  | 456 | `dns_drops_format` | DNS replies dropped by format/parser checks |
+  | 464 | `dns_cache_hits` | cache hits |
+  | 472 | `dns_cache_misses` | cache misses |
+  | 480 | `dns_cache_expired` | expired entries removed on lookup |
+  | 488 | `dns_cache_evictions` | entries evicted by the 8-entry bound |
+  | 496 | `dns_cache_entries` | current live cache entries |
+  | 504 | `icmp_echo_sent` | echo requests sent |
+  | 512 | `icmp_echo_replies` | echo replies matched |
+  | 520 | `icmp_unreachable_rx` | ICMP unreachable messages received |
+  | 528 | `icmp_unreachable_sent` | ICMP destination-unreachable replies sent |
+
+- **`SysInfo` extension.** `SysInfo` is now 320 bytes (40 u64 fields; fields
+  0..29 are unchanged, M5B-2 appends fields 30..39): offset 240 `net_link_up`,
+  248 `net_config_state`, 256 `net_ipv4`, 264 `net_netmask`, 272 `net_gateway`,
+  280 `net_dns`, 288 `net_dhcp_server`, 296 `net_lease_seconds`, 304
+  `net_lease_remaining_ticks`, 312 `net_dhcp_enabled`. `SYS_SYSINFO` requires
+  `len >= 320`; shorter buffers return `-1`, invalid pointers `-2`.
+- **Syscall error contract and limits.** `SYS_NET_INFO` (38) returns `-1`
+  for `len < 536` and `-2` for an invalid or read-only output range, before
+  any copy. `SYS_ICMP_ECHO` (39) rejects addresses above 32 bits, payloads over
+  1400 bytes and timeouts of 0 or over 3000 ticks with `-1`; it returns `-20`
+  when no link is up, `-23` before configuration, `-21` after the tick
+  deadline, or the non-negative round-trip ticks. It has no pointers. Echo
+  requests are retransmitted every 25 ticks (10 ticks while waiting for ARP)
+  and only a reply matching the random ID, sequence and source address
+  completes the call. `SYS_DNS_RESOLVE` (40) validates name length 1..=253
+  with `-1`, validates the name pointer with `-2`, and validates the 16-byte
+  output range with `-2` before any network activity or copy; a successful
+  call copies only `count * 4` bytes and returns `count`. Invalid name
+  characters/labels or a timeout of 0 or over 3000 ticks return `-24`;
+  dotted-quad literals are parsed locally by `ping` and `nslookup` without a
+  DNS query.
+- **Command-line tools (`/disk/bin`).** Built user programs `ping`,
+  `ipconfig`, `nslookup` and `hostname` are staged into `/disk/bin` (desktop
+  and M5B-2 scratch disks) and named in the shared `shell_core` built-in
+  `help`, which is used by both the serial shell and Terminal. They use only
+  Forgeframe wording and normal command syntax/field names; no Microsoft
+  branding or text appears. `ping <host|addr>` sends 32-byte echo payloads,
+  four times by default one per second (100 ticks), supports `-n count`
+  (1..=1000) and `-t` until Ctrl+C/kill, resolves host names through
+  `dns_resolve`, prints `Pinging X with 32 bytes of data:`, `Reply from A:
+  bytes=32 time=Nms TTL=64` (ticks * 10 ms; TTL fixed at 64, matching the
+  kernel echo request TTL), `Request timed out.` on timeout, and packet and
+  round-trip statistics (sent/received/lost, loss %, min/max/avg ms).
+  `ipconfig` prints `Forgeframe IP Configuration`, `Ethernet adapter
+  Forgeframe Ethernet:`, IPv4 address, subnet mask and default gateway;
+  `ipconfig /all` adds host name `forgeframe`, description, physical address
+  (AA-BB-...), DHCP Enabled, IPv4 `(Preferred)`, lease obtained/expiry as
+  `YYYY-MM-DD HH:MM:SS` in local time from the RTC/timezone, DHCP server and
+  DNS servers. `nslookup <name>` prints `Server:  forgeframe-dns`, `Address:
+  <DNS server>`, then `Name:` and one or more `Address:` lines. `hostname`
+  prints `forgeframe`. Each tool exits 0 on success and 1 with a usage/error
+  line on bad arguments, no link/configuration, or lookup failure.
+- **Verification.** `scripts/m5b2_test.py` boots the `m5b2-gate-test` image
+  with pcap evidence at 256M and 512M in three modes: `online` (QEMU slirp:
+  real DHCP lease, real DNS lookup, `net_info`, `icmp_echo`, sysinfo fields,
+  tickless idle, leak/teardown checks), `peer` (socket-hub host peer DHCP/DNS
+  fixture server: 7 malformed DHCP fixtures, T1 renewal with short lease, T2
+  rebind and expiry to unconfigured, reacquire, 7 malformed DNS fixtures,
+  TTL cap/expiry/cache bound, UDP bad checksum/closed-port unreachable/queue
+  overflow, ICMP echo timeout/reply, 4000-frame flood with scheduler progress
+  and no leak) and `fallback` (silent socket-only hub: 300-tick acquisition
+  timeout, static configuration logged and exposed, 8 DISCOVER frames, no
+  DHCP replies). `scripts/m5b2_shell_test.py` boots the normal image with a
+  fresh scratch disk, user-mode networking and pcap, and checks `help`,
+  `hostname`, `ipconfig`, `ipconfig /all`, `nslookup example.com`, `ping -n 2
+  10.0.2.2` and `ping -n 1 example.com` output formats. Both scripts require
+  no PANIC/FATAL/exception, no dropped serial bytes and no Microsoft wording.
 
 ### M5A clock and disk interrupts
 

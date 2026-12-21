@@ -31,6 +31,23 @@ pub const SYS_SHUTDOWN: u64 = 35;
 pub const SYS_PROCESS_LIST: u64 = 36;
 /// M5P event wait: wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout).
 pub const SYS_WAIT_EVENT: u64 = 37;
+/// M5B-2 network syscalls. net_info(ptr, len) -> 0;
+/// icmp_echo(addr, payload_len, timeout_ticks) -> round-trip ticks or error;
+/// dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks) -> address count or error.
+pub const SYS_NET_INFO: u64 = 38;
+pub const SYS_ICMP_ECHO: u64 = 39;
+pub const SYS_DNS_RESOLVE: u64 = 40;
+/// M5B-2 network error codes (negative syscall returns).
+pub const E_NET_INVALID: i64 = -1;
+pub const E_NET_BAD_POINTER: i64 = -2;
+pub const E_NET_NO_LINK: i64 = -20;
+pub const E_NET_TIMEOUT: i64 = -21;
+pub const E_NET_UNREACHABLE: i64 = -22;
+pub const E_NET_UNCONFIGURED: i64 = -23;
+pub const E_NET_BAD_NAME: i64 = -24;
+pub const E_NET_NO_DATA: i64 = -25;
+pub const E_NET_DNS_FAILURE: i64 = -26;
+pub const E_NET_DNS_SEND: i64 = -27;
 /// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
 pub const SYS_SPAWN: u64 = 17;
 /// M4A shared-memory, handle, channel and framebuffer syscalls.
@@ -204,6 +221,112 @@ pub struct SysInfo {
     pub net_arp_cache_misses: u64,
     pub net_arp_expired: u64,
     pub net_fragments_refused: u64,
+    /// M5B-2 dynamic network configuration for the taskbar icon.
+    pub net_link_up: u64,
+    pub net_config_state: u64,
+    pub net_ipv4: u64,
+    pub net_netmask: u64,
+    pub net_gateway: u64,
+    pub net_dns: u64,
+    pub net_dhcp_server: u64,
+    pub net_lease_seconds: u64,
+    pub net_lease_remaining_ticks: u64,
+    pub net_dhcp_enabled: u64,
+}
+
+/// M5B-2 read-only network snapshot copied out by `SYS_NET_INFO` (536 bytes).
+/// Layout matches `process::NetInfo` in the kernel; all fields are u64 LE.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NetInfo {
+    pub link: u64,
+    pub state: u64,
+    pub mac: u64,
+    pub ipv4: u64,
+    pub netmask: u64,
+    pub gateway: u64,
+    pub dns: u64,
+    pub dhcp_server: u64,
+    pub dhcp_enabled: u64,
+    pub lease_seconds: u64,
+    pub lease_remaining_ticks: u64,
+    pub lease_t1_ticks: u64,
+    pub lease_t2_ticks: u64,
+    pub lease_start_epoch: u64,
+    pub lease_expires_epoch: u64,
+    pub rx_frames: u64,
+    pub tx_frames: u64,
+    pub rx_dropped: u64,
+    pub bad_checksum: u64,
+    pub malformed: u64,
+    pub arp_requests: u64,
+    pub arp_replies: u64,
+    pub arp_cache_hits: u64,
+    pub arp_cache_misses: u64,
+    pub arp_expired: u64,
+    pub fragments_refused: u64,
+    pub dhcp_tx: u64,
+    pub dhcp_rx: u64,
+    pub dhcp_offers: u64,
+    pub dhcp_acks: u64,
+    pub dhcp_naks: u64,
+    pub dhcp_bad_xid: u64,
+    pub dhcp_bad_mac: u64,
+    pub dhcp_bad_option: u64,
+    pub dhcp_oversize: u64,
+    pub dhcp_missing_end: u64,
+    pub dhcp_bad_type: u64,
+    pub dhcp_drops: u64,
+    pub dhcp_timeouts: u64,
+    pub dhcp_fallbacks: u64,
+    pub dhcp_renewals: u64,
+    pub dhcp_rebinds: u64,
+    pub dhcp_expired: u64,
+    pub udp_tx: u64,
+    pub udp_rx: u64,
+    pub udp_bad_checksum: u64,
+    pub udp_queue_drops: u64,
+    pub udp_no_port: u64,
+    pub udp_unreachable_sent: u64,
+    pub udp_malformed: u64,
+    pub udp_tx_drops: u64,
+    pub dns_queries: u64,
+    pub dns_replies: u64,
+    pub dns_retries: u64,
+    pub dns_timeouts: u64,
+    pub dns_bad_id: u64,
+    pub dns_bad_source: u64,
+    pub dns_drops_format: u64,
+    pub dns_cache_hits: u64,
+    pub dns_cache_misses: u64,
+    pub dns_cache_expired: u64,
+    pub dns_cache_evictions: u64,
+    pub dns_cache_entries: u64,
+    pub icmp_echo_sent: u64,
+    pub icmp_echo_replies: u64,
+    pub icmp_unreachable_rx: u64,
+    pub icmp_unreachable_sent: u64,
+}
+
+impl NetInfo {
+    pub const ZERO: Self = Self {
+        link: 0, state: 0, mac: 0, ipv4: 0, netmask: 0, gateway: 0, dns: 0,
+        dhcp_server: 0, dhcp_enabled: 0, lease_seconds: 0, lease_remaining_ticks: 0,
+        lease_t1_ticks: 0, lease_t2_ticks: 0, lease_start_epoch: 0, lease_expires_epoch: 0,
+        rx_frames: 0, tx_frames: 0, rx_dropped: 0, bad_checksum: 0, malformed: 0,
+        arp_requests: 0, arp_replies: 0, arp_cache_hits: 0, arp_cache_misses: 0,
+        arp_expired: 0, fragments_refused: 0, dhcp_tx: 0, dhcp_rx: 0, dhcp_offers: 0,
+        dhcp_acks: 0, dhcp_naks: 0, dhcp_bad_xid: 0, dhcp_bad_mac: 0, dhcp_bad_option: 0,
+        dhcp_oversize: 0, dhcp_missing_end: 0, dhcp_bad_type: 0, dhcp_drops: 0,
+        dhcp_timeouts: 0, dhcp_fallbacks: 0, dhcp_renewals: 0, dhcp_rebinds: 0,
+        dhcp_expired: 0, udp_tx: 0, udp_rx: 0, udp_bad_checksum: 0, udp_queue_drops: 0,
+        udp_no_port: 0, udp_unreachable_sent: 0, udp_malformed: 0, udp_tx_drops: 0,
+        dns_queries: 0, dns_replies: 0, dns_retries: 0, dns_timeouts: 0, dns_bad_id: 0,
+        dns_bad_source: 0, dns_drops_format: 0, dns_cache_hits: 0, dns_cache_misses: 0,
+        dns_cache_expired: 0, dns_cache_evictions: 0, dns_cache_entries: 0,
+        icmp_echo_sent: 0, icmp_echo_replies: 0, icmp_unreachable_rx: 0,
+        icmp_unreachable_sent: 0,
+    };
 }
 
 /// Fixed 32-byte M4B input event; layout matches kernel/src/input.rs.
@@ -327,6 +450,16 @@ impl SysInfo {
         net_arp_cache_misses: 0,
         net_arp_expired: 0,
         net_fragments_refused: 0,
+        net_link_up: 0,
+        net_config_state: 0,
+        net_ipv4: 0,
+        net_netmask: 0,
+        net_gateway: 0,
+        net_dns: 0,
+        net_dhcp_server: 0,
+        net_lease_seconds: 0,
+        net_lease_remaining_ticks: 0,
+        net_dhcp_enabled: 0,
     };
 }
 
@@ -609,6 +742,56 @@ pub fn sysinfo_raw(pointer: *mut SysInfo, length: u64) -> i64 {
     // SAFETY: the caller supplies a writable SysInfo slot; the kernel checks
     // the pointer and length before copying the fixed structure out.
     unsafe { syscall3(SYS_SYSINFO, pointer as u64, length, 0) as i64 }
+}
+
+/// Raw M5B-2 net_info call; the kernel validates the pointer, length and
+/// argument limits before copying the 536-byte snapshot.
+pub fn net_info_raw(pointer: u64, length: u64) -> i64 {
+    // SAFETY: the caller supplies a raw pointer for kernel validation.
+    unsafe { syscall3(SYS_NET_INFO, pointer, length, 0) as i64 }
+}
+
+pub fn net_info(info: &mut NetInfo) -> i64 {
+    // SAFETY: `info` is a live 536-byte slot and the kernel validates it.
+    net_info_raw(info as *mut NetInfo as u64, core::mem::size_of::<NetInfo>() as u64)
+}
+
+/// Pack an IPv4 address in network byte order into the low 32 bits expected
+/// by `SYS_ICMP_ECHO`.
+pub fn pack_ip(ip: [u8; 4]) -> u64 {
+    u32::from_be_bytes(ip) as u64
+}
+
+/// Raw icmp_echo syscall: returns round-trip ticks or a negative error.
+pub fn icmp_echo_raw(address: u64, payload_len: u64, timeout_ticks: u64) -> i64 {
+    // SAFETY: all arguments are scalar and validated by the kernel.
+    unsafe { syscall3(SYS_ICMP_ECHO, address, payload_len, timeout_ticks) as i64 }
+}
+
+pub fn icmp_echo(ip: [u8; 4], payload_len: u64, timeout_ticks: u64) -> i64 {
+    icmp_echo_raw(pack_ip(ip), payload_len, timeout_ticks)
+}
+
+/// Raw dns_resolve syscall; `out_ptr` must be writable for 16 bytes and
+/// receives up to four IPv4 addresses in network order.
+pub fn dns_resolve_raw(
+    name_ptr: u64,
+    name_len: u64,
+    out_ptr: u64,
+    timeout_ticks: u64,
+) -> i64 {
+    // SAFETY: the kernel validates the name and output pointers and lengths.
+    unsafe { syscall4(SYS_DNS_RESOLVE, name_ptr, name_len, out_ptr, timeout_ticks) as i64 }
+}
+
+pub fn dns_resolve(name: &[u8], out: &mut [u8; 16], timeout_ticks: u64) -> i64 {
+    // SAFETY: both slices are live user buffers; the kernel validates them.
+    dns_resolve_raw(
+        name.as_ptr() as u64,
+        name.len() as u64,
+        out.as_mut_ptr() as u64,
+        timeout_ticks,
+    )
 }
 
 #[inline(always)]
