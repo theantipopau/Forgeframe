@@ -77,6 +77,75 @@ TERM_CLOSE = (80 + 564 - 18, 80 + 18)
 TERM_RIGHT = (300, 250)
 EDITOR_RIGHT = (234, 186)
 EDITOR_RIGHT2 = (200, 300)
+FILES_MENU_RECT = (232, 336, 140, 120)
+EDITOR_MENU_RECT = (234, 186, 132, 96)
+TERMINAL_MENU_RECT = (300, 250, 120, 72)
+WALLPAPER_POINTS = ((800, 60), (800, 300), (800, 600), (1100, 400), (1200, 650))
+THEMES = (
+    {
+        "name": "dark",
+        "index": 0,
+        "suffix": "",
+        "border": (0x3A, 0x4A, 0x5E),
+        "fill": (0x2B, 0x3A, 0x4D),
+        "selection": (0x2F, 0x6F, 0xBF),
+        "selection_text": (0xFF, 0xFF, 0xFF),
+        "title_bg": (0x2B, 0x3A, 0x4D),
+        "surface": (0x24, 0x30, 0x3F),
+        "field_bg": (0x18, 0x21, 0x2C),
+        "wallpaper": {
+            (800, 60): (27, 36, 47),
+            (800, 300): (23, 32, 43),
+            (800, 600): (19, 28, 38),
+            (1100, 400): (22, 31, 42),
+            (1200, 650): (19, 27, 37),
+        },
+    },
+    {
+        "name": "light",
+        "index": 1,
+        "suffix": "-light",
+        "border": (0xC5, 0xCD, 0xEB),
+        "fill": (0xE6, 0xEB, 0xF2),
+        "selection": (0xBF, 0xD6, 0xFF),
+        "selection_text": (0x0C, 0x14, 0x20),
+        "title_bg": (0xE6, 0xEB, 0xF2),
+        "surface": (0xFF, 0xFF, 0xFF),
+        "field_bg": (0xFF, 0xFF, 0xFF),
+        "wallpaper": {
+            (800, 60): (242, 244, 248),
+            (800, 300): (235, 240, 247),
+            (800, 600): (227, 235, 245),
+            (1100, 400): (233, 239, 246),
+            (1200, 650): (226, 234, 244),
+        },
+    },
+    {
+        "name": "high-contrast",
+        "index": 2,
+        "suffix": "-high-contrast",
+        "border": (0xFF, 0xFF, 0xFF),
+        "fill": (0x16, 0x16, 0x16),
+        "selection": (0xFF, 0xFF, 0x00),
+        "selection_text": (0x00, 0x00, 0x00),
+        "title_bg": (0x16, 0x16, 0x16),
+        "surface": (0x00, 0x00, 0x00),
+        "field_bg": (0x00, 0x00, 0x00),
+        "wallpaper": {point: (0, 0, 0) for point in WALLPAPER_POINTS},
+    },
+)
+THEME_BY_NAME = {theme["name"]: theme for theme in THEMES}
+THEME_BY_INDEX = {theme["index"]: theme for theme in THEMES}
+FULL_SCREEN_PIXELS = 1280 * 800
+ALLOWED_SHORTCUT_ACTIONS = {
+    "alt-t",
+    "alt-tab",
+    "win-d",
+    "win-e",
+    "win-a",
+    "win-n",
+    "win-reserved",
+}
 
 
 def term_cell(col: int, row: int) -> tuple[int, int]:
@@ -148,42 +217,249 @@ def combo(driver: m4c.Driver, mods: list[str], name: str) -> None:
     m4i.combo(driver.guest, driver.harness, mods, name)
 
 
-def capture(driver: m4c.Driver, tag: str, w: int, h: int) -> str:
-    return m4i.capture(driver, tag, tag, w, h)
+def capture(driver: m4c.Driver, tag: str, w: int, h: int):
+    driver.park(w, h)
+    time.sleep(0.25)
+    png, width, height, pixels = driver.capture(tag, tag, w, h)
+    print(f"captured {png}", flush=True)
+    return png, width, height, pixels
+
+
+def check_alt_t_not_delivered(checks: m4a.Checks, log: str, app: str, theme: str) -> None:
+    checks.ok(
+        "FORGEFRAME: m4j compositor shortcut-action name=alt-t" in log,
+        f"{app} {theme}: Alt+T handled by the compositor",
+    )
+    checks.ok(
+        re.search(r"key-route[^\r\n]*code=(?:20|56|312)\b", log) is None,
+        f"{app} {theme}: Alt+T and its modifier are not delivered to the app",
+    )
 
 
 def capture_context_themes(
     driver: m4c.Driver,
     log_prefix: str,
     base: str,
+    app: str,
     width: int,
     height: int,
     shots: dict[str, str],
+    checks: m4a.Checks,
+    menu_rect: tuple[int, int, int, int],
+    row_h: int,
+    shared: dict[tuple[str, str], tuple[tuple[int, int, int], tuple[int, int, int]]],
 ) -> None:
-    shots[base] = capture(driver, base, width, height)
-    for name, index, suffix in (
-        ("light", 1, "-light"),
-        ("high-contrast", 2, "-high-contrast"),
-        ("dark", 0, ""),
-    ):
+    menu_x, menu_y, menu_w, menu_h = menu_rect
+
+    def inspect(pixels: bytes, theme: dict, focused: bool, tag: str) -> None:
+        name = theme["name"]
+        border_px = m4a.pixel_at(pixels, width, menu_x + menu_w - 1, menu_y + menu_h // 2)
+        fill_px = m4a.pixel_at(pixels, width, menu_x + menu_w - 8, menu_y + menu_h - 6)
+        checks.ok(
+            border_px == theme["border"],
+            f"{app} {name} {tag} menu border pixel = {theme['border']} (got {border_px})",
+        )
+        checks.ok(
+            fill_px == theme["fill"],
+            f"{app} {name} {tag} menu fill pixel = {theme['fill']} (got {fill_px})",
+        )
+        shared[(app, name)] = (border_px, fill_px)
+        if focused:
+            highlight = m4a.pixel_at(pixels, width, menu_x + menu_w - 8, menu_y + row_h // 2)
+            checks.ok(
+                highlight == theme["selection"],
+                f"{app} {name} focused menu item fill = {theme['selection']} (got {highlight})",
+            )
+            label_text = m4c.count_region(
+                pixels,
+                width,
+                (menu_x + 6, menu_y + 2, menu_w - 12, row_h - 4),
+                theme["selection_text"],
+            )
+            checks.ok(
+                label_text > 0,
+                f"{app} {name} focused menu text uses selection text {theme['selection_text']}",
+            )
+            if name == "high-contrast":
+                checks.ok(
+                    highlight == (0xFF, 0xFF, 0x00) and label_text > 0,
+                    f"{app} high-contrast focus is yellow with black text like list selection",
+                )
+
+    dark = THEME_BY_NAME["dark"]
+    png, w, h, pixels = capture(driver, base, width, height)
+    shots[base] = png
+    inspect(pixels, dark, False, "unfocused")
+    for name in ("light", "high-contrast", "dark"):
+        theme = THEME_BY_NAME[name]
         theme_offset = m4i.mark(driver)
         combo(driver, ["alt"], "t")
         m4i.must_wait_after(
             driver,
             theme_offset,
-            f"FORGEFRAME: m4j compositor theme index={index} name={name}",
+            f"FORGEFRAME: m4j compositor theme index={theme['index']} name={name}",
             10.0,
         )
         m4i.must_wait_after(
-            driver,
-            theme_offset,
-            f"FORGEFRAME: m4c shell theme name={name}",
-            10.0,
+            driver, theme_offset, f"FORGEFRAME: m4c shell theme name={name}", 10.0
         )
         m4i.must_wait_after(driver, theme_offset, f"{log_prefix}theme name={name}", 10.0)
+        check_alt_t_not_delivered(checks, driver.log()[theme_offset:], app, name)
         time.sleep(0.25)
-        if suffix:
-            shots[base + suffix] = capture(driver, base + suffix, width, height)
+        if theme["suffix"]:
+            png, w, h, pixels = capture(driver, base + theme["suffix"], width, height)
+            shots[base + theme["suffix"]] = png
+            inspect(pixels, theme, False, "unfocused")
+    # Arrow-key focus on the first item, captured in all three themes.
+    key(driver, "down")
+    time.sleep(0.1)
+    tag = base + "-focus"
+    png, w, h, pixels = capture(driver, tag, width, height)
+    shots[tag] = png
+    inspect(pixels, dark, True, "focused")
+    for name in ("light", "high-contrast", "dark"):
+        theme = THEME_BY_NAME[name]
+        theme_offset = m4i.mark(driver)
+        combo(driver, ["alt"], "t")
+        m4i.must_wait_after(
+            driver,
+            theme_offset,
+            f"FORGEFRAME: m4j compositor theme index={theme['index']} name={name}",
+            10.0,
+        )
+        m4i.must_wait_after(
+            driver, theme_offset, f"FORGEFRAME: m4c shell theme name={name}", 10.0
+        )
+        m4i.must_wait_after(driver, theme_offset, f"{log_prefix}theme name={name}", 10.0)
+        check_alt_t_not_delivered(checks, driver.log()[theme_offset:], app, name)
+        time.sleep(0.25)
+        if theme["suffix"]:
+            tag = base + "-focus" + theme["suffix"]
+            png, w, h, pixels = capture(driver, tag, width, height)
+            shots[tag] = png
+            inspect(pixels, theme, True, "focused")
+
+
+def settle_frames(driver: m4c.Driver, quiet: float = 0.35, timeout: float = 4.0) -> None:
+    deadline = time.monotonic() + timeout
+    last = -1
+    stable_since = time.monotonic()
+    while time.monotonic() < deadline:
+        count = driver.log().count("FORGEFRAME: m4a compositor frame=")
+        if count != last:
+            last = count
+            stable_since = time.monotonic()
+        elif time.monotonic() - stable_since >= quiet:
+            return
+        time.sleep(0.08)
+
+
+def check_theme_pixels(
+    checks: m4a.Checks,
+    pixels: bytes,
+    width: int,
+    theme: dict,
+    corners: tuple[tuple[int, int], ...],
+) -> None:
+    name = theme["name"]
+    for (x, y), expected in theme["wallpaper"].items():
+        actual = m4a.pixel_at(pixels, width, x, y)
+        checks.ok(
+            actual == expected,
+            f"{name} wallpaper pixel ({x},{y}) = {expected} (got {actual})",
+        )
+    if name == "high-contrast":
+        region = (800, 50, 450, 650)
+        black = m4c.count_region(pixels, width, region, (0, 0, 0))
+        checks.ok(
+            black == region[2] * region[3],
+            f"high-contrast wallpaper is a plain solid colour, no pattern (got {black} black pixels)",
+        )
+    for index, (x, y) in enumerate(corners):
+        expected = theme["title_bg"] if index < 2 else theme["field_bg"]
+        actual = m4a.pixel_at(pixels, width, x, y)
+        checks.ok(
+            actual == expected,
+            f"{name} Files overlapping corner ({x},{y}) shows the Editor behind = {expected} (got {actual})",
+        )
+
+
+def check_theme_and_corners(
+    driver: m4c.Driver,
+    guest: m4a.Guest,
+    harness: m4b.Harness,
+    checks: m4a.Checks,
+    width: int,
+    height: int,
+    shots: dict[str, str],
+) -> None:
+    print("phase: theme wallpaper and window corners", flush=True)
+    drag_pattern = re.compile(
+        r"FORGEFRAME: m4b compositor window-drag owner=\d+ id=\d+ x=(-?\d+) y=(-?\d+)"
+    )
+    offset = m4i.mark(driver)
+    m4i.drag(guest, harness, 300, 66, 400, 66)
+    m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor window-drag owner=", 10.0)
+    time.sleep(0.2)
+    last = drag_pattern.findall(driver.log()[offset:])
+    checks.ok(
+        bool(last) and last[-1] == ("180", "48"),
+        f"Files dragged to overlapping position 180,48 (got {last[-1] if last else None})",
+    )
+    corners = ((180, 48), (695, 48), (180, 467), (695, 467))
+    driver.park(width, height)
+    time.sleep(0.15)
+    png, w, h, pixels = capture(driver, "theme-wallpaper-dark", width, height)
+    shots["theme-wallpaper-dark"] = png
+    check_theme_pixels(checks, pixels, width, THEME_BY_NAME["dark"], corners)
+    for name in ("light", "high-contrast", "dark"):
+        theme = THEME_BY_NAME[name]
+        theme_offset = m4i.mark(driver)
+        combo(driver, ["alt"], "t")
+        m4i.must_wait_after(
+            driver,
+            theme_offset,
+            f"FORGEFRAME: m4j compositor theme index={theme['index']} name={name}",
+            10.0,
+        )
+        m4i.must_wait_after(
+            driver, theme_offset, f"FORGEFRAME: m4c shell theme name={name}", 10.0
+        )
+        m4i.must_wait_after(driver, theme_offset, f"FORGEFRAME: m4e files theme name={name}", 10.0)
+        m4i.must_wait_after(driver, theme_offset, f"FORGEFRAME: m4i editor theme name={name}", 10.0)
+        slice_text = driver.log()[theme_offset:]
+        check_alt_t_not_delivered(checks, slice_text, "theme", name)
+        full_frames = re.findall(
+            r"FORGEFRAME: m4a compositor frame=\d+ windows=\d+ damage_rects=1 "
+            r"pixels-copied=1024000",
+            slice_text,
+        )
+        checks.ok(
+            len(full_frames) == 1,
+            f"{name}: redraws the whole screen exactly once on a theme switch (got {len(full_frames)})",
+        )
+        settle_frames(driver)
+        idle_offset = m4i.mark(driver)
+        time.sleep(0.5)
+        after = driver.log()[idle_offset:]
+        checks.ok(
+            "FORGEFRAME: m4a compositor frame=" not in after,
+            f"{name}: idle copies 0 pixels after the theme switch",
+        )
+        tag = "theme-wallpaper-" + name
+        png, w, h, pixels = capture(driver, tag, width, height)
+        shots[tag] = png
+        check_theme_pixels(checks, pixels, width, theme, corners)
+    offset = m4i.mark(driver)
+    m4i.drag(guest, harness, 400, 66, 300, 66)
+    m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor window-drag owner=", 10.0)
+    time.sleep(0.2)
+    last = drag_pattern.findall(driver.log()[offset:])
+    checks.ok(
+        bool(last) and last[-1] == ("80", "48"),
+        f"Files dragged back to 80,48 (got {last[-1] if last else None})",
+    )
+    time.sleep(0.2)
 
 
 def find_pid(log: str, pattern: str) -> int:
@@ -306,6 +582,7 @@ def main() -> int:
     pin_term = (g1["pin1"][0] + 20, g1["pin1"][1] + 20)
     pin_edit = (g1["run0"][0] + 20, g1["run0"][1] + 20)
     shots: dict[str, str] = {}
+    shared_menu_pixels: dict[tuple[str, str], tuple[tuple[int, int, int], tuple[int, int, int]]] = {}
     try:
         m4i.must_wait(driver, "FORGEFRAME: m4c shell ready pid=", 100.0)
         m4i.must_wait(driver, "FORGEFRAME: m4c shell taskbar shown w=1280 h=48", 30.0)
@@ -336,6 +613,23 @@ def main() -> int:
             "/disk/docs lists the eight M4J fixtures",
         )
         log = driver.log()
+        helper_line = re.search(r'entry path="/disk/docs/helper"[^\r\n]*', log)
+        unknown_line = re.search(r'entry path="/disk/docs/unknown.bin"[^\r\n]*', log)
+        binary_line = re.search(r'entry path="/disk/docs/binary.txt"[^\r\n]*', log)
+        checks.ok(
+            helper_line is not None and " type=program" in helper_line.group(0),
+            "Files type column classifies valid ELF helper as Program",
+        )
+        checks.ok(
+            unknown_line is not None and " type=file" in unknown_line.group(0),
+            "Files type column classifies unknown.bin as File",
+        )
+        checks.ok(
+            binary_line is not None
+            and " type=program" not in binary_line.group(0)
+            and " type=text" in binary_line.group(0),
+            "plain text with .txt keeps its text association, not Program",
+        )
         files_pid = find_pid(log, r"FORGEFRAME: m4b compositor click-focus owner=(\d+)")
         checks.ok(files_pid > 0, "Files window has a compositor owner pid")
 
@@ -560,7 +854,17 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu open kind=context", 10.0)
         checks.ok(True, "right-click opens the Editor context menu with four items")
         capture_context_themes(
-            driver, "FORGEFRAME: m4i editor ", "editor-context", width, height, shots
+            driver,
+            "FORGEFRAME: m4i editor ",
+            "editor-context",
+            "editor",
+            width,
+            height,
+            shots,
+            checks,
+            EDITOR_MENU_RECT,
+            24,
+            shared_menu_pixels,
         )
         offset = m4i.mark(driver)
         key(driver, "esc")
@@ -666,7 +970,17 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j terminal menu open kind=context", 10.0)
         checks.ok(True, "right-click opens the Terminal context menu with three items")
         capture_context_themes(
-            driver, "FORGEFRAME: m4j terminal ", "terminal-context", width, height, shots
+            driver,
+            "FORGEFRAME: m4j terminal ",
+            "terminal-context",
+            "terminal",
+            width,
+            height,
+            shots,
+            checks,
+            TERMINAL_MENU_RECT,
+            24,
+            shared_menu_pixels,
         )
         key(driver, "down")
         key(driver, "down")
@@ -779,6 +1093,7 @@ def main() -> int:
             f"FORGEFRAME: m4j compositor popup-dismiss owner={editor_pid} id=1 reason=focus-change",
             10.0,
         )
+        check_theme_and_corners(driver, guest, harness, checks, width, height, shots)
         offset = m4i.mark(driver)
         right_click(driver, *files_row_point(docs["sample.txt"][0]))
         m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4j compositor right-click owner={files_pid}", 10.0)
@@ -791,7 +1106,17 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, "items=5", 5.0)
         checks.ok(True, "right-click opens the Files context menu with five items")
         capture_context_themes(
-            driver, "FORGEFRAME: m4e files ", "files-context", width, height, shots
+            driver,
+            "FORGEFRAME: m4e files ",
+            "files-context",
+            "files",
+            width,
+            height,
+            shots,
+            checks,
+            FILES_MENU_RECT,
+            24,
+            shared_menu_pixels,
         )
         offset = m4i.mark(driver)
         for _ in range(5):
@@ -993,6 +1318,23 @@ def main() -> int:
             "compositor logged clipboard ownership for set and get",
         )
 
+        for name in ("dark", "light", "high-contrast"):
+            pixels_by_app = [shared_menu_pixels.get((app, name)) for app in ("files", "editor", "terminal")]
+            checks.ok(
+                all(pixels_by_app) and len(set(pixels_by_app)) == 1,
+                f"{name}: Files, Editor and Terminal menus share border and fill tokens ({pixels_by_app})",
+            )
+        actions = set(
+            re.findall(r"FORGEFRAME: m4[bcj] compositor shortcut-action name=([a-z-]+)", log)
+        )
+        checks.ok(
+            actions <= ALLOWED_SHORTCUT_ACTIONS,
+            f"compositor claims no undocumented shortcuts (got {sorted(actions)})",
+        )
+        checks.ok(
+            "alt-t" in actions,
+            "compositor logs the documented interim Alt+T shortcut",
+        )
         print("guest flow complete", flush=True)
     finally:
         stop_logger.set()

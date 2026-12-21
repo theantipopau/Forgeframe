@@ -96,6 +96,28 @@ impl Theme {
     }
 }
 
+impl Theme {
+    /// Shared context-menu fill token used by Files, Editor and Terminal.
+    pub fn menu_fill(&self) -> Color {
+        self.color_surface_alt
+    }
+
+    /// Shared context-menu border token used by Files, Editor and Terminal.
+    pub fn menu_border(&self) -> Color {
+        self.color_border
+    }
+
+    /// Shared context-menu focused-item fill, matching list selection.
+    pub fn menu_selection(&self) -> Color {
+        self.color_selection
+    }
+
+    /// Shared context-menu focused-item text, matching list selection text.
+    pub fn menu_selection_text(&self) -> Color {
+        self.color_selection_text
+    }
+}
+
 pub const DARK: Theme = Theme {
     name: "dark",
     color_bg: 0x001B_2430,

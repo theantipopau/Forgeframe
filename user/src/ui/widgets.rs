@@ -732,8 +732,8 @@ impl ContextMenu {
             return;
         }
         let r = self.rect;
-        canvas.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.color_surface_alt);
-        canvas.stroke_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.color_border);
+        canvas.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.menu_fill());
+        canvas.stroke_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.menu_border());
         let scale = theme.font_scale_body;
         let old = canvas.clip();
         canvas.set_clip(r);
@@ -748,13 +748,13 @@ impl ContextMenu {
                     row_y + 1,
                     (r.w - 2).max(1),
                     (self.row_h - 2).max(1),
-                    theme.color_selection,
+                    theme.menu_selection(),
                 );
             }
             let color = if !self.enabled[index] {
                 theme.color_text_muted
             } else if highlighted {
-                theme.color_selection_text
+                theme.menu_selection_text()
             } else {
                 theme.color_text
             };

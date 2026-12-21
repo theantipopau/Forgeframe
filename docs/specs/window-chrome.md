@@ -100,7 +100,16 @@ high for a `w x h` client buffer. Client content starts at outer
 - **Theme selector:** Alt+T cycles dark, light and high-contrast themes. The
   compositor logs `FORGEFRAME: m4j compositor theme index=<0|1|2> name=<dark|light|high-contrast>`,
   sends `MSG_THEME` (`0x8010`, arg0 = theme index) to each window owner and
-  repaints its own chrome; the shell and apps redraw in the new theme.
+  repaints its own chrome; the shell and apps redraw in the new theme. The
+  wallpaper follows the theme (dark or light wallpaper; high contrast uses a
+  plain solid `color_bg` from the high-contrast tokens, no pattern). The switch
+  redraws the whole screen once, then returns to idle with 0 pixels copied.
+  Alt+T is an interim shortcut, temporary until a Settings app exists, and is
+  consumed by the compositor so apps never receive it. Context menus in Files,
+  Editor and Terminal all draw from one shared token source (`Theme::menu_fill`,
+  `menu_border`, `menu_selection`, `menu_selection_text`); high-contrast focus
+  matches list selection (yellow fill with black text). Rounded window corners
+  clip only the window and leave the pixels behind them untouched.
 - **Shared clipboard service:** the compositor owns the only clipboard copy:
   plain UTF-8 text up to 4096 bytes with an explicit owner pid. Apps publish
   with `MSG_CLIPBOARD_SET` (arg0 = length, one 4 KiB shm handle passed with

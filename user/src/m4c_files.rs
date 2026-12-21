@@ -217,6 +217,10 @@ impl Path {
     }
 }
 
+const TYPE_FILE: u8 = 0;
+const TYPE_TEXT: u8 = 1;
+const TYPE_PROGRAM: u8 = 2;
+
 #[derive(Clone, Copy)]
 struct Entry {
     name: [u8; MAX_NAME],
@@ -224,6 +228,7 @@ struct Entry {
     size: u64,
     state: u8,
     is_dir: bool,
+    type_kind: u8,
 }
 
 impl Entry {
@@ -233,6 +238,7 @@ impl Entry {
         size: 0,
         state: 0,
         is_dir: false,
+        type_kind: TYPE_FILE,
     };
 
     fn name_bytes(&self) -> &[u8] {
@@ -913,6 +919,14 @@ fn log_entry(idx: usize) {
         put(&human[..human_len]);
         put(b"\"");
     }
+    if !entry.is_dir {
+        put(b" type=");
+        put(match entry.type_kind {
+            TYPE_TEXT => b"text",
+            TYPE_PROGRAM => b"program",
+            _ => b"file",
+        });
+    }
     if entry.state == 4 {
         put(b" stat=error");
     }
@@ -1041,10 +1055,17 @@ fn listing_step() -> bool {
                 budget -= 1;
             } else {
                 let _ = sys::close(fd);
-                let s = st();
-                s.stat_fd = 0;
-                s.entries[idx].state = if n < 0 { 4 } else { 3 };
-                s.stat_index += 1;
+                let state = if n < 0 { 4 } else { 3 };
+                {
+                    let s = st();
+                    s.stat_fd = 0;
+                    s.entries[idx].state = state;
+                    s.stat_index += 1;
+                }
+                if state == 3 {
+                    let kind = classify_entry_type(idx);
+                    st().entries[idx].type_kind = kind;
+                }
                 log_entry(idx);
                 return true;
             }
@@ -2802,25 +2823,43 @@ fn draw_sidebar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
     draw_side_item(canvas, font, theme, ram_item_rect(), b"/ram", ram_selected);
 }
 
+fn classify_entry_type(idx: usize) -> u8 {
+    let s = st();
+    if idx >= s.entry_count {
+        return TYPE_FILE;
+    }
+    let entry = s.entries[idx];
+    let mut child = [0u8; PATH_MAX];
+    let Some(child_len) = make_child_path(s.path.as_slice(), entry.name_bytes(), &mut child) else {
+        return TYPE_FILE;
+    };
+    match file_assoc::classify(&child[..child_len]) {
+        file_assoc::PROGRAM => TYPE_PROGRAM,
+        file_assoc::EDITOR => {
+            let name = entry.name_bytes();
+            let mut index = name.len();
+            while index > 0 && name[index - 1] != b'.' {
+                index -= 1;
+            }
+            let ext = &name[index..];
+            if eq_ignore_ascii(ext, b"txt") {
+                TYPE_TEXT
+            } else {
+                TYPE_FILE
+            }
+        }
+        _ => TYPE_FILE,
+    }
+}
+
 fn entry_type_text(entry: &Entry) -> &'static [u8] {
     if entry.is_dir {
         return b"Folder";
     }
-    if entry.state != 3 {
-        return b"File";
-    }
-    let name = entry.name_bytes();
-    let mut index = name.len();
-    while index > 0 && name[index - 1] != b'.' {
-        index -= 1;
-    }
-    let ext = &name[index..];
-    if eq_ignore_ascii(ext, b"txt") {
-        b"TXT file"
-    } else if eq_ignore_ascii(ext, b"bin") {
-        b"BIN file"
-    } else {
-        b"File"
+    match entry.type_kind {
+        TYPE_TEXT => b"TXT file",
+        TYPE_PROGRAM => b"Program",
+        _ => b"File",
     }
 }
 

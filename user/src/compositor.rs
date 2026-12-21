@@ -337,16 +337,38 @@ static mut ICON_MASKS: [[u64; ICON_MASK_WORDS]; MAX_WINDOWS] =
 static mut CYCLE_KEYS: [(u64, u64); MAX_WINDOWS] = [(0, 0); MAX_WINDOWS];
 static mut CYCLE_LEN: usize = 0;
 static mut CYCLE_POS: usize = 0;
-static mut WALLPAPER_R: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
-static mut WALLPAPER_G: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
-static mut WALLPAPER_B: [u8; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
-static mut WALLPAPER_LENGTHS: [u16; WALLPAPER_MAX_RUNS] = [0; WALLPAPER_MAX_RUNS];
-static mut WALLPAPER_ROW_START: [u16; WALLPAPER_MAX_H] = [0; WALLPAPER_MAX_H];
-static mut WALLPAPER_ROW_END: [u16; WALLPAPER_MAX_H] = [0; WALLPAPER_MAX_H];
+struct WallpaperCache {
+    ready: bool,
+    w: i64,
+    h: i64,
+    runs: usize,
+    r: [u8; WALLPAPER_MAX_RUNS],
+    g: [u8; WALLPAPER_MAX_RUNS],
+    b: [u8; WALLPAPER_MAX_RUNS],
+    lengths: [u16; WALLPAPER_MAX_RUNS],
+    row_start: [u16; WALLPAPER_MAX_H],
+    row_end: [u16; WALLPAPER_MAX_H],
+}
+
+impl WallpaperCache {
+    const EMPTY: Self = Self {
+        ready: false,
+        w: 0,
+        h: 0,
+        runs: 0,
+        r: [0; WALLPAPER_MAX_RUNS],
+        g: [0; WALLPAPER_MAX_RUNS],
+        b: [0; WALLPAPER_MAX_RUNS],
+        lengths: [0; WALLPAPER_MAX_RUNS],
+        row_start: [0; WALLPAPER_MAX_H],
+        row_end: [0; WALLPAPER_MAX_H],
+    };
+}
+
+/// Cached wallpaper runs for the two pattern themes: 0 dark, 1 light.
+static mut WALLPAPERS: [WallpaperCache; 2] =
+    [WallpaperCache::EMPTY, WallpaperCache::EMPTY];
 static mut WALLPAPER_ROW_BUF: [u32; WALLPAPER_ROW_W] = [0; WALLPAPER_ROW_W];
-static mut WALLPAPER_W: i64 = 0;
-static mut WALLPAPER_H: i64 = 0;
-static mut WALLPAPER_RUNS: usize = 0;
 
 const CLIP_MAX: usize = sys::CLIPBOARD_MAX;
 
@@ -566,6 +588,7 @@ fn apply_theme(index: u64) {
     unsafe {
         *core::ptr::addr_of_mut!(THEME_INDEX) = index;
     }
+    wallpaper_prepare(index);
     let mut owners = [0u64; MAX_WINDOWS];
     let mut owner_count = 0usize;
     let count = *window_count();
@@ -1126,11 +1149,39 @@ struct MappedShape {
     alpha: u8,
 }
 
-fn wallpaper_init() {
+fn wallpaper_cache(index: usize) -> &'static WallpaperCache {
+    // SAFETY: single-threaded user process; caches are built once and read only.
+    unsafe { &*core::ptr::addr_of!(WALLPAPERS[index]) }
+}
+
+fn wallpaper_cache_mut(index: usize) -> &'static mut WallpaperCache {
+    // SAFETY: single-threaded user process; only one cache is built at a time.
+    unsafe { &mut *core::ptr::addr_of_mut!(WALLPAPERS[index]) }
+}
+
+/// Dark and light use the SVG run cache; high contrast uses a plain solid
+/// colour from its token set, so it needs no cache build.
+fn wallpaper_prepare(index: u64) {
+    if index == 1 {
+        wallpaper_build(1);
+    } else if index != 2 {
+        wallpaper_build(0);
+    }
+}
+
+fn wallpaper_build(cache_index: usize) {
+    let cache = wallpaper_cache_mut(cache_index);
+    if cache.ready {
+        return;
+    }
     let screen = display();
     let cw = screen.width.clamp(1, WALLPAPER_MAX_W as i64);
     let ch = screen.height.clamp(1, WALLPAPER_MAX_H as i64);
-    let data = &wallpaper_data::DARK;
+    let data = if cache_index == 1 {
+        &wallpaper_data::LIGHT
+    } else {
+        &wallpaper_data::DARK
+    };
     let top_r = ((data.bg_top >> 16) & 0xff) as u8;
     let top_g = ((data.bg_top >> 8) & 0xff) as u8;
     let top_b = (data.bg_top & 0xff) as u8;
@@ -1253,35 +1304,23 @@ fn wallpaper_init() {
             while x < cw && row[x as usize] == color && (x - run_start) < 65535 {
                 x += 1;
             }
-            // SAFETY: single-threaded process; total_runs is bounded above.
-            unsafe {
-                let reds = &mut *core::ptr::addr_of_mut!(WALLPAPER_R);
-                let greens = &mut *core::ptr::addr_of_mut!(WALLPAPER_G);
-                let blues = &mut *core::ptr::addr_of_mut!(WALLPAPER_B);
-                let lengths = &mut *core::ptr::addr_of_mut!(WALLPAPER_LENGTHS);
-                reds[total_runs] = ((color >> 16) & 0xff) as u8;
-                greens[total_runs] = ((color >> 8) & 0xff) as u8;
-                blues[total_runs] = (color & 0xff) as u8;
-                lengths[total_runs] = (x - run_start) as u16;
-            }
+            cache.r[total_runs] = ((color >> 16) & 0xff) as u8;
+            cache.g[total_runs] = ((color >> 8) & 0xff) as u8;
+            cache.b[total_runs] = (color & 0xff) as u8;
+            cache.lengths[total_runs] = (x - run_start) as u16;
             total_runs += 1;
         }
-        // SAFETY: single-threaded process; row indices are in bounds.
-        unsafe {
-            let starts = &mut *core::ptr::addr_of_mut!(WALLPAPER_ROW_START);
-            let ends = &mut *core::ptr::addr_of_mut!(WALLPAPER_ROW_END);
-            starts[y as usize] = row_start as u16;
-            ends[y as usize] = total_runs as u16;
-        }
+        cache.row_start[y as usize] = row_start as u16;
+        cache.row_end[y as usize] = total_runs as u16;
         y += 1;
     }
-    // SAFETY: single-threaded process; read once before use.
-    unsafe {
-        *core::ptr::addr_of_mut!(WALLPAPER_W) = cw;
-        *core::ptr::addr_of_mut!(WALLPAPER_H) = ch;
-        *core::ptr::addr_of_mut!(WALLPAPER_RUNS) = total_runs;
-    }
-    put(b"FORGEFRAME: m4g compositor wallpaper source=svg theme=dark size=");
+    cache.w = cw;
+    cache.h = ch;
+    cache.runs = total_runs;
+    cache.ready = true;
+    put(b"FORGEFRAME: m4g compositor wallpaper source=svg theme=");
+    put(if cache_index == 1 { b"light" } else { b"dark" });
+    put(b" size=");
     put_i64(cw);
     put(b"x");
     put_i64(ch);
@@ -1291,44 +1330,31 @@ fn wallpaper_init() {
 }
 
 fn wallpaper_pixel(screen: &Display, px: i64, py: i64) -> u32 {
-    // SAFETY: single-threaded process; read-only after wallpaper_init.
-    let (cw, ch) = unsafe {
-        (
-            *core::ptr::addr_of!(WALLPAPER_W),
-            *core::ptr::addr_of!(WALLPAPER_H),
-        )
-    };
-    if px >= 0 && py >= 0 && px < cw && py < ch {
-        // SAFETY: bounds checked above; cache arrays are read-only here.
-        let found = unsafe {
-            let starts = &*core::ptr::addr_of!(WALLPAPER_ROW_START);
-            let ends = &*core::ptr::addr_of!(WALLPAPER_ROW_END);
-            let reds = &*core::ptr::addr_of!(WALLPAPER_R);
-            let greens = &*core::ptr::addr_of!(WALLPAPER_G);
-            let blues = &*core::ptr::addr_of!(WALLPAPER_B);
-            let lengths = &*core::ptr::addr_of!(WALLPAPER_LENGTHS);
-            let start = starts[py as usize] as usize;
-            let end = (ends[py as usize] as usize).min(WALLPAPER_MAX_RUNS);
-            let mut pos = 0i64;
-            let mut found = None;
-            let mut idx = start;
-            while idx < end {
-                let len = lengths[idx] as i64;
-                if px < pos + len {
-                    found = Some(
-                        ((reds[idx] as u32) << 16)
-                            | ((greens[idx] as u32) << 8)
-                            | (blues[idx] as u32),
-                    );
-                    break;
-                }
-                pos += len;
-                idx += 1;
+    let selected = theme_index();
+    if selected == 2 {
+        // High contrast removes the wallpaper pattern and uses one opaque
+        // colour from the high-contrast token set.
+        return pack_color(screen, theme::HIGH_CONTRAST.color_bg);
+    }
+    let cache = wallpaper_cache(if selected == 1 { 1 } else { 0 });
+    if !cache.ready {
+        return pack_color(screen, DESKTOP_COLOR);
+    }
+    if px >= 0 && py >= 0 && px < cache.w && py < cache.h {
+        let start = cache.row_start[py as usize] as usize;
+        let end = (cache.row_end[py as usize] as usize).min(cache.runs);
+        let mut pos = 0i64;
+        let mut idx = start;
+        while idx < end {
+            let len = cache.lengths[idx] as i64;
+            if px < pos + len {
+                let rgb = ((cache.r[idx] as u32) << 16)
+                    | ((cache.g[idx] as u32) << 8)
+                    | (cache.b[idx] as u32);
+                return pack_color(screen, rgb);
             }
-            found
-        };
-        if let Some(rgb) = found {
-            return pack_color(screen, rgb);
+            pos += len;
+            idx += 1;
         }
     }
     pack_color(screen, DESKTOP_COLOR)
@@ -1618,6 +1644,13 @@ fn compose_base_pixel(px: i64, py: i64) -> u32 {
                 && px < window.x + window.outer_w()
                 && py < window.y + window.outer_h()
             {
+                let lx = px - window.x;
+                let ly = py - window.y;
+                if !in_rounded_r(lx, ly, window.outer_w(), window.outer_h(), radius_px()) {
+                    // Rounded-corner clip is transparent: keep looking at the
+                    // windows behind so their pixels are untouched.
+                    continue;
+                }
                 base = window_pixel(index, &window, px, py);
                 break;
             }
@@ -4620,7 +4653,7 @@ pub extern "C" fn user_main(case: u64) -> ! {
     put(font().reason().as_bytes());
     put(b"\r\n");
 
-    wallpaper_init();
+    wallpaper_build(0);
     add_damage(0, 0, info.width as i64, info.height as i64);
     present();
 

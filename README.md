@@ -77,7 +77,9 @@ own QMP and host FAT32 gate; see [`docs/specs/editor.md`](docs/specs/editor.md).
 M4J adds desktop usability on `design/m4j`: one shared 4 KiB UTF-8 clipboard
 owned by the compositor with focused-window privacy gating, Files/Editor/Terminal
 context menus from the shared toolkit, shortcuts (Alt+T cycles dark, light and
-high-contrast themes), central file associations and the drag-and-drop design;
+high-contrast themes as an interim shortcut, temporary until a Settings app
+exists), central file associations, shared menu tokens, focused menu states,
+theme-following wallpaper and clean rounded corners, and the drag-and-drop design;
 see [`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md),
 [`docs/specs/window-chrome.md`](docs/specs/window-chrome.md) and the real QEMU
 menu screenshots in dark, light and high-contrast themes:
@@ -90,6 +92,18 @@ menu screenshots in dark, light and high-contrast themes:
 [`imgs/terminal-context.png`](imgs/terminal-context.png),
 [`imgs/terminal-context-light.png`](imgs/terminal-context-light.png) and
 [`imgs/terminal-context-high-contrast.png`](imgs/terminal-context-high-contrast.png).
+The arrow-key focused menu states use a clean sample disk
+(`scripts/m4j_screenshots.py`, with a docs folder, a pictures folder, three
+text files and one ELF program, and no gate fixtures):
+[`imgs/files-context-focus.png`](imgs/files-context-focus.png),
+[`imgs/files-context-focus-light.png`](imgs/files-context-focus-light.png),
+[`imgs/files-context-focus-high-contrast.png`](imgs/files-context-focus-high-contrast.png),
+[`imgs/editor-context-focus.png`](imgs/editor-context-focus.png),
+[`imgs/editor-context-focus-light.png`](imgs/editor-context-focus-light.png),
+[`imgs/editor-context-focus-high-contrast.png`](imgs/editor-context-focus-high-contrast.png),
+[`imgs/terminal-context-focus.png`](imgs/terminal-context-focus.png),
+[`imgs/terminal-context-focus-light.png`](imgs/terminal-context-focus-light.png) and
+[`imgs/terminal-context-focus-high-contrast.png`](imgs/terminal-context-focus-high-contrast.png).
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),
@@ -241,7 +255,10 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
 Real QEMU screendumps (QMP `screendump`) from a normal `scripts/build.sh
 --desktop` boot with a clean FAT32 disk (no test fixtures), 256 MiB, QEMU TCG.
 No mock-ups. The desktop starts with no demo window. The 200% image uses
-`forgeframe.scale=200` at 1600x1200 so the scaled layout is not clipped.
+`forgeframe.scale=200` at 1600x1200 so the scaled layout is not clipped. The
+M4J context and focused-menu screenshots come from `scripts/m4j_screenshots.py`
+on that clean sample disk: a docs folder, a pictures folder, three text files
+and one ELF program, with no test fixtures.
 
 | Desktop with taskbar | Start menu open |
 | --- | --- |
@@ -249,7 +266,7 @@ No mock-ups. The desktop starts with no demo window. The 200% image uses
 | Quick Settings | Notifications |
 | ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from an earlier failed Terminal launch, before the Terminal app was added to clean disks.* |
 | Files showing /disk | Files copy in progress |
-| ![Forgeframe Files app showing /disk](imgs/files-disk.png)<br>*Files at `/disk`: a clean FAT32 disk listed with Name, Type and human-readable Size (B, KB, MB, GB), a left-aligned title with the Files icon and minimise, maximise and close buttons, and `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `release.bin` copying to `release copy.bin` in 4 KiB chunks with a human-readable progress line, progress bar and Cancel.* |
+| ![Forgeframe Files app showing /disk/docs](imgs/files-disk.png)<br>*Files at `/disk/docs` on a clean sample disk: Name, Type and human-readable Size (B, KB, MB, GB). `program` is shown as Program (valid ELF), the `.txt` files as TXT file and `settings.cfg` as File; the left-aligned title has the Files icon and minimise, maximise and close buttons, with `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `release.bin` copying to `release copy.bin` in 4 KiB chunks with a human-readable progress line, progress bar and Cancel.* |
 
 ![Forgeframe Terminal running dir and args](imgs/terminal-dir-args.png)
 

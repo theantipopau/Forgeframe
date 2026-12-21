@@ -65,6 +65,7 @@ come from Forgeframe's own design tokens.
 | Win+Up / Win+Down | Maximise/restore, or minimise the active window, following Windows behaviour |
 | Win+X | Open the Quick Link menu |
 | Win+L | Lock the session |
+| Alt+T | Cycle dark, light and high-contrast themes (interim shortcut, temporary until a Settings app exists) |
 
 ## What is ours
 
@@ -135,7 +136,12 @@ rules are in the Fonts section below and in [`typography.md`](typography.md).
 
 - **Light and dark themes:** both themes use the same semantic tokens. The
   system theme follows the user setting; an automatic schedule can come
-  later.
+  later. The wallpaper follows the active theme: dark uses the dark wallpaper,
+  light uses the light wallpaper, and high contrast uses a plain solid colour
+  from the high-contrast tokens with no pattern. Window corners show the
+  content behind them unchanged, and all context menus use one shared border,
+  fill and focus token source in every theme. Alt+T cycles the themes as an
+  interim shortcut, temporary until a Settings app exists.
 - **Accent colour:** one user-selectable accent colour drives highlights,
   selection, focus and key controls. Each accent colour is checked for
   readable contrast in light, dark and high-contrast modes.
