@@ -89,6 +89,9 @@ class Guest:
         timeout: float,
         log_path: str,
         virtio_disk: str | None = None,
+        net_pcap: str | None = None,
+        net_user: bool = True,
+        net_socket: bool | None = None,
     ) -> None:
         self.image = image
         self.memory = memory
@@ -133,6 +136,9 @@ class Guest:
                 test_exit=True,
                 memory=memory,
                 virtio_blk_disk=virtio_disk,
+                net_pcap=net_pcap,
+                net_user=net_user,
+                net_socket=net_socket,
                 rtc_base=qemu_mod.GATE_RTC_BASE,
             ),
         ]

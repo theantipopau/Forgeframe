@@ -178,6 +178,10 @@ fn cmd_help(w: &mut Writer) {
     w.put(b"  mem                   free frames and heap in use\r\n");
     w.put(b"  uptime                ticks, approximate seconds and counters\r\n");
     w.put(b"  exit                  leave the shell (supervisor restarts it)\r\n");
+    w.put(b"  ping <host|addr>      send ICMP echoes (-n count, -t until killed)\r\n");
+    w.put(b"  ipconfig [/all]       show IPv4 configuration (adapter details)\r\n");
+    w.put(b"  nslookup <name>       resolve an IPv4 address through the DNS client\r\n");
+    w.put(b"  hostname              print this Forgeframe computer name\r\n");
     w.put(b"  disk programs         <name> [args...] runs /disk/bin/<name> (max 8 tokens)\r\n");
 }
 

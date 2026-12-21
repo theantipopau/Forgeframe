@@ -153,6 +153,26 @@ path = "src/m5p_child.rs"
 name = "forgeframe-m5p-compositor"
 path = "src/m5p_compositor.rs"
 
+[[bin]]
+name = "forgeframe-ping"
+path = "src/ping.rs"
+
+[[bin]]
+name = "forgeframe-ipconfig"
+path = "src/ipconfig.rs"
+
+[[bin]]
+name = "forgeframe-nslookup"
+path = "src/nslookup.rs"
+
+[[bin]]
+name = "forgeframe-hostname"
+path = "src/hostname.rs"
+
+[[bin]]
+name = "forgeframe-m5b2"
+path = "src/m5b2.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

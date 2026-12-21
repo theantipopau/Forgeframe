@@ -112,7 +112,14 @@
 #      ticks), 10,000 acknowledged mouse input/wake cycles, and 2,000 exact
 #      QMP-typed characters while moving the mouse. Every gate writes serial
 #      logs, QMP logs, screenshots, scratch/FAT images and reports under the
-#      unique per-run evidence directory.
+#      unique per-run evidence directory,
+#  25. run the M5B-2 network gates at 256 MiB and 512 MiB in online (slirp
+#      DHCP/DNS), peer (socket-hub DHCP/DNS/fixture server, malformed fixtures,
+#      renewal/rebind/expiry, UDP queue/checksum/unreachable, DNS cache/TTL,
+#      flood, no leaks) and fallback (silent server, static fallback) modes with
+#      a pcap per run, then boot the normal image with a fresh `/disk/bin`
+#      scratch disk and check ping, ipconfig, ipconfig /all, nslookup and
+#      hostname output from the serial shell.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -2055,6 +2062,57 @@ echo ""
 echo "M5B GATE: PASS (256 MiB and 512 MiB: ARP gateway, ICMP echo both ways, malformed fixtures dropped/counted, bounded RX queue flood with scheduler progress, tickless idle, no leaks, pcap evidence; absent device boots normally)"
 echo ""
 echo "M5B-1: PASS (virtio-net, ARP, IPv4, ICMP echo)"
+
+# ---------------------------------------------------------------------------
+# M5B-2: DHCP client, kernel UDP, DNS resolver and network syscalls, then the
+# Windows-familiar /disk/bin network tools from the normal shell.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M5B-2 gate: build the dedicated image =="
+if ! ./scripts/build.sh --m5b2-gate; then
+    echo "M5B-2 GATE: FAIL (gate image build)"
+    exit 1
+fi
+M5B2_FAIL=0
+for size in 256M 512M; do
+    for mode in online peer fallback; do
+        echo ""
+        echo "== M5B-2 gate ($size, $mode): DHCP, UDP, DNS, syscalls, fixtures, pcap =="
+        python -u scripts/m5b2_test.py \
+            --image build/forgeframe-test-m5b2-gate.img \
+            --mode "$mode" \
+            --memory "$size" \
+            --log-prefix "$RUN_DIR/m5b2-gate-$mode-$size" \
+            --timeout 300
+        if [[ $? -ne 0 ]]; then
+            M5B2_FAIL=1
+        fi
+    done
+done
+if [[ $M5B2_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M5B-2 GATE: FAIL (see $RUN_DIR/m5b2-gate-*.log and $RUN_DIR/m5b2-gate-*.pcap)"
+    exit 1
+fi
+echo ""
+echo "== M5B-2 gate: normal build + /disk/bin network tools from the shell =="
+if ! ./scripts/build.sh > "$RUN_DIR/m5b2-normal-build.log" 2>&1; then
+    echo "M5B-2 GATE: FAIL (normal image build; see $RUN_DIR/m5b2-normal-build.log)"
+    exit 1
+fi
+python -u scripts/m5b2_shell_test.py \
+    --image build/forgeframe.img \
+    --log-prefix "$RUN_DIR/m5b2-gate-shell" \
+    --timeout 180
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M5B-2 GATE: FAIL (shell tool output; see $RUN_DIR/m5b2-gate-shell.log and .pcap)"
+    exit 1
+fi
+echo ""
+echo "M5B-2 GATE: PASS (256 MiB and 512 MiB online/peer/fallback: DHCP lease, renewal, rebind, expiry and fallback; malformed DHCP/DNS fixtures dropped/counted; UDP checksum, closed-port unreachable and queue overflow; DNS cache/TTL; ICMP echo; flood scheduler progress; tickless idle; no leaks; pcap per run; shell tools output checked)"
+echo ""
+echo "M5B-2: PASS (DHCP, UDP, DNS, net_info/icmp_echo/dns_resolve, ping/ipconfig/nslookup/hostname)"
 
 # ---------------------------------------------------------------------------
 # M5C: real FAT32 timestamps + stat, ACPI shutdown/restart, process list and
