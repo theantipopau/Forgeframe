@@ -187,6 +187,18 @@ pub struct SysInfo {
     pub wall_time_rtc_valid: u64,
     /// Serial bytes dropped after the bounded transmit wait timed out.
     pub serial_dropped: u64,
+    /// M5B network counters.
+    pub net_rx_frames: u64,
+    pub net_tx_frames: u64,
+    pub net_rx_dropped: u64,
+    pub net_bad_checksum: u64,
+    pub net_malformed: u64,
+    pub net_arp_requests: u64,
+    pub net_arp_replies: u64,
+    pub net_arp_cache_hits: u64,
+    pub net_arp_cache_misses: u64,
+    pub net_arp_expired: u64,
+    pub net_fragments_refused: u64,
 }
 
 /// Fixed 32-byte M4B input event; layout matches kernel/src/input.rs.
@@ -299,6 +311,17 @@ impl SysInfo {
         timezone_offset_minutes: 0,
         wall_time_rtc_valid: 0,
         serial_dropped: 0,
+        net_rx_frames: 0,
+        net_tx_frames: 0,
+        net_rx_dropped: 0,
+        net_bad_checksum: 0,
+        net_malformed: 0,
+        net_arp_requests: 0,
+        net_arp_replies: 0,
+        net_arp_cache_hits: 0,
+        net_arp_cache_misses: 0,
+        net_arp_expired: 0,
+        net_fragments_refused: 0,
     };
 }
 

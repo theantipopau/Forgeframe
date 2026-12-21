@@ -117,6 +117,10 @@ m4f-stress-test = ["qemu-test-exit", "framebuffer-console"]
 # Milestone 5A gate: FAT32 unlink without a FAT scan plus pipes, stdio
 # redirection and kill. Serial-only; never enable this for hardware.
 m5a-gate-test = ["qemu-test-exit"]
+# Milestone 5B gate: virtio-net, ARP and ICMP echo with a host peer, pcap
+# evidence, malformed fixtures, a bounded-queue flood and tickless idle.
+# Serial-only; never enable this for hardware.
+m5b-gate-test = ["qemu-test-exit"]
 # Stabilisation serial drop-counter gate. Normal shell image that forces three
 # transmit timeouts at boot so the host can prove the bounded wait, the
 # dropped-byte counter, the resource line and sysinfo agree. Test only.

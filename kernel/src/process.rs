@@ -255,9 +255,56 @@ pub struct SysInfo {
     pub wall_time_rtc_valid: u64,
     /// Serial bytes dropped after the bounded transmit wait timed out.
     pub serial_dropped: u64,
+    /// M5B network counters: frames received/transmitted, dropped frames, bad
+    /// checksums, malformed frames, ARP events and refused IPv4 fragments.
+    pub net_rx_frames: u64,
+    pub net_tx_frames: u64,
+    pub net_rx_dropped: u64,
+    pub net_bad_checksum: u64,
+    pub net_malformed: u64,
+    pub net_arp_requests: u64,
+    pub net_arp_replies: u64,
+    pub net_arp_cache_hits: u64,
+    pub net_arp_cache_misses: u64,
+    pub net_arp_expired: u64,
+    pub net_fragments_refused: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<SysInfo>() == 152);
+const _: () = assert!(core::mem::size_of::<SysInfo>() == 240);
+
+/// M5B network counter snapshot; also the layout used by `SysInfo`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NetCounters {
+    pub rx_frames: u64,
+    pub tx_frames: u64,
+    pub rx_dropped: u64,
+    pub bad_checksum: u64,
+    pub malformed: u64,
+    pub arp_requests: u64,
+    pub arp_replies: u64,
+    pub arp_cache_hits: u64,
+    pub arp_cache_misses: u64,
+    pub arp_expired: u64,
+    pub fragments_refused: u64,
+}
+
+impl NetCounters {
+    #[allow(dead_code)]
+    pub const ZERO: Self = Self {
+        rx_frames: 0,
+        tx_frames: 0,
+        rx_dropped: 0,
+        bad_checksum: 0,
+        malformed: 0,
+        arp_requests: 0,
+        arp_replies: 0,
+        arp_cache_hits: 0,
+        arp_cache_misses: 0,
+        arp_expired: 0,
+        fragments_refused: 0,
+    };
+}
 
 /// Crash statuses stored by `wait` are above this base; normal exit passes the
 /// user status through unchanged. The low bits are a documented kill reason.
@@ -322,6 +369,9 @@ pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
 /// M5A FAT32/pipe gate driver, embedded only in the M5A gate image.
 #[cfg(feature = "m5a-gate-test")]
 pub static M5A_ELF: &[u8] = include_bytes!("../../build/user/m5a.elf");
+/// M5B network flood scheduler probe, embedded only in the M5B gate image.
+#[cfg(feature = "m5b-gate-test")]
+pub static M5B_BUSY_ELF: &[u8] = include_bytes!("../../build/user/m5b-busy.elf");
 /// M4A compositor and demo clients, embedded for the desktop profile and the
 /// M4A gate/crash images.
 #[cfg(any(

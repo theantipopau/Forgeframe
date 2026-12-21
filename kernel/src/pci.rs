@@ -19,6 +19,9 @@ const CONFIG_DATA: u16 = 0xCFC;
 
 /// Higher-half MMIO window for PCI BAR mappings. One 16 MiB slot per BAR.
 pub const PCI_MMIO_VIRT_BASE: u64 = 0xffff_ffff_c000_0000;
+/// Separate higher-half MMIO window for virtio-net BARs so a system with both
+/// virtio-blk and virtio-net never maps two physical BARs at one address.
+pub const PCI_NET_MMIO_VIRT_BASE: u64 = 0xffff_ffff_e000_0000;
 pub const PCI_BAR_SLOT_BYTES: u64 = 0x0100_0000;
 
 /// Higher-half window for the 256 MiB ECAM configuration space.
@@ -28,6 +31,7 @@ pub const MAX_DEVICES: usize = 64;
 
 pub const VENDOR_RED_HAT: u16 = 0x1af4;
 pub const DEVICE_VIRTIO_BLK_MODERN: u16 = 0x1042;
+pub const DEVICE_VIRTIO_NET_MODERN: u16 = 0x1041;
 
 #[derive(Clone, Copy)]
 pub struct PciDevice {
@@ -67,6 +71,11 @@ impl PciDevice {
 
     pub fn is_modern_virtio_blk(&self) -> bool {
         self.vendor == VENDOR_RED_HAT && self.device_id == DEVICE_VIRTIO_BLK_MODERN
+    }
+
+    #[allow(dead_code)]
+    pub fn is_modern_virtio_net(&self) -> bool {
+        self.vendor == VENDOR_RED_HAT && self.device_id == DEVICE_VIRTIO_NET_MODERN
     }
 }
 
@@ -430,14 +439,42 @@ pub fn enumerate(hhdm: u64) {
         );
     }
 
+    #[cfg_attr(feature = "m5b-gate-test", allow(unused_mut))]
     let mut bound_virtio = false;
+    #[cfg_attr(feature = "m5b-gate-test", allow(unused_mut))]
     let mut saw_virtio_blk = false;
+    let mut bound_net = false;
+    let mut saw_virtio_net = false;
     for index in 0..count {
         let device = devices[index];
         let mut state = "unbound";
         let mut driver = "none";
         let mut reason: &'static str = "no-driver";
-        if device.is_modern_virtio_blk() {
+        let mut handled = false;
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+        if device.is_modern_virtio_net() {
+            handled = true;
+            saw_virtio_net = true;
+            if bound_net {
+                reason = "multiple-devices-unsupported";
+            } else {
+                match crate::virtio_net::probe(&device, &config, hhdm) {
+                    Ok(()) => {
+                        bound_net = true;
+                        state = "bound";
+                        driver = "virtio-net";
+                        reason = "ok";
+                    }
+                    Err(probe_reason) => {
+                        state = "failed";
+                        reason = probe_reason;
+                    }
+                }
+            }
+        }
+        let _ = handled;
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+        if !handled && device.is_modern_virtio_blk() {
             saw_virtio_blk = true;
             if bound_virtio {
                 reason = "multiple-devices-unsupported";
@@ -486,5 +523,20 @@ pub fn enumerate(hhdm: u64) {
             "FORGEFRAME: m3c virtio-blk absent reason=no-device driver=none-first-probe source={}",
             source
         );
+    }
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+    {
+        let _ = saw_virtio_net;
+        if !bound_net && saw_virtio_net {
+            kprintln!(
+                "FORGEFRAME: m5b virtio-net probe-failed driver=none source={}",
+                source
+            );
+        } else if !bound_net {
+            kprintln!(
+                "FORGEFRAME: m5b virtio-net absent reason=no-device driver=none-first-probe source={}",
+                source
+            );
+        }
     }
 }

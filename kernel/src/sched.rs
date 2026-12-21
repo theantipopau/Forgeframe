@@ -2555,6 +2555,10 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
     let frame_stats = crate::memory::frames::stats();
     let heap_stats = crate::heap::stats();
     let (wall_seconds, wall_fraction, timezone_minutes, rtc_valid) = crate::rtc::wall_time();
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+    let net_counters = crate::net::counters();
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test")))]
+    let net_counters = process::NetCounters::ZERO;
     let info = process::SysInfo {
         free_frames: frame_stats.map(|stats| stats.free).unwrap_or(0),
         total_frames: frame_stats.map(|stats| stats.total).unwrap_or(0),
@@ -2575,8 +2579,19 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
         timezone_offset_minutes: timezone_minutes,
         wall_time_rtc_valid: if rtc_valid { 1 } else { 0 },
         serial_dropped: crate::serial::dropped_count(),
+        net_rx_frames: net_counters.rx_frames,
+        net_tx_frames: net_counters.tx_frames,
+        net_rx_dropped: net_counters.rx_dropped,
+        net_bad_checksum: net_counters.bad_checksum,
+        net_malformed: net_counters.malformed,
+        net_arp_requests: net_counters.arp_requests,
+        net_arp_replies: net_counters.arp_replies,
+        net_arp_cache_hits: net_counters.arp_cache_hits,
+        net_arp_cache_misses: net_counters.arp_cache_misses,
+        net_arp_expired: net_counters.arp_expired,
+        net_fragments_refused: net_counters.fragments_refused,
     };
-    // SAFETY: SysInfo is repr(C) with 19 plain 8-byte fields (152 bytes) and
+    // SAFETY: SysInfo is repr(C) with 30 plain 8-byte fields (240 bytes) and
     // no padding; the pointer is valid for the duration of this copy.
     let bytes = unsafe {
         core::slice::from_raw_parts(&info as *const process::SysInfo as *const u8, size as usize)
@@ -3896,6 +3911,8 @@ fn scheduler_loop(
     loop {
         #[cfg(feature = "qemu-test-exit")]
         check_livelock();
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+        crate::net::poll();
         reap_deferred();
         complete_console_reads();
         complete_fs_waits();
@@ -4112,6 +4129,8 @@ pub fn run_until_fs_lock_blocked() -> Option<u64> {
 #[allow(dead_code)]
 pub fn idle_forever() -> ! {
     loop {
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+        crate::net::poll();
         idle_wait(None);
     }
 }

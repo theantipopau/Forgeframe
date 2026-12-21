@@ -579,6 +579,14 @@ fn apic_dispatch(vector: u64) {
             crate::sched::note_irq_wake();
         }
         lapic::eoi();
+    } else if vector == crate::arch::x86_64::idt::NET_VECTOR as u64 {
+        // M5B: virtio-net RX/TX completion (MSI-X or IOAPIC INTx). The handler
+        // moves completed RX buffers into a bounded queue and bumps the
+        // completion generation; it allocates and prints nothing.
+        sync_hardware_interrupt();
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
+        crate::virtio_net::handle_irq();
+        lapic::eoi();
     } else if (32..=47).contains(&vector) {
         // A masked 8259 line got through. Count it and acknowledge so the
         // controller cannot stay stuck; the M1E gate fails on this counter.

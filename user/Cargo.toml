@@ -125,6 +125,10 @@ path = "src/m5a_crashout.rs"
 name = "forgeframe-m5a-killprobe"
 path = "src/m5a_killprobe.rs"
 
+[[bin]]
+name = "forgeframe-m5b-busy"
+path = "src/m5b_busy.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2
