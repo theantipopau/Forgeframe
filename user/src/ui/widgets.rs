@@ -163,6 +163,63 @@ impl Button {
         self.rect.contains(x, y)
     }
 
+    /// Draw a primary button: accent fill, contrast-checked accent text and
+    /// focus ring. Used for the selected theme and wallpaper controls (M4K).
+    pub fn draw_primary(
+        &self,
+        canvas: &mut Canvas,
+        font: &Font,
+        theme: &Theme,
+        state: ButtonState,
+        focused: bool,
+    ) {
+        let effective = if self.enabled {
+            state
+        } else {
+            ButtonState::Disabled
+        };
+        let fill = if effective == ButtonState::Pressed {
+            theme.color_pressed
+        } else {
+            theme.color_accent
+        };
+        let text_color = if effective == ButtonState::Disabled {
+            theme.color_text_muted
+        } else if effective == ButtonState::Pressed {
+            theme.color_button_text
+        } else {
+            theme.color_accent_text
+        };
+        canvas.fill_rounded_rect(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            theme.radius_md,
+            fill,
+        );
+        if focused {
+            draw_focus_ring(canvas, self.rect, theme.radius_md, theme);
+        } else {
+            canvas.stroke_rounded_rect(
+                self.rect.x,
+                self.rect.y,
+                self.rect.w,
+                self.rect.h,
+                theme.radius_md,
+                theme.color_border,
+            );
+        }
+        let scale = theme.font_scale_body;
+        let text_w = font::text_width(font, self.label(), scale);
+        let tx = self.rect.x + (self.rect.w - text_w) / 2;
+        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let old = canvas.clip();
+        canvas.set_clip(self.rect);
+        font::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
+        canvas.set_clip(old);
+    }
+
     pub fn draw(
         &self,
         canvas: &mut Canvas,

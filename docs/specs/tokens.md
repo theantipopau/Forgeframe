@@ -30,11 +30,40 @@ radii, type scales, focus width or motion timings.
 | High-contrast theme | absent; only `DARK` and `LIGHT` | add the high-contrast column as a theme with the same token names |
 | All existing names and other values | `ACCENT`, 20 colour tokens, 5 spacing tokens, 3 radius tokens, 2 typography tokens | unchanged; canonical names and values are the tables in this document |
 
-- One accent colour drives highlight, selection and key controls. The default
-  accent is `#4c9aff` in every theme. When the accent becomes user-selectable,
-  `color_accent_text` must be recomputed to meet at least 4.5:1 against the
-  chosen accent (black or white always gives at least 4.58:1 on any sRGB
-  colour). In the default themes it is `#0c1420`.
+M4K supersedes the two provisional contrast rows for selectable accents: the
+current default `color_accent_text` and `color_selection_text` are `#000000`
+in dark and light, `color_selection` uses the accent (`#4c9aff` default), and
+high contrast keeps its own fixed tokens and ignores the accent. See the M4K
+accent palette and colour table below.
+
+- One accent colour drives highlight, selection, focus borders, primary
+  buttons and the Start mark tint. M4K makes the accent selectable from a
+  fixed palette of eight tokens (below); `color_accent_text` and
+  `color_selection_text` come from the chosen token so they meet at least
+  4.5:1 against it. The default accent is `blue #4c9aff`.
+
+### M4K accent palette
+
+`ui::theme::ACCENT_PALETTE` holds the eight tokens in this order (Settings
+shows them left to right in the same order). `text` is used for
+`color_accent_text` and `color_selection_text`; contrast is the WCAG ratio of
+text on the accent.
+
+| Index | Name | Hex | Text | Contrast |
+| --- | --- | --- | --- | --- |
+| 0 | `blue` (default) | `#4c9aff` | `#000000` | 7.37:1 |
+| 1 | `teal` | `#2ec4b6` | `#000000` | 9.69:1 |
+| 2 | `green` | `#4cc46a` | `#000000` | 9.41:1 |
+| 3 | `amber` | `#e0a130` | `#000000` | 9.31:1 |
+| 4 | `orange` | `#ff8a3d` | `#000000` | 8.95:1 |
+| 5 | `rose` | `#f06292` | `#000000` | 6.87:1 |
+| 6 | `violet` | `#a78bfa` | `#000000` | 7.72:1 |
+| 7 | `plum` | `#7c3aed` | `#ffffff` | 5.70:1 |
+
+Solid wallpaper palette (`ui::theme::SOLID_PALETTE`, Settings shows it left
+to right): `#24506e`, `#7a3b52`, `#4d5d2e`, `#3c3a78`. High contrast ignores
+both the accent and the wallpaper palette: it keeps its fixed tokens and a
+solid `#000000` background.
 
 ## Colour tokens
 
@@ -46,14 +75,14 @@ radii, type scales, focus width or motion timings.
 | `color_text` | `#e8ebf1` | `#1b2430` | `#ffffff` | Primary text and icons |
 | `color_text_muted` | `#9aa7b8` | `#5a6678` | `#d8d8d8` | Secondary text, placeholders, disabled labels |
 | `color_border` | `#3a4a5e` | `#c5cdeb` | `#ffffff` | Decorative separators and unfocused outlines |
-| `color_accent` | `#4c9aff` | `#4c9aff` | User accent, default `#4c9aff` | Accent fills, active indicators, running bars |
-| `color_accent_text` | `#0c1420` | `#0c1420` | `#000000` | Text and icons on `color_accent` |
+| `color_accent` | User accent, default `#4c9aff` | User accent, default `#4c9aff` | `#4c9aff` (fixed; ignores accent) | Accent fills, primary buttons, focused window border, active indicators, running bars |
+| `color_accent_text` | Accent token text, default `#000000` | Accent token text, default `#000000` | `#000000` | Text and icons on `color_accent` |
 | `color_focus` | `#ffffff` | `#1b2430` | `#ffff00` | Focus ring |
 | `color_hover` | `#34465c` | `#eaf1ff` | `#262626` | Hover fill |
 | `color_pressed` | `#1f5fa8` | `#bfd6ff` | `#4a4a4a` | Pressed fill |
 | `color_disabled` | `#4a5565` | `#d5dae2` | `#333333` | Disabled fill |
-| `color_selection` | `#2f6fbf` | `#bfd6ff` | `#ffff00` | Selected item fill |
-| `color_selection_text` | `#ffffff` | `#0c1420` | `#000000` | Text and icons on `color_selection` |
+| `color_selection` | User accent, default `#4c9aff` | User accent, default `#4c9aff` | `#ffff00` | Selected item fill, focused menu item fill |
+| `color_selection_text` | Accent token text, default `#000000` | Accent token text, default `#000000` | `#000000` | Text and icons on `color_selection` |
 | `color_field_bg` | `#18212c` | `#ffffff` | `#000000` | Text field background |
 | `color_list_bg` | `#1e2937` | `#f7f9fc` | `#000000` | List background |
 | `color_button` | `#2e4055` | `#e6ebf2` | `#1c1c1c` | Button and tile fill |
@@ -71,8 +100,11 @@ High-contrast rules:
 - State is never carried by colour alone. Toggled tiles show `On` or `Off`
   text, the focused control has a full focus ring, and the running indicator
   is a shape at a fixed position.
-- The high-contrast theme works with every accent colour through the
-  `color_accent_text` contrast rule above.
+- High contrast ignores the accent and wallpaper choices. Its
+  `color_accent` stays `#4c9aff`, `color_accent_text` `#000000`, selection
+  stays yellow (`#ffff00`) with black text, the wallpaper stays solid black,
+  and the taskbar Start mark uses `color_text` (`#ffffff`) instead of the
+  accent tint.
 
 M4G window chrome (see [`window-chrome.md`](window-chrome.md)) uses the
 tokens above: the focused window border is `color_accent`, unfocused windows
@@ -98,8 +130,8 @@ Disabled labels meet at least 3:1. Checked pairs:
 | `color_text_muted` on `color_surface` | 5.48:1 | 5.82:1 | 14.73:1 |
 | `color_text_muted` on `color_field_bg` | 6.65:1 | 5.82:1 | 14.73:1 |
 | `color_text_muted` on `color_disabled` (disabled) | 3.09:1 | 4.15:1 | 8.86:1 |
-| `color_accent_text` on `color_accent` | 6.49:1 | 6.49:1 | 7.37:1 (default accent) |
-| `color_selection_text` on `color_selection` | 5.06:1 | 12.56:1 | 19.56:1 |
+| `color_accent_text` on `color_accent` | 7.37:1 (default accent) | 7.37:1 (default accent) | 7.37:1 (fixed default accent) |
+| `color_selection_text` on `color_selection` | 7.37:1 (default accent) | 7.37:1 (default accent) | 19.56:1 |
 | `color_button_text` on `color_button` | 8.88:1 | 13.07:1 | 17.04:1 |
 | `color_button_text` on `color_hover` | 8.08:1 | 13.81:1 | 15.13:1 |
 | `color_button_text` on `color_pressed` | 5.39:1 | 10.64:1 | 8.86:1 |
@@ -214,6 +246,9 @@ still controls the accent treatment across themes.
 
 Tokens exist for light, dark and high contrast from the start. M4C starts in
 the dark theme on the desktop profile, matching the compositor desktop and
-boot screen. A user-facing theme switch and accent picker belong to M4D; when
-they land, all components switch by selecting the token table, not by
-component-local colours.
+boot screen. M4K's Settings app changes the theme (dark, light, high
+contrast), accent token and wallpaper (default or a solid palette colour)
+live through the compositor; all components switch by selecting the token
+table (`ui::theme::resolved(index, accent_index)`), not by component-local
+colours. High contrast returns `HIGH_CONTRAST` unchanged and ignores the
+accent. Changes persist in `/disk/etc/settings.cfg`.

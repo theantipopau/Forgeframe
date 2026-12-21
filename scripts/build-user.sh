@@ -17,7 +17,7 @@ if [[ ! -f build/generated/console_font.bin ]]; then
         --out build/generated/console_font.bin \
         --manifest build/generated/console_font.txt
 fi
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/terminal.elf build/user/m4h-silent.elf build/user/m4j-clip-probe.elf build/user/editor.elf build/user/m5a.elf build/user/m5a-cat.elf build/user/m5a-bigout.elf build/user/m5a-crashout.elf build/user/m5a-killprobe.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/terminal.elf build/user/m4h-silent.elf build/user/m4j-clip-probe.elf build/user/m4k-settings-probe.elf build/user/editor.elf build/user/settings.elf build/user/m5a.elf build/user/m5a-cat.elf build/user/m5a-bigout.elf build/user/m5a-crashout.elf build/user/m5a-killprobe.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -63,6 +63,18 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m4j-clip-probe build
         cargo build --profile editor --target x86_64-unknown-none --bin forgeframe-editor
 )
 cp build/user-target/x86_64-unknown-none/editor/forgeframe-editor build/user/editor.elf
+(
+    cd user
+    CARGO_TARGET_DIR=../build/user-target \
+        cargo build --profile settings --target x86_64-unknown-none --bin forgeframe-settings
+)
+cp build/user-target/x86_64-unknown-none/settings/forgeframe-settings build/user/settings.elf
+(
+    cd user
+    CARGO_TARGET_DIR=../build/user-target \
+        cargo build --profile settings --target x86_64-unknown-none --bin forgeframe-m4k-settings-probe
+)
+cp build/user-target/x86_64-unknown-none/settings/forgeframe-m4k-settings-probe build/user/m4k-settings-probe.elf
 python scripts/ramfs_image.py \
     --source-dir user/ramfs \
     --out build/user/ramfs.img \
@@ -86,6 +98,7 @@ python scripts/fat32_image.py \
 rm -rf "$STAGE_ROOT/m4c-disk"
 mkdir -p "$STAGE_ROOT/m4c-disk/bin"
 cp build/user/m4c-files.elf "$STAGE_ROOT/m4c-disk/bin/files"
+cp build/user/settings.elf "$STAGE_ROOT/m4c-disk/bin/settings"
 rm -rf "$STAGE_ROOT/m4e-disk"
 python scripts/m4e_fixtures.py \
     --files build/user/m4c-files.elf \
@@ -96,14 +109,23 @@ python scripts/m4i_fixtures.py \
     --editor build/user/editor.elf \
     --out-dir "$STAGE_ROOT/m4i-disk"
 rm -rf "$STAGE_ROOT/m4j-disk"
-python scripts/m4j_fixtures.py     --files build/user/m4c-files.elf     --editor build/user/editor.elf     --terminal build/user/terminal.elf     --helper build/user/m3e-args.elf     --probe build/user/m4j-clip-probe.elf     --out-dir "$STAGE_ROOT/m4j-disk"
+python scripts/m4j_fixtures.py     --files build/user/m4c-files.elf     --editor build/user/editor.elf     --terminal build/user/terminal.elf     --helper build/user/m3e-args.elf     --probe build/user/m4j-clip-probe.elf     --settings build/user/settings.elf     --out-dir "$STAGE_ROOT/m4j-disk"
 rm -rf "$STAGE_ROOT/desktop-disk"
 python scripts/desktop_fixtures.py \
     --files build/user/m4c-files.elf \
     --terminal build/user/terminal.elf \
     --editor build/user/editor.elf \
     --silent build/user/m4h-silent.elf \
+    --settings build/user/settings.elf \
     --out-dir "$STAGE_ROOT/desktop-disk"
+rm -rf "$STAGE_ROOT/m4k-disk"
+python scripts/m4k_fixtures.py \
+    --files build/user/m4c-files.elf \
+    --terminal build/user/terminal.elf \
+    --editor build/user/editor.elf \
+    --settings build/user/settings.elf \
+    --probe build/user/m4k-settings-probe.elf \
+    --out-dir "$STAGE_ROOT/m4k-disk"
 rm -rf "$STAGE_ROOT/m5a-disk"
 python scripts/m5a_fixtures.py \
     --out-dir "$STAGE_ROOT/m5a-disk" \

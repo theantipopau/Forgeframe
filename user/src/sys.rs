@@ -118,13 +118,20 @@ pub const MSG_CLIPBOARD_DATA: u32 = 0x800E;
 /// M4J compositor -> client: close transient popups (context menus).
 pub const MSG_POPUP_DISMISS: u32 = 0x800F;
 /// M4J compositor -> client: desktop theme changed. arg0 = theme index
-/// (0 = dark, 1 = light, 2 = high-contrast).
+/// (0 = dark, 1 = light, 2 = high-contrast), arg1 = accent index,
+/// arg2 = wallpaper mode (0 default, 1 solid), arg3 = solid colour 0xRRGGBB.
 pub const MSG_THEME: u32 = 0x8010;
 /// M4J desktop clipboard service messages (client -> compositor).
 /// SET: arg0 = length, passed handle = shared buffer with the text.
 /// GET: arg0 = maximum length, passed handle = shared buffer to fill.
 pub const MSG_CLIPBOARD_SET: u32 = 15;
 pub const MSG_CLIPBOARD_GET: u32 = 16;
+/// M4K client -> compositor settings change request (next free ID after 16).
+/// arg0 = theme index, arg1 = accent index, arg2 = wallpaper mode
+/// (0 default, 1 solid), arg3 = solid colour 0xRRGGBB.
+pub const MSG_SETTINGS_CHANGE: u32 = 17;
+pub const WALLPAPER_MODE_DEFAULT: u64 = 0;
+pub const WALLPAPER_MODE_SOLID: u64 = 1;
 /// M4J clipboard bound in bytes (one 4 KiB shared page).
 pub const CLIPBOARD_MAX: usize = 4096;
 /// M4J mouse button codes in input events (matches kernel src/input.rs).

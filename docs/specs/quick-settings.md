@@ -13,6 +13,12 @@ reasons and log formats are in [`shell.md`](shell.md); tokens are in
   (408, 348) on 800x600.
 - Inner padding 16. Title `Quick Settings` in `color_text`, body scale, at
   `(x + 16, y + 16)`, height 16.
+- Settings link button (M4K): `(x + 280, y + 8)`, 88x24, `radius_md`, fill
+  `color_button` (hover `color_hover`, pressed `color_pressed`), 1 px
+  `color_border`, centred label `Settings` in `color_button_text`, focus ring
+  in `color_focus`. Activating it by click, Enter or Space closes Quick
+  Settings with reason `link` and launches `/disk/bin/settings` through the
+  Settings taskbar pin path (`app-launch name=Settings`).
 - Tile grid starts at `(x + 16, y + 44)`: two columns and two rows, tile size
   172x64, column and row gap 8. Column 0 is at `x + 16`, column 1 at
   `x + 196`; row 0 is at `y + 44`, row 1 at `y + 116`. The grid ends at
@@ -67,6 +73,9 @@ reasons and log formats are in [`shell.md`](shell.md); tokens are in
 - Tab and Shift+Tab move between interactive tiles and wrap. Arrow Left/Up
   moves to the previous interactive tile and Right/Down to the next, clamped
   at the ends of the visual order. Enter and Space toggle the focused tile.
+  With M4K, Tab, Shift+Tab and the arrow keys switch focus between `Do Not
+  Disturb` and the header `Settings` link; Enter and Space activate whichever
+  has focus (toggle DND or close with `link` and launch Settings).
 - Pointer hover and click use tile-local hit testing. Releasing outside the
   pressed tile cancels the press. Clicking the title, padding or the Power
   tile does nothing and does not close the panel.

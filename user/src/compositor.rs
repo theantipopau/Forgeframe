@@ -13,6 +13,8 @@
 mod sys;
 #[path = "ui/mod.rs"]
 mod ui;
+#[path = "settings_core.rs"]
+mod settings_core;
 
 use core::arch::global_asm;
 use ui::draw::Canvas;
@@ -443,6 +445,9 @@ struct UiState {
     clipboard_grant: bool,
     clipboard_grant_owner: u64,
     clipboard_grant_id: u64,
+    settings_grant: bool,
+    settings_grant_owner: u64,
+    settings_grant_id: u64,
 }
 
 impl UiState {
@@ -491,6 +496,9 @@ impl UiState {
         clipboard_grant: false,
         clipboard_grant_owner: 0,
         clipboard_grant_id: 0,
+        settings_grant: false,
+        settings_grant_owner: 0,
+        settings_grant_id: 0,
     };
 }
 
@@ -512,15 +520,20 @@ static mut SHELL_STATE: ShellState = ShellState {
 };
 
 static mut TEST_NOTIFY_ENABLED: bool = false;
-static mut THEME_INDEX: u64 = 0;
+static mut SETTINGS: settings_core::Settings = settings_core::Settings::DEFAULT;
+static mut SETTINGS_FROM_FILE: bool = false;
+
+fn settings() -> settings_core::Settings {
+    // SAFETY: single-threaded user process.
+    unsafe { *core::ptr::addr_of!(SETTINGS) }
+}
 
 fn theme_index() -> u64 {
-    // SAFETY: single-threaded user process.
-    unsafe { *core::ptr::addr_of!(THEME_INDEX) }
+    settings().theme
 }
 
 fn current_theme() -> theme::Theme {
-    theme::from_index(theme_index())
+    settings().resolved_theme()
 }
 
 fn test_notify_enabled() -> bool {
@@ -565,30 +578,58 @@ fn send_shell_command(command: u64) {
     let _ = sys::channel_send(owner, &message);
 }
 
-fn send_theme_message(owner: u64, index: u64) {
+fn send_theme_message(owner: u64) {
+    let s = settings();
     let message = sys::Message {
         kind: sys::MSG_THEME,
         flags: 0,
         sender_pid: 0,
-        arg0: index,
-        arg1: 0,
-        arg2: 0,
-        arg3: 0,
+        arg0: s.theme,
+        arg1: s.accent as u64,
+        arg2: s.wallpaper_mode(),
+        arg3: if s.wallpaper == settings_core::WALLPAPER_DEFAULT {
+            0
+        } else {
+            s.wallpaper as u64
+        },
         arg4: 0,
         handle: 0,
     };
     let _ = sys::channel_send(owner, &message);
 }
 
-/// Select the desktop theme (0 dark, 1 light, 2 high-contrast), notify every
-/// live client once and repaint the screen. Alt+T cycles the theme.
-fn apply_theme(index: u64) {
-    let index = index % 3;
+fn log_settings_changed(s: &settings_core::Settings, owner: u64) {
+    let token = ui::theme::accent_token(s.accent);
+    let mut hex_buf = [0u8; 8];
+    let hex_len = if s.wallpaper == settings_core::WALLPAPER_DEFAULT {
+        0
+    } else {
+        settings_core::write_hex(&mut hex_buf, 0, s.wallpaper)
+    };
+    let wallpaper: &[u8] = if hex_len == 0 {
+        b"default"
+    } else {
+        &hex_buf[..hex_len]
+    };
+    put(b"FORGEFRAME: m4k compositor settings changed owner=");
+    put_u64(owner);
+    put(b" theme=");
+    put(settings_core::theme_name(s.theme));
+    put(b" accent=");
+    put(token.name.as_bytes());
+    put(b" wallpaper=");
+    put(wallpaper);
+    put(b"\r\n");
+}
+
+/// Select the settings state, notify every live client and the shell once,
+/// repaint the screen and log the new state.
+fn apply_settings_state(next: settings_core::Settings, owner: u64) {
     // SAFETY: single-threaded user process.
     unsafe {
-        *core::ptr::addr_of_mut!(THEME_INDEX) = index;
+        *core::ptr::addr_of_mut!(SETTINGS) = next;
     }
-    wallpaper_prepare(index);
+    wallpaper_prepare(next.theme);
     let mut owners = [0u64; MAX_WINDOWS];
     let mut owner_count = 0usize;
     let count = *window_count();
@@ -608,7 +649,7 @@ fn apply_theme(index: u64) {
             if !seen {
                 owners[owner_count] = window.owner;
                 owner_count += 1;
-                send_theme_message(window.owner, index);
+                send_theme_message(window.owner);
             }
         }
         i += 1;
@@ -617,12 +658,13 @@ fn apply_theme(index: u64) {
     add_damage(0, 0, screen.width, screen.height);
     present();
     mark_state_dirty();
-    let selected = theme::from_index(index);
+    let selected = next.resolved_theme();
     put(b"FORGEFRAME: m4j compositor theme index=");
-    put_u64(index);
+    put_u64(next.theme);
     put(b" name=");
     put(selected.name.as_bytes());
     put(b"\r\n");
+    log_settings_changed(&next, owner);
 }
 
 fn send_shell_dismiss(reason: u64) -> bool {
@@ -1330,11 +1372,16 @@ fn wallpaper_build(cache_index: usize) {
 }
 
 fn wallpaper_pixel(screen: &Display, px: i64, py: i64) -> u32 {
-    let selected = theme_index();
+    let current = settings();
+    let selected = current.theme;
     if selected == 2 {
         // High contrast removes the wallpaper pattern and uses one opaque
-        // colour from the high-contrast token set.
+        // colour from the high-contrast token set; it ignores accent and
+        // solid wallpaper choices.
         return pack_color(screen, theme::HIGH_CONTRAST.color_bg);
+    }
+    if current.wallpaper != settings_core::WALLPAPER_DEFAULT {
+        return pack_color(screen, current.wallpaper);
     }
     let cache = wallpaper_cache(if selected == 1 { 1 } else { 0 });
     if !cache.ready {
@@ -1984,8 +2031,16 @@ fn handle_create(message: &sys::Message) {
     put_u64(index as u64);
     put(b"\r\n");
     send_ack(owner, id, 0);
-    if !shell && theme_index() != 0 {
-        send_theme_message(owner, theme_index());
+    // Keep the M4A/M4B demo protocol intact at defaults: a client that expects
+    // one ACK per update must not receive an unsolicited MSG_THEME. Default
+    // clients already use the default dark/blue/default wallpaper tokens;
+    // any non-default session sends the full theme after the create ACK.
+    let s = settings();
+    let defaults = s.theme == settings_core::Settings::DEFAULT.theme
+        && s.accent == settings_core::Settings::DEFAULT.accent
+        && s.wallpaper == settings_core::Settings::DEFAULT.wallpaper;
+    if !shell && !defaults {
+        send_theme_message(owner);
     }
 }
 
@@ -2321,11 +2376,19 @@ fn clipboard_reply_empty(requester: u64) {
     let _ = sys::channel_send(requester, &reply);
 }
 
+fn clear_settings_grant() {
+    let state = ui();
+    state.settings_grant = false;
+    state.settings_grant_owner = 0;
+    state.settings_grant_id = 0;
+}
+
 fn clear_clipboard_grant() {
     let state = ui();
     state.clipboard_grant = false;
     state.clipboard_grant_owner = 0;
     state.clipboard_grant_id = 0;
+    clear_settings_grant();
 }
 
 /// Record that the focused window received a user input event that can cause
@@ -2354,6 +2417,88 @@ fn grant_clipboard_input(owner: u64, id: u64) {
     state.clipboard_grant = true;
     state.clipboard_grant_owner = owner;
     state.clipboard_grant_id = id;
+    state.settings_grant = true;
+    state.settings_grant_owner = owner;
+    state.settings_grant_id = id;
+}
+
+fn handle_settings_change(message: &sys::Message) {
+    let requester = message.sender_pid;
+    let theme = message.arg0;
+    let accent = message.arg1 as usize;
+    let mode = message.arg2;
+    let colour = message.arg3 as u32;
+    let valid = requester != 0
+        && theme <= 2
+        && accent < ui::theme::ACCENT_COUNT
+        && (mode == sys::WALLPAPER_MODE_DEFAULT || mode == sys::WALLPAPER_MODE_SOLID)
+        && (mode == sys::WALLPAPER_MODE_DEFAULT || colour != settings_core::WALLPAPER_DEFAULT);
+    if !valid {
+        put(b"FORGEFRAME: m4k compositor settings refused requester=");
+        put_u64(requester);
+        put(b" reason=bad-request\r\n");
+        return;
+    }
+    let state = ui();
+    let count = *window_count();
+    let mut index = 0usize;
+    let mut found: Option<usize> = None;
+    while index < count {
+        let window = windows()[index];
+        if window.used && !window.shell && window.owner == requester {
+            let focused_here = state.focused_valid
+                && state.focused_owner == requester
+                && state.focused_id == window.id;
+            if found.is_none() || focused_here {
+                found = Some(index);
+            }
+            if focused_here {
+                break;
+            }
+        }
+        index += 1;
+    }
+    let reason: &'static [u8] = match found {
+        None => &b"unfocused"[..],
+        Some(index) => {
+            let window = windows()[index];
+            let focused_here = !state.desktop_shown
+                && state.focused_valid
+                && state.focused_owner == requester
+                && state.focused_id == window.id;
+            if window.minimized || !window.visible {
+                &b"minimized"[..]
+            } else if !focused_here {
+                &b"unfocused"[..]
+            } else if !state.settings_grant
+                || state.settings_grant_owner != requester
+                || state.settings_grant_id != window.id
+            {
+                &b"no-input"[..]
+            } else {
+                &b""[..]
+            }
+        }
+    };
+    if !reason.is_empty() {
+        put(b"FORGEFRAME: m4k compositor settings refused requester=");
+        put_u64(requester);
+        put(b" reason=");
+        put(reason);
+        put(b"\r\n");
+        return;
+    }
+    clear_settings_grant();
+    let next = settings_core::Settings {
+        theme,
+        accent,
+        wallpaper: if mode == sys::WALLPAPER_MODE_SOLID {
+            colour
+        } else {
+            settings_core::WALLPAPER_DEFAULT
+        },
+    };
+    apply_settings_state(next, requester);
 }
 
 fn handle_clipboard_get(message: &sys::Message) {
@@ -2599,6 +2744,11 @@ fn forget_window_state(owner: u64, id: u64) {
             state.clipboard_grant = false;
             state.clipboard_grant_owner = 0;
             state.clipboard_grant_id = 0;
+        }
+        if state.settings_grant_owner == owner && state.settings_grant_id == id {
+            state.settings_grant = false;
+            state.settings_grant_owner = 0;
+            state.settings_grant_id = 0;
         }
     }
     let was_focused = {
@@ -2931,6 +3081,9 @@ fn handle_right_click(x: i64, y: i64) -> bool {
         state.clipboard_grant = false;
         state.clipboard_grant_owner = 0;
         state.clipboard_grant_id = 0;
+        state.settings_grant = false;
+        state.settings_grant_owner = 0;
+        state.settings_grant_id = 0;
         if state.focused_valid {
             let old_owner = state.focused_owner;
             let old_id = state.focused_id;
@@ -3092,6 +3245,9 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
         state.clipboard_grant = false;
         state.clipboard_grant_owner = 0;
         state.clipboard_grant_id = 0;
+        state.settings_grant = false;
+        state.settings_grant_owner = 0;
+        state.settings_grant_id = 0;
         if state.focused_valid {
             let old_owner = state.focused_owner;
             let old_id = state.focused_id;
@@ -3418,6 +3574,9 @@ fn toggle_desktop() {
     state.clipboard_grant = false;
     state.clipboard_grant_owner = 0;
     state.clipboard_grant_id = 0;
+    state.settings_grant = false;
+    state.settings_grant_owner = 0;
+    state.settings_grant_id = 0;
     let screen = display();
     add_damage(0, 0, screen.width, screen.height);
     present();
@@ -3523,7 +3682,8 @@ fn is_win_code(code: u32) -> bool {
 
 /// Documented shortcuts in docs/design-language.md: Win+E, Win+D,
 /// Win+Left/Right, Win+Up/Down, Win+X and Win+L. Win+D is implemented now;
-/// the others are reserved and consumed by the compositor.
+/// the others are reserved and consumed by the compositor. Alt+Tab is the
+/// only Alt shortcut; theme changes go through the Settings app (M4K).
 fn is_win_shortcut(code: u32) -> bool {
     matches!(
         code,
@@ -3855,14 +4015,6 @@ fn handle_key(event: &sys::InputEvent) {
             let state = ui();
             (state.alt_down, state.win_down)
         };
-        if alt_down && event.code == 0x14 {
-            consume_modifier_for_shortcut(true);
-            ui().shortcut_key = event.code;
-            put(b"FORGEFRAME: m4j compositor shortcut-action name=alt-t");
-            put(b"\r\n");
-            apply_theme((theme_index() + 1) % 3);
-            return;
-        }
         if alt_down && event.code == 0x0F {
             consume_modifier_for_shortcut(true);
             ui().shortcut_key = event.code;
@@ -4251,6 +4403,15 @@ fn handle_shell_hello(message: &sys::Message) {
     shell.dirty = true;
     shell.outstanding = 0;
     let screen = display();
+    // M4K: carry the startup settings with the screen size so the shell applies
+    // the persisted theme/accent/wallpaper without a second disk read.
+    let s = settings();
+    let from_file = unsafe { *core::ptr::addr_of!(SETTINGS_FROM_FILE) };
+    let mut packed = s.theme & 0xFF;
+    packed |= ((s.accent as u64) & 0xFF) << 8;
+    if from_file {
+        packed |= 1 << 16;
+    }
     let reply = sys::Message {
         kind: sys::MSG_SHELL_SCREEN,
         flags: 0,
@@ -4258,8 +4419,8 @@ fn handle_shell_hello(message: &sys::Message) {
         arg0: screen.width as u64,
         arg1: screen.height as u64,
         arg2: crate::ui::scale::percent() as u64,
-        arg3: 0,
-        arg4: 0,
+        arg3: packed,
+        arg4: s.wallpaper as u64,
         handle: 0,
     };
     let _ = sys::channel_send(owner, &reply);
@@ -4538,6 +4699,7 @@ fn handle_message(message: &sys::Message) {
         sys::MSG_PEER_GONE => handle_peer_gone(message),
         sys::MSG_CLIPBOARD_SET => handle_clipboard_set(message),
         sys::MSG_CLIPBOARD_GET => handle_clipboard_get(message),
+        sys::MSG_SETTINGS_CHANGE => handle_settings_change(message),
         sys::MSG_NOOP => {}
         _ => {
             put(b"FORGEFRAME: m4a compositor unknown-message kind=");
@@ -4653,7 +4815,13 @@ pub extern "C" fn user_main(case: u64) -> ! {
     put(font().reason().as_bytes());
     put(b"\r\n");
 
-    wallpaper_build(0);
+    let (loaded, from_file) = settings_core::load_with_source(put, b"compositor");
+    // SAFETY: single-threaded user process; written once before use.
+    unsafe {
+        *core::ptr::addr_of_mut!(SETTINGS) = loaded;
+        *core::ptr::addr_of_mut!(SETTINGS_FROM_FILE) = from_file;
+    }
+    wallpaper_build(if loaded.theme == 1 { 1 } else { 0 });
     add_damage(0, 0, info.width as i64, info.height as i64);
     present();
 

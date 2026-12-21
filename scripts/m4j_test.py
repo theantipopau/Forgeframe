@@ -89,8 +89,8 @@ THEMES = (
         "suffix": "",
         "border": (0x3A, 0x4A, 0x5E),
         "fill": (0x2B, 0x3A, 0x4D),
-        "selection": (0x2F, 0x6F, 0xBF),
-        "selection_text": (0xFF, 0xFF, 0xFF),
+        "selection": (0x4C, 0x9A, 0xFF),
+        "selection_text": (0x00, 0x00, 0x00),
         "title_bg": (0x2B, 0x3A, 0x4D),
         "surface": (0x24, 0x30, 0x3F),
         "field_bg": (0x18, 0x21, 0x2C),
@@ -108,8 +108,8 @@ THEMES = (
         "suffix": "-light",
         "border": (0xC5, 0xCD, 0xEB),
         "fill": (0xE6, 0xEB, 0xF2),
-        "selection": (0xBF, 0xD6, 0xFF),
-        "selection_text": (0x0C, 0x14, 0x20),
+        "selection": (0x4C, 0x9A, 0xFF),
+        "selection_text": (0x00, 0x00, 0x00),
         "title_bg": (0xE6, 0xEB, 0xF2),
         "surface": (0xFF, 0xFF, 0xFF),
         "field_bg": (0xFF, 0xFF, 0xFF),
@@ -139,7 +139,6 @@ THEME_BY_NAME = {theme["name"]: theme for theme in THEMES}
 THEME_BY_INDEX = {theme["index"]: theme for theme in THEMES}
 FULL_SCREEN_PIXELS = 1280 * 800
 ALLOWED_SHORTCUT_ACTIONS = {
-    "alt-t",
     "alt-tab",
     "win-d",
     "win-e",
@@ -147,6 +146,15 @@ ALLOWED_SHORTCUT_ACTIONS = {
     "win-n",
     "win-reserved",
 }
+
+# Settings window screen coordinates at 1280x800 (see scripts/m4k_test.py).
+SETTINGS_ORIGIN = (662, 74)
+SETTINGS_THEME_BUTTONS = {
+    "dark": (SETTINGS_ORIGIN[0] + 138, SETTINGS_ORIGIN[1] + 58),
+    "light": (SETTINGS_ORIGIN[0] + 230, SETTINGS_ORIGIN[1] + 58),
+    "high-contrast": (SETTINGS_ORIGIN[0] + 340, SETTINGS_ORIGIN[1] + 58),
+}
+SETTINGS_CLOSE = (1246, 58)
 
 
 def term_cell(col: int, row: int) -> tuple[int, int]:
@@ -226,15 +234,62 @@ def capture(driver: m4c.Driver, tag: str, w: int, h: int):
     return png, width, height, pixels
 
 
-def check_alt_t_not_delivered(checks: m4a.Checks, log: str, app: str, theme: str) -> None:
-    checks.ok(
-        "FORGEFRAME: m4j compositor shortcut-action name=alt-t" in log,
-        f"{app} {theme}: Alt+T handled by the compositor",
+def set_theme_via_settings(
+    driver: m4c.Driver,
+    width: int,
+    height: int,
+    target_name: str,
+    app_log_prefixes: tuple[str, ...] = (),
+    run_n: int = 1,
+) -> int:
+    """Change the desktop theme through the Settings app (M4K).
+
+    Launches Settings from its taskbar pin, clicks the theme button, waits for
+    the compositor, shell and open apps to receive the change and the save
+    result, then closes Settings. Returns the Settings pid.
+    """
+    theme = THEME_BY_NAME[target_name]
+    # The M4J theme switches happen with one unpinned running group (Editor),
+    # which shifts the centred taskbar by half a run slot.
+    g = m4c.taskbar_geom(width, height, run_n)
+    pin_settings = (g["pin2"][0] + 20, g["pin2"][1] + 20)
+    offset = m4i.mark(driver)
+    m4i.click_c(driver, *pin_settings)
+    m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings ready pid=", 15.0)
+    m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings theme theme=", 10.0)
+    pid = find_pid(driver.log()[offset:], r"m4k settings ready pid=(\d+)")
+    click_offset = m4i.mark(driver)
+    m4i.click_c(driver, *SETTINGS_THEME_BUTTONS[target_name])
+    m4i.must_wait_after(
+        driver,
+        click_offset,
+        f"FORGEFRAME: m4k compositor settings changed owner={pid} theme={target_name} accent=blue wallpaper=default",
+        10.0,
     )
-    checks.ok(
-        re.search(r"key-route[^\r\n]*code=(?:20|56|312)\b", log) is None,
-        f"{app} {theme}: Alt+T and its modifier are not delivered to the app",
+    m4i.must_wait_after(
+        driver,
+        click_offset,
+        f"FORGEFRAME: m4j compositor theme index={theme['index']} name={target_name}",
+        10.0,
     )
+    m4i.must_wait_after(
+        driver, click_offset, f"FORGEFRAME: m4c shell theme name={target_name}", 10.0
+    )
+    for prefix in app_log_prefixes:
+        m4i.must_wait_after(
+            driver, click_offset, f"{prefix}theme name={target_name}", 10.0
+        )
+    m4i.must_wait_after(
+        driver, click_offset, "FORGEFRAME: m4k settings save result=", 10.0
+    )
+    close_offset = m4i.mark(driver)
+    m4i.click_c(driver, *SETTINGS_CLOSE)
+    m4i.must_wait_after(driver, close_offset, "FORGEFRAME: m4k settings closed destroy=0", 10.0)
+    m4i.must_wait_after(
+        driver, close_offset, f"FORGEFRAME: m4a compositor window-destroy owner={pid}", 10.0
+    )
+    time.sleep(0.25)
+    return pid
 
 
 def capture_context_themes(
@@ -249,8 +304,24 @@ def capture_context_themes(
     menu_rect: tuple[int, int, int, int],
     row_h: int,
     shared: dict[tuple[str, str], tuple[tuple[int, int, int], tuple[int, int, int]]],
+    menu_open_point: tuple[int, int],
+    menu_open_needle: str,
+    menu_close_needle: str,
+    run_n: int = 1,
 ) -> None:
     menu_x, menu_y, menu_w, menu_h = menu_rect
+
+    def close_menu() -> None:
+        offset = m4i.mark(driver)
+        key(driver, "esc")
+        m4i.must_wait_after(driver, offset, menu_close_needle, 10.0)
+        time.sleep(0.15)
+
+    def open_menu() -> None:
+        offset = m4i.mark(driver)
+        right_click(driver, *menu_open_point)
+        m4i.must_wait_after(driver, offset, menu_open_needle, 10.0)
+        time.sleep(0.15)
 
     def inspect(pixels: bytes, theme: dict, focused: bool, tag: str) -> None:
         name = theme["name"]
@@ -288,30 +359,24 @@ def capture_context_themes(
                 )
 
     dark = THEME_BY_NAME["dark"]
+    current = "dark"
     png, w, h, pixels = capture(driver, base, width, height)
     shots[base] = png
     inspect(pixels, dark, False, "unfocused")
     for name in ("light", "high-contrast", "dark"):
         theme = THEME_BY_NAME[name]
-        theme_offset = m4i.mark(driver)
-        combo(driver, ["alt"], "t")
-        m4i.must_wait_after(
-            driver,
-            theme_offset,
-            f"FORGEFRAME: m4j compositor theme index={theme['index']} name={name}",
-            10.0,
-        )
-        m4i.must_wait_after(
-            driver, theme_offset, f"FORGEFRAME: m4c shell theme name={name}", 10.0
-        )
-        m4i.must_wait_after(driver, theme_offset, f"{log_prefix}theme name={name}", 10.0)
-        check_alt_t_not_delivered(checks, driver.log()[theme_offset:], app, name)
-        time.sleep(0.25)
+        if name != current:
+            close_menu()
+            set_theme_via_settings(driver, width, height, name, (log_prefix,), run_n)
+            open_menu()
+            current = name
+        time.sleep(0.2)
         if theme["suffix"]:
             png, w, h, pixels = capture(driver, base + theme["suffix"], width, height)
             shots[base + theme["suffix"]] = png
             inspect(pixels, theme, False, "unfocused")
-    # Arrow-key focus on the first item, captured in all three themes.
+    # Arrow-key focus on the first item, captured in all three themes. Theme
+    # changes go through Settings, so the menu is reopened for each capture.
     key(driver, "down")
     time.sleep(0.1)
     tag = base + "-focus"
@@ -320,20 +385,14 @@ def capture_context_themes(
     inspect(pixels, dark, True, "focused")
     for name in ("light", "high-contrast", "dark"):
         theme = THEME_BY_NAME[name]
-        theme_offset = m4i.mark(driver)
-        combo(driver, ["alt"], "t")
-        m4i.must_wait_after(
-            driver,
-            theme_offset,
-            f"FORGEFRAME: m4j compositor theme index={theme['index']} name={name}",
-            10.0,
-        )
-        m4i.must_wait_after(
-            driver, theme_offset, f"FORGEFRAME: m4c shell theme name={name}", 10.0
-        )
-        m4i.must_wait_after(driver, theme_offset, f"{log_prefix}theme name={name}", 10.0)
-        check_alt_t_not_delivered(checks, driver.log()[theme_offset:], app, name)
-        time.sleep(0.25)
+        if name != current:
+            close_menu()
+            set_theme_via_settings(driver, width, height, name, (log_prefix,), run_n)
+            open_menu()
+            current = name
+            key(driver, "down")
+            time.sleep(0.1)
+            checks.ok(True, f"{app} {name}: theme changed through Settings and menu reopened")
         if theme["suffix"]:
             tag = base + "-focus" + theme["suffix"]
             png, w, h, pixels = capture(driver, tag, width, height)
@@ -416,20 +475,14 @@ def check_theme_and_corners(
     for name in ("light", "high-contrast", "dark"):
         theme = THEME_BY_NAME[name]
         theme_offset = m4i.mark(driver)
-        combo(driver, ["alt"], "t")
-        m4i.must_wait_after(
+        set_theme_via_settings(
             driver,
-            theme_offset,
-            f"FORGEFRAME: m4j compositor theme index={theme['index']} name={name}",
-            10.0,
+            width,
+            height,
+            name,
+            ("FORGEFRAME: m4e files ", "FORGEFRAME: m4i editor "),
         )
-        m4i.must_wait_after(
-            driver, theme_offset, f"FORGEFRAME: m4c shell theme name={name}", 10.0
-        )
-        m4i.must_wait_after(driver, theme_offset, f"FORGEFRAME: m4e files theme name={name}", 10.0)
-        m4i.must_wait_after(driver, theme_offset, f"FORGEFRAME: m4i editor theme name={name}", 10.0)
         slice_text = driver.log()[theme_offset:]
-        check_alt_t_not_delivered(checks, slice_text, "theme", name)
         full_frames = re.findall(
             r"FORGEFRAME: m4a compositor frame=\d+ windows=\d+ damage_rects=1 "
             r"pixels-copied=1024000",
@@ -867,6 +920,9 @@ def main() -> int:
             EDITOR_MENU_RECT,
             24,
             shared_menu_pixels,
+            EDITOR_RIGHT,
+            "FORGEFRAME: m4i editor menu open kind=context",
+            "FORGEFRAME: m4i editor menu close reason=escape",
         )
         offset = m4i.mark(driver)
         key(driver, "esc")
@@ -983,6 +1039,9 @@ def main() -> int:
             TERMINAL_MENU_RECT,
             24,
             shared_menu_pixels,
+            TERM_RIGHT,
+            "FORGEFRAME: m4j terminal menu open kind=context",
+            "FORGEFRAME: m4j terminal menu close reason=escape",
         )
         key(driver, "down")
         key(driver, "down")
@@ -1119,6 +1178,9 @@ def main() -> int:
             FILES_MENU_RECT,
             24,
             shared_menu_pixels,
+            files_row_point(docs["sample.txt"][0]),
+            'FORGEFRAME: m4e files menu open kind=context name="sample.txt"',
+            "FORGEFRAME: m4e files menu close reason=escape",
         )
         offset = m4i.mark(driver)
         for _ in range(5):
@@ -1334,8 +1396,13 @@ def main() -> int:
             f"compositor claims no undocumented shortcuts (got {sorted(actions)})",
         )
         checks.ok(
-            "alt-t" in actions,
-            "compositor logs the documented interim Alt+T shortcut",
+            "alt-t" not in actions
+            and "FORGEFRAME: m4g compositor shortcut-action name=alt-t" not in log,
+            "compositor no longer handles the removed Alt+T shortcut",
+        )
+        checks.ok(
+            "FORGEFRAME: m4k compositor settings changed owner=" in log,
+            "desktop themes changed live through the Settings app",
         )
         print("guest flow complete", flush=True)
     finally:

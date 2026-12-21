@@ -36,9 +36,9 @@ BUTTON = (0x2E, 0x40, 0x55)
 HOVER = (0x34, 0x46, 0x5C)
 PRESSED = (0x1F, 0x5F, 0xA8)
 DISABLED = (0x4A, 0x55, 0x65)
-SELECTION = (0x2F, 0x6F, 0xBF)
+SELECTION = (0x4C, 0x9A, 0xFF)  # M4K: default accent drives selection
 FOCUS = (0xFF, 0xFF, 0xFF)
-ACCENT_TEXT = (0xFF, 0xFF, 0xFF)
+SELECTION_TEXT = (0x00, 0x00, 0x00)
 THEME_BORDER = (0x3A, 0x4A, 0x5E)
 LIST_BG = (0x1E, 0x29, 0x37)
 
@@ -135,7 +135,7 @@ def check_final_pixels(checks: m4a.Checks, width: int, height: int, pixels: byte
         ("Apply button normal fill after focus moved (142,274)", 142, 274, BUTTON),
         ("Disabled button fill (278,274)", 278, 274, DISABLED),
         ("selected list row fill (146,362)", 146, 362, SELECTION),
-        ("selected list item text pixel 'C' (153,369)", 153, 369, ACCENT_TEXT),
+        ("selected list item text pixel 'C' (153,369)", 153, 369, SELECTION_TEXT),
         ("focused list border (142,322)", 142, 322, FOCUS),
         ("status text pixel (436,249)", 436, 249, TEXT),
     ]

@@ -60,6 +60,7 @@ tests and how to send changes.
 | M4H | Close protocol and Terminal | **Done** | `MSG_WINDOW_CLOSE` client close flow; Terminal window runs the shell's built-in commands with scrollback and copy/paste. It is not a full terminal yet: output from programs launched from `/disk/bin` still goes to the kernel console until stdout routing exists |
 | M4I | Editor | **Done** | Notepad-style Editor app on the toolkit: typing, selection, cut/copy/paste with an in-app clipboard, undo/redo, word wrap, File New/Open/Save/Save As with a Files-style picker, `/ram` read-only, unsaved-changes prompt, UTF-8 with U+FFFD for invalid bytes, LF/CRLF preservation, status bar and a documented 64 KiB file limit; Files launches it for `.txt` and `.cfg` |
 | M4J | Desktop usability | **Done** | Shared desktop clipboard between Editor and Terminal, shared-toolkit right-click context menus, consistent app shortcuts, central file associations and the drag-and-drop protocol design ([`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md)) |
+| M4K | Settings app and terminal pipe request | **Done** | Settings window from Start, taskbar and Quick Settings: live theme (dark, light, high contrast), accent palette of 8 contrast-checked tokens, default or solid wallpaper, read-only System information; focused-window plus fresh-input authorisation, `/disk/etc/settings.cfg` persistence, malformed-file fallback and read-only warning; Alt+T removed; Terminal program pipe design and `wait_event` request ([`docs/specs/terminal-programs.md`](docs/specs/terminal-programs.md)) |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
@@ -76,10 +77,10 @@ complete**, and M5 is next. M4I adds the Editor app on `design/m4i` with its
 own QMP and host FAT32 gate; see [`docs/specs/editor.md`](docs/specs/editor.md).
 M4J adds desktop usability on `design/m4j`: one shared 4 KiB UTF-8 clipboard
 owned by the compositor with focused-window privacy gating, Files/Editor/Terminal
-context menus from the shared toolkit, shortcuts (Alt+T cycles dark, light and
-high-contrast themes as an interim shortcut, temporary until a Settings app
-exists), central file associations, shared menu tokens, focused menu states,
-theme-following wallpaper and clean rounded corners, and the drag-and-drop design;
+context menus from the shared toolkit, app shortcuts and Alt+Tab focus cycling
+(the interim Alt+T theme shortcut is removed by M4K), central file associations,
+shared menu tokens, focused menu states, theme-following wallpaper and clean
+rounded corners, and the drag-and-drop design;
 see [`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md),
 [`docs/specs/window-chrome.md`](docs/specs/window-chrome.md) and the real QEMU
 menu screenshots in dark, light and high-contrast themes:
@@ -104,6 +105,21 @@ text files and one ELF program, and no gate fixtures):
 [`imgs/terminal-context-focus.png`](imgs/terminal-context-focus.png),
 [`imgs/terminal-context-focus-light.png`](imgs/terminal-context-focus-light.png) and
 [`imgs/terminal-context-focus-high-contrast.png`](imgs/terminal-context-focus-high-contrast.png).
+M4K adds the Settings app (`/disk/bin/settings`) on `design/m4k`, launched from
+Start, the third taskbar pin and a Quick Settings link. It changes theme, accent
+(from eight contrast-checked tokens) and wallpaper (default or four solid
+colours) live through the compositor's `MSG_SETTINGS_CHANGE = 17` path, which
+requires a focused visible window and fresh user input like clipboard paste.
+Changes persist in `/disk/etc/settings.cfg`; malformed files fall back safely
+and a read-only volume still applies live and shows the warning. High contrast
+ignores the accent and wallpaper choices. The M4J theme screenshots and the new
+Settings screenshots use a clean sample disk with the host RTC:
+[`imgs/settings-dark.png`](imgs/settings-dark.png),
+[`imgs/settings-light.png`](imgs/settings-light.png),
+[`imgs/settings-high-contrast.png`](imgs/settings-high-contrast.png) and
+[`imgs/desktop-accent.png`](imgs/desktop-accent.png). The Terminal program pipe
+design and kernel `wait_event` request are in
+[`docs/specs/terminal-programs.md`](docs/specs/terminal-programs.md).
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),
@@ -257,8 +273,9 @@ Real QEMU screendumps (QMP `screendump`) from a normal `scripts/build.sh
 No mock-ups. The desktop starts with no demo window. The 200% image uses
 `forgeframe.scale=200` at 1600x1200 so the scaled layout is not clipped. The
 screenshots use the host RTC (as `scripts/screenshot.py` does) and the default
-+10:00 (Sydney) fixed time zone, so the taskbar shows real local time. They
-come from `scripts/m4j_screenshots.py` on that clean
++10:00 (AEST, Queensland; fixed offset, no daylight saving) time zone, so the
+taskbar shows real local time. They come from
+`scripts/m4j_screenshots.py` on that clean
 sample disk: a docs folder, a pictures folder, three text files and one ELF
 program, with no test fixtures. The same script writes the lossless
 `site/assets/*.webp` copies.
@@ -545,7 +562,7 @@ scripts/run.sh
 # Boot headless
 scripts/run.sh --headless
 
-# Full acceptance suite: M0 through M4I, negative controls and x2APIC -cpu max
+# Full acceptance suite: M0 through M4K, negative controls and x2APIC -cpu max
 scripts/test.sh
 
 # M3D VFS/FAT32 gate only (fresh 64 MiB scratch disk, cold/warm/dirty checks)
@@ -567,8 +584,9 @@ python scripts/fat32_image.py --minimal --out build/logs/capture-clean.img --add
 # Capture the shell after a clean-disk listing and file read (real QEMU screendump)
 python scripts/screenshot.py --image build/forgeframe.img --png imgs/shell-session.png --disk build/logs/capture-clean.img --send "dir /disk" --send "type /disk/hello.txt"
 
-# Recapture the public desktop, Files, Terminal, Editor and M4J menu screenshots
-# on a clean sample disk with the host RTC, and re-encode site/assets/*.webp
+# Recapture the public desktop, Files, Terminal, Editor, M4J menu and M4K
+# Settings screenshots on a clean sample disk with the host RTC, and re-encode
+# site/assets/*.webp
 python scripts/m4j_screenshots.py
 ```
 

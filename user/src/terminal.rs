@@ -1213,9 +1213,12 @@ fn run_terminal() -> ! {
             continue;
         }
         if message.kind == sys::MSG_THEME {
-            theme = theme::from_index(message.arg0).scaled(scale::percent());
+            theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
+            let token = theme::accent_token(message.arg1 as usize);
             put(b"FORGEFRAME: m4j terminal theme name=");
             put(theme.name.as_bytes());
+            put(b" accent=");
+            put(token.name.as_bytes());
             put(b"\r\n");
             redraw(&mut client, &font, &theme);
             continue;

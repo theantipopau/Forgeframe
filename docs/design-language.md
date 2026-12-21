@@ -65,7 +65,10 @@ come from Forgeframe's own design tokens.
 | Win+Up / Win+Down | Maximise/restore, or minimise the active window, following Windows behaviour |
 | Win+X | Open the Quick Link menu |
 | Win+L | Lock the session |
-| Alt+T | Cycle dark, light and high-contrast themes (interim shortcut, temporary until a Settings app exists) |
+
+Alt+Tab and the Win shortcuts above are the only desktop shortcuts. Theme,
+accent colour and wallpaper change live from the Settings app; there is no
+theme shortcut.
 
 ## What is ours
 
@@ -140,11 +143,14 @@ rules are in the Fonts section below and in [`typography.md`](typography.md).
   light uses the light wallpaper, and high contrast uses a plain solid colour
   from the high-contrast tokens with no pattern. Window corners show the
   content behind them unchanged, and all context menus use one shared border,
-  fill and focus token source in every theme. Alt+T cycles the themes as an
-  interim shortcut, temporary until a Settings app exists.
-- **Accent colour:** one user-selectable accent colour drives highlights,
-  selection, focus and key controls. Each accent colour is checked for
-  readable contrast in light, dark and high-contrast modes.
+  fill and focus token source in every theme. The Settings app changes the
+  theme (dark, light, high contrast), accent colour and wallpaper live.
+- **Accent colour:** one user-selectable accent colour from a fixed palette of
+  eight tokens drives highlights, selection, focus borders, primary buttons and
+  the Start mark tint. Each accent token has a contrast-checked text colour
+  (black, or white for plum) in dark and light themes. High contrast ignores
+  the accent choice and uses its own fixed tokens; it also ignores the
+  wallpaper choice and stays solid black.
 - **Display scaling:** support 100, 125, 150 and 200 percent. Layout metrics,
   hit targets, icons, borders and text scale together; assets use vector
   drawing or enough resolution for 200 percent.

@@ -21,17 +21,19 @@ The 40 px content band is centred vertically (`y = H - 44` to `H - 4`).
   8 px gap, pinned app buttons, 8 px gap, running app buttons. Buttons in an
   app group have 4 px gaps. The group is recomputed and redrawn when a
   running app appears or exits.
-- **Pinned taskbar apps**, in order: Files, Terminal. They are the first two
-  of the six pinned Start apps.
+- **Pinned taskbar apps**, in order: Files, Terminal, Settings (M4K). They are
+  taskbar slots 0..2 mapped to Start pinned apps 0, 1 and 5.
 - **Running app buttons** follow the pinned buttons, one per running app
   process, in launch order. They show a generic 24x24 original window glyph.
   Apps already shown as a pinned button do not get a second button.
 - **Tray**, right-aligned with an 8 px right margin, left to right: Quick
   Settings button (64x40), 4 px gap, notifications button (40x40), 4 px gap,
   clock button (64x40).
-- With 2 pinned apps and up to 4 running apps the centre group is at most
-  416 px wide, so at 800x600 the group ends at x=608 and the tray starts at
-  x=616, leaving an 8 px gap. At 1280x800 the gap is larger.
+- With 3 pinned apps and up to 4 running apps the centre group is at most
+  460 px wide. It is centred, but clamped so it keeps an 8 px gap before the
+  tray: at 800x600 with four running apps the group starts at x=148 and ends
+  at x=608, the tray starts at x=616; at 1280x800 the group is centred and the
+  gap is larger.
 
 All taskbar buttons share the interaction rules in [`shell.md`](shell.md):
 hover `color_hover` with `radius_md`, pressed `color_pressed`, activation on
@@ -45,7 +47,9 @@ every theme).
 ### Start button (40x40, centre group start)
 
 - 16x16 original Forgeframe Start glyph (bold frame corner with ember diamond;
-  see [`icons.md`](icons.md)) centred at `(x + 12, y + 12)`.
+  see [`icons.md`](icons.md)) centred at `(x + 12, y + 12)`. The glyph is drawn
+  in `color_accent` in dark and light themes (the Start mark accent tint) and
+  in `color_text` in high contrast, which ignores the accent choice.
 - Opens or closes Start. While Start is open: `color_hover` fill plus the
   12x2 accent bar.
 
