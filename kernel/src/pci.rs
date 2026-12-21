@@ -21,6 +21,7 @@ const CONFIG_DATA: u16 = 0xCFC;
 pub const PCI_MMIO_VIRT_BASE: u64 = 0xffff_ffff_c000_0000;
 /// Separate higher-half MMIO window for virtio-net BARs so a system with both
 /// virtio-blk and virtio-net never maps two physical BARs at one address.
+#[allow(dead_code)]
 pub const PCI_NET_MMIO_VIRT_BASE: u64 = 0xffff_ffff_e000_0000;
 pub const PCI_BAR_SLOT_BYTES: u64 = 0x0100_0000;
 
@@ -443,13 +444,16 @@ pub fn enumerate(hhdm: u64) {
     let mut bound_virtio = false;
     #[cfg_attr(feature = "m5b-gate-test", allow(unused_mut))]
     let mut saw_virtio_blk = false;
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
     let mut bound_net = false;
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
     let mut saw_virtio_net = false;
     for index in 0..count {
         let device = devices[index];
         let mut state = "unbound";
         let mut driver = "none";
         let mut reason: &'static str = "no-driver";
+        #[allow(unused_mut)]
         let mut handled = false;
         #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test"))]
         if device.is_modern_virtio_net() {

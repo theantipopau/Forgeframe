@@ -415,6 +415,7 @@ pub const IOAPIC_MOUSE_VECTOR: usize = 67;
 /// Documented M5A vector for virtio-blk completion (MSI-X or IOAPIC INTx).
 pub const DISK_VECTOR: usize = 68;
 /// Documented M5B vector for virtio-net RX/TX completion (MSI-X or IOAPIC INTx).
+#[allow(dead_code)]
 pub const NET_VECTOR: usize = 69;
 
 /// First byte of the kernel IDT.
