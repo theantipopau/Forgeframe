@@ -462,6 +462,10 @@ def main() -> int:
     checks.ok(clock is not None, "boot logged the M5A RTC wall clock")
     if clock is not None:
         checks.ok(clock.group(1) == "rtc" and clock.group(2) == "yes", "RTC clock source=rtc valid=yes")
+        checks.ok(
+            int(clock.group(3)) == 600,
+            "boot clock used the default +10:00 (Sydney) offset (timezone-minutes=600)",
+        )
 
     bench = re.search(
         r"FORGEFRAME: m5a user fat-bench files=200 deleted=(\d+) failed=(\d+) ticks=(\d+) "

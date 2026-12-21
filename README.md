@@ -256,8 +256,9 @@ Real QEMU screendumps (QMP `screendump`) from a normal `scripts/build.sh
 --desktop` boot with a clean FAT32 disk (no test fixtures), 256 MiB, QEMU TCG.
 No mock-ups. The desktop starts with no demo window. The 200% image uses
 `forgeframe.scale=200` at 1600x1200 so the scaled layout is not clipped. The
-screenshots use the host RTC (as `scripts/screenshot.py` does), so the taskbar
-shows real time. They come from `scripts/m4j_screenshots.py` on that clean
+screenshots use the host RTC (as `scripts/screenshot.py` does) and the default
++10:00 (Sydney) fixed time zone, so the taskbar shows real local time. They
+come from `scripts/m4j_screenshots.py` on that clean
 sample disk: a docs folder, a pictures folder, three text files and one ELF
 program, with no test fixtures. The same script writes the lossless
 `site/assets/*.webp` copies.

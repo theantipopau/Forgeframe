@@ -577,10 +577,10 @@ fn cmdline_value(needle: &[u8]) -> Option<&'static [u8]> {
     None
 }
 
-/// `forgeframe.timezone=UTC` or `forgeframe.timezone=+HH:MM` / `-HH:MM`.
+/// `forgeframe.tz=UTC` or `forgeframe.tz=+HH:MM` / `-HH:MM`.
 #[allow(dead_code)]
 pub fn timezone_option() -> TimezoneOption {
-    match cmdline_value(b"forgeframe.timezone=") {
+    match cmdline_value(b"forgeframe.tz=") {
         None => TimezoneOption::Absent,
         Some(value) => match parse_timezone_bytes(value) {
             Ok(minutes) => TimezoneOption::Valid(minutes),

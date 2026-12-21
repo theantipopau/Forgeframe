@@ -8,8 +8,8 @@
 //!
 //! Wall time is the RTC epoch captured at boot plus elapsed timer ticks, split
 //! into whole seconds and fractional ticks. The time zone is a fixed offset
-//! from the `forgeframe.timezone=` boot option because no settings store exists
-//! yet.
+//! from the `forgeframe.tz=` boot option (default +10:00, Sydney) because no
+//! settings store exists yet.
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
@@ -37,6 +37,8 @@ const STATUS_B_PM: u8 = 0x80;
 
 /// Fixed fallback start time: 2026-12-17 00:00:00 UTC.
 pub const FIXED_EPOCH_SECONDS: u64 = 20804 * 86400;
+/// Default fixed time zone offset: +10:00 (Sydney).
+pub const DEFAULT_TIMEZONE_MINUTES: i64 = 600;
 const UIP_WAIT_LIMIT: u32 = 1_000_000;
 const READ_ATTEMPTS: u32 = 8;
 
@@ -65,7 +67,7 @@ pub struct RtcTime {
 
 static BOOT_EPOCH_SECONDS: AtomicU64 = AtomicU64::new(FIXED_EPOCH_SECONDS);
 static BOOT_TICK: AtomicU64 = AtomicU64::new(0);
-static TIMEZONE_MINUTES: AtomicI64 = AtomicI64::new(0);
+static TIMEZONE_MINUTES: AtomicI64 = AtomicI64::new(DEFAULT_TIMEZONE_MINUTES);
 static RTC_VALID: AtomicBool = AtomicBool::new(false);
 
 fn read_cmos(register: u8) -> u8 {
@@ -253,7 +255,7 @@ pub fn init() {
     let boot_tick = crate::timer::ticks();
     let timezone = match crate::limine::timezone_option() {
         TimezoneOption::Absent => {
-            TIMEZONE_MINUTES.store(0, Ordering::SeqCst);
+            TIMEZONE_MINUTES.store(DEFAULT_TIMEZONE_MINUTES, Ordering::SeqCst);
             "default"
         }
         TimezoneOption::Valid(minutes) => {
@@ -261,7 +263,7 @@ pub fn init() {
             "cmdline"
         }
         TimezoneOption::Invalid => {
-            TIMEZONE_MINUTES.store(0, Ordering::SeqCst);
+            TIMEZONE_MINUTES.store(DEFAULT_TIMEZONE_MINUTES, Ordering::SeqCst);
             "invalid-cmdline-ignored"
         }
     };

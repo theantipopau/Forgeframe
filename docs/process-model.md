@@ -536,6 +536,44 @@ the copy helpers before use.
   returns `-5`.
 - Message layout (little-endian, 64 bytes): `kind u32@0`, `flags u32@4`,
   `sender_pid u64@8`, `arg0..arg4 u64@16..48`, `handle u64@56`.
+- **Compositor/client message IDs:** every assigned kind is listed in this one
+  table. `C` is a client app, `S` the shell, `K` the kernel and `Comp` the
+  compositor. `0x800A` is unused; an unlisted kind is refused with `-1`.
+
+| Kind | Decimal | Name | Direction | Purpose |
+| --- | --- | --- | --- | --- |
+| `0x0001` | 1 | `MSG_WINDOW_CREATE` | C/S -> Comp | Create window `arg0 = id`, `arg1..arg4 = x, y, w, h`; passed shm `handle` is the buffer |
+| `0x0002` | 2 | `MSG_WINDOW_DESTROY` | C/S -> Comp | Destroy own window `arg0 = id` and release its buffer mapping |
+| `0x0003` | 3 | `MSG_WINDOW_MOVE` | C -> Comp | Move own window `arg0 = id` to `arg1 = x`, `arg2 = y` (clamped to screen) |
+| `0x0004` | 4 | `MSG_WINDOW_RESIZE` | C -> Comp | Resize own window `arg0 = id` to `arg1 = w`, `arg2 = h` |
+| `0x0005` | 5 | `MSG_WINDOW_RAISE` | C -> Comp | Raise own window `arg0 = id` to the top of the z-order |
+| `0x0006` | 6 | `MSG_WINDOW_SHOW` | C/S -> Comp | Show (`arg1 != 0`) or hide (`arg1 == 0`) window `arg0 = id` |
+| `0x0007` | 7 | `MSG_BUFFER_UPDATE` | C -> Comp | Redraw window `arg0 = id` damage `arg1..arg4 = dx, dy, dw, dh` from the shm buffer |
+| `0x0008` | 8 | `MSG_NOOP` | C -> Comp | No operation |
+| `0x0009` | 9 | `MSG_WINDOW_SET_TITLE` | C -> Comp | Set window `arg0 = id` title from up to 32 bytes packed little-endian in `arg1..arg4` |
+| `0x000A` | 10 | `MSG_WINDOW_ACTIVATE` | S -> Comp | Activate and focus window `arg0 = id` |
+| `0x000B` | 11 | `MSG_WINDOW_MINIMIZE` | S -> Comp | Minimise window `arg0 = id` |
+| `0x000C` | 12 | `MSG_SHELL_HELLO` | S -> Comp | Register the shell owner; later hellos from another pid are rejected |
+| `0x000D` | 13 | `MSG_TEST_NOTIFY` | test client -> Comp | Post a test notification; accepted only in M4C gate test mode |
+| `0x000E` | 14 | `MSG_SHELL_READY` | S -> Comp | Tell the compositor the shell surfaces are ready |
+| `0x000F` | 15 | `MSG_CLIPBOARD_SET` | C -> Comp | Publish UTF-8 text: `arg0 = bytes`, shm `handle` passed with `MSG_FLAG_PASS_HANDLE`, max 4096 bytes |
+| `0x0010` | 16 | `MSG_CLIPBOARD_GET` | C -> Comp | Read text into passed shm `handle`: `arg0 = max bytes`; focused, visible and user-input gated |
+| `0x8001` | 32769 | `MSG_ACK` | Comp -> C/S | Operation result: `arg0 = window id`, `arg1 = 0` or negative error |
+| `0x8002` | 32770 | `MSG_PEER_GONE` | K -> Comp/C/S | Synthetic notice when the channel peer exits or dies |
+| `0x8003` | 32771 | `MSG_INPUT` | Comp -> C/S | Input event: `arg0 = kind (low 32) / mods (high 32)`, `arg1 = code / value`, `arg2 = dx / dy`, `arg3 = window id` |
+| `0x8004` | 32772 | `MSG_WINDOW_STATE` | Comp -> S | Window-state snapshot message (one per app window, then metadata); shell replies `MSG_SHELL_STATE_ACK` |
+| `0x8005` | 32773 | `MSG_SHELL_DISMISS` | Comp -> S | Close the visible flyout: `arg0 = reason code` |
+| `0x8006` | 32774 | `MSG_SHELL_COMMAND` | Comp -> S | Forward a shell command: `arg0 = 1` Win tap, `2` Quick Settings, `3` Notifications, `4` desktop, `5` Files |
+| `0x8007` | 32775 | `MSG_SHELL_SCREEN` | Comp -> S | Screen geometry: `arg0 = width`, `arg1 = height`, `arg2 = display scale percent` |
+| `0x8008` | 32776 | `MSG_SHELL_NOTIFY` | Comp -> S | Forward a test notification from `MSG_TEST_NOTIFY` |
+| `0x8009` | 32777 | `MSG_SHELL_REAP` | Comp -> S | Report a gone client whose windows were removed: `arg0 = pid` |
+| `0x800A` | 32778 | — | — | Unused |
+| `0x800B` | 32779 | `MSG_SHELL_STATE_ACK` | S -> Comp | Acknowledge a window-state snapshot |
+| `0x800C` | 32780 | `MSG_WINDOW_CLOSE` | Comp -> C | Close request: `arg0 = window id`; a 500-tick deadline starts |
+| `0x800D` | 32781 | `MSG_WINDOW_CLOSE_ACK` | C -> Comp | Client owns the close and prompts: `arg0 = window id`; cancels the deadline |
+| `0x800E` | 32782 | `MSG_CLIPBOARD_DATA` | Comp -> C | Clipboard reply: `arg0 = bytes`, `arg1 = owner pid`, `arg2 = generation`; text is written into the requester's shm handle |
+| `0x800F` | 32783 | `MSG_POPUP_DISMISS` | Comp -> C | Close transient popups (context menus): `arg0 = window id` |
+| `0x8010` | 32784 | `MSG_THEME` | Comp -> C/S | Desktop theme changed: `arg0 = 0` dark, `1` light, `2` high-contrast |
 
 ### M4B input, focus and window buffer limits
 
@@ -581,9 +619,11 @@ and print nothing; the input ring is 64 events of 32 bytes.
   title bar moves the window; the focused window is drawn with a white border
   (`0x00FFFFFF`) instead of the unfocused orange. Alt+Tab cycles focus and
   raises the next window; Win+D toggles showing the desktop. The compositor
-  keeps only its documented shortcuts: Alt+Tab, Win+D and the reserved
+  keeps only its documented shortcuts: Alt+Tab, Alt+T (interim theme cycle,
+  temporary until a Settings app exists), Win+D, Win+A, Win+N and the reserved
   `docs/design-language.md` shortcuts Win+E, Win+Left/Right, Win+Up/Down,
-  Win+X and Win+L. All other Alt and Win key events, and the modifier state on
+  Win+X and Win+L. No other undocumented shortcuts are claimed. All other Alt
+  and Win key events, and the modifier state on
   other keys, go to the focused client. A modifier down is buffered until the
   chord is decided: a non-shortcut key flushes the modifier down and then the
   key; a modifier tap sends a balanced down/up pair; a shortcut consumes the
@@ -851,9 +891,10 @@ and system over-limit refusals and no leaks.
   `wall_time_fraction_ticks`, `timezone_offset_minutes` and
   `wall_time_rtc_valid`; the stabilisation change adds `serial_dropped` as
   field 19 (152-byte struct, 19 `u64` fields, no padding). The
-  boot option `forgeframe.timezone=UTC|+HH:MM|-HH:MM` selects a fixed offset
-  in -12:00..+14:00 (default UTC); malformed or out-of-range values are logged
-  as `invalid-cmdline-ignored` and leave UTC in force. The shell logs
+  boot option `forgeframe.tz=UTC|+HH:MM|-HH:MM` selects a fixed offset in
+  -12:00..+14:00 (default +10:00, Sydney); malformed or out-of-range values
+  are logged as `invalid-cmdline-ignored` and leave the +10:00 default in
+  force. The shell logs
   `clock source=rtc time=<HH:MM> date=<YYYY-MM-DD> tz=<+HH:MM>` (or
   `clock source=none` on the kernel fallback), sleeps with the wake-on-channel
   `SYS_SLEEP` flag until the next local minute boundary, logs

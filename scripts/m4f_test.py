@@ -9,6 +9,10 @@ Boots the dedicated `m4f-gate-test` image for the display-scale matrix:
   scale-150           1600x1200, =150         -> boot override selects 150
   scale-200           1600x1200, =200         -> boot override selects 200, 16x32
 
+The matrix also covers the time zone boot option: runs without it use the
+default +10:00 (Sydney) offset, `forgeframe.tz=+02:30` uses the command-line
+offset, and `forgeframe.tz=BAD` is ignored and falls back to the +10:00 default.
+
 The kernel gate proves the tickless idle path (10-second periodic baseline vs
 the same 10-second idle window with tickless on, one-shot log, clock deadline
 wake at tick 6000, 1-second sleep probe, uptime against elapsed time), logs the
@@ -60,22 +64,24 @@ CONFIGS = [
         "option": "",
         "source": "rule",
         "font": "8x16",
-        "tz": "+00:00",
-        "tz_minutes": 0,
+        "tz": "+10:00",
+        "tz_minutes": 600,
         "tz_source": "default",
-        "clock_update": "00:01",
+        "time": "10:00",
+        "clock_update": "10:01",
     },
     {
         "name": "scale-100-override",
         "scale": 100,
         "width": 1600,
         "height": 1200,
-        "option": "forgeframe.scale=100 forgeframe.timezone=+02:30",
+        "option": "forgeframe.scale=100 forgeframe.tz=+02:30",
         "source": "cmdline",
         "font": "8x16",
         "tz": "+02:30",
         "tz_minutes": 150,
         "tz_source": "cmdline",
+        "time": "02:30",
         "clock_update": "02:31",
     },
     {
@@ -86,23 +92,25 @@ CONFIGS = [
         "option": "",
         "source": "rule",
         "font": "8x16",
-        "tz": "+00:00",
-        "tz_minutes": 0,
+        "tz": "+10:00",
+        "tz_minutes": 600,
         "tz_source": "default",
-        "clock_update": "00:01",
+        "time": "10:00",
+        "clock_update": "10:01",
     },
     {
         "name": "scale-150",
         "scale": 150,
         "width": 1600,
         "height": 1200,
-        "option": "forgeframe.scale=150 forgeframe.timezone=BAD",
+        "option": "forgeframe.scale=150 forgeframe.tz=BAD",
         "source": "cmdline",
         "font": "8x16",
-        "tz": "+00:00",
-        "tz_minutes": 0,
+        "tz": "+10:00",
+        "tz_minutes": 600,
         "tz_source": "invalid-cmdline-ignored",
-        "clock_update": "00:01",
+        "time": "10:00",
+        "clock_update": "10:01",
     },
     {
         "name": "scale-200",
@@ -112,10 +120,11 @@ CONFIGS = [
         "option": "forgeframe.scale=200",
         "source": "cmdline",
         "font": "16x32",
-        "tz": "+00:00",
-        "tz_minutes": 0,
+        "tz": "+10:00",
+        "tz_minutes": 600,
         "tz_source": "default",
-        "clock_update": "00:01",
+        "time": "10:00",
+        "clock_update": "10:01",
     },
 ]
 
@@ -345,12 +354,14 @@ def check_logs(checks: m4a.Checks, cfg: dict, log: str) -> None:
         f"{name}: boot clock used the fixed timezone offset ({cfg['tz_minutes']} min, source={cfg['tz_source']})",
     )
     shell_clock = re.search(
-        r"FORGEFRAME: m4c shell clock source=rtc time=\d\d:\d\d date=2026-12-17 tz=([+-]\d\d:\d\d)",
+        r"FORGEFRAME: m4c shell clock source=rtc time=(\d\d:\d\d) date=2026-12-17 tz=([+-]\d\d:\d\d)",
         log,
     )
     checks.ok(
-        shell_clock is not None and shell_clock.group(1) == cfg["tz"],
-        f"{name}: shell taskbar clock logged local time with tz={cfg['tz']}",
+        shell_clock is not None
+        and shell_clock.group(1) == cfg["time"]
+        and shell_clock.group(2) == cfg["tz"],
+        f"{name}: shell taskbar clock logged local time time={cfg['time']} tz={cfg['tz']}",
     )
 
     probe = re.search(

@@ -136,8 +136,8 @@ implementation may pick names, but the gate must prove the behaviour.
    `wall_time_fraction_ticks`, `timezone_offset_minutes`,
    `wall_time_rtc_valid`), backed by the CMOS RTC plus the tick counter. The
    time zone is a documented fixed offset from the boot option
-   `forgeframe.timezone=UTC|+HH:MM|-HH:MM` (range -12:00 to +14:00, default
-   UTC). At startup the shell logs
+   `forgeframe.tz=UTC|+HH:MM|-HH:MM` (range -12:00 to +14:00, default +10:00,
+   Sydney). At startup the shell logs
    `clock source=rtc time=<HH:MM> date=<YYYY-MM-DD> tz=<+HH:MM>` when the RTC
    result is valid. When the kernel rejected the RTC it logs
    `clock source=none` on the kernel fallback line (`source=fixed valid=no`)

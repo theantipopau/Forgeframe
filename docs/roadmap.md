@@ -356,8 +356,8 @@ workflow end to end, not screen by screen.
   Expose wall time (whole seconds plus fractional ticks), a fixed time-zone
   offset and an RTC-valid flag through the 152-byte `SYS_SYSINFO` (M5A was 144
   bytes; stabilisation adds `serial_dropped`); the offset
-  boot option is `forgeframe.timezone=UTC|+HH:MM|-HH:MM` (range -12:00 to
-  +14:00), default UTC. The shell taskbar clock shows real local time.
+  boot option is `forgeframe.tz=UTC|+HH:MM|-HH:MM` (range -12:00 to +14:00),
+  default +10:00 (Sydney). The shell taskbar clock shows real local time.
 - **virtio-blk interrupt completion.** Prefer MSI-X, otherwise route the legacy
   PCI INTx line through the IOAPIC, and keep polling as the documented fallback
   (`forgeframe.blk=poll`, boot/contexts that cannot block, or interrupt
@@ -390,8 +390,9 @@ workflow end to end, not screen by screen.
 - **Limits/errors:** `SysInfo` is 19 8-byte fields (152 bytes including the
   stabilisation `serial_dropped` field); an RTC timeout,
   unstable read, malformed BCD or impossible date logs `source=fixed` with the
-  reason and falls back to 2026-12-17 00:00:00 UTC; an invalid timezone option
-  is ignored with `timezone-source=invalid-cmdline-ignored` and UTC is used; a
+  reason and falls back to 2026-12-17 00:00:00 UTC; an invalid time zone option
+  is ignored with `timezone-source=invalid-cmdline-ignored` and the +10:00
+  default is used; a
   blocked disk wait has a bounded timeout and then falls back to polling. Disk
   requests carry at most 64 sectors / 32 KiB in eight scatter-gather data
   frames; runtime data caches are 32 KiB read-ahead and 64 KiB write-behind,

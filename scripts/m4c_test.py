@@ -648,17 +648,19 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         f"shell logged taskbar shown w={w} h=48",
     )
     checks.ok("FORGEFRAME: m4c shell ready pid=" in log, "shell logged ready pid")
-    checks.ok(
-        re.search(
-            r"FORGEFRAME: m4c shell clock source=rtc time=\d\d:\d\d date=\d{4}-\d\d-\d\d tz=[+-]\d\d:\d\d",
-            log,
-        )
-        is not None,
-        "shell logged clock source=rtc with local time, date and timezone",
+    shell_clock = re.search(
+        r"FORGEFRAME: m4c shell clock source=rtc time=(\d\d:\d\d) date=2026-12-17 tz=([+-]\d\d:\d\d)",
+        log,
     )
     checks.ok(
-        "FORGEFRAME: m4c shell clock-update time=00:01" in log,
-        "shell advanced the clock to 00:01 from kernel ticks",
+        shell_clock is not None
+        and shell_clock.group(1) == "10:00"
+        and shell_clock.group(2) == "+10:00",
+        "shell logged clock source=rtc with real date and default Sydney local time (+10:00)",
+    )
+    checks.ok(
+        "FORGEFRAME: m4c shell clock-update time=10:01" in log,
+        "shell advanced the clock to 10:01 from kernel ticks (default +10:00)",
     )
     checks.ok(
         log.count("FORGEFRAME: m4c shell idle action=input-read") == 1,

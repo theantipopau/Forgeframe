@@ -537,11 +537,11 @@ def check_log(
     checks.ok(
         re.search(
             r"FORGEFRAME: m5a clock source=rtc valid=yes time=\d\d:\d\d:\d\d "
-            r"date=2026-12-17 epoch=\d+ boot-tick=\d+ timezone-minutes=0 ",
+            r"date=2026-12-17 epoch=\d+ boot-tick=\d+ timezone-minutes=600 ",
             log,
         )
         is not None,
-        "boot wall clock came from the CMOS RTC with the default UTC offset",
+        "boot wall clock came from the CMOS RTC with the default +10:00 (Sydney) offset",
     )
     checks.ok(
         "FORGEFRAME: m5a rtc fixtures pass=yes bcd=yes binary=yes 12h=yes 24h=yes "
