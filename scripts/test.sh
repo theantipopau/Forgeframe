@@ -2011,6 +2011,52 @@ echo ""
 echo "M5A: PASS (FAT32 unlink without scan, pipes, stdio redirection, kill)"
 
 # ---------------------------------------------------------------------------
+# M5B: virtio-net modern PCI, ARP, IPv4 and ICMP echo over QEMU user-mode
+# networking, with a host socket peer, pcap evidence, malformed fixtures, a
+# bounded-queue frame flood during a runnable user process, tickless idle and
+# an absent-device boot.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M5B gate: build the dedicated image =="
+if ! ./scripts/build.sh --m5b-gate; then
+    echo "M5B GATE: FAIL (gate image build)"
+    exit 1
+fi
+M5B_FAIL=0
+for size in 256M 512M; do
+    echo ""
+    echo "== M5B gate: $size (virtio-net, ARP/ICMP echo, malformed fixtures, flood, tickless idle, pcap) =="
+    python -u scripts/m5b_test.py \
+        --image build/forgeframe-test-m5b-gate.img \
+        --memory "$size" \
+        --log-prefix "$RUN_DIR/m5b-gate-$size" \
+        --timeout 300
+    if [[ $? -ne 0 ]]; then
+        M5B_FAIL=1
+    fi
+done
+echo ""
+echo "== M5B gate: absent device (no network device attached) =="
+python -u scripts/m5b_test.py \
+    --image build/forgeframe-test-m5b-gate.img \
+    --memory 256M \
+    --log-prefix "$RUN_DIR/m5b-gate-absent" \
+    --timeout 300 \
+    --absent
+if [[ $? -ne 0 ]]; then
+    M5B_FAIL=1
+fi
+if [[ $M5B_FAIL -ne 0 ]]; then
+    echo ""
+    echo "M5B GATE: FAIL (see $RUN_DIR/m5b-gate-*.log and $RUN_DIR/m5b-gate-*.pcap)"
+    exit 1
+fi
+echo ""
+echo "M5B GATE: PASS (256 MiB and 512 MiB: ARP gateway, ICMP echo both ways, malformed fixtures dropped/counted, bounded RX queue flood with scheduler progress, tickless idle, no leaks, pcap evidence; absent device boots normally)"
+echo ""
+echo "M5B-1: PASS (virtio-net, ARP, IPv4, ICMP echo)"
+
+# ---------------------------------------------------------------------------
 # Desktop integration: Files + Terminal + Editor together at 256/512 MiB and
 # 1280x800/800x600.
 # ---------------------------------------------------------------------------

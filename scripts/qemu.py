@@ -65,6 +65,9 @@ def guest_arguments(
     virtio_blk_disk: str | None = None,
     machine: str | None = None,
     rtc_base: str | None = None,
+    net_socket_port: int | None = None,
+    net_pcap: str | None = None,
+    net_mac: str = "52:54:00:12:34:56",
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -116,5 +119,25 @@ def guest_arguments(
         arguments += [
             "-drive", f"file={virtio_blk_disk},format=raw,if=none,id=m3cscratch",
             "-device", "virtio-blk-pci,drive=m3cscratch,disable-legacy=on",
+        ]
+    if net_socket_port is not None or net_pcap is not None:
+        # M5B: user-mode slirp (10.0.2.15, gateway 10.0.2.2) and a localhost
+        # socket peer share a hub with the modern virtio-net device. The pcap
+        # filter-dump sits on the device port so it records both directions.
+        if net_socket_port is None:
+            raise ValueError("net_socket_port is required with net_pcap")
+        arguments += [
+            "-netdev", "user,id=u0",
+            "-netdev", f"socket,id=s0,listen=127.0.0.1:{net_socket_port}",
+            "-netdev", "hubport,id=hp0,hubid=0,netdev=u0",
+            "-netdev", "hubport,id=hp1,hubid=0,netdev=s0",
+            "-netdev", "hubport,id=hp2,hubid=0",
+        ]
+        if net_pcap is not None:
+            arguments += [
+                "-object", f"filter-dump,id=f0,netdev=hp2,file={net_pcap}",
+            ]
+        arguments += [
+            "-device", f"virtio-net-pci,netdev=hp2,disable-legacy=on,mac={net_mac}",
         ]
     return arguments
