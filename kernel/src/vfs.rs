@@ -56,6 +56,8 @@ pub const SYS_RENAME: u64 = 13;
 pub const SYS_FSYNC: u64 = 14;
 pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
+/// M5C stat(path_ptr, path_len, stat_ptr) -> 0 or negative error.
+pub const SYS_STAT: u64 = 34;
 
 // Documented negative error codes.
 pub const E_INVALID_ARGUMENT: i64 = -1;
@@ -373,7 +375,10 @@ enum Resolved {
     RamDir,
     RamFile { file_index: usize, size: usize },
     DiskMount,
-    DiskDir { cluster: u32 },
+    DiskDir {
+        cluster: u32,
+        entry: fat32::ScannedEntry,
+    },
     DiskFile {
         dir_cluster: u32,
         entry: fat32::ScannedEntry,
@@ -669,6 +674,7 @@ fn resolve(path: &[u8]) -> Resolved {
                     if entry.is_dir() {
                         return Resolved::DiskDir {
                             cluster: entry.first_cluster,
+                            entry,
                         };
                     }
                     return Resolved::DiskFile {
@@ -977,7 +983,7 @@ fn open_op(
             }
             make_fd(FdKind::DiskDir { cluster: 0 }, true, false, 0, flags, "dir")
         }
-        Resolved::DiskDir { cluster } => {
+        Resolved::DiskDir { cluster, .. } => {
             if !directory {
                 kprintln!(
                     "FORGEFRAME: m3d fs open refused pid={} path=\"{}\" reason=is-a-directory ret=-9",
@@ -1493,6 +1499,7 @@ fn readdir_fd_op(
         return E_BAD_POINTER as u64;
     }
     let mut name_buf = [0u8; 256];
+    let mut entry_meta: (u8, u32) = (0x10, 0);
     let name: Option<&[u8]> = match entry.kind {
         FdKind::RootDir => {
             if index == 0 {
@@ -1510,6 +1517,7 @@ fn readdir_fd_op(
                 let bytes = file.name.as_bytes();
                 let count = bytes.len().min(name_buf.len());
                 name_buf[..count].copy_from_slice(&bytes[..count]);
+                entry_meta = (0x20, 0);
                 Some(&name_buf[..count])
             } else {
                 None
@@ -1525,9 +1533,10 @@ fn readdir_fd_op(
                 cluster
             };
             match fat32::list_dir_index_runtime(actual_cluster, index) {
-                Ok(Some((len, buf))) => {
+                Ok(Some((len, buf, attr, modified_dos))) => {
                     let count = len.min(name_buf.len());
                     name_buf[..count].copy_from_slice(&buf[..count]);
+                    entry_meta = (attr, modified_dos);
                     Some(&name_buf[..count])
                 }
                 Ok(None) => None,
@@ -1558,13 +1567,132 @@ fn readdir_fd_op(
         );
         return E_INVALID_ARGUMENT as u64;
     }
-    let mut out = [0u8; 257];
+    let mut out = [0u8; 272];
     out[..name.len()].copy_from_slice(name);
     out[name.len()] = 0;
-    if let Err(code) = copy_out(root, pointer, &out[..name.len() + 1]) {
+    let mut out_len = name.len() + 1;
+    // Optional metadata trailer (8 bytes) after the NUL when the caller's
+    // buffer has room: modified DOS date/time (u32 LE), FAT attributes (u8),
+    // three reserved zero bytes. Older callers with small buffers still get
+    // the NUL-terminated name and the same return value.
+    if length >= (out_len + 8) as u64 {
+        let meta = &mut out[out_len..out_len + 8];
+        meta[0..4].copy_from_slice(&entry_meta.1.to_le_bytes());
+        meta[4] = entry_meta.0;
+        meta[5] = 0;
+        meta[6] = 0;
+        meta[7] = 0;
+        out_len += 8;
+    }
+    if let Err(code) = copy_out(root, pointer, &out[..out_len]) {
         return code as u64;
     }
     name.len() as u64
+}
+
+/// M5C stat result (64 bytes, little-endian u64 fields).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VfsStat {
+    pub size: u64,
+    pub kind: u64,
+    pub attributes: u64,
+    pub created_dos: u64,
+    pub modified_dos: u64,
+    pub accessed_dos: u64,
+    pub first_cluster: u64,
+    pub reserved: u64,
+}
+
+impl VfsStat {
+    const EMPTY: Self = Self {
+        size: 0,
+        kind: 0,
+        attributes: 0,
+        created_dos: 0,
+        modified_dos: 0,
+        accessed_dos: 0,
+        first_cluster: 0,
+        reserved: 0,
+    };
+}
+
+fn stat_op(
+    root: u64,
+    pid: u64,
+    cwd: &[u8; MAX_PATH_BYTES],
+    cwd_len: u8,
+    pointer: u64,
+    length: u64,
+    stat_pointer: u64,
+) -> u64 {
+    let mut path_buf = [0u8; MAX_PATH_BYTES];
+    let path_len = match copy_user_path(root, pid, "stat", pointer, length, &mut path_buf) {
+        Ok(len) => len,
+        Err(code) => return code as u64,
+    };
+    let mut norm = [0u8; MAX_PATH_BYTES];
+    let norm_len = match normalize_or_log(cwd, cwd_len, &path_buf[..path_len], &mut norm, "stat", pid) {
+        Ok(len) => len,
+        Err(code) => return code as u64,
+    };
+    let path = &norm[..norm_len];
+    let size = core::mem::size_of::<VfsStat>() as u64;
+    if let Err(reason) = process::validate_user_write(root, stat_pointer, size) {
+        kprintln!(
+            "FORGEFRAME: m5c fs stat refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid, reason, stat_pointer
+        );
+        return E_BAD_POINTER as u64;
+    }
+    let mut stat = VfsStat::EMPTY;
+    match resolve(path) {
+        Resolved::RootDir | Resolved::RamDir | Resolved::DiskMount => {
+            stat.kind = 2;
+            stat.attributes = 0x10;
+        }
+        Resolved::RamFile { size: ram_size, .. } => {
+            stat.kind = 1;
+            stat.attributes = 0x20;
+            stat.size = ram_size as u64;
+        }
+        Resolved::DiskDir { entry, .. } => {
+            stat.kind = 2;
+            stat.attributes = entry.attr as u64;
+            stat.created_dos = ((entry.create_date as u64) << 16) | entry.create_time as u64;
+            stat.modified_dos = ((entry.write_date as u64) << 16) | entry.write_time as u64;
+            stat.accessed_dos = (entry.access_date as u64) << 16;
+            stat.first_cluster = entry.first_cluster as u64;
+        }
+        Resolved::DiskFile { entry, .. } => {
+            stat.kind = 1;
+            stat.attributes = entry.attr as u64;
+            stat.size = entry.size as u64;
+            stat.created_dos = ((entry.create_date as u64) << 16) | entry.create_time as u64;
+            stat.modified_dos = ((entry.write_date as u64) << 16) | entry.write_time as u64;
+            stat.accessed_dos = (entry.access_date as u64) << 16;
+            stat.first_cluster = entry.first_cluster as u64;
+        }
+        Resolved::NotFound => {
+            kprintln!(
+                "FORGEFRAME: m5c fs stat refused pid={} path=\"{}\" reason=not-found ret=-5",
+                pid, path_str(path)
+            );
+            return E_NOT_FOUND as u64;
+        }
+    }
+    let bytes = unsafe {
+        core::slice::from_raw_parts(&stat as *const VfsStat as *const u8, size as usize)
+    };
+    if let Err(code) = copy_out(root, stat_pointer, bytes) {
+        return code as u64;
+    }
+    kprintln!(
+        "FORGEFRAME: m5c fs stat pid={} path=\"{}\" size={} kind={} attr=0x{:02x} created-dos=0x{:08x} modified-dos=0x{:08x} accessed-dos=0x{:08x} ret=0",
+        pid, path_str(path), stat.size, stat.kind, stat.attributes,
+        stat.created_dos, stat.modified_dos, stat.accessed_dos
+    );
+    0
 }
 
 fn unlink_op(
@@ -1889,7 +2017,7 @@ fn rename_op(
             "cross-volume-or-mount"
         };
         kprintln!(
-            "FORGEFRAME: m3d fs rename refused pid={} from=\"{}\" to=\"{}\" reason={} ret=-3",
+            "FORGEFRAME: m3d fs rename refused pid={} from={} to={} reason={} ret=-3",
             pid,
             path_str(old_path),
             path_str(new_path),
@@ -1908,7 +2036,7 @@ fn rename_op(
     if let Err(reason) = fat32::validate_new_name(new_name) {
         let code = map_fat_error(reason);
         kprintln!(
-            "FORGEFRAME: m3d fs rename refused pid={} from=\"{}\" to=\"{}\" reason={} ret={}",
+            "FORGEFRAME: m3d fs rename refused pid={} from={} to={} reason={} ret={}",
             pid,
             path_str(old_path),
             path_str(new_path),
@@ -1924,7 +2052,7 @@ fn rename_op(
         Ok(c) => c,
         Err(code) => {
             kprintln!(
-                "FORGEFRAME: m3d fs rename refused pid={} from=\"{}\" reason=source-parent ret={}",
+                "FORGEFRAME: m3d fs rename refused pid={} from={} reason=source-parent ret={}",
                 pid,
                 path_str(old_path),
                 code
@@ -1936,7 +2064,7 @@ fn rename_op(
         Ok(c) => c,
         Err(code) => {
             kprintln!(
-                "FORGEFRAME: m3d fs rename refused pid={} to=\"{}\" reason=target-parent ret={}",
+                "FORGEFRAME: m3d fs rename refused pid={} to={} reason=target-parent ret={}",
                 pid,
                 path_str(new_path),
                 code
@@ -1948,7 +2076,7 @@ fn rename_op(
         Ok(Some(_)) => {}
         Ok(None) => {
             kprintln!(
-                "FORGEFRAME: m3d fs rename refused pid={} from=\"{}\" reason=not-found ret=-5",
+                "FORGEFRAME: m3d fs rename refused pid={} from={} reason=not-found ret=-5",
                 pid,
                 path_str(old_path)
             );
@@ -1957,7 +2085,7 @@ fn rename_op(
         Err(reason) => {
             let code = map_fat_error(reason);
             kprintln!(
-                "FORGEFRAME: m3d fs rename refused pid={} from=\"{}\" reason={} ret={}",
+                "FORGEFRAME: m3d fs rename refused pid={} from={} reason={} ret={}",
                 pid,
                 path_str(old_path),
                 reason,
@@ -1969,7 +2097,7 @@ fn rename_op(
     match fat32::rename_entry(old_dir_cluster, old_name, new_dir_cluster, new_name) {
         Ok(()) => {
             kprintln!(
-                "FORGEFRAME: m3d fs rename pid={} from=\"{}\" to=\"{}\" result=ok",
+                "FORGEFRAME: m3d fs rename pid={} from={} to={} result=ok",
                 pid,
                 path_str(old_path),
                 path_str(new_path)
@@ -1979,7 +2107,7 @@ fn rename_op(
         Err(reason) => {
             let code = map_fat_error(reason);
             kprintln!(
-                "FORGEFRAME: m3d fs rename refused pid={} from=\"{}\" to=\"{}\" reason={} ret={}",
+                "FORGEFRAME: m3d fs rename refused pid={} from={} to={} reason={} ret={}",
                 pid,
                 path_str(old_path),
                 path_str(new_path),
@@ -2160,6 +2288,7 @@ pub fn dispatch(
         SYS_RENAME => rename_op(root, pid, cwd, *cwd_len, args[0], args[1], args[2], args[3]),
         SYS_FSYNC => fsync_op(pid, fds, stdio, args[0]),
         SYS_CHDIR => chdir_op(root, pid, cwd, cwd_len, args[0], args[1]),
+        SYS_STAT => stat_op(root, pid, cwd, *cwd_len, args[0], args[1], args[2]),
         _ => E_INVALID_ARGUMENT as u64,
     }
 }

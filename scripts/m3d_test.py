@@ -443,20 +443,20 @@ def check_host_image(
         and ("Forgeframe Created.txt" in root_entries) == (extras is not None and "Forgeframe Created.txt" in extras),
         f"{phase}: root directory listing matches the expected state",
     )
-    timestamp_ok = all(
+    host_timestamps_ok = all(
         block.get("Modified") == FIXED_TIMESTAMP
         for path, block in entries.items()
-        if path != os.path.basename(image).replace("\\", "/")
+        if path in INITIAL_ENTRIES
     )
     checks.ok(
-        timestamp_ok and bool(entries),
-        f"{phase}: 7-Zip reports the fixed timestamp {FIXED_TIMESTAMP} for every entry",
+        host_timestamps_ok and bool(entries),
+        f"{phase}: 7-Zip keeps the original {FIXED_TIMESTAMP} timestamp for host-made entries",
     )
     new_entries = [path for path in entries if path not in INITIAL_ENTRIES]
     checks.ok(
         bool(new_entries)
-        and all(entries[path].get("Modified") == FIXED_TIMESTAMP for path in new_entries),
-        f"{phase}: every Forgeframe-created entry shows the fixed timestamp ({len(new_entries)} entries)",
+        and all(entries[path].get("Modified", "").startswith("2026-12-17 10:") for path in new_entries),
+        f"{phase}: every Forgeframe-created entry shows a current wall-clock timestamp ({len(new_entries)} entries)",
     )
     # Extract and verify contents with independent hashes.
     workdir = tempfile.mkdtemp(prefix="forgeframe-m3d-extract-")
@@ -882,8 +882,8 @@ def run_shell_checks(shell_image: str, log_prefix: str, timeout: float, checks: 
             f"shell: only shell-result.txt was added to the host-visible image (entries={sorted(set(entries) - norm_expected)} missing={sorted(norm_expected - set(entries))})",
         )
         checks.ok(
-            entries.get("shell-result.txt", {}).get("Modified") == FIXED_TIMESTAMP,
-            "shell: shell-result.txt has the fixed 1980-01-01 00:00:00 timestamp in 7-Zip",
+            entries.get("shell-result.txt", {}).get("Modified", "").startswith("2026-12-17 10:"),
+            "shell: shell-result.txt has a current wall-clock timestamp in 7-Zip",
         )
         workdir = tempfile.mkdtemp(prefix="forgeframe-m3d-shell-")
         try:

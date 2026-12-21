@@ -395,8 +395,11 @@ the test range. All other numbers are reserved and return `-1`
 | 30 | assigned (M4C) | `wait_nohang(pid, status_ptr)` | `rdi` child pid, `rsi` status pointer; returns `0` after reaping an exited child into `status_ptr` (reap reason `wait-nohang`), `1` when the child is still live, `-2` bad status pointer, `-3` not this process's child |
 | 31 | assigned (M5A) | `pipe(fds_ptr)` | `rdi` pointer to a 16-byte writable buffer; creates a bounded 4 KiB ring pipe and writes two little-endian u64 descriptor numbers (read end, write end) from the caller's fd table 3..10. Returns `0`; `-2` bad pointer, `-11` per-process pipe-end cap (8 ends = 4 pipes) or system pipe table full (16 pipes), `-6` no free fd slots. Precedence: per-process cap, then free fds, then system table |
 | 32 | assigned (M5A) | `spawn_stdio(path_ptr, path_len, argv_ptr, argc, stdio_ptr)` | `rdi` path, `rsi` length, `rdx` argv pointer, `r10` argc, `r8` stdio pointer. `stdio_ptr` is `0` (or all three entries `-1`) for the default bindings, or points to three little-endian i64 fd numbers (stdin, stdout, stderr) selected from the caller's stdio slots 0..2 and fd table 3..10; each `-1` selects the default. Defaults are console input for fd 0 and console output for fds 1 and 2. The child receives the bindings as its own fds 0, 1, 2; each inherited pipe end adds one reference. Returns the child pid, `-1` bad/closed fd or bad spawn argument, `-2` bad pointer, `-3` wrong direction (stdin must be readable, stdout/stderr writable), `-9` directory, `-11` table/frames/pipe limit |
-| 33 | assigned (M5A) | `kill(pid)` | `rdi` target pid; a parent may terminate only its own direct children. Returns `0` and makes the child a zombie with killed status `0x4000_0000_0000_000d` (reason code 13, `killed-by-parent`); an already-zombie child returns `0` without changing its status. Self, a missing pid, or any process that is not a direct child (including a child targeting its parent) returns `-3` with no side effects |
-| 34..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 33 | assigned (M5A, extended M5C) | `kill(pid)` | `rdi` target pid. A parent may terminate its own direct children; the shell role may terminate any non-system process (not the compositor, shell role, or supervisor). Returns `0` and makes the target a zombie with killed status `0x4000_0000_0000_000d` (parent kill, reason 13 `killed-by-parent`) or `0x4000_0000_0000_000e` (shell kill, reason 14 `killed-by-shell`); an already-zombie direct child returns `0` without changing its status. Self, missing pid, a child targeting its parent, non-shell targeting a non-child, or shell targeting a system process returns `-3` with no side effects |
+| 34 | assigned (M5C) | `stat(path_ptr, path_len, stat_ptr)` | `rdi` path, `rsi` length, `rdx` 64-byte writable buffer. Writes `VfsStat` (below); returns `0`, `-1` bad path, `-2` bad pointer, `-5` not found |
+| 35 | assigned (M5C) | `shutdown(mode)` | `rdi` mode: `1` power off, `2` restart. Allowed only for the shell role; every other caller gets `-3`. Any other mode returns `-1`. Before power-off/restart: flush FAT32, clear the dirty bit with clean unmount, stop the compositor (`shutdown-stop`, status reason 15), log, then use ACPI |
+| 36 | assigned (M5C) | `process_list(entries_ptr, max_entries)` | `rdi` buffer, `rsi` maximum entries (clamped to 8); writes up to `max_entries` 64-byte `ProcessEntry` records (below) and returns the count, or `-1` zero entries / `-2` bad pointer. Read-only |
+| 37..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -1005,6 +1008,85 @@ and system over-limit refusals and no leaks.
   gates read the same paths. Standalone builds keep `build/user/<name>`.
   Fixture generators refuse an existing staging directory instead of deleting
   it, so an overlapping build fails clearly rather than racing a cleanup.
+
+### M5C Windows-parity kernel items (timestamps, shutdown/restart, task list)
+
+**FAT32 timestamps.** New files and directories use live wall time from the
+RTC (`rtc::wall_time`) converted to DOS local time using the configured fixed
+timezone offset (default `+10:00`, `DEFAULT_TIMEZONE_MINUTES = 600`). FAT stores
+local time at 2-second resolution; years are clamped to 1980..2107 (earlier ->
+1980-01-01 00:00:00, later -> 2107-12-31 23:59:58). If the RTC was invalid at
+boot, timestamps fall back to the fixed 1980-01-01 00:00:00 value and log
+`m5c fat timestamp source=fixed reason=rtc-invalid` once. Create, mkdir,
+write, truncate, and rename set the dates: created (short entry offset 14 time,
+16 date, tenths kept 0), access date (18, date only), modified (22 time, 24
+date). Rename preserves the original created fields and updates modified and
+access; writes/truncates update modified/access and keep created. Host-made
+entries are read with their on-disk dates unchanged.
+
+**`VfsStat` (64 bytes, little-endian u64 fields, SYS_STAT).**
+
+| Offset | Field | Meaning |
+|---:|---|---|
+| 0 | `size` | file size in bytes (0 for directories) |
+| 8 | `kind` | `1` file, `2` directory |
+| 16 | `attributes` | FAT short-entry attribute byte (0x20 archive, 0x10 directory, etc.) |
+| 24 | `created_dos` | `(create_date << 16) | create_time` |
+| 32 | `modified_dos` | `(write_date << 16) | write_time` |
+| 40 | `accessed_dos` | `access_date << 16` |
+| 48 | `first_cluster` | first FAT cluster (0 for empty files) |
+| 56 | `reserved` | 0 |
+
+**readdir metadata trailer.** `readdir_fd` keeps its NUL-terminated name and
+return length. If the caller's buffer has room for 8 bytes after the NUL, the
+kernel appends: `u32 LE modified_dos`, `u8 attributes`, then 3 zero reserved
+bytes. Callers with small buffers receive only the name and are unaffected.
+
+**ACPI shutdown/restart.** `acpi::discover` also parses the FADT (`FACP`) as
+untrusted input: signature, declared length within the slice, minimum length,
+checksum, bounds-checked PM1a/PM1b control-block fields, PM1 control length,
+reset Generic Address (space 0/1, address below 64 KiB for I/O), reset value,
+and the 32-bit DSDT / 64-bit X_DSDT address. Malformed tables are logged and
+ignored (`fadt-invalid ... action=qemu-fallback`). The DSDT is loaded with the
+same bounded/checksummed loader and scanned for the `_S5_` package to extract
+SLP_TYPa/SLP_TYPb. Power off writes `(SLP_TYPa << 10) | SLP_EN` to PM1a control
+and the SLP_TYPb value to PM1b when present; if the FADT or `_S5` is unusable
+the documented QEMU port `0x604` value `0x2000` is used. Restart writes the
+FADT reset register first (QEMU: port `0xCF9`, value `0x0F`), then falls back
+to the 8042 keyboard-controller reset (`0x64 <- 0xFE`) and finally PCI reset
+control (`0xCF9 <- 0x06`). The M5C gate embeds fixtures for bad signature,
+length, truncation, checksum, and reset address space; all reject without a
+fault.
+
+**`ProcessEntry` (64 bytes, SYS_PROCESS_LIST).**
+
+| Offset | Field | Meaning |
+|---:|---|---|
+| 0 | `pid` | process id |
+| 8 | `parent` | parent pid (0 for supervisor-spawned processes) |
+| 16 | `state` | 1 ready, 2 running, 3 generic blocked, 4 blocked-console, 5 blocked-fs-lock, 6 blocked-channel, 7 blocked-sleep, 8 blocked-input, 9 blocked-disk, 10 blocked-pipe-read, 11 blocked-pipe-write, 12 zombie; 0 is never returned |
+| 24 | `pages` | owned memory pages (user frames + kernel stack + page-table frames) |
+| 32 | `cpu_ticks` | scheduler run ticks (`run_ticks`) |
+| 40 | `name` | 24-byte NUL-padded UTF-8 name |
+
+**Process roles and kill/shutdown policy.**
+
+| Caller | May kill | May shut down/restart |
+|---|---|---|
+| Supervisor (kernel boot role) | not a syscall caller | no (not a process) |
+| Shell role (`shell`, `desktop-shell`, gate driver via `spawn_shell`) | any direct child, and any non-system process | yes (`mode` 1/2) |
+| Compositor | direct children only; kill of system targets is refused | no (`-3`) |
+| Ordinary process | direct children only | no (`-3`) |
+
+System processes are the compositor (`is_compositor`), any shell-role process
+(`is_shell`), and any process named `supervisor`. The shell role cannot kill
+itself, the compositor, another shell-role process, or the supervisor; these
+return `-3` with reason `system-process`. Non-shell callers keep the M5A
+parent-only rule. `shutdown(mode)` checks the shell role before touching FAT32
+or ACPI; refusal logs `m5c shutdown refused ... ret=-3`. The clean shutdown
+sequence calls FAT32 flush, clean unmount (both FAT copies clean bit set and
+FSInfo persisted), stops the compositor cleanly, logs the prepared summary,
+and only then writes the ACPI/QEMU port.
 
 ## Fault containment proof
 

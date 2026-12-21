@@ -224,12 +224,12 @@ pub fn total_ends() -> u64 {
     TOTAL_ENDS.load(Ordering::Relaxed)
 }
 
-#[cfg_attr(not(feature = "m5a-gate-test"), allow(dead_code))]
+#[cfg_attr(any(not(feature = "m5a-gate-test"), feature = "m5c-gate-test"), allow(dead_code))]
 pub fn created_total() -> u64 {
     CREATED_PIPES.load(Ordering::Relaxed)
 }
 
-#[cfg_attr(not(feature = "m5a-gate-test"), allow(dead_code))]
+#[cfg_attr(any(not(feature = "m5a-gate-test"), feature = "m5c-gate-test"), allow(dead_code))]
 pub fn released_total() -> u64 {
     RELEASED_PIPES.load(Ordering::Relaxed)
 }

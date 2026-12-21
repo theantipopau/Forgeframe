@@ -179,6 +179,8 @@ pub const SYS_PIPE: u64 = 31;
 pub const SYS_SPAWN_STDIO: u64 = 32;
 /// kill(pid) -> 0 when a parent kills its own direct child, else -3.
 pub const SYS_KILL: u64 = 33;
+/// M5C filesystem metadata: stat(path_ptr, path_len, stat_ptr) -> 0.
+pub const SYS_STAT: u64 = 34;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -1143,7 +1145,7 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
             }
         }
         SYS_UNLINK | SYS_MKDIR | SYS_RMDIR | SYS_RENAME | SYS_FSYNC | SYS_CHDIR
-        | SYS_READDIR_FD => {
+        | SYS_READDIR_FD | SYS_STAT => {
             if scheduled {
                 crate::sched::syscall_vfs_current(frame, number)
             } else {

@@ -68,6 +68,7 @@ def guest_arguments(
     net_socket_port: int | None = None,
     net_pcap: str | None = None,
     net_mac: str = "52:54:00:12:34:56",
+    no_reboot: bool = True,
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -98,8 +99,9 @@ def guest_arguments(
             else (f"file:{serial_path}" if serial_path else "mon:stdio")
         ),
         "-monitor", "none",
-        "-no-reboot",
     ]
+    if no_reboot:
+        arguments += ["-no-reboot"]
     if rtc_base is not None:
         arguments += ["-rtc", f"base={rtc_base},clock=vm"]
     arguments += ["-cpu", cpu or DEFAULT_CPU]

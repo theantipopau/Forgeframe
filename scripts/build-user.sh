@@ -17,7 +17,7 @@ if [[ ! -f build/generated/console_font.bin ]]; then
         --out build/generated/console_font.bin \
         --manifest build/generated/console_font.txt
 fi
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/terminal.elf build/user/m4h-silent.elf build/user/m4j-clip-probe.elf build/user/editor.elf build/user/m5a.elf build/user/m5a-cat.elf build/user/m5a-bigout.elf build/user/m5a-crashout.elf build/user/m5a-killprobe.elf build/user/m5b-busy.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/terminal.elf build/user/m4h-silent.elf build/user/m4j-clip-probe.elf build/user/editor.elf build/user/m5a.elf build/user/m5a-cat.elf build/user/m5a-bigout.elf build/user/m5a-crashout.elf build/user/m5a-killprobe.elf build/user/m5b-busy.elf build/user/m5c.elf build/user/m5c-child.elf build/user/m5c-busy.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -57,6 +57,9 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a-bigout build/use
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a-crashout build/user/m5a-crashout.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a-killprobe build/user/m5a-killprobe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5b-busy build/user/m5b-busy.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m5c build/user/m5c.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m5c-child build/user/m5c-child.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m5c-busy build/user/m5c-busy.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4j-clip-probe build/user/m4j-clip-probe.elf
 (
     cd user
@@ -112,3 +115,9 @@ python scripts/m5a_fixtures.py \
     --bigout build/user/m5a-bigout.elf \
     --crashout build/user/m5a-crashout.elf \
     --killprobe build/user/m5a-killprobe.elf
+
+rm -rf "$STAGE_ROOT/m5c-disk"
+python scripts/m5c_fixtures.py \
+    --out-dir "$STAGE_ROOT/m5c-disk" \
+    --child build/user/m5c-child.elf \
+    --busy build/user/m5c-busy.elf

@@ -477,7 +477,7 @@ pub fn enumerate(hhdm: u64) {
             }
         }
         let _ = handled;
-        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
         if !handled && device.is_modern_virtio_blk() {
             saw_virtio_blk = true;
             if bound_virtio {

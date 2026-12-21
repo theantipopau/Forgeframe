@@ -23,6 +23,8 @@
 
 #![allow(dead_code)]
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::kprintln;
 
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -48,6 +50,100 @@ pub const FAT32_MIN_CLUSTERS: u64 = 65525;
 pub const MAX_SUPPORTED_CLUSTERS: u32 = 524_286;
 
 pub const FIXED_TIMESTAMP_TEXT: &str = "1980-01-01 00:00:00";
+static FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// One FAT short-entry timestamp set. FAT stores local time with 2-second
+/// resolution; the access field is a date only. Creation also has a tenths
+/// field (kept at 0 because the resolution is 2 seconds).
+#[derive(Clone, Copy)]
+pub struct FatEntryStamp {
+    pub create_tenths: u8,
+    pub create_time: u16,
+    pub create_date: u16,
+    pub access_date: u16,
+    pub write_time: u16,
+    pub write_date: u16,
+}
+
+impl FatEntryStamp {
+    pub fn now() -> Self {
+        let (time, date) = current_dos_datetime();
+        Self {
+            create_tenths: 0,
+            create_time: time,
+            create_date: date,
+            access_date: date,
+            write_time: time,
+            write_date: date,
+        }
+    }
+
+    pub fn renamed_from(entry: &ScannedEntry) -> Self {
+        let (time, date) = current_dos_datetime();
+        Self {
+            create_tenths: entry.create_tenths,
+            create_time: entry.create_time,
+            create_date: entry.create_date,
+            access_date: date,
+            write_time: time,
+            write_date: date,
+        }
+    }
+}
+
+/// Convert days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+/// Encode a UTC epoch plus the configured fixed offset into DOS date/time.
+/// Values outside the FAT range 1980-01-01..2107-12-31 23:59:58 are clamped.
+pub fn dos_datetime_for_epoch(epoch_seconds: u64, timezone_minutes: i64) -> (u16, u16) {
+    let local = epoch_seconds as i64 + timezone_minutes * 60;
+    let local = local.max(0);
+    let days = local.div_euclid(86_400);
+    let secs = local.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    if year < 1980 {
+        return (0, 0x0021);
+    }
+    if year > 2107 || (year == 2107 && (month > 12 || day > 31)) {
+        let time = (23u16 << 11) | (59u16 << 5) | 29u16;
+        return (time, ((2107 - 1980) as u16) << 9 | (12u16 << 5) | 31u16);
+    }
+    let hour = (secs / 3600) as u16;
+    let minute = ((secs % 3600) / 60) as u16;
+    let second = (secs % 60) as u16;
+    let date = (((year - 1980) as u16) << 9) | ((month as u16) << 5) | day as u16;
+    let time = (hour << 11) | (minute << 5) | (second / 2);
+    (time, date)
+}
+
+/// Current wall-clock DOS time and date. If the RTC was invalid at boot the
+/// fixed 1980-01-01 00:00:00 value is used and logged once.
+pub fn current_dos_datetime() -> (u16, u16) {
+    let (seconds, _, timezone_minutes, rtc_valid) = crate::rtc::wall_time();
+    if !rtc_valid {
+        if !FALLBACK_LOGGED.swap(true, Ordering::SeqCst) {
+            kprintln!(
+                "FORGEFRAME: m5c fat timestamp source=fixed reason=rtc-invalid value={} action=clamp-fixed",
+                FIXED_TIMESTAMP_TEXT
+            );
+        }
+        return (FIXED_TIME, FIXED_DATE);
+    }
+    dos_datetime_for_epoch(seconds, timezone_minutes)
+}
 
 /// Trait over a 512-byte-sector block device. All buffers are 512-aligned by
 /// callers (SectorBuf); runtime uses virtio-blk, fixtures use a sparse map.
@@ -271,10 +367,10 @@ impl FatVolume {
 // Runtime virtio-blk backend and global mounted volume.
 // ---------------------------------------------------------------------------
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 struct VirtioIo;
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 impl BlockIo for VirtioIo {
     fn capacity_sectors(&self) -> u64 {
         crate::virtio_blk::capacity_sectors()
@@ -328,11 +424,11 @@ impl BlockIo for VirtioIo {
     }
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 static mut RUNTIME_READ_CACHE: ReadCache = ReadCache::empty();
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 static mut RUNTIME_WRITE_CACHE: WriteCache = WriteCache::empty();
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 static WRITE_EPOCH: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 /// M5A evidence: number of full FAT free-cluster scans performed. The runtime
 /// mount seeds it once; unlink/close/fsync/flush/unmount never scan.
@@ -343,10 +439,10 @@ pub fn full_fat_scan_count() -> u32 {
     FULL_FAT_SCANS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 static mut RUNTIME_VOLUME: FatVolume = FatVolume::EMPTY;
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn runtime_volume_mut() -> Option<&'static mut FatVolume> {
     // SAFETY: single core; every metadata change is serialised by the kernel
     // filesystem lock and reads happen with IF=0 inside a syscall.
@@ -359,36 +455,36 @@ fn runtime_volume_mut() -> Option<&'static mut FatVolume> {
 }
 
 pub fn is_mounted() -> bool {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         // SAFETY: reading the mounted flag only; single core.
         return unsafe { (*core::ptr::addr_of!(RUNTIME_VOLUME)).mounted };
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         false
     }
 }
 
 pub fn is_read_only() -> bool {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         // SAFETY: reading the read-only flag only; single core.
         return unsafe { (*core::ptr::addr_of!(RUNTIME_VOLUME)).read_only };
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         true
     }
 }
 
 pub fn runtime_root_cluster() -> Option<u32> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let volume = runtime_volume_mut()?;
         return Some(volume.root_cluster);
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         None
     }
@@ -396,7 +492,7 @@ pub fn runtime_root_cluster() -> Option<u32> {
 
 /// Mount the virtual disk at `/disk`. A dirty volume mounts read-only and logs
 /// why; a clean volume gets the clean-shutdown bit cleared in both FAT copies.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 pub fn mount_runtime() -> Result<(), &'static str> {
     let mut io = VirtioIo;
     let capacity = io.capacity_sectors();
@@ -451,7 +547,7 @@ pub struct MountInfo {
 }
 
 pub fn runtime_volume_info() -> MountInfo {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         // SAFETY: reading immutable geometry; single core.
         let v = unsafe { &*core::ptr::addr_of!(RUNTIME_VOLUME) };
@@ -475,7 +571,7 @@ pub fn runtime_volume_info() -> MountInfo {
             clean_bit_set: !v.dirty_on_mount,
         };
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         MountInfo {
             source: SourceKind::WholeDisk,
@@ -562,7 +658,7 @@ fn write_fsinfo(volume: &mut FatVolume, io: &mut dyn BlockIo) -> Result<(), &'st
 /// Flush runtime filesystem state and persist FSInfo from the in-memory free
 /// count and next-free hint, without changing the clean-shutdown bit and
 /// without scanning the FAT. Used by `fsync` on a writable disk descriptor.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 pub fn sync_runtime() -> Result<(), &'static str> {
     let mut io = VirtioIo;
     let Some(volume) = runtime_volume_mut() else {
@@ -576,7 +672,7 @@ pub fn sync_runtime() -> Result<(), &'static str> {
     write_fsinfo(volume, &mut io)
 }
 
-#[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+#[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
 pub fn sync_runtime() -> Result<(), &'static str> {
     Err("not-mounted")
 }
@@ -584,7 +680,7 @@ pub fn sync_runtime() -> Result<(), &'static str> {
 /// Flush deferred write-back data, cached FAT/directory metadata and FSInfo
 /// (from the in-memory count and hint, no FAT scan). Used when a writable disk
 /// descriptor is closed and when a runtime unlink persists its metadata.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 pub fn flush_runtime() -> Result<(), &'static str> {
     let mut io = VirtioIo;
     let Some(volume) = runtime_volume_mut() else {
@@ -598,7 +694,7 @@ pub fn flush_runtime() -> Result<(), &'static str> {
     write_fsinfo(volume, &mut io)
 }
 
-#[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+#[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
 pub fn flush_runtime() -> Result<(), &'static str> {
     Err("not-mounted")
 }
@@ -606,7 +702,7 @@ pub fn flush_runtime() -> Result<(), &'static str> {
 /// Clean unmount: compute the real free cluster count, update FSInfo, set the
 /// clean-shutdown bit in both FAT copies, and clear the mounted state. A dirty
 /// volume stays read-only and untouched (no fsck, no clean bit change).
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 pub fn unmount_clean() -> Result<(), &'static str> {
     let mut io = VirtioIo;
     let volume = match runtime_volume_mut() {
@@ -637,6 +733,11 @@ pub fn unmount_clean() -> Result<(), &'static str> {
     volume.mounted = false;
     volume.cache_clear();
     Ok(())
+}
+
+#[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
+pub fn unmount_clean() -> Result<(), &'static str> {
+    Err("not-mounted")
 }
 
 // ---------------------------------------------------------------------------
@@ -1817,6 +1918,7 @@ fn build_new_entries(
     attr: u8,
     first_cluster: u32,
     size: u32,
+    stamp: FatEntryStamp,
 ) -> Result<([ [u8; 32]; 6 ], usize), &'static str> {
     let mut utf16 = [0u16; 64];
     let count_units = to_utf16_units(name, &mut utf16);
@@ -1855,13 +1957,13 @@ fn build_new_entries(
     short[0..11].copy_from_slice(short11);
     short[11] = attr;
     short[12] = 0;
-    short[13] = 0;
-    write_u16_le(&mut short, 14, FIXED_TIME);
-    write_u16_le(&mut short, 16, FIXED_DATE);
-    write_u16_le(&mut short, 18, FIXED_DATE);
+    short[13] = stamp.create_tenths;
+    write_u16_le(&mut short, 14, stamp.create_time);
+    write_u16_le(&mut short, 16, stamp.create_date);
+    write_u16_le(&mut short, 18, stamp.access_date);
     write_u16_le(&mut short, 20, (first_cluster >> 16) as u16);
-    write_u16_le(&mut short, 22, FIXED_TIME);
-    write_u16_le(&mut short, 24, FIXED_DATE);
+    write_u16_le(&mut short, 22, stamp.write_time);
+    write_u16_le(&mut short, 24, stamp.write_date);
     write_u16_le(&mut short, 26, (first_cluster & 0xFFFF) as u16);
     write_u32_le(&mut short, 28, size);
     entries[out_index] = short;
@@ -1884,6 +1986,12 @@ pub struct ScannedEntry {
     pub lfn_slots: [u32; MAX_LFN_ENTRIES],
     pub lfn_count: u8,
     pub short11: [u8; 11],
+    pub create_tenths: u8,
+    pub create_time: u16,
+    pub create_date: u16,
+    pub access_date: u16,
+    pub write_time: u16,
+    pub write_date: u16,
 }
 
 impl ScannedEntry {
@@ -1897,6 +2005,12 @@ impl ScannedEntry {
         lfn_slots: [0u32; MAX_LFN_ENTRIES],
         lfn_count: 0,
         short11: [0u8; 11],
+        create_tenths: 0,
+        create_time: 0,
+        create_date: 0,
+        access_date: 0,
+        write_time: 0,
+        write_date: 0,
     };
 
     pub fn name(&self) -> &[u8] {
@@ -2084,6 +2198,12 @@ where
             entry.size = read_u32_le(raw, 28);
             entry.short_slot = global_slot;
             entry.short11 = short11;
+            entry.create_tenths = raw[13];
+            entry.create_time = read_u16_le(raw, 14);
+            entry.create_date = read_u16_le(raw, 16);
+            entry.access_date = read_u16_le(raw, 18);
+            entry.write_time = read_u16_le(raw, 22);
+            entry.write_date = read_u16_le(raw, 24);
             let ntres = raw[12];
             if ntres & !0x18 != 0 {
                 return Err("bad-dirent-attributes");
@@ -2546,7 +2666,7 @@ pub fn lookup_entry(
     dir_cluster: u32,
     name: &[u8],
 ) -> Result<Option<ScannedEntry>, &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -2554,7 +2674,7 @@ pub fn lookup_entry(
         };
         return lookup_entry_generic(volume, &mut io, dir_cluster, name);
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, name);
         Err("not-mounted")
@@ -2569,21 +2689,26 @@ pub fn root_lookup_runtime(name: &[u8]) -> Result<Option<ScannedEntry>, &'static
 pub fn list_dir_index_runtime(
     dir_cluster: u32,
     index: u64,
-) -> Result<Option<(usize, [u8; MAX_NAME_BYTES])>, &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+) -> Result<Option<(usize, [u8; MAX_NAME_BYTES], u8, u32)>, &'static str> {
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
             return Err("not-mounted");
         };
         let mut seen = 0u64;
-        let mut result: Option<(usize, [u8; MAX_NAME_BYTES])> = None;
+        let mut result: Option<(usize, [u8; MAX_NAME_BYTES], u8, u32)> = None;
         scan_directory(volume, &mut io, dir_cluster, |entry| {
             if entry.name() == b"." || entry.name() == b".." {
                 return Ok(true);
             }
             if seen == index {
-                result = Some((entry.name_len, entry.name_buf));
+                result = Some((
+                    entry.name_len,
+                    entry.name_buf,
+                    entry.attr,
+                    ((entry.write_date as u32) << 16) | entry.write_time as u32,
+                ));
                 return Ok(false);
             }
             seen += 1;
@@ -2591,7 +2716,7 @@ pub fn list_dir_index_runtime(
         })?;
         return Ok(result);
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, index);
         Err("not-mounted")
@@ -2602,7 +2727,7 @@ pub fn create_file(
     dir_cluster: u32,
     name: &[u8],
 ) -> Result<ScannedEntry, &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -2611,7 +2736,7 @@ pub fn create_file(
         runtime_cache_namespace_reset(volume)?;
         create_file_generic(volume, &mut io, dir_cluster, name)
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, name);
         Err("not-mounted")
@@ -2633,7 +2758,7 @@ fn create_file_generic(
         return Err("exists");
     }
     let short11 = generate_short_name(volume, io, dir_cluster, name_str)?;
-    let (entries, count) = build_new_entries(name_str, &short11, 0x20, 0, 0)?;
+    let (entries, count) = build_new_entries(name_str, &short11, 0x20, 0, 0, FatEntryStamp::now())?;
     let (end_slot, total_slots, last_cluster, _) = directory_tail(volume, io, dir_cluster)?;
     let (new_total, new_last) = extend_directory_for_slots(
         volume,
@@ -2662,7 +2787,7 @@ pub fn create_directory(
     dir_cluster: u32,
     name: &[u8],
 ) -> Result<ScannedEntry, &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -2671,7 +2796,7 @@ pub fn create_directory(
         runtime_cache_namespace_reset(volume)?;
         create_directory_generic(volume, &mut io, dir_cluster, name)
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, name);
         Err("not-mounted")
@@ -2811,11 +2936,12 @@ fn create_directory_generic(
         return Err("directory-too-deep");
     }
     let short11 = generate_short_name(volume, io, dir_cluster, name_str)?;
+    let stamp = FatEntryStamp::now();
     let (end_slot, total_slots, last_cluster, _) = directory_tail(volume, io, dir_cluster)?;
     let slots_per_cluster = directory_slots_per_cluster(volume);
     let available = total_slots.saturating_sub(end_slot) as usize;
     // Determine needed parent clusters for LFN slots + short entry.
-    let (_, count) = build_new_entries(name_str, &short11, 0x10, 0, 0)?;
+    let (_, count) = build_new_entries(name_str, &short11, 0x10, 0, 0, stamp)?;
     let parent_extra = if count > available {
         ((count - available) as u32 + slots_per_cluster - 1) / slots_per_cluster
     } else {
@@ -2835,10 +2961,12 @@ fn create_directory_generic(
     let mut dot = [0u8; 32];
     dot[0..11].copy_from_slice(b".          ");
     dot[11] = 0x10;
-    write_u16_le(&mut dot, 16, FIXED_DATE);
-    write_u16_le(&mut dot, 18, FIXED_DATE);
-    write_u16_le(&mut dot, 22, FIXED_TIME);
-    write_u16_le(&mut dot, 24, FIXED_DATE);
+    dot[13] = stamp.create_tenths;
+    write_u16_le(&mut dot, 14, stamp.create_time);
+    write_u16_le(&mut dot, 16, stamp.create_date);
+    write_u16_le(&mut dot, 18, stamp.access_date);
+    write_u16_le(&mut dot, 22, stamp.write_time);
+    write_u16_le(&mut dot, 24, stamp.write_date);
     write_u16_le(&mut dot, 20, (child_cluster >> 16) as u16);
     write_u16_le(&mut dot, 26, (child_cluster & 0xFFFF) as u16);
     let mut dotdot = dot;
@@ -2876,7 +3004,7 @@ fn create_directory_generic(
         }
     }
     // Directory entries last: fill in the child cluster now that it exists.
-    let (entries2, count2) = build_new_entries(name_str, &short11, 0x10, child_cluster, 0)?;
+    let (entries2, count2) = build_new_entries(name_str, &short11, 0x10, child_cluster, 0, stamp)?;
     write_dir_slots(volume, io, dir_cluster, end_slot, &entries2[..count2])?;
     let mut result: Option<ScannedEntry> = None;
     scan_directory(volume, io, dir_cluster, |entry| {
@@ -2890,7 +3018,7 @@ fn create_directory_generic(
 }
 
 pub fn unlink_entry(dir_cluster: u32, name: &[u8]) -> Result<(), &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let result = {
             let mut io = VirtioIo;
@@ -2905,7 +3033,7 @@ pub fn unlink_entry(dir_cluster: u32, name: &[u8]) -> Result<(), &'static str> {
         // count/hint. No full FAT scan happens per unlink.
         flush_runtime()
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, name);
         Err("not-mounted")
@@ -2949,7 +3077,7 @@ fn unlink_entry_generic(
 pub fn directory_is_empty(
     dir_cluster: u32,
 ) -> Result<bool, &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -2957,7 +3085,7 @@ pub fn directory_is_empty(
         };
         return directory_is_empty_generic(volume, &mut io, dir_cluster);
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = dir_cluster;
         Err("not-mounted")
@@ -2981,7 +3109,7 @@ fn directory_is_empty_generic(
 }
 
 pub fn remove_directory(dir_cluster: u32, name: &[u8]) -> Result<(), &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -3004,7 +3132,7 @@ pub fn remove_directory(dir_cluster: u32, name: &[u8]) -> Result<(), &'static st
         remove_dir_entries(volume, &mut io, dir_cluster, &entry)?;
         return free_chain(volume, &mut io, child_cluster);
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, name);
         Err("not-mounted")
@@ -3017,7 +3145,7 @@ pub fn rename_entry(
     new_dir: u32,
     new_name: &[u8],
 ) -> Result<(), &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -3060,6 +3188,7 @@ pub fn rename_entry(
             attr,
             entry.first_cluster,
             entry.size,
+            FatEntryStamp::renamed_from(&entry),
         )?;
         let (end_slot, total_slots, last_cluster, _) = directory_tail(volume, &mut io, new_dir)?;
         let (_, _) = extend_directory_for_slots(
@@ -3100,7 +3229,7 @@ pub fn rename_entry(
         }
         remove_dir_entries(volume, &mut io, old_dir, &entry)
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (old_dir, old_name, new_dir, new_name);
         Err("not-mounted")
@@ -3131,11 +3260,13 @@ fn update_dirent_fields(
     write_u16_le(&mut sector, off + 20, (first_cluster >> 16) as u16);
     write_u16_le(&mut sector, off + 26, (first_cluster & 0xFFFF) as u16);
     write_u32_le(&mut sector, off + 28, size);
-    // Keep the fixed timestamps explicit even on updates.
-    write_u16_le(&mut sector, off + 22, FIXED_TIME);
-    write_u16_le(&mut sector, off + 24, FIXED_DATE);
-    write_u16_le(&mut sector, off + 18, FIXED_DATE);
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    // Write and access use wall time; the created fields at 13..18 stay as
+    // recorded when the entry was created (rename preserves them too).
+    let (write_time, write_date) = current_dos_datetime();
+    write_u16_le(&mut sector, off + 22, write_time);
+    write_u16_le(&mut sector, off + 24, write_date);
+    write_u16_le(&mut sector, off + 18, write_date);
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     bump_write_epoch();
     if volume.write_back {
         volume.dirent_cache = DirCache {
@@ -3162,7 +3293,7 @@ pub fn update_entry_field(
     first_cluster: u32,
     size: u32,
 ) -> Result<(), &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -3170,7 +3301,7 @@ pub fn update_entry_field(
         };
         return update_dirent_fields(volume, &mut io, dir_cluster, short_slot, first_cluster, size);
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, short_slot, first_cluster, size);
         Err("not-mounted")
@@ -3184,7 +3315,7 @@ pub fn truncate_entry(
     short_slot: u32,
     old_first_cluster: u32,
 ) -> Result<(), &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -3197,7 +3328,7 @@ pub fn truncate_entry(
         update_dirent_fields(volume, &mut io, dir_cluster, short_slot, 0, 0)?;
         return free_chain(volume, &mut io, old_first_cluster);
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, short_slot, old_first_cluster);
         Err("not-mounted")
@@ -3298,25 +3429,25 @@ fn chain_stats(
     Ok((count, last))
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn read_cache_mut() -> &'static mut ReadCache {
     // SAFETY: single core; data cache access is serialised by the filesystem lock.
     unsafe { &mut *core::ptr::addr_of_mut!(RUNTIME_READ_CACHE) }
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn write_cache_mut() -> &'static mut WriteCache {
     // SAFETY: single core; data cache access is serialised by the filesystem lock.
     unsafe { &mut *core::ptr::addr_of_mut!(RUNTIME_WRITE_CACHE) }
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn read_cache_clear() {
     read_cache_mut().valid = false;
     read_cache_mut().len = 0;
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn write_cache_discard() {
     let cache = write_cache_mut();
     cache.valid = false;
@@ -3327,7 +3458,7 @@ fn write_cache_discard() {
 /// Read the authoritative first cluster and size for a file's directory entry
 /// so a descriptor cursor stays coherent after another descriptor flushed the
 /// shared write-behind cache.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn read_dirent_chain_size(
     volume: &mut FatVolume,
     io: &mut dyn BlockIo,
@@ -3357,18 +3488,18 @@ fn read_dirent_chain_size(
     Ok(((high << 16) | low, size))
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn current_write_epoch() -> u32 {
     WRITE_EPOCH.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn bump_write_epoch() {
     WRITE_EPOCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 pub(crate) fn runtime_cache_namespace_reset(
     volume: &mut FatVolume,
 ) -> Result<(), &'static str> {
@@ -3379,14 +3510,14 @@ pub(crate) fn runtime_cache_namespace_reset(
     Ok(())
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 pub(crate) fn runtime_cache_clear() {
     write_cache_discard();
     read_cache_clear();
     bump_write_epoch();
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn read_cache_serve(cursor: &FileCursor, offset: u64, out: &mut [u8]) -> bool {
     let cache = read_cache_mut();
     if !cache.valid
@@ -3402,7 +3533,7 @@ fn read_cache_serve(cursor: &FileCursor, offset: u64, out: &mut [u8]) -> bool {
     true
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn fill_read_cache(
     volume: &mut FatVolume,
     cursor: &mut FileCursor,
@@ -3493,7 +3624,7 @@ fn fill_read_cache(
     Ok(true)
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 pub(crate) fn write_cache_flush(volume: &mut FatVolume) -> Result<(), &'static str> {
     let cache = write_cache_mut();
     if !cache.dirty || cache.len == 0 {
@@ -3554,7 +3685,7 @@ pub fn read_at_runtime(
     offset: u64,
     out: &mut [u8],
 ) -> Result<usize, &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -3677,7 +3808,7 @@ pub fn read_at_runtime(
         let _ = spc;
         Ok(done)
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (dir_cluster, short_slot, cursor, offset, out);
         Err("not-mounted")
@@ -3742,7 +3873,7 @@ pub fn write_at_runtime(
     data: &[u8],
     append: bool,
 ) -> Result<usize, &'static str> {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         if data.len() > MAX_IO_BYTES {
             return Err("invalid-length");
@@ -3860,14 +3991,14 @@ pub fn write_at_runtime(
         }
         return write_at_runtime_direct(volume, cursor, dir_cluster, short_slot, offset, data, append);
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         let _ = (cursor, dir_cluster, short_slot, offset, data, append);
         Err("not-mounted")
     }
 }
 
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
 fn write_at_runtime_direct(
     volume: &mut FatVolume,
     cursor: &mut FileCursor,
@@ -4261,7 +4392,7 @@ pub fn runtime_mount_info() -> MountInfo {
 
 /// Verify both FAT copies currently match (read-only diagnostic for the gate).
 pub fn runtime_fat_copies_match() -> bool {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -4287,7 +4418,7 @@ pub fn runtime_fat_copies_match() -> bool {
         }
         return true;
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         false
     }
@@ -4295,7 +4426,7 @@ pub fn runtime_fat_copies_match() -> bool {
 
 #[cfg(feature = "m3d-gate-test")]
 pub fn runtime_clean_bit() -> bool {
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
     {
         let mut io = VirtioIo;
         let Some(volume) = runtime_volume_mut() else {
@@ -4306,7 +4437,7 @@ pub fn runtime_clean_bit() -> bool {
             Err(_) => false,
         }
     }
-    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test")))]
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test")))]
     {
         false
     }

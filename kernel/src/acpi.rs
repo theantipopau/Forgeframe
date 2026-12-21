@@ -38,6 +38,435 @@ static MADT_OVERRIDE_COUNT: AtomicU64 = AtomicU64::new(0);
 static MADT_FIRST_IOAPIC_ADDRESS: AtomicU64 = AtomicU64::new(0);
 static MADT_FIRST_IOAPIC_GSI_BASE: AtomicU64 = AtomicU64::new(0);
 
+/// FADT (FACP) fields used for shutdown and reset. Parsed as untrusted input:
+/// the caller checks the table signature, declared length, available slice
+/// length, checksum and every field offset before reading.
+#[derive(Clone, Copy)]
+pub struct GenericAddress {
+    pub space: u8,
+    #[allow(dead_code)]
+    pub bit_width: u8,
+    #[allow(dead_code)]
+    pub bit_offset: u8,
+    #[allow(dead_code)]
+    pub access_width: u8,
+    pub address: u64,
+}
+
+impl GenericAddress {
+    const EMPTY: Self = Self {
+        space: 0,
+        bit_width: 0,
+        bit_offset: 0,
+        access_width: 0,
+        address: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+pub struct Facp {
+    pub pm1a_cnt: u32,
+    pub pm1b_cnt: u32,
+    pub pm1_cnt_len: u8,
+    pub reset_reg: GenericAddress,
+    pub reset_value: u8,
+    pub dsdt_address: u64,
+    pub revision: u8,
+}
+
+impl Facp {
+    pub const EMPTY: Self = Self {
+        pm1a_cnt: 0,
+        pm1b_cnt: 0,
+        pm1_cnt_len: 0,
+        reset_reg: GenericAddress::EMPTY,
+        reset_value: 0,
+        dsdt_address: 0,
+        revision: 0,
+    };
+}
+
+fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    if end > bytes.len() {
+        return None;
+    }
+    Some(
+        bytes[offset] as u32
+            | (bytes[offset + 1] as u32) << 8
+            | (bytes[offset + 2] as u32) << 16
+            | (bytes[offset + 3] as u32) << 24,
+    )
+}
+
+fn read_u64_le(bytes: &[u8], offset: usize) -> Option<u64> {
+    let low = read_u32_le(bytes, offset)? as u64;
+    let high = read_u32_le(bytes, offset + 4)? as u64;
+    Some(low | (high << 32))
+}
+
+fn parse_gas(bytes: &[u8], offset: usize) -> Option<GenericAddress> {
+    let end = offset.checked_add(12)?;
+    if end > bytes.len() {
+        return None;
+    }
+    Some(GenericAddress {
+        space: bytes[offset],
+        bit_width: bytes[offset + 1],
+        bit_offset: bytes[offset + 2],
+        access_width: bytes[offset + 3],
+        address: read_u64_le(bytes, offset + 4)?,
+    })
+}
+
+/// Parse an ACPI FADT (FACP) table as untrusted bytes.
+pub fn parse_facp(bytes: &[u8]) -> Result<Facp, &'static str> {
+    if bytes.len() < 36 {
+        return Err("facp-truncated");
+    }
+    if &bytes[0..4] != b"FACP" {
+        return Err("facp-bad-signature");
+    }
+    let length = le32(bytes, 4) as usize;
+    if length < 116 || length > bytes.len() {
+        return Err("facp-bad-length");
+    }
+    if byte_sum(&bytes[..length]) != 0 {
+        return Err("facp-bad-checksum");
+    }
+    let pm1a_cnt = read_u32_le(bytes, 64).ok_or("facp-bad-length")?;
+    let pm1b_cnt = read_u32_le(bytes, 68).ok_or("facp-bad-length")?;
+    let pm1_cnt_len = bytes[89];
+    if pm1a_cnt != 0 && pm1_cnt_len == 0 {
+        return Err("facp-bad-pm1-length");
+    }
+    let mut facp = Facp::EMPTY;
+    facp.revision = bytes[8];
+    facp.pm1a_cnt = pm1a_cnt;
+    facp.pm1b_cnt = pm1b_cnt;
+    facp.pm1_cnt_len = pm1_cnt_len;
+    if length >= 132 {
+        facp.reset_reg = parse_gas(bytes, 116).ok_or("facp-bad-reset")?;
+        facp.reset_value = bytes[128];
+        if facp.reset_reg.space > 1 {
+            return Err("facp-bad-reset-space");
+        }
+    }
+    if length >= 148 {
+        let x_dsdt = read_u64_le(bytes, 140).ok_or("facp-bad-dsdt")?;
+        let dsdt = read_u32_le(bytes, 40).ok_or("facp-bad-dsdt")? as u64;
+        facp.dsdt_address = if x_dsdt != 0 { x_dsdt } else { dsdt };
+    } else if length >= 44 {
+        facp.dsdt_address = read_u32_le(bytes, 40).ok_or("facp-bad-dsdt")? as u64;
+    }
+    if facp.dsdt_address >= MAX_ACPI_PHYSICAL {
+        return Err("facp-bad-dsdt-address");
+    }
+    Ok(facp)
+}
+
+/// Scan a DSDT AML blob for `_S5_` and extract SLP_TYPa/SLP_TYPb. This is a
+/// deliberately small, bounds-checked scan for the NameOp + PackageOp pair;
+/// anything unexpected fails cleanly so the caller can use the fallback port.
+fn parse_s5_from_aml(dsdt: &[u8]) -> Option<(u16, u16)> {
+    if dsdt.len() < 36 {
+        return None;
+    }
+    let mut search = 36usize;
+    while search + 4 <= dsdt.len() {
+        if &dsdt[search..search + 4] == b"_S5_" {
+            let mut index = search + 4;
+            let limit = dsdt.len().min(search + 96);
+            while index < limit {
+                if dsdt[index] == 0x12 {
+                    // PackageOp: PkgLength then NumElements then integers.
+                    let mut cursor = index + 1;
+                    if cursor >= limit {
+                        break;
+                    }
+                    let lead = dsdt[cursor];
+                    let extra = (lead >> 6) as usize;
+                    cursor += 1 + extra;
+                    if cursor >= limit {
+                        break;
+                    }
+                    cursor += 1; // NumElements
+                    let mut values = [0u16; 2];
+                    let mut found = 0usize;
+                    while cursor < limit && found < 2 {
+                        match dsdt[cursor] {
+                            0x00 => {
+                                values[found] = 0;
+                                found += 1;
+                                cursor += 1;
+                            }
+                            0x01 => {
+                                values[found] = 1;
+                                found += 1;
+                                cursor += 1;
+                            }
+                            0x0a => {
+                                if cursor + 1 >= limit {
+                                    break;
+                                }
+                                values[found] = dsdt[cursor + 1] as u16;
+                                found += 1;
+                                cursor += 2;
+                            }
+                            0x0b => {
+                                if cursor + 2 >= limit {
+                                    break;
+                                }
+                                values[found] = dsdt[cursor + 1] as u16
+                                    | ((dsdt[cursor + 2] as u16) << 8);
+                                found += 1;
+                                cursor += 3;
+                            }
+                            0x0c => {
+                                if cursor + 4 >= limit {
+                                    break;
+                                }
+                                let raw = dsdt[cursor + 1] as u32
+                                    | (dsdt[cursor + 2] as u32) << 8
+                                    | (dsdt[cursor + 3] as u32) << 16
+                                    | (dsdt[cursor + 4] as u32) << 24;
+                                values[found] = raw as u16;
+                                found += 1;
+                                cursor += 5;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if found == 2 {
+                        return Some((values[0], values[1]));
+                    }
+                    break;
+                }
+                index += 1;
+            }
+        }
+        search += 1;
+    }
+    None
+}
+
+static POWER_VALID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static PM1A_CNT: AtomicU64 = AtomicU64::new(0);
+static PM1B_CNT: AtomicU64 = AtomicU64::new(0);
+static SLP_TYPA: AtomicU64 = AtomicU64::new(0);
+static SLP_TYPB: AtomicU64 = AtomicU64::new(0);
+static RESET_ADDR: AtomicU64 = AtomicU64::new(0);
+static RESET_VALUE: AtomicU64 = AtomicU64::new(0);
+static RESET_VALID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// M5C: parse/build a valid minimal FACP fixture for the malformed-table gate.
+#[cfg(feature = "m5c-gate-test")]
+pub fn facp_fixture() -> ([u8; 156], usize) {
+    let mut table = [0u8; 156];
+    table[0..4].copy_from_slice(b"FACP");
+    table[4..8].copy_from_slice(&(156u32).to_le_bytes());
+    table[8] = 6;
+    table[40..44].copy_from_slice(&0x1000u32.to_le_bytes());
+    table[64..68].copy_from_slice(&0x0604u32.to_le_bytes());
+    table[89] = 2;
+    table[116] = 1; // system I/O reset register
+    table[117] = 8;
+    table[120] = 1; // byte access
+    table[120..128].copy_from_slice(&0x0cf9u64.to_le_bytes());
+    table[128] = 0x06;
+    table[140..148].copy_from_slice(&0x0000_0000_0000_1000u64.to_le_bytes());
+    let mut sum = 0u8;
+    for byte in table.iter() {
+        sum = sum.wrapping_add(*byte);
+    }
+    table[9] = 0u8.wrapping_sub(sum);
+    (table, 156)
+}
+
+/// M5C gate: malformed FADT fixtures must be rejected without a fault. Returns
+/// the number of cases that passed (6 expected) and logs each.
+#[cfg(feature = "m5c-gate-test")]
+pub fn facp_selfcheck() -> u64 {
+    let (valid, _len) = facp_fixture();
+    let mut passed = 0u64;
+    let mut cases = [(0u8, "valid"), (1, "bad-signature"), (2, "bad-length"), (3, "truncated"), (4, "bad-checksum"), (5, "bad-reset-space")];
+    for case in cases.iter_mut() {
+        let mut table = valid;
+        let result = match case.0 {
+            0 => parse_facp(&table),
+            1 => {
+                table[0] = b'X';
+                parse_facp(&table)
+            }
+            2 => {
+                table[4..8].copy_from_slice(&0u32.to_le_bytes());
+                parse_facp(&table)
+            }
+            3 => parse_facp(&table[..40]),
+            4 => {
+                table[9] = table[9].wrapping_add(1);
+                parse_facp(&table)
+            }
+            _ => {
+                table[116] = 9;
+                table[9] = 0;
+                let mut sum = 0u8;
+                for byte in table.iter() {
+                    sum = sum.wrapping_add(*byte);
+                }
+                table[9] = 0u8.wrapping_sub(sum);
+                parse_facp(&table)
+            }
+        };
+        let ok = if case.0 == 0 { result.is_ok() } else { result.is_err() };
+        if ok {
+            passed += 1;
+        }
+        kprintln!(
+            "FORGEFRAME: m5c acpi facp-fixture case={} expect={} result={} pass={}",
+            case.1,
+            if case.0 == 0 { "accept" } else { "reject" },
+            match result {
+                Ok(_) => "accept",
+                Err(reason) => reason,
+            },
+            yes_no(ok)
+        );
+    }
+    passed
+}
+
+fn publish_power(facp: &Facp, dsdt: Option<&[u8]>) {
+    let mut slp_valid = false;
+    let mut slp_a = 0u16;
+    let mut slp_b = 0u16;
+    if let Some(aml) = dsdt {
+        if let Some((a, b)) = parse_s5_from_aml(aml) {
+            slp_a = a;
+            slp_b = b;
+            slp_valid = true;
+        }
+    }
+    let pm1a = facp.pm1a_cnt as u64;
+    let pm1b = facp.pm1b_cnt as u64;
+    PM1A_CNT.store(pm1a, Ordering::SeqCst);
+    PM1B_CNT.store(pm1b, Ordering::SeqCst);
+    SLP_TYPA.store(slp_a as u64, Ordering::SeqCst);
+    SLP_TYPB.store(slp_b as u64, Ordering::SeqCst);
+    let reset_ok = facp.reset_reg.address != 0
+        && facp.reset_reg.address < 0x1_0000
+        && facp.reset_reg.space == 1;
+    RESET_ADDR.store(facp.reset_reg.address, Ordering::SeqCst);
+    RESET_VALUE.store(facp.reset_value as u64, Ordering::SeqCst);
+    RESET_VALID.store(reset_ok, Ordering::SeqCst);
+    let shutdown_ok = pm1a != 0 && slp_valid;
+    POWER_VALID.store(shutdown_ok, Ordering::SeqCst);
+    kprintln!(
+        "FORGEFRAME: m5c acpi fadt revision={} pm1a-cnt=0x{:04x} pm1b-cnt=0x{:04x} pm1-cnt-len={} s5={} slp-typa=0x{:04x} slp-typb=0x{:04x} reset-reg=0x{:04x} reset-valid={} reset-value=0x{:02x} shutdown-path={}",
+        facp.revision,
+        facp.pm1a_cnt,
+        facp.pm1b_cnt,
+        facp.pm1_cnt_len,
+        if slp_valid { "parsed" } else { "absent" },
+        slp_a,
+        slp_b,
+        facp.reset_reg.address,
+        yes_no(reset_ok),
+        facp.reset_value,
+        if shutdown_ok { "pm1" } else { "qemu-fallback" }
+    );
+}
+
+/// M5C power off: ACPI PM1a/PM1b with SLP_TYPa/b from DSDT; if that is not
+/// available, use the documented QEMU shutdown port (0x604, value 0x2000).
+pub fn power_off() -> ! {
+    if POWER_VALID.load(Ordering::SeqCst) {
+        let pm1a = PM1A_CNT.load(Ordering::SeqCst) as u16;
+        let pm1b = PM1B_CNT.load(Ordering::SeqCst) as u16;
+        let slp_a = (SLP_TYPA.load(Ordering::SeqCst) as u16) << 10;
+        let slp_b = (SLP_TYPB.load(Ordering::SeqCst) as u16) << 10;
+        kprintln!(
+            "FORGEFRAME: m5c shutdown acpi path=pm1 port-a=0x{:04x} port-b=0x{:04x} value-a=0x{:04x} value-b=0x{:04x}",
+            pm1a, pm1b, slp_a | 0x2000, slp_b | 0x2000
+        );
+        // SAFETY: PM1 control block ports come from the validated FADT.
+        unsafe {
+            crate::arch::x86_64::outw(pm1a, slp_a | 0x2000);
+            if pm1b != 0 {
+                crate::arch::x86_64::outw(pm1b, slp_b | 0x2000);
+            }
+        }
+    } else {
+        kprintln!(
+            "FORGEFRAME: m5c shutdown acpi path=qemu-fallback reason=fadt-or-s5-unavailable port=0x604 value=0x2000"
+        );
+        // SAFETY: documented QEMU/Bochs ACPI shutdown port fallback.
+        unsafe {
+            crate::arch::x86_64::outw(0x0604, 0x2000);
+        }
+    }
+    // Some chipsets only act once the write is followed by a delay; retry both
+    // the generic QEMU port and the older Bochs port before halting forever.
+    for port in [0x0604u16, 0x0b004u16, 0x04004u16] {
+        // SAFETY: fallback ACPI shutdown ports; no memory access.
+        unsafe {
+            crate::arch::x86_64::outw(port, 0x2000);
+        }
+        for _ in 0..100_000u32 {
+            core::hint::spin_loop();
+        }
+    }
+    loop {
+        // SAFETY: nothing left to run; halt until power is removed.
+        unsafe {
+            core::arch::asm!("cli; hlt", options(nomem, nostack));
+        }
+    }
+}
+
+/// M5C restart: FADT reset register first, then keyboard-controller reset.
+pub fn restart() -> ! {
+    if RESET_VALID.load(Ordering::SeqCst) {
+        let port = RESET_ADDR.load(Ordering::SeqCst) as u16;
+        let value = RESET_VALUE.load(Ordering::SeqCst) as u8;
+        kprintln!(
+            "FORGEFRAME: m5c restart acpi path=fadt-reset port=0x{:04x} value=0x{:02x}",
+            port, value
+        );
+        // SAFETY: reset register address comes from the validated FADT.
+        unsafe {
+            crate::arch::x86_64::outb(port, value);
+            crate::arch::x86_64::inb(0x80);
+        }
+    } else {
+        kprintln!("FORGEFRAME: m5c restart acpi path=fadt-reset-unavailable");
+    }
+    kprintln!("FORGEFRAME: m5c restart acpi path=keyboard-controller port=0x64 value=0xfe");
+    for _ in 0..100_000u32 {
+        // SAFETY: standard 8042 status port.
+        let status = unsafe { crate::arch::x86_64::inb(0x64) };
+        if status & 0x02 == 0 {
+            break;
+        }
+    }
+    // SAFETY: standard 8042 reset command.
+    unsafe {
+        crate::arch::x86_64::outb(0x64, 0xfe);
+    }
+    // Last-resort PCI reset control.
+    kprintln!("FORGEFRAME: m5c restart acpi path=pci-reset port=0xcf9 value=0x06");
+    // SAFETY: reset control port fallback.
+    unsafe {
+        crate::arch::x86_64::outb(0xcf9, 0x06);
+    }
+    loop {
+        // SAFETY: waiting for reset; halt until it arrives.
+        unsafe {
+            core::arch::asm!("cli; hlt", options(nomem, nostack));
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Rsdp {
     pub revision: u8,
@@ -449,7 +878,7 @@ fn publish_mcfg(mcfg: &Mcfg) {
 
 /// Parsed MCFG table, when a valid one was present in the ACPI tables.
 #[cfg_attr(
-    not(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5b-gate-test")),
+    not(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5b-gate-test")),
     allow(dead_code)
 )]
 pub fn mcfg() -> Option<Mcfg> {
@@ -617,6 +1046,8 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
     let mut found_madt: Option<(Madt, u64, usize)> = None;
     let mut found_mcfg: Option<(u64, usize, Mcfg)> = None;
     let mut mcfg_error: Option<&'static str> = None;
+    let mut found_facp: Option<Facp> = None;
+    let mut facp_error: Option<&'static str> = None;
     while offset + entry_size <= sdt_length {
         let Some(entry_physical) = sdt_entry(use_xsdt, &sdt_buffer, offset) else {
             break;
@@ -633,6 +1064,16 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
             found_madt = Some((madt, entry_physical, madt_length));
             continue;
         }
+        if &signature == b"FACP" && found_facp.is_none() && facp_error.is_none() {
+            match load_sdt(entry_physical, &mut table_buffer, hhdm) {
+                Ok(facp_length) => match parse_facp(&table_buffer[..facp_length]) {
+                    Ok(facp) => found_facp = Some(facp),
+                    Err(reason) => facp_error = Some(reason),
+                },
+                Err(reason) => facp_error = Some(reason),
+            }
+            continue;
+        }
         if &signature == b"MCFG" && found_mcfg.is_none() && mcfg_error.is_none() {
             match load_sdt(entry_physical, &mut table_buffer, hhdm) {
                 Ok(mcfg_length) => match parse_mcfg(&table_buffer[..mcfg_length]) {
@@ -647,6 +1088,30 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
         }
     }
 
+    if let Some(facp) = found_facp {
+        let mut dsdt_buffer = [0u8; MAX_ACPI_TABLE_BYTES];
+        let mut dsdt_len = 0usize;
+        if facp.dsdt_address != 0 {
+            match load_sdt(facp.dsdt_address, &mut dsdt_buffer, hhdm) {
+                Ok(length) if &dsdt_buffer[0..4] == b"DSDT" => dsdt_len = length,
+                Ok(_) => {
+                    kprintln!("FORGEFRAME: m5c acpi dsdt-invalid reason=bad-signature action=fallback");
+                }
+                Err(reason) => {
+                    kprintln!(
+                        "FORGEFRAME: m5c acpi dsdt-invalid reason={} action=fallback",
+                        reason
+                    );
+                }
+            }
+        }
+        publish_power(&facp, if dsdt_len != 0 { Some(&dsdt_buffer[..dsdt_len]) } else { None });
+    } else {
+        kprintln!(
+            "FORGEFRAME: m5c acpi fadt-invalid reason={} action=qemu-fallback",
+            facp_error.unwrap_or("absent")
+        );
+    }
     let Some((madt, madt_physical, madt_length)) = found_madt else {
         return Err("madt-not-found");
     };

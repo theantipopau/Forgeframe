@@ -84,6 +84,7 @@ def run_boot(
     timeout: float,
     scratch: str | None,
     machine: str | None = None,
+    no_reboot: bool = True,
 ) -> tuple[int | None, bool, str]:
     """Run one QEMU boot to the test-exit device; return (status, timed_out, error)."""
     qemu_path = qemu_mod.find_qemu(None)
@@ -106,6 +107,7 @@ def run_boot(
                 virtio_blk_disk=scratch,
                 machine=machine,
                 rtc_base=qemu_mod.GATE_RTC_BASE,
+                no_reboot=no_reboot,
             ),
         ]
         with open(stderr_path, "w", encoding="utf-8", errors="replace") as stderr:

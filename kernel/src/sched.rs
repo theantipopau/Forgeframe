@@ -2144,6 +2144,7 @@ fn fs_syscall_needs_lock(number: u64) -> bool {
             | vfs::SYS_FSYNC
             | vfs::SYS_CHDIR
             | vfs::SYS_READDIR_FD
+            | vfs::SYS_STAT
     )
 }
 
@@ -4178,4 +4179,3 @@ pub fn stress_sleep_stats() -> (u64, u64) {
 pub fn total_switches() -> u64 {
     TOTAL_SWITCHES.load(Ordering::Relaxed)
 }
-

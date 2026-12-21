@@ -129,6 +129,18 @@ path = "src/m5a_killprobe.rs"
 name = "forgeframe-m5b-busy"
 path = "src/m5b_busy.rs"
 
+[[bin]]
+name = "forgeframe-m5c"
+path = "src/m5c.rs"
+
+[[bin]]
+name = "forgeframe-m5c-child"
+path = "src/m5c_child.rs"
+
+[[bin]]
+name = "forgeframe-m5c-busy"
+path = "src/m5c_busy.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

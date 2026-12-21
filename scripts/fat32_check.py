@@ -293,15 +293,13 @@ class FatChecker:
                     self.issue(f"{label}: reserved attribute bits 0x{attr:02x}")
                 short11 = raw[0:11]
                 short_attr_time_ok = (
-                    raw[13] == 0
-                    and read_u16(raw, 14) == FIXED_TIME
-                    and read_u16(raw, 16) == FIXED_DATE
-                    and read_u16(raw, 18) == FIXED_DATE
-                    and read_u16(raw, 22) == FIXED_TIME
-                    and read_u16(raw, 24) == FIXED_DATE
+                    raw[13] <= 199
+                    and valid_dos_datetime(read_u16(raw, 14), read_u16(raw, 16))
+                    and valid_dos_datetime(0, read_u16(raw, 18))
+                    and valid_dos_datetime(read_u16(raw, 22), read_u16(raw, 24))
                 )
                 if not short_attr_time_ok:
-                    self.issue(f"{label}: non-fixed timestamp on short entry {short11!r}")
+                    self.issue(f"{label}: invalid timestamp on short entry {short11!r}")
                 if attr & 0x08 and attr != 0x0F:
                     # Volume label.
                     lfn_active = False
@@ -360,6 +358,8 @@ class FatChecker:
                         "size": 0,
                         "first_cluster": cluster,
                         "mtime": fmt_dos_time(read_u16(raw, 22), read_u16(raw, 24)),
+                        "modified_dos": (read_u16(raw, 24) << 16) | read_u16(raw, 22),
+                        "created_dos": (read_u16(raw, 16) << 16) | read_u16(raw, 14),
                         "attr": attr,
                         "sha256": None,
                     })
@@ -388,6 +388,8 @@ class FatChecker:
                         "size": size,
                         "first_cluster": cluster,
                         "mtime": fmt_dos_time(read_u16(raw, 22), read_u16(raw, 24)),
+                        "modified_dos": (read_u16(raw, 24) << 16) | read_u16(raw, 22),
+                        "created_dos": (read_u16(raw, 16) << 16) | read_u16(raw, 14),
                         "attr": attr,
                         "sha256": sha,
                     })
@@ -441,6 +443,17 @@ class FatChecker:
             "issues": self.issues,
             "entries": self.entries,
         }
+
+
+def valid_dos_datetime(time_word: int, date_word: int) -> bool:
+    if date_word == 0:
+        return False
+    second = (time_word & 0x1F) * 2
+    minute = (time_word >> 5) & 0x3F
+    hour = (time_word >> 11) & 0x1F
+    day = date_word & 0x1F
+    month = (date_word >> 5) & 0x0F
+    return 1 <= month <= 12 and 1 <= day <= 31 and hour < 24 and minute < 60 and second < 60
 
 
 def fmt_dos_time(time_word: int, date_word: int) -> str:

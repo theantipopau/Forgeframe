@@ -2057,6 +2057,34 @@ echo ""
 echo "M5B-1: PASS (virtio-net, ARP, IPv4, ICMP echo)"
 
 # ---------------------------------------------------------------------------
+# M5C: real FAT32 timestamps + stat, ACPI shutdown/restart, process list and
+# role-based kill rules. One scratch disk, two boots: restart then power off.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M5C gate: build the dedicated image =="
+if ! ./scripts/build.sh --m5c-gate; then
+    echo "M5C GATE: FAIL (gate image build)"
+    exit 1
+fi
+echo ""
+echo "== M5C gate: FAT32 timestamps/stat, restart + power off, process list/kill =="
+python -u scripts/m5c_test.py \
+    --image build/forgeframe-test-m5c-gate.img \
+    --memory 256M \
+    --log-prefix "$RUN_DIR/m5c-gate" \
+    --scratch "$RUN_DIR/m5c-scratch.img" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M5C GATE: FAIL (see $RUN_DIR/m5c-gate.log and $RUN_DIR/m5c-gate-fat32.json)"
+    exit 1
+fi
+echo ""
+echo "M5C GATE: PASS (host dates preserved, current wall-clock timestamps in 7-Zip, rename keeps created time, seconds-apart ordering, stat/readdir metadata, process list, CPU ticks rise, shell kill, compositor/non-shell refusals, malformed FADT fixtures rejected, restart + power-off exit QEMU, clean FAT32 after copy-during-shutdown)"
+echo ""
+echo "M5C: PASS (FAT32 timestamps + stat, shutdown/restart, process list and kill rules)"
+
+# ---------------------------------------------------------------------------
 # Desktop integration: Files + Terminal + Editor together at 256/512 MiB and
 # 1280x800/800x600.
 # ---------------------------------------------------------------------------

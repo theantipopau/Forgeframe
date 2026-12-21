@@ -137,6 +137,23 @@ pub unsafe fn outb(port: u16, value: u8) {
     }
 }
 
+/// Write one 16-bit value to an I/O port.
+///
+/// # Safety
+/// Same contract as [`outb`]: the caller must own the port.
+#[inline]
+pub unsafe fn outw(port: u16, value: u16) {
+    // SAFETY: `out` writes AX to DX. No memory is accessed, no flags change.
+    unsafe {
+        asm!(
+            "out dx, ax",
+            in("dx") port,
+            in("ax") value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+}
+
 /// Read one byte from an I/O port.
 ///
 /// # Safety
@@ -178,7 +195,7 @@ pub unsafe fn outl(port: u16, value: u32) {
 /// # Safety
 /// Same contract as [`inb`].
 #[inline]
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5b-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5b-gate-test"))]
 pub unsafe fn inl(port: u16) -> u32 {
     let value: u32;
     // SAFETY: `in` reads DX into EAX. No memory is accessed, no flags change.

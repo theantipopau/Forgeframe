@@ -96,7 +96,7 @@ pub fn supervise() -> SupervisorSummary {
             Ok(pid) => pid,
             Err(_) => fatal("compositor spawn failed"),
         };
-        let desktop_shell = match sched::spawn(
+        let desktop_shell = match sched::spawn_shell(
             "desktop-shell",
             process::DESKTOP_SHELL_ELF,
             "shell.elf",
@@ -138,7 +138,7 @@ pub fn supervise() -> SupervisorSummary {
     let mut terminations = 0u64;
     loop {
         let launch = restarts + 1;
-        let pid = match sched::spawn("shell", process::SHELL_ELF, "m3b.elf", 0, 0) {
+        let pid = match sched::spawn_shell("shell", process::SHELL_ELF, "m3b.elf", 0, 0) {
             Ok(pid) => pid,
             Err(_) => fatal("shell spawn failed"),
         };

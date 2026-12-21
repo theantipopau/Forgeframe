@@ -26,6 +26,7 @@ pub const SYS_RENAME: u64 = 13;
 pub const SYS_FSYNC: u64 = 14;
 pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
+pub const SYS_STAT: u64 = 34;
 /// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
 pub const SYS_SPAWN: u64 = 17;
 /// M4A shared-memory, handle, channel and framebuffer syscalls.
@@ -481,6 +482,37 @@ pub fn readdir_fd(fd: u64, index: u64, buffer: &mut [u8]) -> i64 {
             index,
             buffer.as_mut_ptr() as u64,
             buffer.len() as u64,
+        ) as i64
+    }
+}
+
+/// M5C stat: 64-byte metadata record for a path.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VfsStat {
+    pub size: u64,
+    pub kind: u64,
+    pub attributes: u64,
+    pub created_dos: u64,
+    pub modified_dos: u64,
+    pub accessed_dos: u64,
+    pub first_cluster: u64,
+    pub reserved: u64,
+}
+impl VfsStat {
+    pub const ZERO: Self = Self {
+        size: 0, kind: 0, attributes: 0, created_dos: 0,
+        modified_dos: 0, accessed_dos: 0, first_cluster: 0, reserved: 0,
+    };
+}
+pub fn stat(path: &[u8], out: &mut VfsStat) -> i64 {
+    // SAFETY: kernel validates path and output buffer.
+    unsafe {
+        syscall3(
+            SYS_STAT,
+            path.as_ptr() as u64,
+            path.len() as u64,
+            out as *mut VfsStat as u64,
         ) as i64
     }
 }
