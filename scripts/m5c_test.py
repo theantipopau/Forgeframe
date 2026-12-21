@@ -345,7 +345,7 @@ def main() -> int:
         (r"FORGEFRAME: m5c user copy-in-progress path=/disk/copy.bin bytes=8192 fd-open=yes action=shutdown-poweroff", "file copy open during power off"),
         (r"FORGEFRAME: m5c acpi facp-fixture case=bad-signature expect=reject result=facp-bad-signature pass=yes", "malformed FADT signature rejected"),
         (r"FORGEFRAME: m5c acpi facp-fixture case=bad-checksum expect=reject result=facp-bad-checksum pass=yes", "malformed FADT checksum rejected"),
-        (r"FORGEFRAME: m5c fs stat pid=\d+ path=/disk/new-a\.txt .* modified-dos=0x[0-9a-f]{8} .* ret=0", "stat syscall logged metadata"),
+        (r'FORGEFRAME: m5c fs stat pid=\d+ path="/disk/new-a\.txt" .* modified-dos=0x[0-9a-f]{8} .* ret=0', "stat syscall logged metadata"),
     ):
         checks.ok(re.search(pattern, text) is not None, label)
     checks.ok(

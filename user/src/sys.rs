@@ -28,6 +28,7 @@ pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
 pub const SYS_STAT: u64 = 34;
 pub const SYS_SHUTDOWN: u64 = 35;
+pub const SYS_PROCESS_LIST: u64 = 36;
 /// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
 pub const SYS_SPAWN: u64 = 17;
 /// M4A shared-memory, handle, channel and framebuffer syscalls.
@@ -522,6 +523,39 @@ pub fn stat(path: &[u8], out: &mut VfsStat) -> i64 {
 pub fn shutdown(mode: u64) -> i64 {
     // SAFETY: one argument syscall.
     unsafe { syscall3(SYS_SHUTDOWN, mode, 0, 0) as i64 }
+}
+
+/// M5C process list entry (64 bytes: five u64 fields and a 24-byte NUL-padded name).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ProcessEntry {
+    pub pid: u64,
+    pub parent: u64,
+    pub state: u64,
+    pub pages: u64,
+    pub cpu_ticks: u64,
+    pub name: [u8; 24],
+}
+impl ProcessEntry {
+    pub const ZERO: Self = Self {
+        pid: 0, parent: 0, state: 0, pages: 0, cpu_ticks: 0, name: [0; 24],
+    };
+    pub fn name_str(&self) -> &str {
+        let len = self.name.iter().position(|&b| b == 0).unwrap_or(24);
+        core::str::from_utf8(&self.name[..len]).unwrap_or("?")
+    }
+}
+/// M5C process_list: returns the number of entries filled or a negative error.
+pub fn process_list(entries: &mut [ProcessEntry]) -> i64 {
+    // SAFETY: kernel validates the output array length and pointer.
+    unsafe {
+        syscall3(
+            SYS_PROCESS_LIST,
+            entries.as_mut_ptr() as u64,
+            entries.len() as u64,
+            0,
+        ) as i64
+    }
 }
 
 pub fn unlink(path: &[u8]) -> i64 {

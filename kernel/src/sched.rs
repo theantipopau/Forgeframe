@@ -3201,6 +3201,7 @@ pub fn syscall_kill_current(frame: &SyscallFrame) -> u64 {
         fatal("kill without a running process");
     }
     let parent_pid = pcb_ref(slot).pid;
+    let caller_shell = pcb_ref(slot).is_shell;
     let target_pid = frame.rdi;
     let Some(child_slot) = slot_for_pid(target_pid) else {
         kprintln!(
@@ -3210,11 +3211,16 @@ pub fn syscall_kill_current(frame: &SyscallFrame) -> u64 {
         );
         return E_NOT_PERMITTED;
     };
-    if target_pid == parent_pid || pcb_ref(child_slot).parent_pid != parent_pid {
+    let target = pcb_ref(child_slot);
+    let target_system = target.is_compositor || target.is_shell || target.name == "supervisor";
+    let allowed = target_pid != parent_pid
+        && (target.parent_pid == parent_pid || (caller_shell && !target_system));
+    if !allowed {
         kprintln!(
-            "FORGEFRAME: m5a kill refused parent={} target={} reason=not-child ret=-3",
+            "FORGEFRAME: m5a kill refused parent={} target={} reason={} ret=-3",
             parent_pid,
-            target_pid
+            target_pid,
+            if caller_shell && target_system { "system-process" } else { "not-child" }
         );
         return E_NOT_PERMITTED;
     }
@@ -3227,15 +3233,118 @@ pub fn syscall_kill_current(frame: &SyscallFrame) -> u64 {
         );
         return 0;
     }
-    let status = process::kill_status("killed-by-parent");
-    mark_zombie(child_slot, status, true, "killed-by-parent");
+    let reason = if caller_shell { "killed-by-shell" } else { "killed-by-parent" };
+    let status = process::kill_status(reason);
+    mark_zombie(child_slot, status, true, reason);
     kprintln!(
-        "FORGEFRAME: m5a kill parent={} child={} result=killed status=0x{:x} reason=killed-by-parent ret=0",
+        "FORGEFRAME: m5a kill parent={} child={} result=killed status=0x{:x} reason={} ret=0",
         parent_pid,
         target_pid,
-        status
+        status,
+        reason
     );
     0
+}
+
+fn process_state_code(state: ProcessState) -> u64 {
+    match state {
+        ProcessState::Empty => 0,
+        ProcessState::Ready => 1,
+        ProcessState::Running => 2,
+        ProcessState::Blocked => 3,
+        ProcessState::BlockedConsole => 4,
+        ProcessState::BlockedFsLock => 5,
+        ProcessState::BlockedChannel => 6,
+        ProcessState::BlockedSleep => 7,
+        ProcessState::BlockedInput => 8,
+        ProcessState::BlockedDisk => 9,
+        ProcessState::BlockedPipeRead => 10,
+        ProcessState::BlockedPipeWrite => 11,
+        ProcessState::Zombie => 12,
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ProcessListEntry {
+    pid: u64,
+    parent: u64,
+    state: u64,
+    pages: u64,
+    cpu_ticks: u64,
+    name: [u8; 24],
+}
+
+/// M5C read-only process list. Layout: up to 8 entries of 64 bytes each:
+/// pid, parent, state (1 ready, 2 running, 3-11 blocked variants,
+/// 12 zombie; 4 console, 5 fs-lock, 6 channel, 7 sleep, 8 input, 9 disk,
+/// 10 pipe-read, 11 pipe-write), memory pages, CPU ticks (run_ticks), then a
+/// 24-byte NUL-padded name. Returns the number of entries filled or a negative
+/// error.
+pub fn syscall_process_list_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("process_list without a running process");
+    }
+    let (pid, root) = {
+        let pcb = pcb_ref(slot);
+        (pcb.pid, pcb.root)
+    };
+    let pointer = frame.rdi;
+    let requested = frame.rsi;
+    if requested == 0 {
+        return E_INVALID_ARGUMENT;
+    }
+    let max_entries = requested.min(MAX_PROCESSES as u64) as usize;
+    let mut out = [ProcessListEntry {
+        pid: 0,
+        parent: 0,
+        state: 0,
+        pages: 0,
+        cpu_ticks: 0,
+        name: [0u8; 24],
+    }; MAX_PROCESSES];
+    let mut count = 0usize;
+    for source in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(source);
+        if pcb.state == ProcessState::Empty || count >= max_entries {
+            continue;
+        }
+        let mut entry = ProcessListEntry {
+            pid: pcb.pid,
+            parent: pcb.parent_pid,
+            state: process_state_code(pcb.state),
+            pages: (pcb.resources.user_frame_count
+                + pcb.resources.kernel_stack_frames.len()
+                + pcb.resources.table_frame_count) as u64,
+            cpu_ticks: pcb.run_ticks,
+            name: [0u8; 24],
+        };
+        let bytes = pcb.name.as_bytes();
+        let copy = bytes.len().min(23);
+        entry.name[..copy].copy_from_slice(&bytes[..copy]);
+        out[count] = entry;
+        count += 1;
+    }
+    let total = count * core::mem::size_of::<ProcessListEntry>();
+    if let Err(reason) = process::validate_user_write(root, pointer, total as u64) {
+        kprintln!(
+            "FORGEFRAME: m5c process-list refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid, reason, pointer
+        );
+        return E_BAD_POINTER;
+    }
+    let source = unsafe {
+        core::slice::from_raw_parts(out.as_ptr() as *const u8, total)
+    };
+    if let Err(_) = process::copy_to_user_in_root(root, pointer, source) {
+        return E_BAD_POINTER;
+    }
+    kprintln!(
+        "FORGEFRAME: m5c process-list pid={} count={} max={} bytes={} ret={}",
+        pid, count, max_entries, total, count
+    );
+    count as u64
 }
 
 fn stop_compositor_for_shutdown() -> bool {
