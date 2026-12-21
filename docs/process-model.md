@@ -1048,21 +1048,51 @@ return length. If the caller's buffer has room for 8 bytes after the NUL, the
 kernel appends: `u32 LE modified_dos`, `u8 attributes`, then 3 zero reserved
 bytes. Callers with small buffers receive only the name and are unaffected.
 
-**ACPI shutdown/restart.** `acpi::discover` also parses the FADT (`FACP`) as
-untrusted input: signature, declared length within the slice, minimum length,
-checksum, bounds-checked PM1a/PM1b control-block fields, PM1 control length,
-reset Generic Address (space 0/1, address below 64 KiB for I/O), reset value,
-and the 32-bit DSDT / 64-bit X_DSDT address. Malformed tables are logged and
-ignored (`fadt-invalid ... action=qemu-fallback`). The DSDT is loaded with the
-same bounded/checksummed loader and scanned for the `_S5_` package to extract
-SLP_TYPa/SLP_TYPb. Power off writes `(SLP_TYPa << 10) | SLP_EN` to PM1a control
-and the SLP_TYPb value to PM1b when present; if the FADT or `_S5` is unusable
-the documented QEMU port `0x604` value `0x2000` is used. Restart writes the
-FADT reset register first (QEMU: port `0xCF9`, value `0x0F`), then falls back
-to the 8042 keyboard-controller reset (`0x64 <- 0xFE`) and finally PCI reset
-control (`0xCF9 <- 0x06`). The M5P parity gate embeds fixtures for bad signature,
-length, truncation, checksum, and reset address space; all reject without a
-fault.
+**ACPI tables larger than 4 KiB and shutdown/restart.** `acpi::discover` parses
+the FADT (`FACP`) as untrusted input: signature, declared length, minimum
+length, checksum, bounds-checked PM1a/PM1b control-block fields, PM1 control
+length, reset Generic Address (space 0/1, address below 64 KiB for I/O), reset
+value, and the 32-bit DSDT / 64-bit X_DSDT address. Malformed FADT tables are
+logged and ignored (`fadt-invalid ... action=qemu-fallback source=qemu-fallback`).
+Every ACPI table goes through the same bounded loader: it reads the 36-byte
+header first, validates the declared length (at least 36 bytes, at most the
+documented `MAX_ACPI_TABLE_BYTES = 1 MiB`), checks that `[physical, physical +
+length)` stays inside the 4 GiB mapped physical window, then maps and reads
+the full declared length through a bounded scratch window and verifies the
+checksum over every table byte. Bad lengths are rejected with
+`sdt-bad-length`, `sdt-too-large` or `sdt-past-mapped-memory`; truncated tables
+and checksum failures return `sdt-truncated` / `sdt-bad-checksum`; mapping and
+scratch exhaustion return `acpi-map-failed` / `acpi-scratch-exhausted`. No
+unmapped byte is dereferenced and malformed tables never fault. The live QEMU
+DSDT (8474 bytes, above the old 4 KiB limit) is accepted and checksummed.
+
+`_S5` parsing treats the DSDT AML as untrusted bytes with no AML interpreter:
+scan for the `_S5_` NameSeg (a preceding NameOp and optional root/parent prefix
+identify the candidate), require the PackageOp `0x12`, decode its AML
+PkgLength (1..4 bytes) and check the package end against the table length,
+require NumElements >= 2, then decode `SLP_TYPa` and `SLP_TYPb` from Zero/One/
+Byte/Word/DWord integer opcodes with every read bounded by the package end and
+the value limited to 16 bits. Failures return reason codes `s5-absent`,
+`s5-package-missing`, `s5-truncated`, `s5-package-short`, `s5-element` or
+`s5-value-range`. Answers are logged as `s5=parsed s5-reason=ok` or
+`dsdt-invalid reason=<reason> action=fallback`.
+
+Power off uses the DSDT value: writes `(SLP_TYPa << 10) | SLP_EN` to PM1a
+control and `(SLP_TYPb << 10) | SLP_EN` to PM1b when present, logging
+`FORGEFRAME: m5c shutdown acpi path=pm1 source=dsdt-s5 port-a=... value-a=...`.
+If the FADT or `_S5` is unusable, the documented QEMU port `0x604` value
+`0x2000` remains as a clearly labelled fallback, logging
+`path=qemu-fallback source=qemu-fallback reason=<reason> port=0x604
+value=0x2000`. Restart writes the FADT reset register first (QEMU: port
+`0xCF9`, value `0x0F`), then falls back to the 8042 keyboard-controller reset
+(`0x64 <- 0xFE`) and finally PCI reset control (`0xCF9 <- 0x06`). The M5C gate
+keeps the live QEMU restart, clean FAT32 power-off and the six FADT fixtures.
+The M5P gate runs seven DSDT fixtures at 256M and 512M: a 200 KiB DSDT with
+`_S5` near the end is accepted (values 5 and 7); no `_S5` falls back with
+`s5-absent`; a truncated package returns `s5-truncated`; a bad checksum returns
+`sdt-bad-checksum`; an overlong length returns `sdt-too-large`; a short length
+returns `sdt-bad-length`; and a span past mapped memory returns
+`sdt-past-mapped-memory`. All reject or fall back without a fault.
 
 **`wait_event` (SYS_WAIT_EVENT = 37).** The call is available to every
 process. Readiness covers a queued compositor message plus up to four pipe

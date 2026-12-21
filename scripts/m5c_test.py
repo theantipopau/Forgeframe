@@ -311,6 +311,19 @@ def main() -> int:
         "ACPI FADT parsed and shutdown path logged",
     )
     checks.ok(
+        re.search(r"FORGEFRAME: m5p acpi dsdt .*length=(\d+) max-bytes=1048576 checksum=ok s5=parsed", text) is not None
+        and int(re.search(r"FORGEFRAME: m5p acpi dsdt .*length=(\d+)", text).group(1)) > 4096,
+        "live DSDT larger than 4 KiB loaded with full checksum and _S5 parsed",
+    )
+    checks.ok(
+        re.search(r"FORGEFRAME: m5c shutdown acpi path=pm1 source=dsdt-s5", text) is not None,
+        "live QEMU power-off used the DSDT _S5 value (source=dsdt-s5)",
+    )
+    checks.ok(
+        re.search(r"FORGEFRAME: m5c shutdown acpi .*source=qemu-fallback", text) is None,
+        "live QEMU power-off did not use the QEMU fallback port",
+    )
+    checks.ok(
         re.search(r"FORGEFRAME: m5c restart acpi path=fadt-reset\b", text) is not None
         or re.search(r"FORGEFRAME: m5c restart acpi path=keyboard-controller\b", text) is not None,
         "restart used FADT reset register or keyboard-controller fallback",

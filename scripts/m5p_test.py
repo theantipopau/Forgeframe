@@ -107,6 +107,37 @@ def main() -> int:
     )
     checks.ok(gate is not None and gate.group(1) == "yes", "tickless one-shot timer is active")
 
+    live_dsdt = re.search(
+        r"FORGEFRAME: m5p acpi dsdt address=0x[0-9a-f]+ length=(\d+) max-bytes=1048576 "
+        r"checksum=ok s5=parsed slp-typa=0x0000 slp-typb=0x0000 pass=yes",
+        text,
+    )
+    checks.ok(
+        live_dsdt is not None and int(live_dsdt.group(1)) > 4096,
+        "live QEMU DSDT larger than 4 KiB parsed _S5 with full checksum",
+    )
+    fixtures = (
+        ("200k-accept", "accept"),
+        ("no-s5", "reject-or-fallback", "s5-absent"),
+        ("truncated-package", "reject-or-fallback", "s5-truncated"),
+        ("bad-checksum", "reject-or-fallback", "sdt-bad-checksum"),
+        ("overlong-length", "reject-or-fallback", "sdt-too-large"),
+        ("short-length", "reject-or-fallback", "sdt-bad-length"),
+        ("past-mapped", "reject-or-fallback", "sdt-past-mapped-memory"),
+    )
+    for entry in fixtures:
+        name, expect = entry[0], entry[1]
+        result = entry[2] if len(entry) > 2 else "accept"
+        pattern = (
+            rf"FORGEFRAME: m5p acpi dsdt-fixture case={re.escape(name)} "
+            rf"expect={re.escape(expect)} result={re.escape(result)} pass=yes"
+        )
+        checks.ok(re.search(pattern, text) is not None, f"ACPI fixture {name}: {result}")
+    checks.ok(
+        re.search(r"FORGEFRAME: m5p gate acpi-dsdt-fixtures passed=7/7 pass=yes", text) is not None,
+        "kernel ACPI DSDT fixture selfcheck 7/7",
+    )
+
     channel = re.search(r"FORGEFRAME: m5p user channel-open ret=0 pass=yes", text)
     checks.ok(channel is not None, "user opened a compositor channel")
 

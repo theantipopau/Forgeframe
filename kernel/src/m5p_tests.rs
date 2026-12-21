@@ -63,6 +63,17 @@ pub fn run_gate() -> ! {
     let one_shot = timer::one_shot_available();
     require(one_shot, "tickless-one-shot-available", &mut passed, &mut total);
 
+    // ACPI DSDT fixtures: 200 KiB DSDT accepted, bad/no-S5/overlong/short/
+    // truncated/bad-checksum/past-mapped tables rejected or fall back without
+    // a fault. The live DSDT itself was parsed during boot (source=dsdt-s5).
+    let acpi_passed = crate::acpi::dsdt_selfcheck();
+    require(acpi_passed == 7, "acpi-dsdt-fixtures", &mut passed, &mut total);
+    kprintln!(
+        "FORGEFRAME: m5p gate acpi-dsdt-fixtures passed={}/7 pass={}",
+        acpi_passed,
+        yes_no(acpi_passed == 7)
+    );
+
     let Some(stats) = frames::stats() else {
         fail("baseline-frame-stats");
     };

@@ -15,16 +15,26 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::arch::x86_64::paging::{self, Permissions};
 use crate::kprintln;
 
-/// Largest ACPI table this slice accepts. QEMU's XSDT and MADT are far below
-/// this; refusing larger tables keeps every buffer bounded.
-pub const MAX_ACPI_TABLE_BYTES: usize = 4096;
+/// Documented maximum ACPI table size accepted by the bounded loader (1 MiB).
+/// The loader reads a table header first, then maps and reads its full declared
+/// length only when it is at least the 36-byte header, at most this maximum and
+/// inside the mapped physical window.
+pub const MAX_ACPI_TABLE_BYTES: usize = 1024 * 1024;
+/// RSDP is tiny (20 or 36 bytes); a small stack buffer is enough and keeps the
+/// 1 MiB table buffers static instead of on the 64 KiB kernel stack.
+const RSDP_MAX_BYTES: usize = 4096;
 /// Highest physical address accepted for ACPI tables (4 GiB). The PC firmware
 /// places these tables below 4 GiB; anything else is treated as malformed.
 const MAX_ACPI_PHYSICAL: u64 = 0x1_0000_0000;
 /// Higher-half scratch window for ACPI table pages. Distinct from the LAPIC
 /// (`a000_0000`) and IOAPIC (`a100_0000`) MMIO windows and the heap.
 const ACPI_SCRATCH_VIRT_BASE: u64 = 0xffff_ffff_a200_0000;
-const MAX_ACPI_SCRATCH_PAGES: u64 = 64;
+/// Enough scratch pages for a 1 MiB table plus headers and other tables.
+const MAX_ACPI_SCRATCH_PAGES: u64 = 1024;
+/// Reusable bounded table buffers. Single-core boot code uses them only while
+/// ACPI discovery/fixture checks run with interrupts disabled, never nested.
+static mut SDT_SCRATCH: [u8; MAX_ACPI_TABLE_BYTES] = [0u8; MAX_ACPI_TABLE_BYTES];
+static mut TABLE_SCRATCH: [u8; MAX_ACPI_TABLE_BYTES] = [0u8; MAX_ACPI_TABLE_BYTES];
 
 pub const MAX_LAPICS: usize = 32;
 pub const MAX_IOAPICS: usize = 8;
@@ -165,89 +175,180 @@ pub fn parse_facp(bytes: &[u8]) -> Result<Facp, &'static str> {
     Ok(facp)
 }
 
-/// Scan a DSDT AML blob for `_S5_` and extract SLP_TYPa/SLP_TYPb. This is a
-/// deliberately small, bounds-checked scan for the NameOp + PackageOp pair;
-/// anything unexpected fails cleanly so the caller can use the fallback port.
-fn parse_s5_from_aml(dsdt: &[u8]) -> Option<(u16, u16)> {
-    if dsdt.len() < 36 {
-        return None;
+/// Validate a table's header, declared length and checksum against a byte
+/// slice, without dereferencing anything else. Returns the declared length.
+pub fn validate_table_bytes(bytes: &[u8]) -> Result<usize, &'static str> {
+    if bytes.len() < 36 {
+        return Err("sdt-truncated");
     }
-    let mut search = 36usize;
-    while search + 4 <= dsdt.len() {
-        if &dsdt[search..search + 4] == b"_S5_" {
-            let mut index = search + 4;
-            let limit = dsdt.len().min(search + 96);
-            while index < limit {
-                if dsdt[index] == 0x12 {
-                    // PackageOp: PkgLength then NumElements then integers.
-                    let mut cursor = index + 1;
-                    if cursor >= limit {
-                        break;
-                    }
-                    let lead = dsdt[cursor];
-                    let extra = (lead >> 6) as usize;
-                    cursor += 1 + extra;
-                    if cursor >= limit {
-                        break;
-                    }
-                    cursor += 1; // NumElements
-                    let mut values = [0u16; 2];
-                    let mut found = 0usize;
-                    while cursor < limit && found < 2 {
-                        match dsdt[cursor] {
-                            0x00 => {
-                                values[found] = 0;
-                                found += 1;
-                                cursor += 1;
-                            }
-                            0x01 => {
-                                values[found] = 1;
-                                found += 1;
-                                cursor += 1;
-                            }
-                            0x0a => {
-                                if cursor + 1 >= limit {
-                                    break;
-                                }
-                                values[found] = dsdt[cursor + 1] as u16;
-                                found += 1;
-                                cursor += 2;
-                            }
-                            0x0b => {
-                                if cursor + 2 >= limit {
-                                    break;
-                                }
-                                values[found] = dsdt[cursor + 1] as u16
-                                    | ((dsdt[cursor + 2] as u16) << 8);
-                                found += 1;
-                                cursor += 3;
-                            }
-                            0x0c => {
-                                if cursor + 4 >= limit {
-                                    break;
-                                }
-                                let raw = dsdt[cursor + 1] as u32
-                                    | (dsdt[cursor + 2] as u32) << 8
-                                    | (dsdt[cursor + 3] as u32) << 16
-                                    | (dsdt[cursor + 4] as u32) << 24;
-                                values[found] = raw as u16;
-                                found += 1;
-                                cursor += 5;
-                            }
-                            _ => break,
-                        }
-                    }
-                    if found == 2 {
-                        return Some((values[0], values[1]));
-                    }
-                    break;
-                }
-                index += 1;
+    let length = le32(bytes, 4) as usize;
+    if length < 36 {
+        return Err("sdt-bad-length");
+    }
+    if length > MAX_ACPI_TABLE_BYTES {
+        return Err("sdt-too-large");
+    }
+    if length > bytes.len() {
+        return Err("sdt-truncated");
+    }
+    if byte_sum(&bytes[..length]) != 0 {
+        return Err("sdt-bad-checksum");
+    }
+    Ok(length)
+}
+
+/// Validate a table's physical span before mapping any page: length must be at
+/// least the header, at most the documented maximum, and `[physical, end)`
+/// must stay below the 4 GiB mapped physical window.
+pub fn validate_table_span(physical: u64, length: usize) -> Result<(), &'static str> {
+    if length < 36 {
+        return Err("sdt-bad-length");
+    }
+    if length > MAX_ACPI_TABLE_BYTES {
+        return Err("sdt-too-large");
+    }
+    let end = physical
+        .checked_add(length as u64)
+        .ok_or("sdt-past-mapped-memory")?;
+    if physical >= MAX_ACPI_PHYSICAL || end > MAX_ACPI_PHYSICAL {
+        return Err("sdt-past-mapped-memory");
+    }
+    Ok(())
+}
+
+/// Decode an AML PkgLength starting at `start` within `limit`. Returns
+/// `(pkg_length_bytes, package_end)`. The encoded length counts from the first
+/// PkgLength byte through the end of the package.
+fn decode_pkg_length(aml: &[u8], start: usize, limit: usize) -> Result<(usize, usize), &'static str> {
+    if start >= limit {
+        return Err("s5-truncated");
+    }
+    let lead = aml[start];
+    let extra = (lead >> 6) as usize;
+    let bytes = extra + 1;
+    if start + bytes > limit {
+        return Err("s5-truncated");
+    }
+    let value = if extra == 0 {
+        (lead & 0x3F) as usize
+    } else {
+        let mut value = (lead & 0x0F) as usize;
+        let mut index = 1usize;
+        while index < bytes {
+            value |= (aml[start + index] as usize) << (4 + 8 * (index - 1));
+            index += 1;
+        }
+        value
+    };
+    if value < bytes + 1 {
+        return Err("s5-truncated");
+    }
+    let end = start.checked_add(value).ok_or("s5-truncated")?;
+    if end > limit {
+        return Err("s5-truncated");
+    }
+    Ok((bytes, end))
+}
+
+/// Decode one AML integer element inside `[cursor, end)`. Only the small
+/// integer opcodes used by `_S5` package entries are accepted; the result must
+/// fit in the 16-bit SLP_TYP field.
+fn decode_s5_integer(aml: &[u8], cursor: usize, end: usize) -> Result<(u16, usize), &'static str> {
+    if cursor >= end {
+        return Err("s5-truncated");
+    }
+    match aml[cursor] {
+        0x00 => Ok((0, cursor + 1)),
+        0x01 => Ok((1, cursor + 1)),
+        0x0A => {
+            if cursor + 2 > end {
+                Err("s5-truncated")
+            } else {
+                Ok((aml[cursor + 1] as u16, cursor + 2))
             }
+        }
+        0x0B => {
+            if cursor + 3 > end {
+                Err("s5-truncated")
+            } else {
+                let value = aml[cursor + 1] as u16 | ((aml[cursor + 2] as u16) << 8);
+                Ok((value, cursor + 3))
+            }
+        }
+        0x0C => {
+            if cursor + 5 > end {
+                Err("s5-truncated")
+            } else {
+                let raw = aml[cursor + 1] as u32
+                    | (aml[cursor + 2] as u32) << 8
+                    | (aml[cursor + 3] as u32) << 16
+                    | (aml[cursor + 4] as u32) << 24;
+                if raw > 0xFFFF {
+                    Err("s5-value-range")
+                } else {
+                    Ok((raw as u16, cursor + 5))
+                }
+            }
+        }
+        _ => Err("s5-element"),
+    }
+}
+
+/// Scan a validated DSDT for the `_S5_` name and decode the package directly
+/// after it (`SLP_TYPa`, `SLP_TYPb`). Every byte index is bounds-checked against
+/// the table length; the AML is treated as untrusted and no interpreter is
+/// used. Returns a reason code when the name is absent or the package is bad.
+fn scan_s5_aml(table: &[u8]) -> Result<(u16, u16), &'static str> {
+    let mut search = 36usize;
+    while search + 4 <= table.len() {
+        if &table[search..search + 4] == b"_S5_" {
+            // Accept NameOp before the segment, with an optional root/parent
+            // prefix (0x5C '\\' or 0x5E '^'). Other occurrences are ignored.
+            let mut before = search;
+            if before > 36 && (table[before - 1] == 0x5C || table[before - 1] == 0x5E) {
+                before -= 1;
+            }
+            let name_op = before > 36 && table[before - 1] == 0x08;
+            let after = search + 4;
+            if after >= table.len() || table[after] != 0x12 {
+                if name_op {
+                    return Err("s5-package-missing");
+                }
+                search += 1;
+                continue;
+            }
+            let pkg_start = after + 1;
+            let (pkg_bytes, pkg_end) = decode_pkg_length(table, pkg_start, table.len())?;
+            let mut cursor = pkg_start + pkg_bytes;
+            if cursor >= pkg_end {
+                return Err("s5-truncated");
+            }
+            let elements = table[cursor] as usize;
+            cursor += 1;
+            if elements < 2 {
+                return Err("s5-package-short");
+            }
+            let (slp_a, next) = decode_s5_integer(table, cursor, pkg_end)?;
+            let (slp_b, _) = decode_s5_integer(table, next, pkg_end)?;
+            return Ok((slp_a, slp_b));
         }
         search += 1;
     }
-    None
+    Err("s5-absent")
+}
+
+/// Validate a DSDT byte slice (header, declared length, full checksum) and
+/// parse `\_S5` SLP_TYPa/SLP_TYPb with bounds checks. Used both by live ACPI
+/// discovery and by the malformed-table fixtures.
+pub fn parse_s5_from_aml(dsdt: &[u8]) -> Result<(u16, u16), &'static str> {
+    if dsdt.len() < 36 {
+        return Err("sdt-truncated");
+    }
+    if &dsdt[0..4] != b"DSDT" {
+        return Err("dsdt-bad-signature");
+    }
+    let length = validate_table_bytes(dsdt)?;
+    scan_s5_aml(&dsdt[..length])
 }
 
 static POWER_VALID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -258,6 +359,19 @@ static SLP_TYPB: AtomicU64 = AtomicU64::new(0);
 static RESET_ADDR: AtomicU64 = AtomicU64::new(0);
 static RESET_VALUE: AtomicU64 = AtomicU64::new(0);
 static RESET_VALID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut FALLBACK_REASON: &str = "fadt-or-s5-unavailable";
+
+fn set_fallback_reason(reason: &'static str) {
+    // SAFETY: single-core ACPI discovery before shutdown; written once.
+    unsafe {
+        *core::ptr::addr_of_mut!(FALLBACK_REASON) = reason;
+    }
+}
+
+fn fallback_reason() -> &'static str {
+    // SAFETY: read-only after ACPI discovery.
+    unsafe { *core::ptr::addr_of!(FALLBACK_REASON) }
+}
 
 /// M5C: parse/build a valid minimal FACP fixture for the malformed-table gate.
 #[cfg(feature = "m5c-gate-test")]
@@ -336,15 +450,124 @@ pub fn facp_selfcheck() -> u64 {
     passed
 }
 
-fn publish_power(facp: &Facp, dsdt: Option<&[u8]>) {
+/// M5P gate: DSDT/ACPI table fixtures. Builds tables in the bounded static
+/// scratch buffer and checks the untrusted parsers never fault: a 200 KiB
+/// DSDT with `_S5` near the end is accepted; no `_S5`, a truncated package,
+/// a bad checksum, an overlong length, a short length and a span past mapped
+/// memory are rejected or fall back with the named reason.
+#[cfg(feature = "m5p-gate-test")]
+pub fn dsdt_selfcheck() -> u64 {
+    const SIZE: usize = 200 * 1024;
+    let mut passed = 0u64;
+    let names = [
+        "200k-accept",
+        "no-s5",
+        "truncated-package",
+        "bad-checksum",
+        "overlong-length",
+        "short-length",
+        "past-mapped",
+    ];
+    for (case, name) in names.iter().enumerate() {
+        let buffer = unsafe { &mut *core::ptr::addr_of_mut!(TABLE_SCRATCH) };
+        for byte in buffer[..SIZE].iter_mut() {
+            *byte = 0;
+        }
+        buffer[0..4].copy_from_slice(b"DSDT");
+        buffer[4..8].copy_from_slice(&(SIZE as u32).to_le_bytes());
+        buffer[8] = 2;
+        let result: Result<(u16, u16), &'static str> = match case {
+            0 => {
+                let offset = 180 * 1024;
+                let seq = [
+                    0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x02, 0x0A, 0x05, 0x0A, 0x07,
+                ];
+                buffer[offset..offset + seq.len()].copy_from_slice(&seq);
+                buffer[9] = 0;
+                let sum = byte_sum(&buffer[..SIZE]);
+                buffer[9] = 0u8.wrapping_sub(sum);
+                parse_s5_from_aml(&buffer[..SIZE])
+            }
+            1 => {
+                buffer[9] = 0;
+                let sum = byte_sum(&buffer[..SIZE]);
+                buffer[9] = 0u8.wrapping_sub(sum);
+                parse_s5_from_aml(&buffer[..SIZE])
+            }
+            2 => {
+                let offset = SIZE - 10;
+                // NameOp + _S5_ + PackageOp + PkgLength(4) + NumElements(2) +
+                // one integer only: the second integer starts past the package.
+                let seq = [
+                    0x08, b'_', b'S', b'5', b'_', 0x12, 0x04, 0x02, 0x0A, 0x05,
+                ];
+                buffer[offset..offset + seq.len()].copy_from_slice(&seq);
+                buffer[9] = 0;
+                let sum = byte_sum(&buffer[..SIZE]);
+                buffer[9] = 0u8.wrapping_sub(sum);
+                parse_s5_from_aml(&buffer[..SIZE])
+            }
+            3 => {
+                let offset = 180 * 1024;
+                let seq = [
+                    0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x02, 0x0A, 0x05, 0x0A, 0x05,
+                ];
+                buffer[offset..offset + seq.len()].copy_from_slice(&seq);
+                buffer[9] = 0;
+                let sum = byte_sum(&buffer[..SIZE]);
+                buffer[9] = 0u8.wrapping_sub(sum);
+                buffer[100_000] = buffer[100_000].wrapping_add(1);
+                parse_s5_from_aml(&buffer[..SIZE])
+            }
+            4 => {
+                buffer[4..8]
+                    .copy_from_slice(&((MAX_ACPI_TABLE_BYTES as u32) + 1).to_le_bytes());
+                parse_s5_from_aml(&buffer[..SIZE])
+            }
+            5 => {
+                buffer[4..8].copy_from_slice(&20u32.to_le_bytes());
+                parse_s5_from_aml(&buffer[..SIZE])
+            }
+            _ => validate_table_span(MAX_ACPI_PHYSICAL - 64, 256).map(|_| (0, 0)),
+        };
+        let ok = if case == 0 {
+            result == Ok((5, 7))
+        } else {
+            result.is_err()
+        };
+        if ok {
+            passed += 1;
+        }
+        let result_text = match result {
+            Ok(_) => "accept",
+            Err(reason) => reason,
+        };
+        kprintln!(
+            "FORGEFRAME: m5p acpi dsdt-fixture case={} expect={} result={} pass={}",
+            name,
+            if case == 0 { "accept" } else { "reject-or-fallback" },
+            result_text,
+            yes_no(ok)
+        );
+    }
+    passed
+}
+
+fn publish_power(facp: &Facp, s5: Result<(u16, u16), &'static str>) {
     let mut slp_valid = false;
     let mut slp_a = 0u16;
     let mut slp_b = 0u16;
-    if let Some(aml) = dsdt {
-        if let Some((a, b)) = parse_s5_from_aml(aml) {
+    let s5_reason: &'static str;
+    match s5 {
+        Ok((a, b)) => {
             slp_a = a;
             slp_b = b;
             slp_valid = true;
+            s5_reason = "ok";
+        }
+        Err(reason) => {
+            s5_reason = reason;
+            set_fallback_reason(reason);
         }
     }
     let pm1a = facp.pm1a_cnt as u64;
@@ -362,18 +585,20 @@ fn publish_power(facp: &Facp, dsdt: Option<&[u8]>) {
     let shutdown_ok = pm1a != 0 && slp_valid;
     POWER_VALID.store(shutdown_ok, Ordering::SeqCst);
     kprintln!(
-        "FORGEFRAME: m5c acpi fadt revision={} pm1a-cnt=0x{:04x} pm1b-cnt=0x{:04x} pm1-cnt-len={} s5={} slp-typa=0x{:04x} slp-typb=0x{:04x} reset-reg=0x{:04x} reset-valid={} reset-value=0x{:02x} shutdown-path={}",
+        "FORGEFRAME: m5c acpi fadt revision={} pm1a-cnt=0x{:04x} pm1b-cnt=0x{:04x} pm1-cnt-len={} s5={} s5-reason={} slp-typa=0x{:04x} slp-typb=0x{:04x} reset-reg=0x{:04x} reset-valid={} reset-value=0x{:02x} shutdown-path={} source={}",
         facp.revision,
         facp.pm1a_cnt,
         facp.pm1b_cnt,
         facp.pm1_cnt_len,
         if slp_valid { "parsed" } else { "absent" },
+        s5_reason,
         slp_a,
         slp_b,
         facp.reset_reg.address,
         yes_no(reset_ok),
         facp.reset_value,
-        if shutdown_ok { "pm1" } else { "qemu-fallback" }
+        if shutdown_ok { "pm1" } else { "qemu-fallback" },
+        if shutdown_ok { "dsdt-s5" } else { "qemu-fallback" }
     );
 }
 
@@ -386,7 +611,7 @@ pub fn power_off() -> ! {
         let slp_a = (SLP_TYPA.load(Ordering::SeqCst) as u16) << 10;
         let slp_b = (SLP_TYPB.load(Ordering::SeqCst) as u16) << 10;
         kprintln!(
-            "FORGEFRAME: m5c shutdown acpi path=pm1 port-a=0x{:04x} port-b=0x{:04x} value-a=0x{:04x} value-b=0x{:04x}",
+            "FORGEFRAME: m5c shutdown acpi path=pm1 source=dsdt-s5 port-a=0x{:04x} port-b=0x{:04x} value-a=0x{:04x} value-b=0x{:04x}",
             pm1a, pm1b, slp_a | 0x2000, slp_b | 0x2000
         );
         // SAFETY: PM1 control block ports come from the validated FADT.
@@ -398,7 +623,8 @@ pub fn power_off() -> ! {
         }
     } else {
         kprintln!(
-            "FORGEFRAME: m5c shutdown acpi path=qemu-fallback reason=fadt-or-s5-unavailable port=0x604 value=0x2000"
+            "FORGEFRAME: m5c shutdown acpi path=qemu-fallback source=qemu-fallback reason={} port=0x604 value=0x2000",
+            fallback_reason()
         );
         // SAFETY: documented QEMU/Bochs ACPI shutdown port fallback.
         unsafe {
@@ -956,12 +1182,22 @@ fn read_phys_into(physical: u64, destination: &mut [u8], hhdm: u64) -> Result<()
     Ok(())
 }
 
-fn load_sdt(physical: u64, buffer: &mut [u8], hhdm: u64) -> Result<usize, &'static str> {
+/// Read a table's 36-byte header first, validate its declared length and
+/// physical span against the documented 1 MiB/4 GiB bounds, then map and read
+/// the full table and verify the checksum over every declared byte.
+fn load_table(physical: u64, buffer: &mut [u8], hhdm: u64) -> Result<usize, &'static str> {
+    let header_end = physical
+        .checked_add(36)
+        .ok_or("sdt-past-mapped-memory")?;
+    if physical >= MAX_ACPI_PHYSICAL || header_end > MAX_ACPI_PHYSICAL {
+        return Err("sdt-past-mapped-memory");
+    }
     let mut header = [0u8; 36];
     read_phys_into(physical, &mut header, hhdm)?;
     let length = le32(&header, 4) as usize;
-    if length < 36 || length > MAX_ACPI_TABLE_BYTES || length > buffer.len() {
-        return Err("sdt-bad-length");
+    validate_table_span(physical, length)?;
+    if length > buffer.len() {
+        return Err("sdt-too-large");
     }
     read_phys_into(physical, &mut buffer[..length], hhdm)?;
     if byte_sum(&buffer[..length]) != 0 {
@@ -998,7 +1234,7 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
         rsdp_physical,
         hhdm
     );
-    let mut rsdp_buffer = [0u8; MAX_ACPI_TABLE_BYTES];
+    let mut rsdp_buffer = [0u8; RSDP_MAX_BYTES];
     read_phys_into(rsdp_physical, &mut rsdp_buffer[..20], hhdm)?;
     // Check the v1 header first so a v2 RSDP is not rejected as truncated by
     // the full-slice parser before its longer body has been copied.
@@ -1012,7 +1248,7 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
     let rsdp = if revision >= 2 {
         read_phys_into(rsdp_physical, &mut rsdp_buffer[..36], hhdm)?;
         let length = le32(&rsdp_buffer, 20) as usize;
-        if length < 36 || length > MAX_ACPI_TABLE_BYTES {
+        if length < 36 || length > RSDP_MAX_BYTES {
             return Err("rsdp-bad-length");
         }
         read_phys_into(rsdp_physical, &mut rsdp_buffer[..length], hhdm)?;
@@ -1031,8 +1267,8 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
         return Err("sdt-missing");
     }
     let sdt_signature: &[u8; 4] = if use_xsdt { b"XSDT" } else { b"RSDT" };
-    let mut sdt_buffer = [0u8; MAX_ACPI_TABLE_BYTES];
-    let sdt_length = load_sdt(sdt_physical, &mut sdt_buffer, hhdm)?;
+    let sdt_buffer = unsafe { &mut *core::ptr::addr_of_mut!(SDT_SCRATCH) };
+    let sdt_length = load_table(sdt_physical, sdt_buffer, hhdm)?;
     if &sdt_buffer[0..4] != sdt_signature {
         return Err("sdt-bad-signature");
     }
@@ -1041,7 +1277,7 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
         return Err("sdt-length-misaligned");
     }
 
-    let mut table_buffer = [0u8; MAX_ACPI_TABLE_BYTES];
+    let table_buffer = unsafe { &mut *core::ptr::addr_of_mut!(TABLE_SCRATCH) };
     let mut offset = 36usize;
     let mut found_madt: Option<(Madt, u64, usize)> = None;
     let mut found_mcfg: Option<(u64, usize, Mcfg)> = None;
@@ -1049,7 +1285,7 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
     let mut found_facp: Option<Facp> = None;
     let mut facp_error: Option<&'static str> = None;
     while offset + entry_size <= sdt_length {
-        let Some(entry_physical) = sdt_entry(use_xsdt, &sdt_buffer, offset) else {
+        let Some(entry_physical) = sdt_entry(use_xsdt, sdt_buffer, offset) else {
             break;
         };
         offset += entry_size;
@@ -1059,13 +1295,13 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
         let mut signature = [0u8; 4];
         read_phys_into(entry_physical, &mut signature, hhdm).map_err(|_| "sdt-entry-unmapped")?;
         if &signature == b"APIC" && found_madt.is_none() {
-            let madt_length = load_sdt(entry_physical, &mut table_buffer, hhdm)?;
+            let madt_length = load_table(entry_physical, table_buffer, hhdm)?;
             let madt = parse_madt(&table_buffer[..madt_length])?;
             found_madt = Some((madt, entry_physical, madt_length));
             continue;
         }
         if &signature == b"FACP" && found_facp.is_none() && facp_error.is_none() {
-            match load_sdt(entry_physical, &mut table_buffer, hhdm) {
+            match load_table(entry_physical, table_buffer, hhdm) {
                 Ok(facp_length) => match parse_facp(&table_buffer[..facp_length]) {
                     Ok(facp) => found_facp = Some(facp),
                     Err(reason) => facp_error = Some(reason),
@@ -1075,7 +1311,7 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
             continue;
         }
         if &signature == b"MCFG" && found_mcfg.is_none() && mcfg_error.is_none() {
-            match load_sdt(entry_physical, &mut table_buffer, hhdm) {
+            match load_table(entry_physical, table_buffer, hhdm) {
                 Ok(mcfg_length) => match parse_mcfg(&table_buffer[..mcfg_length]) {
                     Ok(mcfg) => {
                         publish_mcfg(&mcfg);
@@ -1089,15 +1325,43 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
     }
 
     if let Some(facp) = found_facp {
-        let mut dsdt_buffer = [0u8; MAX_ACPI_TABLE_BYTES];
-        let mut dsdt_len = 0usize;
-        if facp.dsdt_address != 0 {
-            match load_sdt(facp.dsdt_address, &mut dsdt_buffer, hhdm) {
-                Ok(length) if &dsdt_buffer[0..4] == b"DSDT" => dsdt_len = length,
-                Ok(_) => {
-                    kprintln!("FORGEFRAME: m5c acpi dsdt-invalid reason=bad-signature action=fallback");
+        let dsdt_result: Result<(u16, u16), &'static str>;
+        if facp.dsdt_address == 0 {
+            dsdt_result = Err("dsdt-absent");
+            kprintln!("FORGEFRAME: m5c acpi dsdt-invalid reason=dsdt-absent action=fallback");
+        } else {
+            match load_table(facp.dsdt_address, table_buffer, hhdm) {
+                Ok(length) if &table_buffer[0..4] == b"DSDT" => {
+                    match parse_s5_from_aml(&table_buffer[..length]) {
+                        Ok((a, b)) => {
+                            dsdt_result = Ok((a, b));
+                            kprintln!(
+                                "FORGEFRAME: m5p acpi dsdt address=0x{:x} length={} max-bytes={} checksum=ok s5=parsed slp-typa=0x{:04x} slp-typb=0x{:04x} pass=yes",
+                                facp.dsdt_address,
+                                length,
+                                MAX_ACPI_TABLE_BYTES,
+                                a,
+                                b
+                            );
+                        }
+                        Err(reason) => {
+                            dsdt_result = Err(reason);
+                            kprintln!(
+                                "FORGEFRAME: m5c acpi dsdt-invalid reason={} action=fallback",
+                                reason
+                            );
+                        }
+                    }
+                }
+                Ok(length) => {
+                    dsdt_result = Err("dsdt-bad-signature");
+                    kprintln!(
+                        "FORGEFRAME: m5c acpi dsdt-invalid reason=dsdt-bad-signature length={} action=fallback",
+                        length
+                    );
                 }
                 Err(reason) => {
+                    dsdt_result = Err(reason);
                     kprintln!(
                         "FORGEFRAME: m5c acpi dsdt-invalid reason={} action=fallback",
                         reason
@@ -1105,11 +1369,13 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
                 }
             }
         }
-        publish_power(&facp, if dsdt_len != 0 { Some(&dsdt_buffer[..dsdt_len]) } else { None });
+        publish_power(&facp, dsdt_result);
     } else {
+        let reason = facp_error.unwrap_or("fadt-absent");
+        set_fallback_reason(reason);
         kprintln!(
-            "FORGEFRAME: m5c acpi fadt-invalid reason={} action=qemu-fallback",
-            facp_error.unwrap_or("absent")
+            "FORGEFRAME: m5c acpi fadt-invalid reason={} action=qemu-fallback source=qemu-fallback",
+            reason
         );
     }
     let Some((madt, madt_physical, madt_length)) = found_madt else {
