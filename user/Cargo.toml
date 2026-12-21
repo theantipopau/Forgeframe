@@ -141,6 +141,18 @@ path = "src/m5c_child.rs"
 name = "forgeframe-m5c-busy"
 path = "src/m5c_busy.rs"
 
+[[bin]]
+name = "forgeframe-m5p"
+path = "src/m5p.rs"
+
+[[bin]]
+name = "forgeframe-m5p-child"
+path = "src/m5p_child.rs"
+
+[[bin]]
+name = "forgeframe-m5p-compositor"
+path = "src/m5p_compositor.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2

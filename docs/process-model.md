@@ -64,7 +64,8 @@ in `docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md`,
   its baseline because process management uses static PCBs and static buffers.
 - Each PCB holds pid, state (`Ready`, `Running`, `Blocked`, `BlockedConsole`,
   `BlockedFsLock`, `BlockedChannel`, `BlockedSleep`, `BlockedInput`,
-  `BlockedDisk`, `Zombie`), parent pid, page-table root, guarded kernel stack,
+  `BlockedDisk`, `BlockedPipeRead`, `BlockedPipeWrite`, `BlockedWaitEvent`,
+  `Zombie`), parent pid, page-table root, guarded kernel stack,
   saved register frame (`TrapFrame`), saved kernel continuation, saved FPU/SSE
   state, per-process syscall state, exit status and accounting counters.
 - Pids are allocated monotonically and skip any pid still present in the table,
@@ -401,7 +402,8 @@ the test range. All other numbers are reserved and return `-1`
 | 34 | assigned (M5P) | `stat(path_ptr, path_len, stat_ptr)` | `rdi` path, `rsi` length, `rdx` 64-byte writable buffer. Writes `VfsStat` (below); returns `0`, `-1` bad path, `-2` bad pointer, `-5` not found |
 | 35 | assigned (M5P) | `shutdown(mode)` | `rdi` mode: `1` power off, `2` restart. Allowed only for the shell role; every other caller gets `-3`. Any other mode returns `-1`. Before power-off/restart: flush FAT32, clear the dirty bit with clean unmount, stop the compositor (`shutdown-stop`, status reason 15), log, then use ACPI |
 | 36 | assigned (M5P) | `process_list(entries_ptr, max_entries)` | `rdi` buffer, `rsi` maximum entries (clamped to 8); writes up to `max_entries` 64-byte `ProcessEntry` records (below) and returns the count, or `-1` zero entries / `-2` bad pointer. Read-only |
-| 37..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 37 | assigned (M5P) | `wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout_ticks)` | `rdi` 0 or writable 64-byte message buffer, `rsi` 0 or 64, `rdx` pointer to 1..4 little-endian i64 pipe fds, `r10` fd count 0..=4, `r8` timeout ticks (`0` poll, `u64::MAX` no timeout, otherwise 100 Hz ticks). Returns bitmask: bit 0 message, bit (1 + i) fd i ready (read end: bytes/EOF; write end: space/broken pipe), `0` timeout/poll. `msg_ptr = 0` reports a queued message without consuming it; with a pointer the message is copied and consumed. Errors: `-1` invalid argument/fd (validate all fds before blocking), `-2` bad pointer, `-3` no compositor channel when `msg_ptr != 0`. Blocks in `BlockedWaitEvent` after a final readiness check with interrupts disabled; re-checks after every wake; wakes on channel send, pipe write/close/exit/fault/kill and deadline included in tickless idle |
+| 38..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -765,8 +767,10 @@ and system over-limit refusals and no leaks.
   unchanged. `idle_wait()` is the only caller of `arm_idle_until()`.
 - **Idle:** when no process is ready, `idle_wait()` computes the earliest
   pending deadline across sleeping processes (`BlockedSleep.sleep_deadline`,
-  which includes the shell's wake-on-channel clock minute sleep) and any
-  scheduler stop deadline, then calls `arm_idle_until(deadline)`. One one-shot
+  which includes the shell's wake-on-channel clock minute sleep), blocked
+  `wait_event` calls (`BlockedWaitEvent.wait_deadline`, which is zero for no
+  timeout) and any scheduler stop deadline, then calls
+  `arm_idle_until(deadline)`. One one-shot
   count covers the deadline (deadlines longer than the 32-bit counter are
   chained), so the CPU executes `hlt` once per gap instead of waking every 10 ms.
   With no deadline it loads the maximum count; the next hardware interrupt or
@@ -1060,13 +1064,37 @@ control (`0xCF9 <- 0x06`). The M5P parity gate embeds fixtures for bad signature
 length, truncation, checksum, and reset address space; all reject without a
 fault.
 
+**`wait_event` (SYS_WAIT_EVENT = 37).** The call is available to every
+process. Readiness covers a queued compositor message plus up to four pipe
+descriptors; each descriptor is validated before blocking and before any
+message is consumed. A read end is ready with bytes or with every writer
+closed (EOF); a write end is ready with free ring space or with every reader
+closed (broken pipe). `msg_ptr = 0` peeks a queued message without consuming
+it; `msg_ptr != 0` copies and consumes one message and requires an open
+compositor channel (`-3` otherwise). Errors: `-1` invalid argument or fd, `-2`
+bad pointer, `-3` no compositor channel when `msg_ptr != 0`; errors never
+consume a message or fault. After validation the kernel evaluates readiness
+once and returns immediately if any bit is set or `timeout_ticks = 0`. Else it
+saves the arguments and tick deadline (`0` means no timeout for `u64::MAX`,
+otherwise `now + timeout_ticks`) and blocks in `BlockedWaitEvent` (state 13).
+The final readiness check runs with interrupts disabled immediately before
+the state change, so a wake-up cannot be lost between check and block. Channel
+send, pipe write, close, exit, fault and kill wake a matching waiter; the
+scheduler re-evaluates outside interrupt context and either returns every
+ready bit (message copied/consumed once) or re-blocks until the deadline. The
+deadline participates in tickless idle through `next_wait_event_deadline` like
+sleep. The M5P gate verifies poll/peek, both-ready, blocked message and pipe
+wakes, timeout, EOF, broken pipe, kill while blocked (state 13), 12,288 bytes
+of child output with 30 messages, 10,000 wait/wake cycles and a tickless
+timeout at 256M and 512M, with no frame, heap, fd or pipe leaks.
+
 **`ProcessEntry` (64 bytes, SYS_PROCESS_LIST).**
 
 | Offset | Field | Meaning |
 |---:|---|---|
 | 0 | `pid` | process id |
 | 8 | `parent` | parent pid (0 for supervisor-spawned processes) |
-| 16 | `state` | 1 ready, 2 running, 3 generic blocked, 4 blocked-console, 5 blocked-fs-lock, 6 blocked-channel, 7 blocked-sleep, 8 blocked-input, 9 blocked-disk, 10 blocked-pipe-read, 11 blocked-pipe-write, 12 zombie; 0 is never returned |
+| 16 | `state` | 1 ready, 2 running, 3 generic blocked, 4 blocked-console, 5 blocked-fs-lock, 6 blocked-channel, 7 blocked-sleep, 8 blocked-input, 9 blocked-disk, 10 blocked-pipe-read, 11 blocked-pipe-write, 12 zombie, 13 blocked-wait-event; 0 is never returned |
 | 24 | `pages` | owned memory pages (user frames + kernel stack + page-table frames) |
 | 32 | `cpu_ticks` | scheduler run ticks (`run_ticks`) |
 | 40 | `name` | 24-byte NUL-padded UTF-8 name |

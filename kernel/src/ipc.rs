@@ -1346,6 +1346,71 @@ fn channel_send(
     0
 }
 
+/// True when the calling client process has an open compositor channel and
+/// the compositor is alive. Used by `SYS_WAIT_EVENT` for `msg_ptr != 0`.
+pub fn wait_event_channel_valid(slot: usize, pid: u64) -> bool {
+    if slot >= MAX_PROCESSES {
+        return false;
+    }
+    let state = compositor();
+    if !state.assigned || !state.alive {
+        return false;
+    }
+    let index = proc_channel()[slot];
+    if index < 0 {
+        return false;
+    }
+    let channel_index = index as usize;
+    channel_index < MAX_CHANNELS
+        && channels()[channel_index].used
+        && channels()[channel_index].client_pid == pid
+}
+
+/// Readiness and optional copy-out for the message part of `SYS_WAIT_EVENT`.
+/// Returns Ok(true) when a compositor message is queued (and, for a nonzero
+/// `msg_ptr`, has been copied out and consumed), Ok(false) when none is queued,
+/// and Err(-3) when a destination was supplied without a live channel or
+/// Err(-2) when the destination copy fails. With `msg_ptr == 0` a queued
+/// message is reported ready without being consumed.
+pub fn wait_event_message(slot: usize, pid: u64, root: u64, msg_ptr: u64) -> Result<bool, u64> {
+    if !wait_event_channel_valid(slot, pid) {
+        if msg_ptr == 0 {
+            return Ok(false);
+        }
+        return Err(E_NOT_PERMITTED);
+    }
+    let index = proc_channel()[slot];
+    if index < 0 || index as usize >= MAX_CHANNELS {
+        return Ok(false);
+    }
+    let channel_index = index as usize;
+    if channels()[channel_index].s2c.len == 0 {
+        return Ok(false);
+    }
+    if msg_ptr == 0 {
+        return Ok(true);
+    }
+    if let Err(reason) = process::validate_user_write(root, msg_ptr, MESSAGE_BYTES as u64) {
+        kprintln!(
+            "FORGEFRAME: m5p wait_event message refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid, reason, msg_ptr
+        );
+        return Err(E_BAD_POINTER);
+    }
+    let Some(message) = channels()[channel_index].s2c.pop() else {
+        return Ok(false);
+    };
+    let bytes = message.to_bytes();
+    if let Err(reason) = process::copy_to_user_in_root(root, msg_ptr, &bytes) {
+        kprintln!(
+            "FORGEFRAME: m5p wait_event message refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid, reason, msg_ptr
+        );
+        return Err(E_BAD_POINTER);
+    }
+    Ok(true)
+}
+
 /// Try to complete a blocked (or immediate) channel receive. Returns `None`
 /// only when the caller must block: the compositor has no queued message or
 /// peer-gone event, or a client has no message and the compositor is alive.

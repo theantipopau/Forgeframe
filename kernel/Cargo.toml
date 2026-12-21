@@ -123,6 +123,7 @@ m5a-gate-test = ["qemu-test-exit"]
 m5b-gate-test = ["qemu-test-exit"]
 # M5C gate: FAT32 timestamps/stat, ACPI shutdown/restart, process list and kill.
 m5c-gate-test = ["qemu-test-exit"]
+m5p-gate-test = ["qemu-test-exit"]
 # Stabilisation serial drop-counter gate. Normal shell image that forces three
 # transmit timeouts at boot so the host can prove the bounded wait, the
 # dropped-byte counter, the resource line and sysinfo agree. Test only.

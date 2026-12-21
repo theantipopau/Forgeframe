@@ -111,6 +111,9 @@ pub const QEMU_M4F_STRESS_EXIT_CODE: u32 = 0x2b;
 /// Exit value for a passed M5A gate (FAT32 unlink without a scan, pipes/stdio/kill).
 #[cfg(feature = "m5a-gate-test")]
 pub const QEMU_M5A_EXIT_CODE: u32 = 0x2c;
+/// M5P wait_event gate exit code; QEMU reports (0x2f << 1) | 1 = 95.
+#[cfg(feature = "m5p-gate-test")]
+pub const QEMU_M5P_EXIT_CODE: u32 = 0x2f;
 /// Exit value for a passed M5B gate (virtio-net, ARP, ICMP echo).
 #[cfg(feature = "m5b-gate-test")]
 pub const QEMU_M5B_EXIT_CODE: u32 = 0x2d;
@@ -195,7 +198,7 @@ pub unsafe fn outl(port: u16, value: u32) {
 /// # Safety
 /// Same contract as [`inb`].
 #[inline]
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5b-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test"))]
 pub unsafe fn inl(port: u16) -> u32 {
     let value: u32;
     // SAFETY: `in` reads DX into EAX. No memory is accessed, no flags change.

@@ -53,7 +53,7 @@ use crate::vfs;
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 use crate::timer;
 
@@ -111,6 +111,7 @@ pub enum ProcessState {
     BlockedDisk,
     BlockedPipeRead,
     BlockedPipeWrite,
+    BlockedWaitEvent,
     Zombie,
 }
 
@@ -185,6 +186,12 @@ struct Pcb {
     pipe_id: u16,
     pipe_ptr: u64,
     pipe_len: u64,
+    wait_pending: bool,
+    wait_msg_ptr: u64,
+    wait_deadline: u64,
+    wait_fd_count: u8,
+    wait_pipe_ids: [u16; 4],
+    wait_pipe_write: [bool; 4],
     is_compositor: bool,
     is_shell: bool,
     channel_pending: bool,
@@ -267,6 +274,12 @@ impl Pcb {
         pipe_id: 0,
         pipe_ptr: 0,
         pipe_len: 0,
+        wait_pending: false,
+        wait_msg_ptr: 0,
+        wait_deadline: 0,
+        wait_fd_count: 0,
+        wait_pipe_ids: [0; 4],
+        wait_pipe_write: [false; 4],
         is_compositor: false,
         is_shell: false,
         channel_pending: false,
@@ -367,6 +380,9 @@ const LIVELOCK_SYSCALL_THRESHOLD: u64 = 2_000;
 static PROGRESS_MARKERS: AtomicU64 = AtomicU64::new(0);
 static CONSOLE_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static PIPE_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static WAIT_EVENT_BLOCKS: AtomicU64 = AtomicU64::new(0);
+static WAIT_EVENT_READY_LOGS: AtomicU64 = AtomicU64::new(0);
+static WAIT_EVENT_WAKES: AtomicU64 = AtomicU64::new(0);
 static IDLE_HALTS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_BLOCKS: AtomicU64 = AtomicU64::new(0);
 static FS_LOCK_WAITERS: AtomicU64 = AtomicU64::new(0);
@@ -384,7 +400,7 @@ static STRESS_SLEEP_MAX_LATE: AtomicU64 = AtomicU64::new(0);
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
 #[cfg(any(
@@ -395,7 +411,7 @@ static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 #[cfg(any(
@@ -406,7 +422,7 @@ static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 static DISK_TIMEOUT_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
@@ -418,7 +434,7 @@ static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 const DISK_WAIT_TIMEOUT_TICKS: u64 = 200;
 static mut FS_LOCK_HELD: bool = false;
@@ -548,7 +564,7 @@ extern "C" {
         feature = "m4c-gate-test",
         feature = "m4e-gate-test",
         feature = "m4f-gate-test",
-        feature = "m5a-gate-test", feature = "m5c-gate-test"
+        feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
     ))]
     fn forgeframe_save_continuation(continuation: *mut KernelContinuation) -> u64;
     fn forgeframe_resume_kernel_continuation(
@@ -662,7 +678,7 @@ pub fn current_root() -> Option<u64> {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn can_block_on_disk() -> bool {
     if heap::in_interrupt_context() {
@@ -683,7 +699,7 @@ pub fn can_block_on_disk() -> bool {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 #[inline(never)]
 pub fn block_current_on_disk(irq_generation: u64) -> bool {
@@ -732,7 +748,7 @@ pub fn block_current_on_disk(irq_generation: u64) -> bool {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 fn complete_disk_waits() {
     let _ = complete_disk_waits_at(crate::timer::ticks());
@@ -748,7 +764,7 @@ fn complete_disk_waits() {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 fn complete_disk_waits_at(now: u64) -> bool {
     let generation = crate::virtio_blk::irq_generation();
@@ -794,7 +810,7 @@ fn complete_disk_waits_at(now: u64) -> bool {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn wake_disk_waiters_from_irq() -> bool {
     complete_disk_waits_at(crate::timer::ticks())
@@ -808,7 +824,7 @@ pub fn wake_disk_waiters_from_irq() -> bool {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn disk_block_count() -> u64 {
     DISK_BLOCKS.load(Ordering::Relaxed)
@@ -822,7 +838,7 @@ pub fn disk_block_count() -> u64 {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn disk_irq_wakeup_count() -> u64 {
     DISK_IRQ_WAKEUPS.load(Ordering::Relaxed)
@@ -836,7 +852,7 @@ pub fn disk_irq_wakeup_count() -> u64 {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn disk_timeout_wakeup_count() -> u64 {
     DISK_TIMEOUT_WAKEUPS.load(Ordering::Relaxed)
@@ -850,7 +866,7 @@ pub fn disk_timeout_wakeup_count() -> u64 {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn disk_idle_halt_count() -> u64 {
     DISK_WAIT_HALTS.load(Ordering::Relaxed)
@@ -906,7 +922,7 @@ pub fn zombie_count() -> u64 {
 }
 
 /// Number of runnable processes (excludes the halt-only idle task).
-#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"))]
+#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"))]
 pub fn ready_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -958,7 +974,7 @@ pub fn init() -> bool {
         feature = "m4a-crash-test",
         feature = "m4b-gate-test",
         feature = "m4d-gate-test",
-        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"
+        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
     ))]
     crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
@@ -2048,6 +2064,8 @@ pub fn wake_client_for_channel(slot: usize) {
         pcb.sleep_wake_channel = false;
         pcb.state = ProcessState::Ready;
         pcb.saved.rax = 1;
+    } else if pcb.state == ProcessState::BlockedWaitEvent && pcb.wait_pending {
+        pcb.state = ProcessState::Ready;
     }
 }
 
@@ -2653,24 +2671,308 @@ fn clear_fd_entry(slot: usize, fd: u64) {
 /// Called with IF=0; it only changes scheduler state (no allocation or print).
 fn wake_pipe_waiters(pipe_id: u16) {
     let index = pipe_id as usize;
-    if !pipe::is_active(index) {
-        return;
-    }
-    let available = pipe::available(index);
-    let free = pipe::free_space(index);
-    let readers = pipe::readers(index);
-    let writers = pipe::writers(index);
+    let active = pipe::is_active(index);
+    let available = if active { pipe::available(index) } else { 0 };
+    let free = if active { pipe::free_space(index) } else { 0 };
+    let readers = if active { pipe::readers(index) } else { 0 };
+    let writers = if active { pipe::writers(index) } else { 0 };
     for slot in 0..MAX_PROCESSES {
         let pcb = pcb_mut(slot);
-        if !pcb.pipe_pending || pcb.pipe_id != pipe_id {
-            continue;
+        if pcb.pipe_pending && pcb.pipe_id == pipe_id {
+            if pcb.state == ProcessState::BlockedPipeRead && (available > 0 || writers == 0) {
+                pcb.state = ProcessState::Ready;
+            } else if pcb.state == ProcessState::BlockedPipeWrite && (free > 0 || readers == 0) {
+                pcb.state = ProcessState::Ready;
+            }
         }
-        if pcb.state == ProcessState::BlockedPipeRead && (available > 0 || writers == 0) {
-            pcb.state = ProcessState::Ready;
-        } else if pcb.state == ProcessState::BlockedPipeWrite && (free > 0 || readers == 0) {
-            pcb.state = ProcessState::Ready;
+        if pcb.state == ProcessState::BlockedWaitEvent && pcb.wait_pending {
+            let count = pcb.wait_fd_count as usize;
+            let mut watches = false;
+            let mut i = 0usize;
+            while i < count && i < 4 {
+                if pcb.wait_pipe_ids[i] == pipe_id {
+                    watches = true;
+                    break;
+                }
+                i += 1;
+            }
+            if watches {
+                pcb.state = ProcessState::Ready;
+            }
         }
     }
+}
+
+/// True when a pipe end is ready for the corresponding read or write call.
+fn pipe_end_ready(pipe_id: u16, is_write: bool) -> bool {
+    let index = pipe_id as usize;
+    if !pipe::is_active(index) {
+        return true;
+    }
+    if is_write {
+        pipe::free_space(index) > 0 || pipe::readers(index) == 0
+    } else {
+        pipe::available(index) > 0 || pipe::writers(index) == 0
+    }
+}
+
+/// Evaluate a waiting process's message and pipe readiness. Consumes a queued
+/// message when the waiter passed a destination pointer. Runs with IF=0 in
+/// syscall or scheduler context.
+fn evaluate_wait_event_args(
+    slot: usize,
+    pid: u64,
+    root: u64,
+    msg_ptr: u64,
+    count: usize,
+    ids: [u16; 4],
+    writes: [bool; 4],
+) -> Result<u64, u64> {
+    let mut mask = 0u64;
+    match crate::ipc::wait_event_message(slot, pid, root, msg_ptr) {
+        Ok(true) => mask |= 1,
+        Ok(false) => {}
+        Err(code) => return Err(code),
+    }
+    let mut i = 0usize;
+    while i < count && i < 4 {
+        if pipe_end_ready(ids[i], writes[i]) {
+            mask |= 1u64 << (1 + i);
+        }
+        i += 1;
+    }
+    Ok(mask)
+}
+
+/// Evaluate a blocked wait_event call from the saved PCB description.
+fn evaluate_wait_event(slot: usize) -> Result<u64, u64> {
+    let (pid, root, msg_ptr, count, ids, writes) = {
+        let pcb = pcb_ref(slot);
+        (
+            pcb.pid,
+            pcb.root,
+            pcb.wait_msg_ptr,
+            pcb.wait_fd_count as usize,
+            pcb.wait_pipe_ids,
+            pcb.wait_pipe_write,
+        )
+    };
+    evaluate_wait_event_args(slot, pid, root, msg_ptr, count, ids, writes)
+}
+
+fn finish_wait_event(slot: usize, result: u64, log_wake: bool) {
+    {
+        let pcb = pcb_mut(slot);
+        pcb.wait_pending = false;
+        pcb.wait_msg_ptr = 0;
+        pcb.wait_deadline = 0;
+        pcb.wait_fd_count = 0;
+        pcb.wait_pipe_ids = [0; 4];
+        pcb.wait_pipe_write = [false; 4];
+        pcb.state = ProcessState::Ready;
+        pcb.saved.rax = result;
+    }
+    if log_wake {
+        let wakes = WAIT_EVENT_WAKES.fetch_add(1, Ordering::Relaxed) + 1;
+        if wakes <= 4 || wakes % 2000 == 0 {
+            kprintln!(
+                "FORGEFRAME: m5p wait_event complete pid={} result={} wakes={}",
+                pcb_ref(slot).pid,
+                result as i64,
+                wakes
+            );
+        }
+    }
+}
+
+/// Complete woken or timed-out wait_event calls in scheduler context.
+fn complete_wait_events() {
+    let now = crate::timer::ticks();
+    for slot in 0..MAX_PROCESSES {
+        let (pending, state, deadline) = {
+            let pcb = pcb_ref(slot);
+            (pcb.wait_pending, pcb.state, pcb.wait_deadline)
+        };
+        if !pending {
+            continue;
+        }
+        let woke = state == ProcessState::Ready;
+        let blocked = state == ProcessState::BlockedWaitEvent;
+        if !woke && !blocked {
+            continue;
+        }
+        let expired = blocked && deadline != 0 && now >= deadline;
+        if blocked && !expired {
+            continue;
+        }
+        match evaluate_wait_event(slot) {
+            Ok(mask) if mask != 0 => finish_wait_event(slot, mask, true),
+            Err(code) => finish_wait_event(slot, code, true),
+            Ok(_) => {
+                if deadline != 0 && now >= deadline {
+                    finish_wait_event(slot, 0, true);
+                } else {
+                    pcb_mut(slot).state = ProcessState::BlockedWaitEvent;
+                }
+            }
+        }
+    }
+}
+
+/// M5P wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout_ticks).
+/// Validates every argument and descriptor before any event is consumed; the
+/// final readiness check runs with interrupts disabled immediately before the
+/// process enters BlockedWaitEvent, so a concurrent wake-up cannot be lost.
+pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("wait_event without a running process");
+    }
+    let (pid, root) = {
+        let pcb = pcb_ref(slot);
+        (pcb.pid, pcb.root)
+    };
+    let msg_ptr = frame.rdi;
+    let msg_len = frame.rsi;
+    let fds_ptr = frame.rdx;
+    let fd_count = frame.r10;
+    let timeout = frame.r8;
+    let invalid = |reason: &'static str| -> u64 {
+        kprintln!(
+            "FORGEFRAME: m5p wait_event refused pid={} reason={} ret=-1",
+            pid, reason
+        );
+        E_INVALID_ARGUMENT
+    };
+    if fd_count > 4 {
+        return invalid("fd-count");
+    }
+    if msg_ptr == 0 {
+        if msg_len != 0 {
+            return invalid("msg-len");
+        }
+    } else if msg_len != 64 {
+        return invalid("msg-len");
+    }
+    if fd_count > 0 && fds_ptr == 0 {
+        return invalid("fds-pointer");
+    }
+    if msg_ptr != 0 {
+        if let Err(reason) = process::validate_user_write(root, msg_ptr, 64) {
+            kprintln!(
+                "FORGEFRAME: m5p wait_event refused pid={} reason={} ptr=0x{:016x} ret=-2",
+                pid, reason, msg_ptr
+            );
+            return E_BAD_POINTER;
+        }
+    }
+    let mut ids = [0u16; 4];
+    let mut writes = [false; 4];
+    if fd_count > 0 {
+        let mut raw = [0u8; 32];
+        let bytes = (fd_count * 8) as usize;
+        if let Err(reason) = process::copy_from_user_in_root(root, &mut raw[..bytes], fds_ptr) {
+            kprintln!(
+                "FORGEFRAME: m5p wait_event refused pid={} reason={} ptr=0x{:016x} ret=-2",
+                pid, reason, fds_ptr
+            );
+            return E_BAD_POINTER;
+        }
+        let mut i = 0usize;
+        while i < fd_count as usize {
+            let fd = i64::from_le_bytes([
+                raw[i * 8],
+                raw[i * 8 + 1],
+                raw[i * 8 + 2],
+                raw[i * 8 + 3],
+                raw[i * 8 + 4],
+                raw[i * 8 + 5],
+                raw[i * 8 + 6],
+                raw[i * 8 + 7],
+            ]);
+            if fd < 0 {
+                return invalid("fd");
+            }
+            match fd_kind_for(slot, fd as u64) {
+                Some(vfs::FdKind::PipeRead { pipe }) => {
+                    ids[i] = pipe;
+                    writes[i] = false;
+                }
+                Some(vfs::FdKind::PipeWrite { pipe }) => {
+                    ids[i] = pipe;
+                    writes[i] = true;
+                }
+                _ => return invalid("fd"),
+            }
+            i += 1;
+        }
+    }
+    if msg_ptr != 0 && !crate::ipc::wait_event_channel_valid(slot, pid) {
+        kprintln!(
+            "FORGEFRAME: m5p wait_event refused pid={} reason=no-compositor-channel ret=-3",
+            pid
+        );
+        return E_NOT_PERMITTED;
+    }
+    // Final readiness check with interrupts disabled immediately before the
+    // state change to BlockedWaitEvent. SYSCALL enters with IF=0 and this path
+    // never enables interrupts, so no wake-up can slip between check and block.
+    let mask = match evaluate_wait_event_args(slot, pid, root, msg_ptr, fd_count as usize, ids, writes) {
+        Ok(mask) => mask,
+        Err(code) => return code,
+    };
+    if mask != 0 {
+        let ready = WAIT_EVENT_READY_LOGS.fetch_add(1, Ordering::Relaxed) + 1;
+        if ready <= 4 || ready % 2000 == 0 {
+            kprintln!(
+                "FORGEFRAME: m5p wait_event ready pid={} mask=0x{:x} blocked=no ready-count={}",
+                pid, mask, ready
+            );
+        }
+        return mask;
+    }
+    if timeout == 0 {
+        return 0;
+    }
+    let deadline = if timeout == u64::MAX {
+        0
+    } else {
+        crate::timer::ticks().saturating_add(timeout)
+    };
+    save_current_syscall_context(frame, 0);
+    {
+        let pcb = pcb_mut(slot);
+        pcb.wait_pending = true;
+        pcb.wait_msg_ptr = msg_ptr;
+        pcb.wait_deadline = deadline;
+        pcb.wait_fd_count = fd_count as u8;
+        pcb.wait_pipe_ids = ids;
+        pcb.wait_pipe_write = writes;
+        pcb.state = ProcessState::BlockedWaitEvent;
+        pcb.slice_used = 0;
+    }
+    let blocks = WAIT_EVENT_BLOCKS.fetch_add(1, Ordering::Relaxed) + 1;
+    if blocks <= 4 || blocks % 2000 == 0 {
+        kprintln!(
+            "FORGEFRAME: m5p wait_event block pid={} fds={} msg={} timeout={} deadline={} blocks={} state=blocked-wait-event",
+            pid,
+            fd_count,
+            yes_no(msg_ptr != 0),
+            if timeout == u64::MAX { -1i64 } else { timeout as i64 },
+            deadline,
+            blocks
+        );
+    }
+    enter_scheduler()
+}
+
+/// Gate helper: wait_event block and completion counts.
+#[allow(dead_code)]
+pub fn wait_event_counts() -> (u64, u64) {
+    (
+        WAIT_EVENT_BLOCKS.load(Ordering::Relaxed),
+        WAIT_EVENT_WAKES.load(Ordering::Relaxed),
+    )
 }
 
 fn syscall_pipe_read_current(frame: &SyscallFrame, slot: usize, pipe_id: u16) -> u64 {
@@ -3261,6 +3563,7 @@ fn process_state_code(state: ProcessState) -> u64 {
         ProcessState::BlockedPipeRead => 10,
         ProcessState::BlockedPipeWrite => 11,
         ProcessState::Zombie => 12,
+        ProcessState::BlockedWaitEvent => 13,
     }
 }
 
@@ -3887,6 +4190,7 @@ fn parent_alive(parent_pid: u64) -> bool {
                 | ProcessState::BlockedDisk
                 | ProcessState::BlockedPipeRead
                 | ProcessState::BlockedPipeWrite
+                | ProcessState::BlockedWaitEvent
         ),
         None => false,
     }
@@ -4053,6 +4357,21 @@ fn next_input_deadline() -> Option<u64> {
     earliest
 }
 
+/// Earliest bounded wait_event timeout among waiting processes.
+fn next_wait_event_deadline() -> Option<u64> {
+    let mut earliest: Option<u64> = None;
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        if pcb.state == ProcessState::BlockedWaitEvent && pcb.wait_deadline != 0 {
+            earliest = Some(match earliest {
+                Some(current) => current.min(pcb.wait_deadline),
+                None => pcb.wait_deadline,
+            });
+        }
+    }
+    earliest
+}
+
 fn combine_deadline(first: Option<u64>, second: Option<u64>) -> Option<u64> {
     match (first, second) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -4070,7 +4389,10 @@ fn combine_deadline(first: Option<u64>, second: Option<u64>) -> Option<u64> {
 fn idle_wait(loop_deadline: Option<u64>) {
     let deadline = combine_deadline(
         combine_deadline(loop_deadline, next_sleep_deadline()),
-        combine_deadline(next_disk_deadline(), next_input_deadline()),
+        combine_deadline(
+            combine_deadline(next_disk_deadline(), next_input_deadline()),
+            next_wait_event_deadline(),
+        ),
     );
     if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
         // The earliest deadline is already due: re-run completions instead of
@@ -4129,6 +4451,7 @@ fn scheduler_loop(
         complete_fs_waits();
         complete_channel_waits();
         complete_pipe_waits();
+        complete_wait_events();
         complete_sleeps();
         complete_input_reads();
         complete_input_timeouts();
@@ -4140,7 +4463,7 @@ fn scheduler_loop(
             feature = "m4c-gate-test",
             feature = "m4e-gate-test",
             feature = "m4f-gate-test",
-            feature = "m5a-gate-test", feature = "m5c-gate-test"
+            feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
         ))]
         complete_disk_waits();
         if let Some(pid) = stop_pid {
@@ -4229,7 +4552,7 @@ pub fn run_for_ticks(ticks: u64) {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
@@ -4245,7 +4568,7 @@ pub fn run_until_all_blocked() {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
@@ -4354,7 +4677,7 @@ pub fn idle_forever() -> ! {
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();
@@ -4365,7 +4688,7 @@ pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
         // Treat the probe target as a deadline so one shot covers the gap.
         let deadline = combine_deadline(
             combine_deadline(Some(target), next_sleep_deadline()),
-            next_input_deadline(),
+            combine_deadline(next_input_deadline(), next_wait_event_deadline()),
         );
         if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
             continue;

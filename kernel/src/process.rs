@@ -185,6 +185,8 @@ pub const SYS_STAT: u64 = 34;
 pub const SYS_SHUTDOWN: u64 = 35;
 /// M5C process_list(entries_ptr, max_entries) -> count, bounded to 8.
 pub const SYS_PROCESS_LIST: u64 = 36;
+/// M5P wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout_ticks) -> mask.
+pub const SYS_WAIT_EVENT: u64 = 37;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -382,6 +384,11 @@ pub static M5A_ELF: &[u8] = include_bytes!("../../build/user/m5a.elf");
 pub static M5C_ELF: &[u8] = include_bytes!("../../build/user/m5c.elf");
 #[cfg(feature = "m5c-gate-test")]
 pub static M5C_BUSY_ELF: &[u8] = include_bytes!("../../build/user/m5c-busy.elf");
+/// M5P wait_event gate programs, embedded only in the M5P gate image.
+#[cfg(feature = "m5p-gate-test")]
+pub static M5P_ELF: &[u8] = include_bytes!("../../build/user/m5p.elf");
+#[cfg(feature = "m5p-gate-test")]
+pub static M5P_COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/m5p-compositor.elf");
 /// M5B network flood scheduler probe, embedded only in the M5B gate image.
 #[cfg(feature = "m5b-gate-test")]
 pub static M5B_BUSY_ELF: &[u8] = include_bytes!("../../build/user/m5b-busy.elf");
@@ -1165,6 +1172,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_PROCESS_LIST => {
             if scheduled {
                 crate::sched::syscall_process_list_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_WAIT_EVENT => {
+            if scheduled {
+                crate::sched::syscall_wait_event_current(frame)
             } else {
                 E_NOT_PERMITTED
             }

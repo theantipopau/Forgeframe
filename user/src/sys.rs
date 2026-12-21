@@ -29,6 +29,8 @@ pub const SYS_READDIR_FD: u64 = 16;
 pub const SYS_STAT: u64 = 34;
 pub const SYS_SHUTDOWN: u64 = 35;
 pub const SYS_PROCESS_LIST: u64 = 36;
+/// M5P event wait: wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout).
+pub const SYS_WAIT_EVENT: u64 = 37;
 /// M3E exec-from-disk syscall: spawn(path_ptr, path_len, argv_ptr, argc).
 pub const SYS_SPAWN: u64 = 17;
 /// M4A shared-memory, handle, channel and framebuffer syscalls.
@@ -715,6 +717,46 @@ pub fn channel_send(peer_pid: u64, message: &Message) -> i64 {
 pub fn channel_recv(message: &mut Message) -> i64 {
     // SAFETY: the kernel validates the destination before copying 64 bytes.
     unsafe { syscall3(SYS_CHANNEL_RECV, message as *mut Message as u64, 0, 0) as i64 }
+}
+
+/// Raw M5P wait_event. `timeout_ticks` 0 polls and returns immediately,
+/// `u64::MAX` waits without a timeout, and any other value is a 100 Hz tick
+/// bound. Returns the ready bitmask (bit 0 message, bit 1+i fd i), 0 on
+/// timeout, or a negative error.
+pub fn wait_event_raw(
+    msg_ptr: u64,
+    msg_len: u64,
+    fds_ptr: u64,
+    fd_count: u64,
+    timeout_ticks: u64,
+) -> i64 {
+    // SAFETY: the kernel validates every pointer, descriptor and argument.
+    unsafe {
+        syscall5(
+            SYS_WAIT_EVENT,
+            msg_ptr,
+            msg_len,
+            fds_ptr,
+            fd_count,
+            timeout_ticks,
+        ) as i64
+    }
+}
+
+/// Wait on an optional 64-byte compositor message destination and up to four
+/// pipe descriptors. Pass `None` for `msg` to report a queued message without
+/// consuming it.
+pub fn wait_event(msg: Option<&mut Message>, fds: &[i64], timeout_ticks: u64) -> i64 {
+    let (msg_ptr, msg_len) = match msg {
+        Some(message) => (message as *mut Message as u64, 64u64),
+        None => (0u64, 0u64),
+    };
+    let (fds_ptr, fd_count) = if fds.is_empty() {
+        (0u64, 0u64)
+    } else {
+        (fds.as_ptr() as u64, fds.len() as u64)
+    };
+    wait_event_raw(msg_ptr, msg_len, fds_ptr, fd_count, timeout_ticks)
 }
 
 pub fn fb_map(info: &mut FbInfo) -> i64 {

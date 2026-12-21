@@ -2085,6 +2085,33 @@ echo ""
 echo "M5C: PASS (FAT32 timestamps + stat, shutdown/restart, process list and kill rules)"
 
 # ---------------------------------------------------------------------------
+# M5P: wait_event (syscall 37) readiness, error contract, blocked wakes,
+# EOF/broken pipe, kill while blocked, >10 KiB child output plus messages,
+# 10,000 wait/wake cycles and a tickless timeout at 256M and 512M.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M5P gate: build the dedicated image =="
+if ! ./scripts/build.sh --m5p-gate; then
+    echo "M5P GATE: FAIL (gate image build)"
+    exit 1
+fi
+for size in 256M 512M; do
+    echo ""
+    echo "== M5P gate ($size): wait_event readiness, wakes, cycles and tickless timeout =="
+    python -u scripts/m5p_test.py         --image build/forgeframe-test-m5p-gate.img         --memory "$size"         --log-prefix "$RUN_DIR/m5p-gate-$size"         --scratch "$RUN_DIR/m5p-scratch-$size.img"         --timeout 300
+    if [[ $? -ne 0 ]]; then
+        echo ""
+        echo "M5P GATE: FAIL at $size (see $RUN_DIR/m5p-gate-$size.log)"
+        exit 1
+    fi
+done
+echo ""
+echo "M5P GATE: PASS (256 MiB and 512 MiB: message/pipe queues, both ready, timeout, poll/peek, EOF, broken pipe, kill while blocked, 12288-byte child output with 30 messages, 10,000 cycles, tickless deadline, no frame/heap/fd/pipe leaks)"
+echo ""
+echo "M5P: PASS (wait_event syscall 37)"
+echo ""
+
+# ---------------------------------------------------------------------------
 # Desktop integration: Files + Terminal + Editor together at 256/512 MiB and
 # 1280x800/800x600.
 # ---------------------------------------------------------------------------
