@@ -415,6 +415,29 @@ workflow end to end, not screen by screen.
 - **Next slices:** DHCP client configuration, then UDP, TCP and sockets; DNS
   and IPv6 stay out of M5B-1.
 
+### M5P - Windows-parity kernel items (verified)
+
+- **FAT32 timestamps and stat.** Live RTC wall time with the configured fixed
+  time-zone offset, 2-second DOS resolution and 1980..2107 clamping; created,
+  modified and accessed dates on create, write, truncate, rename and mkdir;
+  host-made dates preserved; modified time and attributes exposed through
+  `readdir_fd` and `SYS_STAT` (34); fallback to the fixed 1980 date with a log
+  line when the RTC was invalid at boot.
+- **Shutdown and restart.** ACPI FADT and DSDT `\_S5` parsed as untrusted
+  input; clean FAT32 flush and unmount, compositor stop and log before
+  `SYS_SHUTDOWN` (35, shell role only). Power off uses PM1a/PM1b with
+  SLP_TYPa/b from the DSDT and keeps the documented QEMU port as a labelled
+  fallback; restart uses the FADT reset register with keyboard-controller and
+  PCI reset fallbacks.
+- **Process list and kill rules.** Read-only `SYS_PROCESS_LIST` (36) with
+  bounded 64-byte records (pid, parent, state, pages, CPU ticks, name); the
+  shell role may kill any non-system process (not compositor, shell role or
+  supervisor). Layouts and role rules are in
+  [`process-model.md`](process-model.md).
+- **Event waiting.** `SYS_WAIT_EVENT` (37) waits for a compositor message
+  and/or readiness on 1..4 pipe ends with an optional 100 Hz tick timeout,
+  returns a ready bitmask and participates in tickless idle.
+
 ### M5C - TCP and sockets (planned)
 
 - TCP state machine, retransmission and congestion basics.
@@ -422,6 +445,8 @@ workflow end to end, not screen by screen.
 
 ### M5D - Bare-metal bring-up (planned)
 
+- ACPI tables larger than 4 KiB (DSDT/SSDT) must be mapped by header length
+  (bounded) so shutdown uses \_S5 on real hardware.
 - A separately approved test machine (candidate: Ryzen 7 9800X3D, Radeon
   RX 9070 XT; a future compatibility target, not a dependency).
 - x2APIC timer path required: firmware may hand over in x2APIC mode on modern

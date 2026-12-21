@@ -61,6 +61,7 @@ tests and how to send changes.
 | M4I | Editor | **Done** | Notepad-style Editor app on the toolkit: typing, selection, cut/copy/paste with an in-app clipboard, undo/redo, word wrap, File New/Open/Save/Save As with a Files-style picker, `/ram` read-only, unsaved-changes prompt, UTF-8 with U+FFFD for invalid bytes, LF/CRLF preservation, status bar and a documented 64 KiB file limit; Files launches it for `.txt` and `.cfg` |
 | M4J | Desktop usability | **Done** | Shared desktop clipboard between Editor and Terminal, shared-toolkit right-click context menus, consistent app shortcuts, central file associations and the drag-and-drop protocol design ([`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md)) |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
+| M5P | Windows-parity kernel items | **Verified** | Real FAT32 timestamps and `stat`, ACPI shutdown/restart, process list and kill rules, `wait_event` |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
 | M7 | Rust app suite | **Planned** | Rust `std` target, `winit` + `softbuffer`, curated apps |
 | M8 | Windows compatibility | **Planned** | User-space compatibility layer for as many Windows programs as possible; runtime decision open; NTFS read, SMB and RDP clients |
