@@ -48,6 +48,7 @@ import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
 import m4c_test as m4c  # noqa: E402
 import m4i_test as m4i  # noqa: E402
+import qemu as qemu_mod  # noqa: E402
 
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
 FAT32_CHECK = os.path.join(HERE, "fat32_check.py")
@@ -561,6 +562,7 @@ def main() -> int:
         test_exit=False,
         resolution=(width, height),
         virtio_blk_disk=args.scratch,
+        rtc_base=qemu_mod.GATE_RTC_BASE,
     )
     harness = m4b.Harness(guest)
     driver = m4c.Driver(guest, harness, args.png_prefix)

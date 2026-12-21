@@ -57,7 +57,6 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a-bigout build/use
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a-crashout build/user/m5a-crashout.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a-killprobe build/user/m5a-killprobe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4j-clip-probe build/user/m4j-clip-probe.elf
-cp build/user-target/x86_64-unknown-none/release/forgeframe-m4j-clip-probe build/user/m4j-clip-probe.elf
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -112,4 +111,3 @@ python scripts/m5a_fixtures.py \
     --bigout build/user/m5a-bigout.elf \
     --crashout build/user/m5a-crashout.elf \
     --killprobe build/user/m5a-killprobe.elf
-python scripts/desktop_fixtures.py     --files build/user/m4c-files.elf     --terminal build/user/terminal.elf     --editor build/user/editor.elf     --silent build/user/m4h-silent.elf     --out-dir "$STAGE_ROOT/desktop-disk"
