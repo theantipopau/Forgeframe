@@ -348,6 +348,8 @@ workflow end to end, not screen by screen.
 
 ## M5 - Networking, storage and bare metal (M5A-M5D)
 
+- Time zone database with daylight saving and a Settings control.
+
 ### M5A - Clock, disk interrupts, FAT32 unlink, pipes and stdio (verified)
 
 - **CMOS RTC wall clock.** Read the RTC at boot with BCD/binary and 12/24-hour
@@ -357,7 +359,8 @@ workflow end to end, not screen by screen.
   offset and an RTC-valid flag through the 152-byte `SYS_SYSINFO` (M5A was 144
   bytes; stabilisation adds `serial_dropped`); the offset
   boot option is `forgeframe.tz=UTC|+HH:MM|-HH:MM` (range -12:00 to +14:00),
-  default +10:00 (Sydney). The shell taskbar clock shows real local time.
+  default +10:00 (AEST, Queensland; fixed offset, no daylight saving). The
+  shell taskbar clock shows real local time.
 - **virtio-blk interrupt completion.** Prefer MSI-X, otherwise route the legacy
   PCI INTx line through the IOAPIC, and keep polling as the documented fallback
   (`forgeframe.blk=poll`, boot/contexts that cannot block, or interrupt

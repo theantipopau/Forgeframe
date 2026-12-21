@@ -892,9 +892,9 @@ and system over-limit refusals and no leaks.
   `wall_time_rtc_valid`; the stabilisation change adds `serial_dropped` as
   field 19 (152-byte struct, 19 `u64` fields, no padding). The
   boot option `forgeframe.tz=UTC|+HH:MM|-HH:MM` selects a fixed offset in
-  -12:00..+14:00 (default +10:00, Sydney); malformed or out-of-range values
-  are logged as `invalid-cmdline-ignored` and leave the +10:00 default in
-  force. The shell logs
+  -12:00..+14:00 (default +10:00 (AEST, Queensland; fixed offset, no daylight
+  saving)); malformed or out-of-range values are logged as
+  `invalid-cmdline-ignored` and leave the +10:00 default in force. The shell logs
   `clock source=rtc time=<HH:MM> date=<YYYY-MM-DD> tz=<+HH:MM>` (or
   `clock source=none` on the kernel fallback), sleeps with the wake-on-channel
   `SYS_SLEEP` flag until the next local minute boundary, logs
