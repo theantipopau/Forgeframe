@@ -370,7 +370,7 @@ the test range. All other numbers are reserved and return `-1`
 | 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags: `1` read, `2` write, `4` create, `8` truncate, `16` append, `32` directory (`0` means read-only); M3A read-only RAM files, M3D adds VFS paths and `/disk` read/write/create |
 | 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; M5A closes pipe ends (releasing one reference and waking the other end) and bound stdio file/pipe slots 0..2; default console slots 0/1 and bad/closed fds return `-1` |
 | 7 | assigned | `readdir(index, buf, len)` | `rdi` index, `rsi` buffer, `rdx` length; M3B legacy `/ram` root listing, kept for M3B gates |
-| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 152-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`, and stabilisation `serial_dropped`; 19 8-byte fields, no padding) |
+| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 240-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`, stabilisation `serial_dropped`, and M5B `net_rx_frames`, `net_tx_frames`, `net_rx_dropped`, `net_bad_checksum`, `net_malformed`, `net_arp_requests`, `net_arp_replies`, `net_arp_cache_hits`, `net_arp_cache_misses`, `net_arp_expired`, `net_fragments_refused`; 30 8-byte fields, no padding) |
 | 9 | planned | `map(size, prot)` | reserved for the later memory slice; returns `-1` today |
 | 10 | assigned (M3D) | `unlink(path, len, 0)` | `rdi` path, `rsi` length; remove a file and free its chain; directories return `-9` |
 | 11 | assigned (M3D) | `mkdir(path, len, 0)` | `rdi` path, `rsi` length; create a directory with `.`/`..`; existing `-7`, missing parent `-5`, read-only `-3` |
@@ -876,6 +876,55 @@ and system over-limit refusals and no leaks.
   Serial output is written by QEMU to a per-run file and tailed in a reader
   thread; no gate reads a pipe or socket in the QEMU IO path.
 
+### M5B virtio-net, ARP and ICMP echo
+
+- **virtio-net modern PCI driver.** Probes the modern virtio-net device
+  (`0x1041`), negotiates `VIRTIO_F_VERSION_1` and `VIRTIO_NET_F_MAC`, reads
+  the MAC from device config, sets up RX queue 0 and TX queue 1 (16 entries
+  each) and owns 30 DMA frames: 6 ring frames (descriptor, avail and used for
+  both queues), 16 RX buffers and 8 TX buffers. Every used-ring index,
+  descriptor id and used length from the device is treated as untrusted and
+  bounds-checked with checked arithmetic. Completion is interrupt driven: MSI-X
+  vector 69 when available, otherwise the legacy INTx line routed through the
+  IOAPIC, with polling only as a documented fallback. An absent device logs
+  `FORGEFRAME: m5b virtio-net absent ... action=continue` and boot continues.
+- **Interrupt path and scheduler processing.** The vector-69 handler only
+  moves completed RX buffers into a bounded 8-slot static queue (1600 bytes
+  per slot), records oversize/short records without copying, reposts the
+  buffers, reaps TX completions and bumps a generation counter. It allocates
+  nothing, takes no lock, parses nothing and prints nothing. Frame processing
+  runs from `net::poll()` in the scheduler loop and gate waits with interrupts
+  disabled, draining at most 8 records per call. When the RX queue is full the
+  IRQ path drops the frame and counts it, so a frame flood cannot starve the
+  scheduler.
+- **Ethernet, ARP, IPv4, ICMP.** Static configuration is 10.0.2.15/24 with
+  gateway 10.0.2.2 (QEMU user-mode networking). Every parser checks lengths
+  against the received frame using checked arithmetic. ARP uses a bounded
+  8-entry cache with a 200-tick (2 second) expiry, counts requests, replies,
+  cache hits, misses and expiries, and replaces the soonest-expiring entry when
+  full. IPv4 accepts version 4, header lengths 20..60, total length within the
+  received frame and no fragments (MF or non-zero offset is refused cleanly and
+  counted). ICMP echo requests addressed to this host are answered when the
+  sender's MAC is in the ARP cache; echo replies to gate probes are matched and
+  logged. Truncated headers, bad lengths, bad checksums, oversize frames and
+  ARP with wrong hardware/protocol sizes are dropped and counted. Drop logs
+  start with `FORGEFRAME:` and are capped so a flood cannot flood COM1.
+- **Counters.** `SysInfo` fields 20..30 expose frames received/transmitted,
+  frames dropped (processing drops plus bounded-queue full drops), bad
+  checksum, malformed, ARP requests/replies/cache hits/cache misses/expiries
+  and fragments refused (240 bytes, 30 fields).
+- **Gate.** The `m5b-gate-test` image runs at 256 MiB and 512 MiB with user-mode
+  slirp, a localhost socket peer on a hub and a pcap filter-dump on the device
+  port: ARP resolves the gateway, ping to the gateway gets a reply, the kernel
+  answers host ARP and echo requests, nine malformed fixtures and two
+  bad-checksum fixtures are dropped/counted with no reply, the ARP entry expires
+  during tickless idle (one timer IRQ over the wait), a 4000-frame bad-checksum
+  flood overflows the bounded RX queue while a user process stays runnable and
+  exits 0, idle after the flood stays tickless, frames/heap/process table return
+  to baseline, and teardown returns all 30 DMA frames. A no-device boot logs the
+  absent line and continues. Out of scope for this slice: DHCP, UDP, TCP,
+  sockets, DNS and IPv6.
+
 ### M5A clock and disk interrupts
 
 - **CMOS RTC clock.** At boot the kernel reads the CMOS RTC with NMI masked:
@@ -890,7 +939,8 @@ and system over-limit refusals and no leaks.
   ticks, exposed through `SYS_SYSINFO` as `wall_time_seconds`,
   `wall_time_fraction_ticks`, `timezone_offset_minutes` and
   `wall_time_rtc_valid`; the stabilisation change adds `serial_dropped` as
-  field 19 (152-byte struct, 19 `u64` fields, no padding). The
+  field 19; M5B adds eleven network counters as fields 20..30 (240-byte
+  struct, 30 `u64` fields, no padding). The
   boot option `forgeframe.tz=UTC|+HH:MM|-HH:MM` selects a fixed offset in
   -12:00..+14:00 (default +10:00 (AEST, Queensland; fixed offset, no daylight
   saving)); malformed or out-of-range values are logged as

@@ -401,10 +401,19 @@ workflow end to end, not screen by screen.
   frames; runtime data caches are 32 KiB read-ahead and 64 KiB write-behind,
   and `SYS_BLOCK` keeps its 1..8-sector gate limit.
 
-### M5B - virtio-net and IPv4/UDP/DHCP (planned)
+### M5B - virtio-net, ARP and ICMP echo (M5B-1 verified; DHCP next)
 
-- virtio-net modern PCI driver with interrupt completion and bounded DMA.
-- IPv4, ARP, ICMP, UDP and DHCP client configuration.
+- **M5B-1 (verified):** modern virtio-net PCI driver with MSI-X/INTx interrupt
+  completion, driver-owned DMA buffers, bounded 8-slot RX queue and a
+  scheduler-visible poll path; no_std Ethernet, ARP (bounded 8-entry cache,
+  200-tick expiry), IPv4 without fragmentation and ICMP echo echo request/reply
+  handling; static 10.0.2.15/24 gateway 10.0.2.2; eleven network counters in
+  the 240-byte/30-field `SysInfo` (rx/tx/dropped, bad checksum, malformed, ARP
+  events, fragments refused). Gate at 256M and 512M with pcap evidence, host
+  socket peer, malformed fixtures, bounded-queue flood during a runnable user
+  process, tickless idle, no leaks and an absent-device boot.
+- **Next slices:** DHCP client configuration, then UDP, TCP and sockets; DNS
+  and IPv6 stay out of M5B-1.
 
 ### M5C - TCP and sockets (planned)
 
