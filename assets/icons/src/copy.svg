@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Copy: two overlapping pages</title>
+  <desc>Forgeframe command bar copy glyph: a solid back page and an outlined front page.</desc>
+  <rect x="9" y="3" width="11" height="14" rx="2" fill="currentColor"/>
+  <path fill="currentColor" fill-rule="evenodd" d="M6,7 L14,7 Q16,7 16,9 L16,19 Q16,21 14,21 L6,21 Q4,21 4,19 L4,9 Q4,7 6,7 Z M6.5,9 L6.5,19 L13.5,19 L13.5,9 Z"/>
+</svg>

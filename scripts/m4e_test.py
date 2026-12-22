@@ -65,10 +65,11 @@ OX, OY = WIN_X + BORDER, WIN_Y + BORDER + TITLE_H
 BACK = (OX + 22, OY + 21)
 FORWARD = (OX + 54, OY + 21)
 UP = (OX + 90, OY + 21)
-NEW_FOLDER = (OX + 54, OY + 53)
-COPY = (OX + 132, OY + 53)
-RENAME = (OX + 198, OY + 53)
-DELETE = (OX + 266, OY + 53)
+NEW_FOLDER = (OX + 34, OY + 53)
+PASTE = (OX + 213, OY + 53)
+COPY = (OX + 153, OY + 53)
+RENAME = (OX + 281, OY + 53)
+DELETE = (OX + 353, OY + 53)
 DISK_SIDE = (OX + 60, OY + 119)
 RAM_SIDE = (OX + 60, OY + 153)
 CONFIRM = (OX + 244, OY + 240)
@@ -82,16 +83,24 @@ CONTROL_RECTS = (
     ("back", 8, 8, 28, 26),
     ("forward", 40, 8, 28, 26),
     ("up", 72, 8, 36, 26),
-    ("crumb", 116, 8, 388, 26),
-    ("new-folder", 8, 40, 92, 26),
-    ("copy", 104, 40, 56, 26),
-    ("rename", 164, 40, 68, 26),
-    ("delete", 236, 40, 60, 26),
-    ("disk", 12, 104, 96, 30),
-    ("ram", 12, 138, 96, 30),
-    ("list", 120, 74, 384, 264),
+    ("crumb", 116, 8, 236, 26),
+    ("search", 356, 8, 148, 26),
+    ("new-folder", 8, 40, 52, 26),
+    ("new-arrow", 60, 40, 16, 26),
+    ("cut", 78, 40, 46, 26),
+    ("copy", 126, 40, 54, 26),
+    ("paste", 182, 40, 62, 26),
+    ("rename", 246, 40, 70, 26),
+    ("delete", 318, 40, 70, 26),
+    ("sort", 390, 40, 54, 26),
+    ("view", 446, 40, 54, 26),
+    ("disk", 12, 104, 88, 30),
+    ("ram", 12, 138, 88, 30),
+    ("recycle", 12, 172, 88, 30),
+    ("list", 112, 74, 392, 264),
     ("status", 8, 344, 496, 32),
     ("modal", 76, 106, 360, 172),
+    ("props", 52, 58, 408, 228),
     ("modal-field", 96, 178, 320, 28),
     ("modal-confirm", 196, 226, 96, 28),
     ("modal-cancel", 304, 226, 96, 28),
@@ -699,6 +708,9 @@ def check_fat32(checks: m4a.Checks, scratch: str, log_path: str) -> None:
         "docs/too-big.bin",
         "filler",
         "filler/big.bin",
+        "$RECYCLE.BIN",
+        "$RECYCLE.BIN/INDEX.TXT",
+        "$RECYCLE.BIN/$R1",
     }
     checks.ok(
         bool(report.get("ok"))
@@ -710,7 +722,7 @@ def check_fat32(checks: m4a.Checks, scratch: str, log_path: str) -> None:
     )
     checks.ok(
         set(entries) == expected,
-        f"FAT32 checker sees exactly the expected 13 entries (extra={sorted(set(entries) - expected)} missing={sorted(expected - set(entries))})",
+        f"FAT32 checker sees exactly the expected 16 entries (extra={sorted(set(entries) - expected)} missing={sorted(expected - set(entries))})",
     )
     checks.ok(
         isinstance(report.get("free_clusters"), int)
@@ -1297,6 +1309,8 @@ def main() -> int:
         )
         checks.ok(click(driver, COPY), "cursor moved to Copy button")
         time.sleep(0.1)
+        checks.ok(click(driver, PASTE), "cursor moved to Paste button")
+        time.sleep(0.1)
         checks.ok(click(driver, CONFIRM), "cursor moved to copy Confirm button")
         checks.ok(
             wait_after(driver, offset, copy_src := 'FORGEFRAME: m4e files copy-start src="copy-me.txt" dest="/disk/docs/copy-me copy.txt" size=8'),
@@ -1321,6 +1335,8 @@ def main() -> int:
         )
         wait_after(driver, offset, 'FORGEFRAME: m4e files select name="copy-me.txt"')
         checks.ok(click(driver, COPY), "cursor moved to Copy button for duplicate")
+        time.sleep(0.1)
+        checks.ok(click(driver, PASTE), "cursor moved to Paste button for duplicate")
         time.sleep(0.1)
         checks.ok(click(driver, CONFIRM), "cursor moved to Confirm for duplicate")
         checks.ok(
@@ -1461,6 +1477,8 @@ def main() -> int:
         wait_after(driver, offset, 'FORGEFRAME: m4e files select name="large.bin"')
         checks.ok(click(driver, COPY), "cursor moved to Copy button for large.bin")
         time.sleep(0.1)
+        checks.ok(click(driver, PASTE), "cursor moved to Paste button for large.bin")
+        time.sleep(0.1)
         checks.ok(click(driver, CONFIRM), "cursor moved to copy Confirm button for large.bin")
         checks.ok(
             wait_after(
@@ -1520,6 +1538,8 @@ def main() -> int:
         )
         wait_after(driver, offset, 'FORGEFRAME: m4e files select name="too-big.bin"')
         checks.ok(click(driver, COPY), "cursor moved to Copy button for too-big.bin")
+        time.sleep(0.1)
+        checks.ok(click(driver, PASTE), "cursor moved to Paste button for too-big.bin")
         time.sleep(0.1)
         checks.ok(click(driver, CONFIRM), "cursor moved to copy Confirm button for too-big.bin")
         checks.ok(

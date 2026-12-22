@@ -111,6 +111,15 @@ ICONS = (
     ("battery", "Solid battery with a negative charge bar and terminal"),
     ("notifications", "Bell with clapper"),
     ("do-not-disturb", "Crescent moon"),
+    ("cut", "Scissors for the Files command bar"),
+    ("copy", "Two overlapping pages for the Files command bar"),
+    ("paste", "Clipboard for the Files command bar"),
+    ("rename", "Pencil for the Files command bar"),
+    ("delete", "Trash bin for the Files command bar"),
+    ("sort", "Up and down arrows for the Files command bar"),
+    ("view", "List rows for the Files command bar"),
+    ("properties", "Details page for Properties"),
+    ("recycle", "Circular arrows for the Recycle Bin"),
 )
 
 # Start options: option C is the approved default in src/start.svg.

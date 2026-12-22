@@ -427,7 +427,7 @@ def main_flow(
         time.sleep(0.2)
         png, pixels = capture(driver, "m4k-files-accent", image)
         docs_index = root["docs"][0]
-        row_pixel = (82 + 424, 82 + 99 + docs_index * 24 + 12)
+        row_pixel = (82 + 200, 82 + 99 + docs_index * 24 + 12)
         expect_px(checks, pixels, "Files selected row uses orange accent selection", row_pixel, ORANGE)
         expect_px(checks, pixels, "Files focused window border uses orange accent", (80 + 1, 300), ORANGE)
         expect_px(checks, pixels, "Start mark stays orange with Files focused", start_mark, ORANGE)

@@ -71,6 +71,7 @@ FILES_ROW_Y0 = FILES_OY + 110
 FILES_ROW_H = 24
 FILES_CONFIRM = (FILES_OX + 244, FILES_OY + 240)
 FILES_FIELD = (FILES_OX + 250, FILES_OY + 190)
+FILES_PASTE = (FILES_OX + 213, FILES_OY + 53)
 FILES_CLOSE = (80 + 516 - 18, 48 + 18)
 TERM_OX = 80 + 2
 TERM_OY = 80 + 2 + 32
@@ -78,7 +79,7 @@ TERM_CLOSE = (80 + 564 - 18, 80 + 18)
 TERM_RIGHT = (300, 250)
 EDITOR_RIGHT = (234, 186)
 EDITOR_RIGHT2 = (200, 300)
-FILES_MENU_RECT = (232, 336, 140, 120)
+FILES_MENU_RECT = (232, 322, 140, 144)
 EDITOR_MENU_RECT = (234, 186, 132, 96)
 TERMINAL_MENU_RECT = (300, 250, 120, 72)
 WALLPAPER_POINTS = ((800, 60), (800, 300), (800, 600), (1100, 400), (1200, 650))
@@ -1164,8 +1165,8 @@ def main() -> int:
             'FORGEFRAME: m4e files menu open kind=context name="sample.txt"',
             10.0,
         )
-        m4i.must_wait_after(driver, offset, "items=5", 5.0)
-        checks.ok(True, "right-click opens the Files context menu with five items")
+        m4i.must_wait_after(driver, offset, "items=6", 5.0)
+        checks.ok(True, "right-click opens the Files context menu with six items")
         capture_context_themes(
             driver,
             "FORGEFRAME: m4e files ",
@@ -1183,7 +1184,7 @@ def main() -> int:
             "FORGEFRAME: m4e files menu close reason=escape",
         )
         offset = m4i.mark(driver)
-        for _ in range(5):
+        for _ in range(6):
             key(driver, "down")
         key(driver, "ret")
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu action=properties", 10.0)
@@ -1220,7 +1221,8 @@ def main() -> int:
         offset = m4i.mark(driver)
         right_click(driver, *files_row_point(docs["notes.exe"][0]))
         m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files menu open kind=context name="notes.exe"', 10.0)
-        key(driver, "down")
+        for _ in range(5):
+            key(driver, "down")
         key(driver, "ret")
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu action=open", 10.0)
         m4i.must_wait_after(
@@ -1238,6 +1240,8 @@ def main() -> int:
         menu_x, menu_y = files_row_point(docs["sample.txt"][0])
         m4i.click_c(driver, menu_x + 40, menu_y + 24 + 12)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu action=copy", 10.0)
+        time.sleep(0.2)
+        m4i.click_c(driver, *FILES_PASTE)
         time.sleep(0.2)
         m4i.click_c(driver, *FILES_CONFIRM)
         m4i.must_wait_after(

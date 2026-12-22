@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Paste: clipboard</title>
+  <desc>Forgeframe command bar paste glyph: clipboard board with clip tab and page opening.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M7,4 L17,4 Q19,4 19,6 L19,19 Q19,21 17,21 L7,21 Q5,21 5,19 L5,6 Q5,4 7,4 Z M8,8 L8,18 L16,18 L16,8 Z"/>
+  <rect x="9" y="2.2" width="6" height="4" rx="1.2" fill="currentColor"/>
+  <rect x="9.5" y="10.5" width="5" height="1.8" rx="0.9" fill="currentColor"/>
+  <rect x="9.5" y="14" width="5" height="1.8" rx="0.9" fill="currentColor"/>
+</svg>

@@ -69,7 +69,13 @@ python scripts/m3d_test.py \
   crates today; `core` and `alloc` come from the pinned Rust toolchain.
 - Rust-first: every base-system component is Rust. A non-Rust component needs a
   recorded exception with its reason.
-- Desktop UI follows [`docs/design-language.md`](docs/design-language.md).
+- Desktop UI follows [`docs/design-language.md`](docs/design-language.md) and
+  the Windows 11 familiarity rule in
+  [`docs/specs/windows-parity.md`](docs/specs/windows-parity.md): same
+  placement, function names, shortcuts, gestures and defaults; only identity
+  differs. Write a 3 to 5 line Windows 11 reference behaviour note in the spec
+  before designing UI, and record deviations with a reason in the parity
+  table. If a task is silent, copy Windows.
 
 ## Kernel safety
 

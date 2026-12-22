@@ -19,6 +19,14 @@ Project website: <https://theantipopau.github.io/Forgeframe/>
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for build commands, project rules,
 tests and how to send changes.
 
+**Windows 11 parity:** Forgeframe must feel immediately familiar to a Windows
+11 user: the same placement, function names, shortcuts, gestures and defaults,
+with only the identity different. Before designing UI, write the Windows 11
+reference behaviour note in the spec; record any deviation and its reason in
+[`docs/specs/windows-parity.md`](docs/specs/windows-parity.md). Files and its
+Windows-style behaviour are specified in
+[`docs/specs/files.md`](docs/specs/files.md).
+
 ![Forgeframe boot screen](imgs/boot-screen.png)
 
 *Real boot screen captured from QEMU with `scripts/screenshot.py` (1280x800): the Forgeframe frame-corner-and-ember mark and wordmark rendered on the documented `#0c0f14` background, with the Forgeframe Console status block below.*
@@ -287,7 +295,7 @@ program, with no test fixtures. The same script writes the lossless
 | Quick Settings | Notifications |
 | ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from an earlier failed Browser launch on the clean sample disk, where Browser is not installed.* |
 | Files showing /disk | Files copy in progress |
-| ![Forgeframe Files app showing /disk/docs](imgs/files-disk.png)<br>*Files at `/disk/docs` on a clean sample disk: Name, Type and human-readable Size (B, KB, MB, GB). `program` (3.9 MB) is shown as Program (valid ELF), the `.txt` files as TXT file and `settings.cfg` as File; the left-aligned title has the Files icon and minimise, maximise and close buttons, with `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `program` copying to `program copy` in `/disk/docs` in 4 KiB chunks with a human-readable progress line (3.9 MB total), progress bar and Cancel.* |
+| ![Forgeframe Files app showing /disk/docs](imgs/files-disk.png)<br>*Files at `/disk/docs` on a clean sample disk: Name, Type and human-readable Size (B, KB, MB, GB). `program` (3.9 MB) is shown as Program (valid ELF), the `.txt` files as Text and `settings.cfg` as File; the left-aligned title has the Files icon and minimise, maximise and close buttons, with `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `program` copying to `program copy` in `/disk/docs` in 4 KiB chunks with a human-readable progress line (3.9 MB total), progress bar and Cancel.* |
 
 ![Forgeframe Terminal running dir and args](imgs/terminal-dir-args.png)
 
@@ -563,7 +571,7 @@ scripts/run.sh
 # Boot headless
 scripts/run.sh --headless
 
-# Full acceptance suite: M0 through M4K, negative controls and x2APIC -cpu max
+# Full acceptance suite: M0 through M4L, negative controls and x2APIC -cpu max
 scripts/test.sh
 
 # M3D VFS/FAT32 gate only (fresh 64 MiB scratch disk, cold/warm/dirty checks)

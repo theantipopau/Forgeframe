@@ -178,6 +178,8 @@ def start_copy(
     must_wait_after(driver, offset, f'FORGEFRAME: m4e files select name="{src}"', 8.0)
     click_c(driver, *m4e.COPY)
     time.sleep(0.15)
+    click_c(driver, *m4e.PASTE)
+    time.sleep(0.15)
     confirm_offset = mark(driver)
     click_c(driver, *m4e.CONFIRM)
     must_wait_after(
