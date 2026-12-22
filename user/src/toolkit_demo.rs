@@ -986,12 +986,12 @@ fn run_icon_probe(failures: &mut u64) {
     let mut glyph_draw_ok = false;
     if let Ok(set) = icons::IconSet::parse(icons::ICON_BLOB) {
         valid_ok = set.is_valid()
-            && set.icon_count() == 18
-            && set.glyph_count() == 144
-            && set.byte_len() == 30346
+            && set.icon_count() == 27
+            && set.glyph_count() == 216
+            && set.byte_len() == 45992
             && set.glyph(0, 0, 0).is_some()
             && set.glyph(0, 3, 1).is_some()
-            && set.glyph(18, 0, 0).is_none()
+            && set.glyph(27, 0, 0).is_none()
             && set.glyph(0, 4, 0).is_none()
             && set.glyph(0, 0, 2).is_none()
             && icons::size_index_for(16, 100) == 0
