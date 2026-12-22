@@ -5,6 +5,10 @@ in `kernel/src/usb/`. The driver uses no new crates and no new syscalls; USB
 input produces the same `InputEvent` records in the shared input ring as PS/2
 input, so the desktop compositor and its shortcuts work unchanged.
 
+**Testing status:** the driver has only been tested against QEMU's emulated
+`qemu-xhci` controller. It has not been tested on real hardware. USB hub
+support is required before the first bare-metal boot (see `docs/roadmap.md`).
+
 ## Scope
 
 - Controller: PCI class `0C/03/30` (xHCI). The BAR is mapped in the higher-half

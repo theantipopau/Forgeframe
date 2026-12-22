@@ -459,6 +459,9 @@ workflow end to end, not screen by screen.
 
 ### M5D - Bare-metal bring-up (planned)
 
+- **USB hub support** is required before the first bare-metal boot. Real
+  machines often attach keyboards and mice through hubs, and the current xHCI
+  driver enumerates root ports only; hubs are logged as unsupported.
 - ACPI tables larger than 4 KiB (DSDT/SSDT) must be mapped by header length
   (bounded) so shutdown uses \_S5 on real hardware.
 - A separately approved test machine (candidate: Ryzen 7 9800X3D, Radeon
