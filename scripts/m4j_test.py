@@ -289,6 +289,9 @@ def set_theme_via_settings(
     m4i.must_wait_after(
         driver, close_offset, f"FORGEFRAME: m4a compositor window-destroy owner={pid}", 10.0
     )
+    m4i.must_wait_after(
+        driver, close_offset, f"FORGEFRAME: m4a compositor peer-gone pid={pid}", 10.0
+    )
     time.sleep(0.25)
     return pid
 
@@ -1237,7 +1240,7 @@ def main() -> int:
         offset = m4i.mark(driver)
         right_click(driver, *files_row_point(docs["sample.txt"][0]))
         m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files menu open kind=context name="sample.txt"', 10.0)
-        menu_x, menu_y = files_row_point(docs["sample.txt"][0])
+        menu_x, menu_y, _, _ = FILES_MENU_RECT
         m4i.click_c(driver, menu_x + 40, menu_y + 24 + 12)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu action=copy", 10.0)
         time.sleep(0.2)
