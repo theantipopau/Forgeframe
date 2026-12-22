@@ -53,7 +53,7 @@ use crate::vfs;
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
 ))]
 use crate::timer;
 
@@ -4535,7 +4535,7 @@ fn idle_wait(loop_deadline: Option<u64>) {
                 next_wait_event_deadline(),
             ),
         ),
-        crate::net::next_deadline(),
+        combine_deadline(crate::net::next_deadline(), crate::usb::next_deadline()),
     );
     if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
         // The earliest deadline is already due: re-run completions instead of
@@ -4588,6 +4588,7 @@ fn scheduler_loop(
         #[cfg(feature = "qemu-test-exit")]
         check_livelock();
         crate::net::poll();
+        crate::usb::service();
         reap_deferred();
         complete_console_reads();
         complete_fs_waits();
@@ -4806,6 +4807,7 @@ pub fn run_until_fs_lock_blocked() -> Option<u64> {
 pub fn idle_forever() -> ! {
     loop {
         crate::net::poll();
+        crate::usb::service();
         idle_wait(None);
     }
 }
@@ -4818,7 +4820,7 @@ pub fn idle_forever() -> ! {
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();
@@ -4831,7 +4833,7 @@ pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
             combine_deadline(Some(target), next_sleep_deadline()),
             combine_deadline(
                 combine_deadline(next_input_deadline(), next_wait_event_deadline()),
-                crate::net::next_deadline(),
+                combine_deadline(crate::net::next_deadline(), crate::usb::next_deadline()),
             ),
         );
         if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {

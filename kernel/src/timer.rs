@@ -587,6 +587,13 @@ fn apic_dispatch(vector: u64) {
         #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
         crate::virtio_net::handle_irq();
         lapic::eoi();
+    } else if vector == crate::arch::x86_64::idt::USB_VECTOR as u64 {
+        // M6: xHCI USB completion (MSI-X, MSI or IOAPIC INTx). The handler only
+        // acknowledges the controller and wakes the scheduler worker.
+        sync_hardware_interrupt();
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m6-usb-gate-test"))]
+        crate::usb::handle_irq();
+        lapic::eoi();
     } else if (32..=47).contains(&vector) {
         // A masked 8259 line got through. Count it and acknowledge so the
         // controller cannot stay stuck; the M1E gate fails on this counter.

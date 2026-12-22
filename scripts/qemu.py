@@ -71,6 +71,8 @@ def guest_arguments(
     net_user: bool = True,
     net_socket: bool | None = None,
     no_reboot: bool = True,
+    machine_options: str | None = None,
+    usb_devices: list[str] | None = None,
 ) -> list[str]:
     """QEMU arguments for one Forgeframe boot.
 
@@ -86,8 +88,9 @@ def guest_arguments(
     deterministic clock; normal boots and screenshot captures keep the host
     RTC (real time).
     """
+    machine_spec = f"{machine or MACHINE}{machine_options or ''},accel={accel}"
     arguments = [
-        "-machine", f"{machine or MACHINE},accel={accel}",
+        "-machine", machine_spec,
         "-m", memory or MEMORY,
         "-smp", SMP,
         "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
@@ -111,6 +114,9 @@ def guest_arguments(
         arguments += ["-qmp", f"tcp:127.0.0.1:{qmp_port},server=on,wait=off"]
     if test_exit:
         arguments += list(TEST_EXIT_DEVICE)
+    if usb_devices:
+        for spec in usb_devices:
+            arguments += ["-device", spec]
     if resolution is not None:
         width, height = resolution
         arguments += [

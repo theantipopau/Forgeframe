@@ -92,8 +92,12 @@ pub fn on_keyboard_irq() {
 }
 
 /// Initialise both console input devices before interrupts are enabled.
-pub fn init_devices() -> bool {
-    let keyboard_ready = crate::keyboard::init();
+pub fn init_devices(i8042_present: bool) -> bool {
+    let keyboard_ready = if i8042_present {
+        crate::keyboard::init()
+    } else {
+        false
+    };
     crate::serial::enable_receive_interrupt();
     kprintln!(
         "FORGEFRAME: m3b console ring-size={} layout=raw drivers=com1+ps2 com1-irq=4 com1-rx=yes keyboard-ready={} max-line-editing=user-space",

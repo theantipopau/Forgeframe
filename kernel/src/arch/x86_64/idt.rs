@@ -291,6 +291,8 @@ global_asm!(
     irq_stub 68
     /* M5B: virtio-net RX/TX completion (MSI-X or IOAPIC INTx). */
     irq_stub 69
+    /* M6: xHCI USB completion (MSI-X, MSI or IOAPIC INTx). */
+    irq_stub 70
 
     irq_common:
         cld
@@ -379,6 +381,12 @@ global_asm!(
     .global net_vector_table
     net_vector_table:
         .quad irq_69
+
+    .section .rodata._usb_table, "a"
+    .p2align 3
+    .global usb_vector_table
+    usb_vector_table:
+        .quad irq_70
     "#
 );
 
@@ -398,6 +406,9 @@ extern "C" {
     /// One virtio-net completion handler at vector 69.
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
     static net_vector_table: [u64; 1];
+    /// One xHCI USB completion handler at vector 70.
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m6-usb-gate-test"))]
+    static usb_vector_table: [u64; 1];
 }
 
 /// Vector of the M1E periodic tick.
@@ -417,6 +428,9 @@ pub const DISK_VECTOR: usize = 68;
 /// Documented M5B vector for virtio-net RX/TX completion (MSI-X or IOAPIC INTx).
 #[allow(dead_code)]
 pub const NET_VECTOR: usize = 69;
+/// Documented M6 vector for xHCI USB completion (MSI-X, MSI or IOAPIC INTx).
+#[allow(dead_code)]
+pub const USB_VECTOR: usize = 70;
 
 /// First byte of the kernel IDT.
 pub fn idt_base() -> u64 {
@@ -693,6 +707,38 @@ pub unsafe fn install_net_gate() -> bool {
         kprintln!(
             "FORGEFRAME: m5b idt gate vector={} present={} handler-match={} selector=0x{:04x} ist=0 verified={}",
             NET_VECTOR,
+            if present { "yes" } else { "no" },
+            if matched { "yes" } else { "no" },
+            KERNEL_CODE_SELECTOR,
+            if ok { "yes" } else { "no" }
+        );
+        ok
+    }
+}
+
+/// Install the M6 xHCI USB completion gate at vector 70.
+///
+/// # Safety
+/// Must run once at CPL0 with interrupts disabled, after [`init`], before the
+/// controller interrupt is enabled or `sti` executes.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m6-usb-gate-test"))]
+pub unsafe fn install_usb_gate() -> bool {
+    // SAFETY: single-threaded boot code owns the static and interrupts are
+    // disabled while the gate is written.
+    unsafe {
+        let idt = core::ptr::addr_of_mut!(IDT);
+        let handler = usb_vector_table[0];
+        *(*idt).0.as_mut_ptr().add(USB_VECTOR) = IdtEntry::interrupt_gate(handler, 0);
+        let entry = &(*idt).0[USB_VECTOR];
+        let entry_handler = entry.offset_low as u64
+            | ((entry.offset_mid as u64) << 16)
+            | ((entry.offset_high as u64) << 32);
+        let present = entry.type_attr & 0x80 != 0;
+        let matched = entry_handler == handler && entry.selector == KERNEL_CODE_SELECTOR;
+        let ok = present && matched && entry.ist == 0;
+        kprintln!(
+            "FORGEFRAME: m6 idt gate vector={} present={} handler-match={} selector=0x{:04x} ist=0 verified={}",
+            USB_VECTOR,
             if present { "yes" } else { "no" },
             if matched { "yes" } else { "no" },
             KERNEL_CODE_SELECTOR,

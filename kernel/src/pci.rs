@@ -78,6 +78,11 @@ impl PciDevice {
     pub fn is_modern_virtio_net(&self) -> bool {
         self.vendor == VENDOR_RED_HAT && self.device_id == DEVICE_VIRTIO_NET_MODERN
     }
+
+    /// True for a USB xHCI host controller (class 0C/03/30).
+    pub fn is_xhci(&self) -> bool {
+        self.base_class == 0x0c && self.subclass == 0x03 && self.prog_if == 0x30
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -341,6 +346,31 @@ fn read_bars(
 
 static DEVICE_COUNT: AtomicU64 = AtomicU64::new(0);
 static LAST_SOURCE_ECAM: AtomicU64 = AtomicU64::new(0);
+static mut DEVICE_CACHE: [PciDevice; MAX_DEVICES] = [PciDevice::EMPTY; MAX_DEVICES];
+static mut DEVICE_CACHE_COUNT: usize = 0;
+static mut ACTIVE_CONFIG: PciConfig = PciConfig::legacy();
+
+/// First xHCI controller found by the most recent PCI enumeration.
+pub fn find_xhci() -> Option<PciDevice> {
+    // SAFETY: single core; the cache is written once during PCI enumeration at
+    // boot with interrupts disabled and only read afterwards.
+    unsafe {
+        let count = *core::ptr::addr_of!(DEVICE_CACHE_COUNT);
+        let devices = &*core::ptr::addr_of!(DEVICE_CACHE);
+        for index in 0..count.min(MAX_DEVICES) {
+            if devices[index].is_xhci() {
+                return Some(devices[index]);
+            }
+        }
+    }
+    None
+}
+
+/// Configuration-space backend used by the most recent PCI enumeration.
+pub fn active_config() -> PciConfig {
+    // SAFETY: written once at boot before interrupts are enabled.
+    unsafe { *core::ptr::addr_of!(ACTIVE_CONFIG) }
+}
 
 pub fn device_count() -> usize {
     DEVICE_COUNT.load(Ordering::Relaxed) as usize
@@ -431,6 +461,18 @@ pub fn enumerate(hhdm: u64) {
                 count += 1;
             }
         }
+    }
+    // SAFETY: single core, boot with interrupts disabled; drivers only read the
+    // cache after this point.
+    unsafe {
+        let cache = &mut *core::ptr::addr_of_mut!(DEVICE_CACHE);
+        let mut cache_index = 0usize;
+        while cache_index < count {
+            cache[cache_index] = devices[cache_index];
+            cache_index += 1;
+        }
+        *core::ptr::addr_of_mut!(DEVICE_CACHE_COUNT) = count;
+        *core::ptr::addr_of_mut!(ACTIVE_CONFIG) = config;
     }
     if skipped != 0 {
         kprintln!(

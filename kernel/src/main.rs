@@ -82,6 +82,9 @@ mod m5b2_tests;
 mod m5c_tests;
 #[cfg(feature = "m5p-gate-test")]
 mod m5p_tests;
+#[cfg(feature = "m6-usb-gate-test")]
+mod m6_tests;
+mod usb;
 mod net;
 mod supervisor;
 #[cfg(feature = "m3b-gate-test")]
@@ -214,12 +217,13 @@ const _: () = {
     let m5b2_gate = cfg!(feature = "m5b2-gate-test") as u8;
     let m5c_gate = cfg!(feature = "m5c-gate-test") as u8;
     let m5p_gate = cfg!(feature = "m5p-gate-test") as u8;
+    let m6_usb_gate = cfg!(feature = "m6-usb-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8
-        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate);
+        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate);
     assert!(
         m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c + m3d + m3e
-            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate
+            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate
             <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
@@ -246,6 +250,7 @@ const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
     || cfg!(feature = "m5b2-gate-test")
     || cfg!(feature = "m5c-gate-test")
     || cfg!(feature = "m5p-gate-test")
+    || cfg!(feature = "m6-usb-gate-test")
     || !cfg!(any(
         feature = "m1a-pf-test",
         feature = "m1a-gp-test",
@@ -361,7 +366,8 @@ pub extern "C" fn kernel_main() -> ! {
         feature = "m4f-gate-test",
         feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test",
         feature = "m5b-gate-test", feature = "m5b2-gate-test",
-        feature = "m4f-stress-test"
+        feature = "m4f-stress-test",
+        feature = "m6-usb-gate-test"
     ))]
     kprintln!(
         "FORGEFRAME: boot profile={} cmdline-bytes={}",
@@ -480,7 +486,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     // M3C: enumerate PCI (MCFG ECAM when a valid table is present, otherwise
     // legacy 0xCF8/0xCFC), log every device, probe the modern virtio-blk
     // driver and verify its BAR mappings. Runs before interrupts are enabled.
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "m6-usb-gate-test"))]
     if let Err(reason) = m3c_init() {
         kprintln!("FORGEFRAME: FATAL: m3c init failed reason={}", reason);
         halt_forever();
@@ -496,6 +502,12 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     // configuration. A missing device is logged and boot continues.
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
     m5b_boot();
+
+    // M6: bring up the xHCI USB controller (when present) and enumerate root
+    // ports. Runs before interrupts are enabled; control transfers poll the
+    // event ring. Absent controllers and devices are logged and boot continues.
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m6-usb-gate-test"))]
+    usb_boot();
 
     // M1D/M1E: the first hardware interrupts. The default build uses the local
     // APIC timer; `legacy-pic-timer` keeps the 8259 path as the fallback. The
@@ -686,11 +698,21 @@ fn finish() -> ! {
 /// after the heap and the active page tables exist and before the timer's STI.
 /// M3C boot-time PCI enumeration and virtio-blk probe. A missing virtio-blk
 /// device is logged as absent, not a boot failure.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "m6-usb-gate-test"))]
 fn m3c_init() -> Result<(), &'static str> {
     let hhdm = limine::hhdm_offset().ok_or("hhdm-missing")?;
     pci::enumerate(hhdm);
     Ok(())
+}
+
+/// M6 boot: initialise USB input from the xHCI controller when present.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m6-usb-gate-test"))]
+fn usb_boot() {
+    let Some(hhdm) = limine::hhdm_offset() else {
+        kprintln!("FORGEFRAME: m6 usb controller absent reason=no-hhdm driver=none action=continue");
+        return;
+    };
+    usb::init(hhdm);
 }
 
 /// M5B boot: bring up virtio-net when present. Absent devices and probe or
@@ -773,9 +795,21 @@ fn m3b_init() -> Result<(), &'static str> {
         || cfg!(feature = "m4c-gate-test")
         || cfg!(feature = "m4e-gate-test")
         || cfg!(feature = "m4f-gate-test")
-        || cfg!(feature = "m4f-stress-test");
+        || cfg!(feature = "m4f-stress-test")
+        || cfg!(feature = "m6-usb-gate-test");
+    // Probe the i8042 with bounded timeouts. Machines without it (or with a
+    // silent controller) continue USB-only instead of waiting forever.
+    let i8042_status = crate::i8042::probe();
+    let i8042_present = i8042_status == "ok";
+    kprintln!(
+        "FORGEFRAME: m3b i8042 probe present={} reason={} action={}",
+        if i8042_present { "yes" } else { "no" },
+        i8042_status,
+        if i8042_present { "ps2-and-usb" } else { "continue-usb-only" }
+    );
+    let ps2_mouse = include_mouse && i8042_present;
     // SAFETY: IDT is installed and interrupts are disabled; this is boot.
-    if !unsafe { idt::install_ioapic_gates(include_mouse) } {
+    if !unsafe { idt::install_ioapic_gates(ps2_mouse) } {
         return Err("idt-gates");
     }
     // SAFETY: IDT is installed and interrupts are disabled; this is boot.
@@ -789,7 +823,14 @@ fn m3b_init() -> Result<(), &'static str> {
             return Err("idt-net-gate");
         }
     }
-    let _ = console::init_devices();
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m6-usb-gate-test"))]
+    {
+        // SAFETY: IDT is installed and interrupts are disabled; this is boot.
+        if !unsafe { idt::install_usb_gate() } {
+            return Err("idt-usb-gate");
+        }
+    }
+    let _ = console::init_devices(i8042_present);
     crate::input::init(include_mouse);
     let boot_apic_id = arch::x86_64::cpu::initial_apic_id();
     kprintln!(
@@ -798,13 +839,16 @@ fn m3b_init() -> Result<(), &'static str> {
         idt::IOAPIC_KEYBOARD_VECTOR,
         idt::IOAPIC_COM1_VECTOR
     );
-    if include_mouse {
+    if ps2_mouse {
         if !crate::ps2mouse::init() {
             kprintln!("FORGEFRAME: m4b mouse init failed: continuing with keyboard input only");
         }
     }
-    if !ioapic::init_and_program(&madt, hhdm, boot_apic_id, include_mouse) {
-        return Err("ioapic-programming");
+    if !ioapic::init_and_program(&madt, hhdm, boot_apic_id, ps2_mouse) {
+        if i8042_present {
+            return Err("ioapic-programming");
+        }
+        kprintln!("FORGEFRAME: m3b ioapic route-unavailable reason=no-i8042 action=continue-usb-only");
     }
     Ok(())
 }
@@ -1016,6 +1060,11 @@ fn run_exception_test() {
     m5c_tests::run_gate()
 }
 
+#[cfg(feature = "m6-usb-gate-test")]
+fn run_exception_test() {
+    m6_tests::run_gate()
+}
+
 #[cfg(feature = "m5p-gate-test")]
 fn run_exception_test() {
     m5p_tests::run_gate()
@@ -1069,6 +1118,7 @@ fn run_exception_test() {
     feature = "m5b2-gate-test",
     feature = "m5c-gate-test",
     feature = "m5p-gate-test",
-    feature = "m4f-stress-test"
+    feature = "m4f-stress-test",
+    feature = "m6-usb-gate-test"
 )))]
 fn run_exception_test() {}
