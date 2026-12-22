@@ -373,7 +373,7 @@ the test range. All other numbers are reserved and return `-1`
 | 5 | assigned | `open(path, len, flags)` | `rdi` path, `rsi` length, `rdx` flags: `1` read, `2` write, `4` create, `8` truncate, `16` append, `32` directory (`0` means read-only); M3A read-only RAM files, M3D adds VFS paths and `/disk` read/write/create |
 | 6 | assigned | `close(fd)` | `rdi` fd; M3A, closes RAM/root/`/disk` descriptors; M5A closes pipe ends (releasing one reference and waking the other end) and bound stdio file/pipe slots 0..2; default console slots 0/1 and bad/closed fds return `-1` |
 | 7 | assigned | `readdir(index, buf, len)` | `rdi` index, `rsi` buffer, `rdx` length; M3B legacy `/ram` root listing, kept for M3B gates |
-| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; 320-byte read-only `SysInfo` (M3B's 13 fields, M4F `display_scale_percent`, M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`, stabilisation `serial_dropped`, M5B `net_rx_frames`, `net_tx_frames`, `net_rx_dropped`, `net_bad_checksum`, `net_malformed`, `net_arp_requests`, `net_arp_replies`, `net_arp_cache_hits`, `net_arp_cache_misses`, `net_arp_expired`, `net_fragments_refused`, and M5B-2 `net_link_up`, `net_config_state`, `net_ipv4`, `net_netmask`, `net_gateway`, `net_dns`, `net_dhcp_server`, `net_lease_seconds`, `net_lease_remaining_ticks`, `net_dhcp_enabled`; 40 8-byte fields, no padding) |
+| 8 | assigned | `sysinfo(ptr, len)` | `rdi` buffer, `rsi` length; read-only `SysInfo` is 320 bytes (40 8-byte fields, no padding: M3B's 13 fields, M4F `display_scale_percent`, M5A `wall_time_seconds`, `wall_time_fraction_ticks`, `timezone_offset_minutes`, `wall_time_rtc_valid`, stabilisation `serial_dropped`, M5B `net_rx_frames`, `net_tx_frames`, `net_rx_dropped`, `net_bad_checksum`, `net_malformed`, `net_arp_requests`, `net_arp_replies`, `net_arp_cache_hits`, `net_arp_cache_misses`, `net_arp_expired`, `net_fragments_refused`, and M5B-2 `net_link_up`, `net_config_state`, `net_ipv4`, `net_netmask`, `net_gateway`, `net_dns`, `net_dhcp_server`, `net_lease_seconds`, `net_lease_remaining_ticks`, `net_dhcp_enabled`). Accepts any length from 104 bytes (the first released M3B 13-field size) upward, copies `min(len, 320)` bytes and returns the bytes written (104..320); `-1` when `len < 104`, `-2` bad pointer for the copied range |
 | 9 | planned | `map(size, prot)` | reserved for the later memory slice; returns `-1` today |
 | 10 | assigned (M3D) | `unlink(path, len, 0)` | `rdi` path, `rsi` length; remove a file and free its chain; directories return `-9` |
 | 11 | assigned (M3D) | `mkdir(path, len, 0)` | `rdi` path, `rsi` length; create a directory with `.`/`..`; existing `-7`, missing parent `-5`, read-only `-3` |
@@ -568,13 +568,14 @@ the copy helpers before use.
 | `0x000E` | 14 | `MSG_SHELL_READY` | S -> Comp | Tell the compositor the shell surfaces are ready |
 | `0x000F` | 15 | `MSG_CLIPBOARD_SET` | C -> Comp | Publish UTF-8 text: `arg0 = bytes`, shm `handle` passed with `MSG_FLAG_PASS_HANDLE`, max 4096 bytes |
 | `0x0010` | 16 | `MSG_CLIPBOARD_GET` | C -> Comp | Read text into passed shm `handle`: `arg0 = max bytes`; focused, visible and user-input gated |
+| `0x0011` | 17 | `MSG_SETTINGS_CHANGE` | C -> Comp | M4K Settings request: `arg0 = theme index (0 dark, 1 light, 2 high-contrast)`, `arg1 = accent index 0..7`, `arg2 = wallpaper mode (0 default, 1 solid)`, `arg3 = solid colour 0xRRGGBB` (ignored for default). Accepted only from a focused, visible window after a fresh qualifying user input event (the same grant as clipboard paste); refused requests log `m4k compositor settings refused requester=<pid> reason=unfocused, minimized, no-input or bad-request` and change nothing. Accepted requests save `/disk/etc/settings.cfg`, apply live and broadcast `MSG_THEME` with the new state |
 | `0x8001` | 32769 | `MSG_ACK` | Comp -> C/S | Operation result: `arg0 = window id`, `arg1 = 0` or negative error |
 | `0x8002` | 32770 | `MSG_PEER_GONE` | K -> Comp/C/S | Synthetic notice when the channel peer exits or dies |
 | `0x8003` | 32771 | `MSG_INPUT` | Comp -> C/S | Input event: `arg0 = kind (low 32) / mods (high 32)`, `arg1 = code / value`, `arg2 = dx / dy`, `arg3 = window id` |
 | `0x8004` | 32772 | `MSG_WINDOW_STATE` | Comp -> S | Window-state snapshot message (one per app window, then metadata); shell replies `MSG_SHELL_STATE_ACK` |
 | `0x8005` | 32773 | `MSG_SHELL_DISMISS` | Comp -> S | Close the visible flyout: `arg0 = reason code` |
 | `0x8006` | 32774 | `MSG_SHELL_COMMAND` | Comp -> S | Forward a shell command: `arg0 = 1` Win tap, `2` Quick Settings, `3` Notifications, `4` desktop, `5` Files |
-| `0x8007` | 32775 | `MSG_SHELL_SCREEN` | Comp -> S | Screen geometry: `arg0 = width`, `arg1 = height`, `arg2 = display scale percent` |
+| `0x8007` | 32775 | `MSG_SHELL_SCREEN` | Comp -> S | Screen geometry and startup settings, sent once on `MSG_SHELL_HELLO`: `arg0 = width`, `arg1 = height`, `arg2 = display scale percent`, `arg3 = packed settings (bits 0..7 theme index, bits 8..15 accent index, bit 16 = 1 when loaded from /disk/etc/settings.cfg, 0 for defaults)`, `arg4 = wallpaper colour 0xRRGGBB or 0xFFFF_FFFF for the default wallpaper` |
 | `0x8008` | 32776 | `MSG_SHELL_NOTIFY` | Comp -> S | Forward a test notification from `MSG_TEST_NOTIFY` |
 | `0x8009` | 32777 | `MSG_SHELL_REAP` | Comp -> S | Report a gone client whose windows were removed: `arg0 = pid` |
 | `0x800A` | 32778 | — | — | Unused |
@@ -583,7 +584,7 @@ the copy helpers before use.
 | `0x800D` | 32781 | `MSG_WINDOW_CLOSE_ACK` | C -> Comp | Client owns the close and prompts: `arg0 = window id`; cancels the deadline |
 | `0x800E` | 32782 | `MSG_CLIPBOARD_DATA` | Comp -> C | Clipboard reply: `arg0 = bytes`, `arg1 = owner pid`, `arg2 = generation`; text is written into the requester's shm handle |
 | `0x800F` | 32783 | `MSG_POPUP_DISMISS` | Comp -> C | Close transient popups (context menus): `arg0 = window id` |
-| `0x8010` | 32784 | `MSG_THEME` | Comp -> C/S | Desktop theme changed: `arg0 = 0` dark, `1` light, `2` high-contrast |
+| `0x8010` | 32784 | `MSG_THEME` | Comp -> C/S | Desktop theme changed: `arg0 = 0` dark, `1` light, `2` high-contrast, `arg1 = accent index 0..7`, `arg2 = wallpaper mode (0 default, 1 solid)`, `arg3 = solid colour 0xRRGGBB` |
 
 ### M4B input, focus and window buffer limits
 
@@ -629,10 +630,11 @@ and print nothing; the input ring is 64 events of 32 bytes.
   title bar moves the window; the focused window is drawn with a white border
   (`0x00FFFFFF`) instead of the unfocused orange. Alt+Tab cycles focus and
   raises the next window; Win+D toggles showing the desktop. The compositor
-  keeps only its documented shortcuts: Alt+Tab, Alt+T (interim theme cycle,
-  temporary until a Settings app exists), Win+D, Win+A, Win+N and the reserved
-  `docs/design-language.md` shortcuts Win+E, Win+Left/Right, Win+Up/Down,
-  Win+X and Win+L. No other undocumented shortcuts are claimed. All other Alt
+  keeps only its documented shortcuts: Alt+Tab, Win+D, Win+A, Win+N and the
+  reserved `docs/design-language.md` shortcuts Win+E, Win+Left/Right,
+  Win+Up/Down, Win+X and Win+L. Alt+T is removed (M4K): theme, accent and
+  wallpaper change only through the Settings app (`MSG_SETTINGS_CHANGE`). No
+  other undocumented shortcuts are claimed. All other Alt
   and Win key events, and the modifier state on
   other keys, go to the focused client. A modifier down is buffered until the
   chord is decided: a non-shortcut key flushes the modifier down and then the
@@ -1102,8 +1104,14 @@ and system over-limit refusals and no leaks.
   0..29 are unchanged, M5B-2 appends fields 30..39): offset 240 `net_link_up`,
   248 `net_config_state`, 256 `net_ipv4`, 264 `net_netmask`, 272 `net_gateway`,
   280 `net_dns`, 288 `net_dhcp_server`, 296 `net_lease_seconds`, 304
-  `net_lease_remaining_ticks`, 312 `net_dhcp_enabled`. `SYS_SYSINFO` requires
-  `len >= 320`; shorter buffers return `-1`, invalid pointers `-2`.
+  `net_lease_remaining_ticks`, 312 `net_dhcp_enabled`. **Compatibility
+  (M4K):** `SYS_SYSINFO` accepts any buffer length from 104 bytes (the first
+  released M3B 13-field size) upward, copies `min(len, struct size)` bytes and
+  returns the bytes written, so 152-, 240-, current-size (320) and 512-byte
+  buffers work (returning 152, 240, 320 and 320 after the M5B-2 growth) and
+  callers can detect fields past a shorter kernel struct; lengths below 104
+  return `-1` and invalid pointers `-2` without a partial copy. M4K Settings
+  reads into a 512-byte buffer and checks the returned length.
 - **Syscall error contract and limits.** `SYS_NET_INFO` (38) returns `-1`
   for `len < 536` and `-2` for an invalid or read-only output range, before
   any copy. `SYS_ICMP_ECHO` (39) rejects addresses above 32 bits, payloads over

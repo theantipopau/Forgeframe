@@ -103,7 +103,7 @@ fn check(condition: bool, passed: &mut u64, total: &mut u64) -> bool {
 
 fn ticks() -> u64 {
     let mut info = sys::SysInfo::ZERO;
-    if sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64) == 0 {
+    if sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64) > 0 {
         info.ticks
     } else {
         0
@@ -112,7 +112,7 @@ fn ticks() -> u64 {
 
 fn idle_halts() -> u64 {
     let mut info = sys::SysInfo::ZERO;
-    if sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64) == 0 {
+    if sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64) > 0 {
         info.idle_halts
     } else {
         0

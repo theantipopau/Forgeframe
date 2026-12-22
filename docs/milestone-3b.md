@@ -141,7 +141,9 @@ struct 152 bytes; the original M3B layout was 104 bytes): `free_frames`,
 `shell_restarts`, `max_shell_restarts`, `console_pushed`. The gate's hidden
 `syscheck` command exercises EOF, zero/small lengths and bad user pointers for
 `readdir`, `sysinfo` and console `read` through ring 3 and checks the documented
-negative errors (`0`, `-1`, `-2`) before a valid `sysinfo` returns `0`.
+negative errors (`0`, `-1`, `-2`) before a valid `sysinfo` succeeds (the M3B
+success return was `0`; the M4K compatibility contract returns the bytes
+copied, see [`process-model.md`](process-model.md)).
 
 ## User-space shell
 

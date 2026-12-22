@@ -8,8 +8,9 @@ Builds a fresh clean sample FAT32 disk with no gate fixtures:
   pictures/                            (empty pictures folder)
 Then boots the normal desktop image (~/.config host RTC, 1280x800) and captures
 desktop, Start, Quick Settings, Notifications, Files, Terminal and Editor
-screenshots, plus M4J context and arrow-key focused menu screenshots in dark,
-light and high-contrast themes. A second 1600x1200 boot with
+screenshots, M4J context and arrow-key focused menu screenshots in dark,
+light and high-contrast themes, and M4K Settings screenshots in dark, light
+and high contrast plus the desktop with a non-default accent. A second 1600x1200 boot with
 `forgeframe.scale=200` captures the 200% desktop. Images go to imgs/, and the
 site/assets WebP mirrors are re-encoded losslessly.
 """
@@ -67,6 +68,10 @@ PUBLIC_TAGS = (
     "editor-open",
     "editor-unsaved",
     "desktop-200",
+    "settings-dark",
+    "settings-light",
+    "settings-high-contrast",
+    "desktop-accent",
 ) + tuple(base + suffix for base in CONTEXT_BASES for suffix in CONTEXT_SUFFIXES)
 SITE_WEBPS = {
     "desktop": "desktop.webp",
@@ -90,6 +95,7 @@ def stage_clean_disk() -> None:
         ("files", "m4c-files.elf"),
         ("editor", "editor.elf"),
         ("terminal", "terminal.elf"),
+        ("settings", "settings.elf"),
     ):
         shutil.copyfile(
             os.path.join(ROOT, "build", "user", source),
@@ -177,7 +183,7 @@ def scaled_p(value: int, scale: int) -> int:
 
 
 def scaled_taskbar_geom(w: int, h: int, scale: int) -> dict[str, tuple[int, int]]:
-    total = scaled_p(40, scale) + scaled_p(8, scale) + scaled_p(96, scale) + scaled_p(8, scale) + scaled_p(84, scale)
+    total = scaled_p(40, scale) + scaled_p(8, scale) + scaled_p(96, scale) + scaled_p(8, scale) + scaled_p(128, scale)
     start_x = (w - total) // 2
     ty = h - scaled_p(48, scale)
     by = ty + scaled_p(4, scale)
@@ -339,6 +345,7 @@ def main() -> int:
     g1 = m4c.taskbar_geom(width, height, 1)
     pin_files = (g0["pin0"][0] + 20, g0["pin0"][1] + 20)
     pin_term = (g0["pin1"][0] + 20, g0["pin1"][1] + 20)
+    pin_settings = (g0["pin2"][0] + 20, g0["pin2"][1] + 20)
     pin_term_ctx = (g1["pin1"][0] + 20, g1["pin1"][1] + 20)
     sx, sy = m4c.start_geom(width, height)
     shots: dict[str, str] = {}
@@ -429,6 +436,10 @@ def main() -> int:
         m4j.capture_context_themes(
             driver, "FORGEFRAME: m4e files ", "files-context", "files",
             width, height, shots, checks, files_menu_rect, 24, shared,
+            m4j.files_row_point(docs["notes.txt"][0]),
+            'FORGEFRAME: m4e files menu open kind=context name="notes.txt"',
+            "FORGEFRAME: m4e files menu close reason=escape",
+            0,
         )
         offset = m4i.mark(driver)
         m4j.key(driver, "esc")
@@ -456,6 +467,9 @@ def main() -> int:
         m4j.capture_context_themes(
             driver, "FORGEFRAME: m4i editor ", "editor-context", "editor",
             width, height, shots, checks, m4j.EDITOR_MENU_RECT, 24, shared,
+            m4j.EDITOR_RIGHT,
+            "FORGEFRAME: m4i editor menu open kind=context",
+            "FORGEFRAME: m4i editor menu close reason=escape",
         )
         offset = m4i.mark(driver)
         m4j.key(driver, "esc")
@@ -473,6 +487,9 @@ def main() -> int:
         m4j.capture_context_themes(
             driver, "FORGEFRAME: m4j terminal ", "terminal-context", "terminal",
             width, height, shots, checks, m4j.TERMINAL_MENU_RECT, 24, shared,
+            m4j.TERM_RIGHT,
+            "FORGEFRAME: m4j terminal menu open kind=context",
+            "FORGEFRAME: m4j terminal menu close reason=escape",
         )
         offset = m4i.mark(driver)
         m4j.key(driver, "esc")
@@ -534,6 +551,64 @@ def main() -> int:
             'FORGEFRAME: m4e files copy-result dest="/disk/docs/program copy" bytes=4089446 fsync=0 result=ok',
             60.0,
         )
+
+        # Close Files, then capture the Settings app in dark, light and high
+        # contrast, plus the desktop with a non-default (orange) accent.
+        print("phase: settings screenshots", flush=True)
+        offset = m4i.mark(driver)
+        m4i.click_c(driver, *m4j.FILES_CLOSE)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files close-request state=closing", 10.0)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files window-destroy ret=0", 10.0)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=none name=Files", 10.0)
+        time.sleep(0.3)
+        offset = m4i.mark(driver)
+        m4i.click_c(driver, *pin_settings)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings ready pid=", 15.0)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings theme theme=", 10.0)
+        settings_pid = m4j.find_pid(driver.log()[offset:], r"m4k settings ready pid=(\d+)")
+        for name, tag in (
+            ("dark", "settings-dark"),
+            ("light", "settings-light"),
+            ("high-contrast", "settings-high-contrast"),
+        ):
+            co = m4i.mark(driver)
+            m4i.click_c(driver, *m4j.SETTINGS_THEME_BUTTONS[name])
+            if name == "dark":
+                time.sleep(0.3)
+            else:
+                m4i.must_wait_after(
+                    driver, co,
+                    f"FORGEFRAME: m4k compositor settings changed owner={settings_pid} theme={name} accent=blue wallpaper=default",
+                    10.0,
+                )
+                m4i.must_wait_after(driver, co, "FORGEFRAME: m4k settings save result=", 10.0)
+            time.sleep(0.3)
+            capture_shot(driver, tag, width, height, shots)
+        co = m4i.mark(driver)
+        m4i.click_c(driver, *m4j.SETTINGS_THEME_BUTTONS["dark"])
+        m4i.must_wait_after(
+            driver, co,
+            f"FORGEFRAME: m4k compositor settings changed owner={settings_pid} theme=dark accent=blue wallpaper=default",
+            10.0,
+        )
+        m4i.must_wait_after(driver, co, "FORGEFRAME: m4k settings save result=", 10.0)
+        co = m4i.mark(driver)
+        orange_swatch = (m4j.SETTINGS_ORIGIN[0] + 96 + 4 * 44 + 18, m4j.SETTINGS_ORIGIN[1] + 94)
+        m4i.click_c(driver, *orange_swatch)
+        m4i.must_wait_after(
+            driver, co,
+            f"FORGEFRAME: m4k compositor settings changed owner={settings_pid} theme=dark accent=orange wallpaper=default",
+            10.0,
+        )
+        m4i.must_wait_after(driver, co, "FORGEFRAME: m4k settings save result=", 10.0)
+        co = m4i.mark(driver)
+        m4i.click_c(driver, *m4j.SETTINGS_CLOSE)
+        m4i.must_wait_after(driver, co, "FORGEFRAME: m4k settings closed destroy=0", 10.0)
+        m4i.must_wait_after(
+            driver, co, f"FORGEFRAME: m4a compositor window-destroy owner={settings_pid}", 10.0
+        )
+        time.sleep(0.3)
+        capture_shot(driver, "desktop-accent", width, height, shots)
         if checks.failures != 0:
             raise RuntimeError(f"menu pixel checks failed: {checks.failures}")
     finally:

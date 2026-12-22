@@ -140,13 +140,20 @@ pub const MSG_CLIPBOARD_DATA: u32 = 0x800E;
 /// M4J compositor -> client: close transient popups (context menus).
 pub const MSG_POPUP_DISMISS: u32 = 0x800F;
 /// M4J compositor -> client: desktop theme changed. arg0 = theme index
-/// (0 = dark, 1 = light, 2 = high-contrast).
+/// (0 = dark, 1 = light, 2 = high-contrast), arg1 = accent index,
+/// arg2 = wallpaper mode (0 default, 1 solid), arg3 = solid colour 0xRRGGBB.
 pub const MSG_THEME: u32 = 0x8010;
 /// M4J desktop clipboard service messages (client -> compositor).
 /// SET: arg0 = length, passed handle = shared buffer with the text.
 /// GET: arg0 = maximum length, passed handle = shared buffer to fill.
 pub const MSG_CLIPBOARD_SET: u32 = 15;
 pub const MSG_CLIPBOARD_GET: u32 = 16;
+/// M4K client -> compositor settings change request (next free ID after 16).
+/// arg0 = theme index, arg1 = accent index, arg2 = wallpaper mode
+/// (0 default, 1 solid), arg3 = solid colour 0xRRGGBB.
+pub const MSG_SETTINGS_CHANGE: u32 = 17;
+pub const WALLPAPER_MODE_DEFAULT: u64 = 0;
+pub const WALLPAPER_MODE_SOLID: u64 = 1;
 /// M4J clipboard bound in bytes (one 4 KiB shared page).
 pub const CLIPBOARD_MAX: usize = 4096;
 /// M4J mouse button codes in input events (matches kernel src/input.rs).
@@ -738,9 +745,14 @@ pub fn readdir_raw(index: u64, pointer: u64, length: u64) -> i64 {
     unsafe { syscall3(SYS_READDIR, index, pointer, length) as i64 }
 }
 
+/// Raw sysinfo call. `length` must be at least 104 (the first released M3B
+/// struct size); the kernel copies `min(length, size_of::<SysInfo>())` bytes
+/// and returns the bytes copied, so buffers between 104 bytes and the current
+/// 320-byte struct work with older or newer kernels. Lengths below 104 return
+/// `-1`; bad pointers return `-2`.
 pub fn sysinfo_raw(pointer: *mut SysInfo, length: u64) -> i64 {
     // SAFETY: the caller supplies a writable SysInfo slot; the kernel checks
-    // the pointer and length before copying the fixed structure out.
+    // the pointer and length before copying the bounded range out.
     unsafe { syscall3(SYS_SYSINFO, pointer as u64, length, 0) as i64 }
 }
 

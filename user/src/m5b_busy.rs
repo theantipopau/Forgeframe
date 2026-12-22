@@ -65,7 +65,7 @@ fn sysinfo() -> sys::SysInfo {
         &mut info,
         core::mem::size_of::<sys::SysInfo>() as u64,
     );
-    if result != 0 {
+    if result <= 0 {
         put(b"FORGEFRAME: m5b user sysinfo-failed ret=");
         put_u64(result as u64);
         put(b"\n");

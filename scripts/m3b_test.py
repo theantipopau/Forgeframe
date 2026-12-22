@@ -588,7 +588,7 @@ def run_gate(args: argparse.Namespace) -> int:
         checks.ok(
             "syscheck readdir-eof=0 readdir-zero=-1 readdir-small=-1 readdir-badptr=-2 "
             "sysinfo-short=-1 sysinfo-badptr=-2 console-badptr=-2 console-long=-1 "
-            "valid=0 block9=-1 block7f00=-1 pass=yes" in out,
+            "valid=320 block9=-1 block7f00=-1 pass=yes" in out,
             "readdir, sysinfo and console read reject bad lengths/pointers with documented errors",
         )
 

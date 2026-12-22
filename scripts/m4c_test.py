@@ -45,7 +45,7 @@ LIST_BG = (0x1E, 0x29, 0x37)
 DISABLED = (0x4A, 0x55, 0x65)
 ACCENT = (0x4C, 0x9A, 0xFF)
 FOCUS = (0xFF, 0xFF, 0xFF)
-SELECTION = (0x2F, 0x6F, 0xBF)
+SELECTION = ACCENT  # M4K: default accent drives selection
 
 TYPE_CODES = {
     "f": "f",
@@ -88,14 +88,17 @@ def generate_scratch(path: str) -> None:
 
 
 def taskbar_geom(w: int, h: int, run_n: int = 4) -> dict[str, tuple[int, int]]:
-    total = 40 + 8 + 96 + 8 + 84
+    # M4K: three pinned taskbar buttons (Files, Terminal, Settings).
+    pinned_w = 3 * 40 + 2 * 4
+    total = 40 + 8 + 96 + 8 + pinned_w
     if run_n > 0:
         total += 8 + run_n * 40 + (run_n - 1) * 4
-    start_x = (w - total) // 2
+    qs_x_guess = w - 8 - 64 - 4 - 40 - 4 - 64
+    start_x = min((w - total) // 2, qs_x_guess - 8 - total)
     ty = h - 48
     by = ty + 4
     pin_x = start_x + 40 + 8 + 96 + 8
-    run_x = start_x + 40 + 8 + 96 + 8 + 84 + 8
+    run_x = start_x + 40 + 8 + 96 + 8 + pinned_w + 8
     clock_x = w - 8 - 64
     notif_x = clock_x - 4 - 40
     qs_x = notif_x - 4 - 64
@@ -105,6 +108,7 @@ def taskbar_geom(w: int, h: int, run_n: int = 4) -> dict[str, tuple[int, int]]:
         "search": (start_x + 48, ty + 8),
         "pin0": (pin_x, by),
         "pin1": (pin_x + 44, by),
+        "pin2": (pin_x + 88, by),
         "clock": (clock_x, by),
         "notif": (notif_x, by),
         "qs": (qs_x, by),
@@ -260,9 +264,14 @@ def check_taskbar_initial(checks: m4a.Checks, w: int, h: int, px: bytes) -> None
     expect("taskbar body below border is color_surface", 8, ty + 1, SURFACE)
     expect("taskbar bottom row is color_surface", 8, h - 1, SURFACE)
     expect("taskbar left margin blank surface", 8, ty + 20, SURFACE)
-    checks.ok(g["total"][0] == 416, f"centre group width is 416 px at {w}x{h} (got {g['total'][0]})")
+    checks.ok(g["total"][0] == 460, f"centre group width is 460 px at {w}x{h} (got {g['total'][0]})")
     expect("Start button normal background", start[0] + 4, start[1] + 20, SURFACE)
-    expect("Start mark glyph pixel", start[0] + 16, start[1] + 15, TEXT)
+    expect("Start mark glyph pixel uses the accent tint", start[0] + 16, start[1] + 15, ACCENT)
+    pin2 = g["pin2"]
+    checks.ok(
+        count_region(px, w, (pin2[0], pin2[1], 40, 40), TEXT) > 20,
+        "Settings pinned button draws its glyph in color_text",
+    )
     expect("Search button fill color_surface_alt", search[0] + 48, search[1] + 4, SURFACE_ALT)
     expect("Search button 1 px border", search[0] + 48, search[1], THEME_BORDER)
     search_rect = (search[0], search[1], 96, 32)

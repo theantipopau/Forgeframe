@@ -31,6 +31,7 @@ def main() -> int:
     parser.add_argument("--terminal", required=True, help="built Terminal ELF")
     parser.add_argument("--helper", required=True, help="small ELF helper program")
     parser.add_argument("--probe", required=True, help="clipboard-privacy probe ELF")
+    parser.add_argument("--settings", required=True, help="built Settings ELF")
     parser.add_argument("--out-dir", required=True, help="output staging directory")
     args = parser.parse_args()
     for label, path in (
@@ -39,6 +40,7 @@ def main() -> int:
         ("Terminal", args.terminal),
         ("Helper", args.helper),
         ("Probe", args.probe),
+        ("Settings", args.settings),
     ):
         if not os.path.isfile(path):
             raise SystemExit(f"missing {label} ELF: {path}")
@@ -50,6 +52,7 @@ def main() -> int:
     shutil.copyfile(args.files, os.path.join(out, "bin", "files"))
     shutil.copyfile(args.editor, os.path.join(out, "bin", "editor"))
     shutil.copyfile(args.terminal, os.path.join(out, "bin", "terminal"))
+    shutil.copyfile(args.settings, os.path.join(out, "bin", "settings"))
     docs = os.path.join(out, "docs")
     with open(os.path.join(docs, "sample.txt"), "wb") as handle:
         handle.write(b"alpha\nbeta\ngamma\n")

@@ -58,7 +58,7 @@ pub fn from_sysinfo() -> i64 {
         &mut info,
         core::mem::size_of::<crate::sys::SysInfo>() as u64,
     );
-    if result == 0 && matches!(info.display_scale_percent, 100 | 125 | 150 | 200) {
+    if result > 0 && matches!(info.display_scale_percent, 100 | 125 | 150 | 200) {
         info.display_scale_percent as i64
     } else {
         100

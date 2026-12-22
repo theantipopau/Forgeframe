@@ -127,10 +127,9 @@ implementation may pick names, but the gate must prove the behaviour.
    - A lone Win press and release (no other key held and no Win shortcut fired)
      toggles Start. Win+A toggles Quick Settings and Win+N toggles the
      notification flyout. Win+D closes any open flyout. Win+E, Win+arrows,
-     Win+X and Win+L keep their existing behaviour. Alt+T cycles dark, light
-     and high-contrast themes as an interim shortcut, temporary until a
-     Settings app exists; the compositor consumes it and never sends it to an
-     app. No other undocumented shortcuts are claimed.
+     Win+X and Win+L keep their existing behaviour. Theme, accent and
+     wallpaper changes come from the Settings app (M4K), not from a keyboard
+     shortcut. No other undocumented shortcuts are claimed.
 6. **Wall-clock source.** The taskbar clock and calendar need local wall time.
    The kernel exposes wall time through `SYS_SYSINFO` (M5A: `wall_time_seconds`,
    `wall_time_fraction_ticks`, `timezone_offset_minutes`,
@@ -163,6 +162,7 @@ The shell has one open-surface state: `Closed`, `Start`, `QuickSettings` or
 | Win+D | no-op | close (`shortcut`), toggle desktop | n/a |
 | Taskbar app button | launch or activate | Start closes (`launch`), then launch/activate; panel closes (`taskbar`), then launch/activate | same |
 | App activated in Start | n/a | close Start (`launch`), then launch | n/a |
+| Quick Settings Settings link | n/a | n/a | closes Quick Settings (`link`), then launches Settings |
 
 Close reasons:
 
@@ -176,6 +176,7 @@ Close reasons:
 | `launch` | Start closed because a taskbar app button or Start result was activated |
 | `shortcut` | Win tap closed Start, Win+A/N closed that panel, or Win+D closed a flyout |
 | `taskbar` | Taskbar app button clicked while Quick Settings or Notifications was open |
+| `link` | Quick Settings Settings link activated |
 
 - Opening a flyout draws it completely and sends one full-surface damage
   update. Hover, pressed and focus changes damage only the changed controls.
@@ -258,8 +259,9 @@ use these formats and do not redefine them.
 ## Out of scope for M4C
 
 Real network, audio and power actions; app-to-shell notification protocol;
-toast banners; notification badges/sounds; user theme or accent switching;
-display-scale setting UI; searching files or settings; window controls, snap
+toast banners; notification badges/sounds; display-scale and time-zone
+setting UI (Settings shows them read-only as boot options; M4K covers theme,
+accent and wallpaper); searching files or settings; window controls, snap
 layouts and drag-to-snap; widgets; blur, transparency and shadows; start menu
 app grid editing; touch and gestures.
 
@@ -282,8 +284,9 @@ screenshots to check:
   clock, shows the notification row, row dismissal and Clear all produce the
   empty state and defined focus result;
 - Alt+Tab while a flyout is open closes it with reason `focus`;
-- Alt+T cycles dark, light and high-contrast themes without reaching an app
-  (interim shortcut, temporary until a Settings app exists);
+- the Quick Settings Settings link closes Quick Settings with reason `link`
+  and launches Settings; the M4K gate covers Settings, live theme/accent/
+  wallpaper changes, authorisation refusals, persistence and malformed files;
 - clicking a taskbar app button while a flyout is open closes it with reason
   `taskbar` or `launch` and performs the app action;
 - a running app window gets a taskbar button; clicking activates and

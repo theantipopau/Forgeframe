@@ -97,19 +97,54 @@ high for a `w x h` client buffer. Client content starts at outer
   minimise and window teardown clear it. Refused reads log
   `FORGEFRAME: m4j clipboard refused action=get requester=<pid> reason=unfocused|minimized|no-input`,
   close the passed handle and return an empty `MSG_CLIPBOARD_DATA` reply.
-- **Theme selector:** Alt+T cycles dark, light and high-contrast themes. The
-  compositor logs `FORGEFRAME: m4j compositor theme index=<0|1|2> name=<dark|light|high-contrast>`,
-  sends `MSG_THEME` (`0x8010`, arg0 = theme index) to each window owner and
-  repaints its own chrome; the shell and apps redraw in the new theme. The
-  wallpaper follows the theme (dark or light wallpaper; high contrast uses a
-  plain solid `color_bg` from the high-contrast tokens, no pattern). The switch
-  redraws the whole screen once, then returns to idle with 0 pixels copied.
-  Alt+T is an interim shortcut, temporary until a Settings app exists, and is
-  consumed by the compositor so apps never receive it. Context menus in Files,
-  Editor and Terminal all draw from one shared token source (`Theme::menu_fill`,
-  `menu_border`, `menu_selection`, `menu_selection_text`); high-contrast focus
-  matches list selection (yellow fill with black text). Rounded window corners
-  clip only the window and leave the pixels behind them untouched.
+- **Theme, accent and wallpaper (M4K Settings app):** Alt+T is removed. The
+  Settings app (`/disk/bin/settings`) changes the theme, accent and wallpaper
+  live by sending `MSG_SETTINGS_CHANGE` (`17`, the next free client message ID
+  after `MSG_CLIPBOARD_GET = 16`; the ID table in
+  `docs/process-model.md` lists row 17). `arg0` = theme index
+  (`0` dark, `1` light, `2` high contrast), `arg1` = accent index `0..7`,
+  `arg2` = wallpaper mode (`0` default, `1` solid), `arg3` = solid colour
+  `0xRRGGBB` (ignored for default). The compositor accepts a request only from
+  a focused, visible window after a fresh qualifying user input event (the same
+  rule and grant as clipboard paste); focus changes, minimise, window teardown
+  and desktop toggle clear the grant. Refused requests log
+  `FORGEFRAME: m4k compositor settings refused requester=<pid> reason=unfocused|minimized|no-input|bad-request`
+  and change nothing. Accepted requests log
+  `FORGEFRAME: m4k compositor settings changed owner=<pid> theme=<name> accent=<token> wallpaper=<default|#rrggbb>`
+  and `FORGEFRAME: m4j compositor theme index=<0|1|2> name=<dark|light|high-contrast>`,
+  apply the change, repaint the screen once and broadcast `MSG_THEME`
+  (`0x8010`) to every window owner and the shell: `arg0` = theme index,
+  `arg1` = accent index, `arg2` = wallpaper mode, `arg3` = solid colour.
+  New windows also receive the current full state right after creation. The
+  shell and apps redraw in the new theme. The wallpaper follows the theme
+  (dark or light wallpaper for default, a solid colour for solid mode; high
+  contrast uses a plain solid `color_bg`, no pattern, ignoring the wallpaper
+  choice). The switch redraws the whole screen once, then returns to idle with
+  0 pixels copied. Context menus in Files, Editor and Terminal all draw from
+  one shared token source (`Theme::menu_fill`, `menu_border`, `menu_selection`,
+  `menu_selection_text`); high-contrast focus matches list selection (yellow
+  fill with black text). Rounded window corners clip only the window and leave
+  the pixels behind them untouched. Accent tokens reach focus borders, list
+  and menu selection, primary buttons and the Start mark tint; high contrast
+  ignores the accent and draws the Start mark in `color_text`.
+- **Settings persistence:** accepted changes are saved by the Settings app to
+  `/disk/etc/settings.cfg` (creating `etc` if needed) as plain UTF-8
+  `key=value` lines: `theme=dark|light|high-contrast`, `accent=#rrggbb` (must
+  match one of the eight accent tokens), `wallpaper=default|#rrggbb`. The file
+  is bounded to 256 bytes and written to `settings.cfg.tmp`, fsynced, then
+  renamed over `settings.cfg`. The compositor loads it at startup and carries
+  the loaded values (with their file/defaults source) in the shell's startup
+  screen message, so both compositor and shell apply the persisted settings at
+  startup without a second blocking disk read.
+  It is untrusted input: unknown keys are ignored, invalid values keep the
+  default and log `invalid key=<k> reason=<r> action=default`, oversize or
+  non-UTF-8 files are rejected with defaults and log
+  `rejected reason=too-large|not-utf8 action=defaults`. Startup logs
+  `FORGEFRAME: m4k compositor settings source=file|defaults theme=<name> accent=<token> wallpaper=<default|#rrggbb>`
+  (same with `shell` in place of `compositor`). If `/disk` is missing, dirty
+  or read-only, Settings still applies changes live for the session and shows
+  `Settings will not be saved: <reason>` (logged as `m4k settings save
+  result=failed reason=<reason> code=<n>` and `m4k settings warning text=...`).
 - **Shared clipboard service:** the compositor owns the only clipboard copy:
   plain UTF-8 text up to 4096 bytes with an explicit owner pid. Apps publish
   with `MSG_CLIPBOARD_SET` (arg0 = length, one 4 KiB shm handle passed with

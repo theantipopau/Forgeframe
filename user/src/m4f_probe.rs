@@ -96,7 +96,7 @@ fn tick_now() -> u64 {
         &mut info,
         core::mem::size_of::<sys::SysInfo>() as u64,
     );
-    if result == 0 {
+    if result > 0 {
         info.ticks
     } else {
         0

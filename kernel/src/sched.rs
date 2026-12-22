@@ -2568,17 +2568,22 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
     let pointer = frame.rdi;
     let length = frame.rsi;
     let size = core::mem::size_of::<process::SysInfo>() as u64;
-    if length < size {
+    let min_size = process::SYSINFO_MIN_BYTES as u64;
+    if length < min_size {
         kprintln!(
             "FORGEFRAME: m3b sysinfo refused pid={} reason=short-buffer len={} need={} ret=-1",
             pid,
             length,
-            size
+            min_size
         );
         return E_INVALID_ARGUMENT;
     }
+    // M4K compatibility: accept any buffer from the first released 13-field
+    // size (104 bytes) upward, copy min(len, struct size) and return the
+    // bytes written so callers can detect fields past a shorter kernel struct.
+    let copy_len = if length < size { length } else { size };
     let root = pcb_ref(slot).root;
-    if let Err(reason) = process::validate_user_write(root, pointer, size) {
+    if let Err(reason) = process::validate_user_write(root, pointer, copy_len) {
         kprintln!(
             "FORGEFRAME: m3b sysinfo refused pid={} reason={} ptr=0x{:016x} len={} ret=-2",
             pid,
@@ -2638,7 +2643,10 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
     // SAFETY: SysInfo is repr(C) with 40 plain 8-byte fields (320 bytes) and
     // no padding; the pointer is valid for the duration of this copy.
     let bytes = unsafe {
-        core::slice::from_raw_parts(&info as *const process::SysInfo as *const u8, size as usize)
+        core::slice::from_raw_parts(
+            &info as *const process::SysInfo as *const u8,
+            copy_len as usize,
+        )
     };
     if let Err(reason) = process::copy_to_user_in_root(root, pointer, bytes) {
         kprintln!(
@@ -2650,7 +2658,7 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
         );
         return E_BAD_POINTER;
     }
-    0
+    copy_len
 }
 
 /// M5B-2 network syscalls. Validates every user pointer and argument before

@@ -727,7 +727,7 @@ fn validate_and_build(
 fn current_ticks() -> u64 {
     let mut info = sys::SysInfo::ZERO;
     let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
-    if result == 0 {
+    if result > 0 {
         info.ticks
     } else {
         0
@@ -3391,10 +3391,13 @@ fn dispatch_message(client: &WindowClient, theme: &mut Theme, message: &sys::Mes
         return D_ACK;
     }
     if message.kind == sys::MSG_THEME {
-        *theme = theme::from_index(message.arg0).scaled(scale::percent());
+        *theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
+        let token = theme::accent_token(message.arg1 as usize);
         log_begin();
         put(b"theme name=");
         put(theme.name.as_bytes());
+        put(b" accent=");
+        put(token.name.as_bytes());
         put(b"\r\n");
         return D_FULL;
     }

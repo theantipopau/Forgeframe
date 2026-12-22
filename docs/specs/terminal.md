@@ -49,8 +49,10 @@ pinned Terminal shortcut on desktop disks that include the binary.
   bottom. An empty clipboard does not change the line and shows
   `Clipboard is empty`. When Terminal exits its clipboard ownership is
   cleared by the compositor.
-- `Ctrl+C` keeps command semantics: it cancels the current input line and does
-  not interrupt a process. Ctrl+A/X/S/Z/Y stay inactive in Terminal.
+- `Ctrl+C` keeps command semantics today: it cancels the current input line and
+  does not interrupt a process. Ctrl+A/X/S/Z/Y stay inactive in Terminal. When
+  disk programs run through pipes (see [`terminal-programs.md`](terminal-programs.md))
+  Ctrl+C also kills the direct child and shows `killed: killed-by-parent`.
 - **Context menu:** right-click in the Terminal client opens a three-item
   menu (Copy, Paste, Clear) drawn with the shared toolkit `ContextMenu`
   component and theme tokens. Up/Down moves the highlight, Enter activates,
@@ -70,9 +72,10 @@ pinned Terminal shortcut on desktop disks that include the binary.
   line as `/disk/bin/args` (and `exit status <n>` for `exit=<n>`). Other disk
   programs still run through `SYS_SPAWN`/`SYS_WAIT`; their child output goes to
   the kernel console.
-- A kernel pseudo-terminal or stdin/stdout routing message is requested from
-  the kernel owner so arbitrary `/disk/bin` programs can read input and write
-  into the Terminal window.
+- The design for running `/disk/bin` programs with pipes, stdio redirection,
+  non-blocking window service, bounded output, Ctrl+C direct-child kill and
+  crash status decoding is in [`terminal-programs.md`](terminal-programs.md)
+  (document only, with the kernel request for `wait_event` at syscall 34).
 
 ## Close protocol
 

@@ -119,7 +119,10 @@ labels and the recommended area are replaced by a results list starting at
      for `-5`, otherwise `Could not start (code <code>)`.
 - The M4C disk image has no binaries for the six pinned app paths, so the
   failure path is the normal one until those apps ship. The failure path is
-  how the gate produces a notification.
+  how the gate produces a notification. M4K ships `/disk/bin/settings`, so
+  activating `Settings` from Start (or its taskbar pin) opens the Settings
+  window instead of `Not installed yet`; Browser and Photos still use the
+  failure path.
 
 ## Logs
 

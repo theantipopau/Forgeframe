@@ -1434,7 +1434,7 @@ if ! python scripts/screenshot.py \
     echo "M3C NORMAL SYSCALL CHECK: FAIL (normal image shell probe failed)"
     NORMAL_SYSCALL_FAIL=1
 fi
-if ! grep -q "valid=0 block9=-1 block7f00=-1 pass=yes" $RUN_DIR/m3c-normal-syscall9.log 2>/dev/null; then
+if ! grep -q "valid=320 block9=-1 block7f00=-1 pass=yes" $RUN_DIR/m3c-normal-syscall9.log 2>/dev/null; then
     echo "M3C NORMAL SYSCALL CHECK: FAIL (syscalls 9 and 0x7F00 were not both rejected with invalid argument)"
     NORMAL_SYSCALL_FAIL=1
 fi
@@ -1960,6 +1960,29 @@ echo ""
 echo "M4J GATE: PASS (shared clipboard Editor/Terminal and owner exit; Files/Editor/Terminal context menus with mouse and keyboard and screenshots; Editor shortcuts and Save As; Terminal Ctrl+V paste and Ctrl+C cancel-line; central file associations and unsupported message; focus isolation; no leak errors; host FAT32 check)"
 echo ""
 echo "M4J: PASS (desktop usability, screenshots, host FAT32 checks)"
+
+# ---------------------------------------------------------------------------
+# M4K: Settings app (live theme/accent/wallpaper, auth, persistence,
+# malformed fixtures, read-only warning, idle 0 pixels, host FAT32 check).
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4K Settings gate: QMP flow, live pixel checks, persistence and malformed fixtures =="
+python -u scripts/m4k_test.py \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --log-prefix "$RUN_DIR/m4k-gate" \
+    --png-prefix "$RUN_DIR/screenshots/m4k-gate" \
+    --scratch "$RUN_DIR/m4k-scratch.img" \
+    --timeout 120
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4K GATE: FAIL (see $RUN_DIR/m4k-gate*.log, $RUN_DIR/m4k-gate.log-fat32.json and $RUN_DIR/screenshots/m4k-gate/)"
+    exit 1
+fi
+echo ""
+echo "M4K GATE: PASS (Settings from Start, taskbar pin and Quick Settings link; live theme/accent/wallpaper pixel checks including high-contrast accent ignore; accent on focus border, selection, primary buttons and Start mark; compositor refuses unfocused/no-input/minimised requests; saved file persists on warm reboot; wiped file gives defaults; bad UTF-8, oversize, unknown keys and bad colours fall back; dirty read-only volume warns and still applies live; idle 0 pixels; host FAT32 check; no leaks)"
+echo ""
+echo "M4K: PASS (Settings app, persistence, authorisation, host FAT32 check)"
 
 # M4H: window close protocol, Terminal app, Files close confirmation and the
 # bounded non-responsive close timeout.

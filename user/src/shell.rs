@@ -16,6 +16,8 @@
 mod sys;
 #[path = "ui/mod.rs"]
 mod ui;
+#[path = "settings_core.rs"]
+mod settings_core;
 
 use core::arch::global_asm;
 use ui::draw::{Canvas, Rect};
@@ -41,6 +43,12 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 const BASE_THEME: Theme = theme::DARK;
 
 static mut SCALED_THEME: Theme = theme::DARK;
+static mut SHELL_THEME_INDEX: u64 = 0;
+
+fn shell_theme_index() -> u64 {
+    // SAFETY: single-threaded shell process.
+    unsafe { *core::ptr::addr_of!(SHELL_THEME_INDEX) }
+}
 
 const SURF_TASKBAR: u8 = 1;
 const SURF_START: u8 = 2;
@@ -61,11 +69,15 @@ const CTRL_TASKBAR_START: i32 = 200;
 const CTRL_TASKBAR_SEARCH: i32 = 201;
 const CTRL_TASKBAR_PINNED0: i32 = 202;
 const CTRL_TASKBAR_PINNED1: i32 = 203;
+const CTRL_TASKBAR_PINNED2: i32 = 204;
+/// M4K: three pinned taskbar buttons (Files, Terminal, Settings).
+const TASKBAR_PINNED_COUNT: usize = 3;
 const CTRL_TASKBAR_RUN_BASE: i32 = 210;
 const CTRL_TASKBAR_QS: i32 = 230;
 const CTRL_TASKBAR_NOTIF: i32 = 231;
 const CTRL_TASKBAR_CLOCK: i32 = 232;
 const CTRL_QS_DND: i32 = 303;
+const CTRL_QS_SETTINGS: i32 = 304;
 const CTRL_NOTIF_CLEAR: i32 = 320;
 const CTRL_NOTIF_ROW_BASE: i32 = 340;
 
@@ -687,7 +699,7 @@ fn clock_from_sysinfo(info: &sys::SysInfo) -> Clock {
 fn clock_now() -> Clock {
     let mut info = sys::SysInfo::ZERO;
     let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
-    if result == 0 {
+    if result > 0 {
         return clock_from_sysinfo(&info);
     }
     let z = EPOCH_DAYS_2026_12_17;
@@ -705,13 +717,13 @@ fn clock_now() -> Clock {
 fn clock_is_valid() -> bool {
     let mut info = sys::SysInfo::ZERO;
     let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
-    result == 0 && info.wall_time_rtc_valid != 0
+    result > 0 && info.wall_time_rtc_valid != 0
 }
 
 fn clock_offset_minutes() -> i64 {
     let mut info = sys::SysInfo::ZERO;
     let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
-    if result == 0 {
+    if result > 0 {
         info.timezone_offset_minutes
     } else {
         0
@@ -738,7 +750,7 @@ fn log_clock_update(clock: &Clock) {
 fn ticks_until_next_minute() -> u64 {
     let mut info = sys::SysInfo::ZERO;
     let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
-    if result != 0 || info.tick_hz == 0 {
+    if result <= 0 || info.tick_hz == 0 {
         return 0;
     }
     let hz = info.tick_hz;
@@ -1336,19 +1348,35 @@ fn taskbar_surface() -> Surface {
     st().surfaces[(SURF_TASKBAR - 1) as usize]
 }
 
+fn taskbar_pinned_width() -> i64 {
+    p(40) * TASKBAR_PINNED_COUNT as i64 + p(4) * (TASKBAR_PINNED_COUNT as i64 - 1)
+}
+
 fn taskbar_center_total(run_n: i64) -> i64 {
-    let mut total = p(40) + p(8) + p(96) + p(8) + p(84);
+    let mut total = p(40) + p(8) + p(96) + p(8) + taskbar_pinned_width();
     if run_n > 0 {
         total += p(8) + run_n * p(40) + (run_n - 1) * p(4);
     }
     total
 }
 
+/// Left edge of the centred taskbar group. It is clamped so the group keeps an
+/// 8 px gap before the tray even at 800x600 with four running app buttons.
+fn taskbar_center_start(w: i64, total: i64) -> i64 {
+    let centered = (w - total) / 2;
+    let limit = w - p(184) - p(8) - total;
+    if centered > limit {
+        limit
+    } else {
+        centered
+    }
+}
+
 fn pinned_button_rect(index: usize) -> Rect {
     let s = taskbar_surface();
     let run_n = unpinned_run_count();
     let total = taskbar_center_total(run_n as i64);
-    let start_x = (s.w - total) / 2;
+    let start_x = taskbar_center_start(s.w, total);
     let pinned_x = start_x + p(40) + p(8) + p(96) + p(8);
     Rect::new(pinned_x + (index as i64) * p(44), p(4), p(40), p(40))
 }
@@ -1357,7 +1385,7 @@ fn taskbar_start_rect() -> Rect {
     let s = taskbar_surface();
     let run_n = unpinned_run_count();
     let total = taskbar_center_total(run_n as i64);
-    let start_x = (s.w - total) / 2;
+    let start_x = taskbar_center_start(s.w, total);
     Rect::new(start_x, p(4), p(40), p(40))
 }
 
@@ -1370,8 +1398,8 @@ fn taskbar_run_rect(index: usize) -> Rect {
     let s = taskbar_surface();
     let run_n = unpinned_run_count();
     let total = taskbar_center_total(run_n as i64);
-    let start_x = (s.w - total) / 2;
-    let x = start_x + p(40) + p(8) + p(96) + p(8) + p(84) + p(8);
+    let start_x = taskbar_center_start(s.w, total);
+    let x = start_x + p(40) + p(8) + p(96) + p(8) + taskbar_pinned_width() + p(8);
     let _ = s;
     Rect::new(x + (index as i64) * p(44), p(4), p(40), p(40))
 }
@@ -1391,10 +1419,20 @@ fn taskbar_qs_rect() -> Rect {
     Rect::new(notif.x - p(4) - p(64), p(4), p(64), p(40))
 }
 
+/// Map a taskbar pinned slot (0..3) to its Start pinned app index. M4K adds
+/// Settings (PINNED index 5) as the third taskbar button.
+fn taskbar_pinned_app(slot: usize) -> usize {
+    match slot {
+        0 => 0,
+        1 => 1,
+        _ => 5,
+    }
+}
+
 fn pinned_index_for_name(name: &[u8]) -> Option<usize> {
     let mut i = 0usize;
-    while i < 2 {
-        if label_eq_ci(name, PINNED[i].label) {
+    while i < TASKBAR_PINNED_COUNT {
+        if label_eq_ci(name, PINNED[taskbar_pinned_app(i)].label) {
             return Some(i);
         }
         i += 1;
@@ -1404,7 +1442,7 @@ fn pinned_index_for_name(name: &[u8]) -> Option<usize> {
 
 fn pinned_running_group(index: usize) -> Option<usize> {
     let s = st();
-    let label = PINNED[index].label;
+    let label = PINNED[taskbar_pinned_app(index)].label;
     let mut i = 0usize;
     while i < s.group_count as usize {
         let g = s.groups[i];
@@ -1459,6 +1497,8 @@ fn taskbar_control_rect(ctrl: i32) -> Rect {
         pinned_button_rect(0)
     } else if ctrl == CTRL_TASKBAR_PINNED1 {
         pinned_button_rect(1)
+    } else if ctrl == CTRL_TASKBAR_PINNED2 {
+        pinned_button_rect(2)
     } else if ctrl == CTRL_TASKBAR_QS {
         taskbar_qs_rect()
     } else if ctrl == CTRL_TASKBAR_NOTIF {
@@ -1527,7 +1567,12 @@ fn draw_taskbar(canvas: &mut Canvas) {
             button_fill(start_hover, start_pressed, start_open),
         );
     }
-    draw_icon(canvas, 7, start.x + p(12), start.y + p(12), 16, th().color_text, false);
+    let start_tint = if shell_theme_index() == 2 {
+        th().color_text
+    } else {
+        th().color_accent
+    };
+    draw_icon(canvas, 7, start.x + p(12), start.y + p(12), 16, start_tint, false);
     if start_open {
         draw_accent_bar(canvas, start);
     }
@@ -1555,7 +1600,7 @@ fn draw_taskbar(canvas: &mut Canvas) {
 
     // Pinned buttons.
     let mut pi = 0usize;
-    while pi < 2 {
+    while pi < TASKBAR_PINNED_COUNT {
         let ctrl = CTRL_TASKBAR_PINNED0 + pi as i32;
         let rect = pinned_button_rect(pi);
         let hovered = is_hover(SURF_TASKBAR, ctrl);
@@ -1570,7 +1615,7 @@ fn draw_taskbar(canvas: &mut Canvas) {
                 button_fill(hovered, pressed, false),
             );
         }
-        draw_icon(canvas, PINNED[pi].icon, rect.x + p(8), rect.y + p(8), 24, th().color_text, false);
+        draw_icon(canvas, PINNED[taskbar_pinned_app(pi)].icon, rect.x + p(8), rect.y + p(8), 24, th().color_text, false);
         if let Some(gi) = pinned_running_group(pi) {
             let focused = st().groups[gi].focused;
             if focused {
@@ -2038,9 +2083,15 @@ fn qs_tile_rect(index: usize) -> Rect {
     Rect::new(col, row, p(172), p(64))
 }
 
+fn qs_settings_rect() -> Rect {
+    Rect::new(p(280), p(8), p(88), p(24))
+}
+
 fn qs_control_rect(ctrl: i32) -> Rect {
     if ctrl == CTRL_QS_DND {
         qs_tile_rect(3)
+    } else if ctrl == CTRL_QS_SETTINGS {
+        qs_settings_rect()
     } else {
         Rect::EMPTY
     }
@@ -2052,6 +2103,33 @@ fn draw_qs(canvas: &mut Canvas) {
     canvas.stroke_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_border);
     draw_text_at(canvas, p(16), p(16), b"Quick Settings", th().font_scale_body, th().color_text);
     let s = st();
+    // M4K: Settings link in the header.
+    {
+        let rect = qs_settings_rect();
+        let hovered = is_hover(SURF_QS, CTRL_QS_SETTINGS);
+        let pressed = is_pressed(SURF_QS, CTRL_QS_SETTINGS);
+        let fill = if pressed {
+            th().color_pressed
+        } else if hovered {
+            th().color_hover
+        } else {
+            th().color_button
+        };
+        canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
+        canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+        let text_color = if pressed { th().color_button_text } else { th().color_button_text };
+        let label = b"Settings";
+        let text_w = font::text_width(font(), label, th().font_scale_body);
+        let tx = rect.x + (rect.w - text_w) / 2;
+        let ty = rect.y + (rect.h - font::CELL_HEIGHT * th().font_scale_body) / 2;
+        let old = canvas.clip();
+        canvas.set_clip(rect);
+        font::draw_text(canvas, font(), tx, ty, label, th().font_scale_body, text_color);
+        canvas.set_clip(old);
+        if s.qs_focus == CTRL_QS_SETTINGS {
+            draw_focus_ring(canvas, rect, th().radius_md);
+        }
+    }
 
     // Network (disabled).
     draw_qs_tile(canvas, 0, b"Network", b"Unavailable", false, false, true, 9);
@@ -2340,6 +2418,9 @@ fn taskbar_hit(lx: i64, ly: i64) -> i32 {
     if pinned_button_rect(1).contains(lx, ly) {
         return CTRL_TASKBAR_PINNED1;
     }
+    if pinned_button_rect(2).contains(lx, ly) {
+        return CTRL_TASKBAR_PINNED2;
+    }
     let run_n = unpinned_run_count();
     let mut i = 0usize;
     while i < run_n {
@@ -2394,6 +2475,8 @@ fn start_hit(lx: i64, ly: i64) -> i32 {
 fn qs_hit(lx: i64, ly: i64) -> i32 {
     if qs_tile_rect(3).contains(lx, ly) {
         CTRL_QS_DND
+    } else if qs_settings_rect().contains(lx, ly) {
+        CTRL_QS_SETTINGS
     } else {
         -1
     }
@@ -2506,7 +2589,7 @@ fn on_pointer_down(surface_id: u8, lx: i64, ly: i64) {
         set_start_focus(FOCUS_SEARCH);
         return;
     }
-    if surface_id == SURF_QS && ctrl != CTRL_QS_DND {
+    if surface_id == SURF_QS && ctrl != CTRL_QS_DND && ctrl != CTRL_QS_SETTINGS {
         return;
     }
     if surface_id == SURF_NOTIF && ctrl < 0 {
@@ -3097,8 +3180,8 @@ fn activate_control(surface_id: u8, ctrl: i32) {
             } else {
                 open_start(b"search");
             }
-        } else if ctrl == CTRL_TASKBAR_PINNED0 || ctrl == CTRL_TASKBAR_PINNED1 {
-            let pin = if ctrl == CTRL_TASKBAR_PINNED0 { 0 } else { 1 };
+        } else if ctrl == CTRL_TASKBAR_PINNED0 || ctrl == CTRL_TASKBAR_PINNED1 || ctrl == CTRL_TASKBAR_PINNED2 {
+            let pin = (ctrl - CTRL_TASKBAR_PINNED0) as usize;
             let open = st().open;
             if let Some(gi) = pinned_running_group(pin) {
                 let owner = st().groups[gi].owner;
@@ -3116,7 +3199,7 @@ fn activate_control(surface_id: u8, ctrl: i32) {
                 } else if open != OPEN_CLOSED {
                     close_current(b"taskbar");
                 }
-                launch_pinned(pin, false);
+                launch_pinned(taskbar_pinned_app(pin), false);
             }
         } else if ctrl >= CTRL_TASKBAR_RUN_BASE && ctrl < CTRL_TASKBAR_RUN_BASE + 4 {
             let pos = (ctrl - CTRL_TASKBAR_RUN_BASE) as usize;
@@ -3153,6 +3236,9 @@ fn activate_control(surface_id: u8, ctrl: i32) {
     } else if surface_id == SURF_QS {
         if ctrl == CTRL_QS_DND {
             toggle_dnd();
+        } else if ctrl == CTRL_QS_SETTINGS {
+            close_current(b"link");
+            launch_pinned(5, false);
         }
     } else if surface_id == SURF_NOTIF {
         if ctrl == CTRL_NOTIF_CLEAR {
@@ -3433,9 +3519,30 @@ fn start_key(code: u32, mods: u32) {
     }
 }
 
-fn qs_key(code: u32, _mods: u32) {
+fn qs_key(code: u32, mods: u32) {
+    let s = st();
+    if code == 0x0F || code == 0x14B || code == 0x14D || code == 0x148 || code == 0x150 {
+        let back = code == 0x148 || code == 0x14B || mods & sys::MOD_SHIFT != 0;
+        let next = if s.qs_focus == CTRL_QS_DND {
+            CTRL_QS_SETTINGS
+        } else {
+            CTRL_QS_DND
+        };
+        let _ = back;
+        let old = s.qs_focus;
+        s.qs_focus = next;
+        redraw_surface(SURF_QS);
+        let _ = send_update_rect(SURF_QS, qs_control_rect(old));
+        let _ = send_update_rect(SURF_QS, qs_control_rect(next));
+        return;
+    }
     if code == 0x1C || code == 0x39 {
-        toggle_dnd();
+        if s.qs_focus == CTRL_QS_SETTINGS {
+            close_current(b"link");
+            launch_pinned(5, false);
+        } else {
+            toggle_dnd();
+        }
     }
 }
 
@@ -3847,8 +3954,12 @@ fn handle_notify_message(message: &sys::Message) {
     add_notif(&title[..tl], &body[..bl]);
 }
 
-fn apply_theme(index: u64) {
-    *th_mut() = theme::from_index(index).scaled(scale::percent());
+fn apply_theme(index: u64, accent: usize, _wallpaper_mode: u64, _wallpaper_colour: u32) {
+    *th_mut() = theme::resolved(index, accent).scaled(scale::percent());
+    // SAFETY: single-threaded shell process.
+    unsafe {
+        *core::ptr::addr_of_mut!(SHELL_THEME_INDEX) = index;
+    }
     let mut i = 0usize;
     while i < 4 {
         let id = (i + 1) as u8;
@@ -3862,6 +3973,8 @@ fn apply_theme(index: u64) {
     log_begin();
     put(b"theme name=");
     put(th().name.as_bytes());
+    put(b" accent=");
+    put(theme::accent_token(accent).name.as_bytes());
     put(b"\r\n");
 }
 
@@ -3881,7 +3994,12 @@ fn handle_message(message: &sys::Message) {
             }
         }
         sys::MSG_SHELL_COMMAND => handle_shell_command(message.arg0),
-        sys::MSG_THEME => apply_theme(message.arg0),
+        sys::MSG_THEME => apply_theme(
+            message.arg0,
+            message.arg1 as usize,
+            message.arg2,
+            message.arg3 as u32,
+        ),
         sys::MSG_SHELL_NOTIFY => handle_notify_message(message),
         sys::MSG_SHELL_REAP => handle_reap(message.arg0),
         sys::MSG_INPUT => handle_input(message),
@@ -3970,7 +4088,20 @@ pub extern "C" fn user_main(_case: u64) -> ! {
                     screen_w = message.arg0 as i64;
                     screen_h = message.arg1 as i64;
                     scale::set_percent(message.arg2 as i64);
-                    *th_mut() = BASE_THEME.scaled(scale::percent());
+                    // M4K: the compositor parsed /disk/etc/settings.cfg at
+                    // startup and carries the result in arg3/arg4.
+                    let packed = message.arg3;
+                    let loaded = settings_core::Settings {
+                        theme: packed & 0xFF,
+                        accent: ((packed >> 8) & 0xFF) as usize,
+                        wallpaper: message.arg4 as u32,
+                    };
+                    settings_core::log_source(put, b"shell", (packed >> 16) & 1 != 0, &loaded);
+                    *th_mut() = loaded.resolved_theme().scaled(scale::percent());
+                    // SAFETY: single-threaded shell process.
+                    unsafe {
+                        *core::ptr::addr_of_mut!(SHELL_THEME_INDEX) = loaded.theme;
+                    }
                     break;
                 }
                 push_pending(message);

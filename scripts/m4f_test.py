@@ -138,7 +138,7 @@ def p(value: int, scale: int) -> int:
 
 
 def taskbar_geom(w: int, h: int, scale: int, run_n: int = 0) -> dict[str, tuple[int, int]]:
-    total = p(40, scale) + p(8, scale) + p(96, scale) + p(8, scale) + p(84, scale)
+    total = p(40, scale) + p(8, scale) + p(96, scale) + p(8, scale) + p(128, scale)
     if run_n > 0:
         total += p(8, scale) + run_n * p(40, scale) + (run_n - 1) * p(4, scale)
     start_x = (w - total) // 2

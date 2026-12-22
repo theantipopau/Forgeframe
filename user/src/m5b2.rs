@@ -98,7 +98,7 @@ fn put_ip_bytes(ip: [u8; 4]) {
 fn sysinfo() -> sys::SysInfo {
     let mut info = sys::SysInfo::ZERO;
     let result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
-    if result != 0 {
+    if result <= 0 {
         put(b"FORGEFRAME: m5b2 user sysinfo-failed ret=");
         put_i64(result);
         put(b"\n");

@@ -11,6 +11,9 @@ The directory is mirrored into a 64 MiB FAT32 scratch image by
   docs/sample.txt small text file
   docs/large.bin  1 MiB file for the Files close-during-copy checks
   docs/large2.bin second 1 MiB file with different content
+
+The M4K settings probe stays in the separate `m4k-disk` staging so older gates
+(M4H) that stage `desktop-disk` keep their exact docs listing.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ def main() -> int:
     parser.add_argument("--terminal", required=True, help="built Terminal ELF")
     parser.add_argument("--editor", required=True, help="built Editor ELF")
     parser.add_argument("--silent", required=True, help="built silent close probe ELF")
+    parser.add_argument("--settings", required=True, help="built Settings ELF")
     parser.add_argument("--out-dir", required=True, help="output staging directory")
     args = parser.parse_args()
     sources = (
@@ -33,6 +37,7 @@ def main() -> int:
         ("Terminal", args.terminal, "terminal"),
         ("Editor", args.editor, "editor"),
         ("silent probe", args.silent, "silent"),
+        ("Settings", args.settings, "settings"),
     )
     for label, path, _ in sources:
         if not os.path.isfile(path):

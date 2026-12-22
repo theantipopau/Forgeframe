@@ -173,6 +173,14 @@ path = "src/hostname.rs"
 name = "forgeframe-m5b2"
 path = "src/m5b2.rs"
 
+[[bin]]
+name = "forgeframe-settings"
+path = "src/settings.rs"
+
+[[bin]]
+name = "forgeframe-m4k-settings-probe"
+path = "src/m4k_settings_probe.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 2
@@ -196,3 +204,11 @@ opt-level = "s"
 codegen-units = 1
 strip = true
 overflow-checks = false
+
+# Settings app and probe are size-optimized so their ELFs stay under the
+# kernel 256 KiB spawn file limit.
+[profile.settings]
+inherits = "release"
+opt-level = "z"
+codegen-units = 1
+strip = true

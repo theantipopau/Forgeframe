@@ -299,6 +299,11 @@ pub struct SysInfo {
 
 const _: () = assert!(core::mem::size_of::<SysInfo>() == 320);
 
+/// First released `SysInfo` size (M3B's 13 fields, 104 bytes). `SYS_SYSINFO`
+/// accepts any buffer length from this minimum upward, copies
+/// `min(len, struct size)` bytes and returns the bytes written.
+pub const SYSINFO_MIN_BYTES: usize = 104;
+
 /// M5B-2 read-only network snapshot copied out by `SYS_NET_INFO` (67 u64
 /// fields, 536 bytes). Layout matches `user/src/sys.rs::NetInfo`.
 #[repr(C)]

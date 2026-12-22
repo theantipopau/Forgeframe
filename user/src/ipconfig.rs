@@ -36,7 +36,7 @@ fn main_impl(all: bool) -> ! {
     let info_result = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
     let mut net = sys::NetInfo::ZERO;
     let net_result = sys::net_info(&mut net);
-    if info_result != 0 || net_result != 0 {
+    if info_result <= 0 || net_result != 0 {
         net_tools::puts(b"ipconfig: cannot read configuration\r\n");
         sys::exit(1);
     }

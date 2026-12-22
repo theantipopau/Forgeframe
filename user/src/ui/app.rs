@@ -98,6 +98,43 @@ fn pack_title(title: &[u8]) -> [u64; 4] {
     words
 }
 
+// Messages that arrive while `create` waits for its two acknowledgements (the
+// window-create ACK and the title ACK) are kept here and handed to the app by
+// `WindowClient::recv`, so the initial MSG_THEME is not lost.
+const PENDING_CAP: usize = 4;
+static mut PENDING: [sys::Message; PENDING_CAP] = [sys::Message::EMPTY; PENDING_CAP];
+static mut PENDING_HEAD: usize = 0;
+static mut PENDING_COUNT: usize = 0;
+
+fn queue_pending(message: sys::Message) {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let head = *core::ptr::addr_of!(PENDING_HEAD);
+        let count = *core::ptr::addr_of!(PENDING_COUNT);
+        if count < PENDING_CAP {
+            let buf = &mut *core::ptr::addr_of_mut!(PENDING);
+            buf[(head + count) % PENDING_CAP] = message;
+            *core::ptr::addr_of_mut!(PENDING_COUNT) = count + 1;
+        }
+    }
+}
+
+fn take_pending(message: &mut sys::Message) -> bool {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let count = *core::ptr::addr_of!(PENDING_COUNT);
+        if count == 0 {
+            return false;
+        }
+        let head = *core::ptr::addr_of!(PENDING_HEAD);
+        let buf = &*core::ptr::addr_of!(PENDING);
+        *message = buf[head];
+        *core::ptr::addr_of_mut!(PENDING_HEAD) = (head + 1) % PENDING_CAP;
+        *core::ptr::addr_of_mut!(PENDING_COUNT) = count - 1;
+        true
+    }
+}
+
 fn wait_ack() -> Result<(), i64> {
     loop {
         let mut message = sys::Message::EMPTY;
@@ -114,6 +151,7 @@ fn wait_ack() -> Result<(), i64> {
         if message.kind == sys::MSG_PEER_GONE {
             return Err(-5);
         }
+        queue_pending(message);
     }
 }
 
@@ -255,6 +293,9 @@ impl WindowClient {
     }
 
     pub fn recv(&self, message: &mut sys::Message) -> i64 {
+        if take_pending(message) {
+            return 0;
+        }
         sys::channel_recv(message)
     }
 

@@ -3386,10 +3386,13 @@ fn run_editor(arg_path: &[u8]) -> ! {
         } else if message.kind == sys::MSG_CLIPBOARD_DATA {
             dirty = apply_clipboard_data(st(), &message);
         } else if message.kind == sys::MSG_THEME {
-            theme = theme::from_index(message.arg0).scaled(scale::percent());
+            theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
+            let token = theme::accent_token(message.arg1 as usize);
             log_begin();
             put(b"theme name=");
             put(theme.name.as_bytes());
+            put(b" accent=");
+            put(token.name.as_bytes());
             put(b"\n");
             dirty = true;
         }

@@ -108,7 +108,7 @@ fn fill_info() -> &'static SysInfo {
     let size = core::mem::size_of::<SysInfo>() as u64;
     // SAFETY: INFO is a live static slot and the kernel validates the range.
     let result = sys::sysinfo_raw(pointer, size);
-    if result != 0 {
+    if result <= 0 {
         // Store an error marker in the first field; callers check it.
         // SAFETY: single-threaded host.
         unsafe {
@@ -445,7 +445,7 @@ fn cmd_syscheck(w: &mut Writer) {
         && sysinfo_badptr == -2
         && console_badptr == -2
         && console_long == -1
-        && sysinfo_valid == 0
+        && sysinfo_valid == core::mem::size_of::<SysInfo>() as i64
         && block9_denied == -1
         && block_test_denied == -1;
     w.put(b"syscheck readdir-eof=");

@@ -364,9 +364,9 @@ interrupts disabled immediately before blocking, re-checked after every wake,
 and the deadline is included in tickless idle like sleep. Blocked waiters are
 woken by channel send, pipe write, close, exit, fault and kill.
 
-The separate M4K message-ID request in Agent 2's design (`MSG_SETTINGS_CHANGE =
-17`, extended `MSG_THEME` arguments, Alt+T shortcut removal) belongs to Agent
-2's M4K branch and is not part of this M5P syscall slice.
+The M4K message-ID additions from Agent 2's design (`MSG_SETTINGS_CHANGE = 17`,
+the extended `MSG_THEME` arguments and the Alt+T shortcut removal) are now
+documented in [`docs/process-model.md`](../process-model.md).
 
 ## Fallback summary for the implementer
 
