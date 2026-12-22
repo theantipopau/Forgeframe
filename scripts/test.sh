@@ -2008,7 +2008,7 @@ if ! ./scripts/build.sh --m4e-gate; then
     exit 1
 fi
 echo ""
-echo "== M4L Files parity gate: two-boot QMP flow, host FAT32 and 7-Zip =="
+echo "== M4L Files parity gate: three-boot QMP flow, host FAT32 and 7-Zip =="
 python -u scripts/m4l_test.py \
     --image build/forgeframe-test-m4e-gate.img \
     --memory 256M \
@@ -2021,7 +2021,7 @@ if [[ $? -ne 0 ]]; then
     exit 1
 fi
 echo ""
-echo "M4L GATE: PASS (command bar New/Cut/Copy/Paste/Rename/Delete/Sort/View, search filter, editable address bar and Ctrl+L, Files shortcuts, item/empty/recycle context menus, Sort by Date modified, day-first Australian date and 12-hour clock, Properties values, Delete to /disk/$RECYCLE.BIN with index, folder move to bin, Restore, Empty, Shift+Delete permanent confirm, second boot bin survival, host FAT32 clean without --allow-dirty and 7-Zip check)"
+echo "M4L GATE: PASS (command bar New/Cut/Copy/Paste/Rename/Delete/Sort/View, search filter, editable address bar and Ctrl+L, Files shortcuts, item/empty/recycle context menus, Sort by Date modified, day-first Australian date and 12-hour clock, Properties values, Delete to /disk/$RECYCLE.BIN with index, folder move to bin, Restore, Empty, Shift+Delete permanent confirm, second boot bin survival, hidden+system Recycle Bin attributes in stat/readdir/host FAT32/7-Zip and repair of an existing bin after attributes are cleared, host FAT32 clean without --allow-dirty and 7-Zip check)"
 echo ""
 echo "M4L: PASS (Files Windows 11 parity, Recycle Bin, host FAT32 and 7-Zip)"
 

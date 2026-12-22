@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Milestone 4L Files Windows-style parity gate.
 
-Boots the M4E gate-test kernel image twice on the same 64 MiB FAT32 scratch
-disk built from `build/user/m4l-disk` (bin/files, docs fixtures, work folder).
-The M4E kernel image is used only as a host-driven shell harness: its gate
-cleanly unmounts the FAT32 volume and exits with status 83 after the host
-session. Between the two boots the disk is never touched by the host.
+Boots the M4E gate-test kernel image three times on the same 64 MiB FAT32
+scratch disk built from `build/user/m4l-disk` (bin/files, docs fixtures, work
+folder). The M4E kernel image is used only as a host-driven shell harness: its
+gate cleanly unmounts the FAT32 volume and exits with status 83 after the host
+session. Between boot 1 and boot 2 the disk is never touched by the host.
+After boot 2 the host clears the hidden and system bits on `$RECYCLE.BIN` so
+boot 3 verifies Files hides it by name and sets the attributes again.
 
 Boot 1 drives Files with real QMP mouse and keyboard input:
   * taskbar launch, root listing hides `$RECYCLE.BIN`, docs listing shows
@@ -24,9 +26,14 @@ Boot 1 drives Files with real QMP mouse and keyboard input:
 
 Boot 2 boots the same disk image again: Files lists `/disk` without
 `$RECYCLE.BIN`, the Recycle Bin still holds `$R1` for `/disk/docs/final.txt`,
-and Restore brings it back. After a second clean unmount the host FAT32
-checker passes without `--allow-dirty` and 7-Zip lists and extracts the
-expected contents.
+and Restore brings it back. `$RECYCLE.BIN` keeps its hidden and system
+attributes across the restart; the host FAT32 checker and 7-Zip see them.
+
+Boot 3 boots the same image after the host clears the hidden and system bits
+on `$RECYCLE.BIN`: Files still hides it by name, then `set_attr` restores the
+attributes when the Recycle Bin is opened. Stat and readdir both report them
+in the Files log, and the host FAT32 checker and 7-Zip see them again. After
+the clean unmount 7-Zip also lists and extracts the expected contents.
 """
 
 from __future__ import annotations
@@ -93,6 +100,14 @@ RECYCLE_RE = re.compile(
     r'recycle entry stored="([^"]+)" original="([^"]+)" time="([^"]+)"'
 )
 MENU_RE = re.compile(r'menu open kind=(\w+)(?: name="[^"]*")?(?: index=\d+)? x=(-?\d+) y=(-?\d+) items=(\d+)')
+RECYCLE_BIN_LOG_RE = re.compile(
+    r"FORGEFRAME: m4e files recycle-bin action=(created|existing) before=(\d+) "
+    r"set-required=(yes|no) set-ret=(none|-?\d+) stat-attr=(\d+) readdir-attr=(\d+)"
+)
+KERNEL_STAT_BIN_RE = re.compile(
+    r'FORGEFRAME: m5c fs stat pid=\d+ path="/disk/\$RECYCLE\.BIN" '
+    r"[^\r\n]* attr=0x([0-9a-f]{2}) [^\r\n]*ret=0"
+)
 
 
 def dos_date(year: int, month: int, day: int) -> int:
@@ -863,6 +878,26 @@ def check_boot2_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
     close_files(driver)
 
 
+def check_boot3_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
+    g = m4c.taskbar_geom(W, H, 0)
+    m4i.must_wait(driver, "FORGEFRAME: m4c shell ready pid=", 100.0)
+    m4i.must_wait(driver, "FORGEFRAME: m4c shell taskbar shown w=1280 h=48", 30.0)
+    m4i.must_wait(driver, "FORGEFRAME: m4e gate phase=shell-launch", 20.0)
+    launch_files(driver, g)
+
+    root, _ = parse_entries_full(driver.log(), "/disk")
+    checks.ok(
+        sorted(e["name"] for e in root) == ["bin", "docs", "work"],
+        f"boot 3 root still hides $RECYCLE.BIN by name while its attributes are cleared ({[e['name'] for e in root]})",
+    )
+
+    offset = mark(driver)
+    cclick(driver, 60, 187)
+    must_wait_after(driver, offset, 'listing path="/disk/$RECYCLE.BIN" source=sidebar')
+    wait_listing(driver, offset, "/disk/$RECYCLE.BIN", 0)
+    close_files(driver)
+
+
 def run_boot(
     image: str,
     memory: str,
@@ -948,6 +983,104 @@ def check_fat32(checks: m4a.Checks, scratch: str, json_path: str, label: str) ->
     return {entry["path"]: entry for entry in report.get("entries", [])}
 
 
+def attr_has_hidden_system_dir(attr: int) -> bool:
+    return (attr & 0x16) == 0x16
+
+
+def check_recycle_attr_log(
+    checks: m4a.Checks,
+    log: str,
+    label: str,
+    action: str,
+    set_required: str,
+    before_state: str,
+) -> None:
+    matches = list(RECYCLE_BIN_LOG_RE.finditer(log))
+    checks.ok(bool(matches), f"{label}: Files logged Recycle Bin attribute handling")
+    chosen = [m for m in matches if m.group(1) == action]
+    checks.ok(bool(chosen), f"{label}: Recycle Bin attribute log action={action}")
+    if not chosen:
+        return
+    m = chosen[0]
+    before = int(m.group(2))
+    required = m.group(3)
+    set_ret = m.group(4)
+    stat_attr = int(m.group(5))
+    readdir_attr = int(m.group(6))
+    ret_ok = set_ret == "none" if set_required == "no" else set_ret == "0"
+    checks.ok(
+        required == set_required
+        and ret_ok
+        and attr_has_hidden_system_dir(stat_attr)
+        and attr_has_hidden_system_dir(readdir_attr),
+        f"{label}: Recycle Bin {action} hidden+system in stat=0x{stat_attr:02x} and readdir=0x{readdir_attr:02x} "
+        f"(set-required={required}, set-ret={set_ret}, before=0x{before:02x})",
+    )
+    if before_state == "lacks":
+        checks.ok(
+            not attr_has_hidden_system_dir(before),
+            f"{label}: Recycle Bin lacked hidden+system before set_attr (before=0x{before:02x})",
+        )
+    else:
+        checks.ok(
+            attr_has_hidden_system_dir(before),
+            f"{label}: Recycle Bin already had hidden+system before ensure (before=0x{before:02x})",
+        )
+
+
+def check_recycle_attr_lines_ok(log: str) -> bool:
+    matches = list(RECYCLE_BIN_LOG_RE.finditer(log))
+    return bool(matches) and all(
+        attr_has_hidden_system_dir(int(m.group(5))) and attr_has_hidden_system_dir(int(m.group(6)))
+        for m in matches
+    )
+
+
+def check_kernel_stat_bin_attr(checks: m4a.Checks, log: str, label: str) -> None:
+    attrs = [int(m.group(1), 16) for m in KERNEL_STAT_BIN_RE.finditer(log)]
+    checks.ok(
+        any(attr_has_hidden_system_dir(attr) for attr in attrs),
+        f"{label}: kernel stat reports $RECYCLE.BIN hidden+system+directory (attrs={[hex(a) for a in attrs]})",
+    )
+
+
+def check_bin_fat_attr(checks: m4a.Checks, entries: dict, label: str, want_hidden_system: bool) -> None:
+    entry = entries.get("$RECYCLE.BIN", {})
+    attr = int(entry.get("attr", 0))
+    if want_hidden_system:
+        checks.ok(
+            entry.get("dir") is True and attr_has_hidden_system_dir(attr),
+            f"{label}: host FAT32 checker shows $RECYCLE.BIN hidden+system+directory (attr=0x{attr:02x})",
+        )
+    else:
+        checks.ok(
+            entry.get("dir") is True and not attr_has_hidden_system_dir(attr) and (attr & 0x10) != 0,
+            f"{label}: host FAT32 checker shows $RECYCLE.BIN hidden+system cleared for the repair boot (attr=0x{attr:02x})",
+        )
+
+
+def clear_host_recycle_attrs(scratch: str) -> None:
+    with open(scratch, "rb") as handle:
+        data = bytearray(handle.read())
+    short_name = b"$RECYCLEBIN"
+    patched = 0
+    start = 0
+    while True:
+        index = data.find(short_name, start)
+        if index < 0:
+            break
+        start = index + 1
+        if index + 12 <= len(data):
+            attr = data[index + 11]
+            if (attr & 0x16) == 0x16:
+                data[index + 11] = attr & ~0x06
+                patched += 1
+    if patched != 1:
+        raise RuntimeError(f"expected one $RECYCLE.BIN short directory entry, cleared {patched}")
+    with open(scratch, "wb") as handle:
+        handle.write(data)
+
+
 def file_ok(entries: dict, path: str, data: bytes) -> bool:
     entry = entries.get(path, {})
     return (
@@ -973,6 +1106,30 @@ def find_7z() -> str | None:
     return None
 
 
+def parse_7z_listing(text: str) -> dict[str, dict[str, str]]:
+    entries: dict[str, dict[str, str]] = {}
+    current: dict[str, str] = {}
+    blocks: list[dict[str, str]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip("\r")
+        if not line.strip() or line.startswith("---"):
+            if current:
+                blocks.append(current)
+                current = {}
+            continue
+        if " = " in line:
+            key, value = line.split(" = ", 1)
+            current[key.strip()] = value.strip()
+    if current:
+        blocks.append(current)
+    for block in blocks:
+        path = block.get("Path", "")
+        if not path or ("Folder" not in block and "Size" not in block):
+            continue
+        entries[path.replace("\\", "/")] = block
+    return entries
+
+
 def check_7zip(checks: m4a.Checks, scratch: str) -> None:
     seven = find_7z()
     checks.ok(seven is not None, "7-Zip is available for the host check")
@@ -992,6 +1149,12 @@ def check_7zip(checks: m4a.Checks, scratch: str) -> None:
         and "work\\notes.txt" in listing.stdout.replace("/", "\\")
         and "docs\\final.txt" in listing.stdout.replace("/", "\\"),
         "7-Zip lists the final report, alpha, moved notes and restored final files",
+    )
+    entries = parse_7z_listing(listing.stdout)
+    bin_attrs = entries.get("$RECYCLE.BIN", {}).get("Attributes", "")
+    checks.ok(
+        all(flag in bin_attrs for flag in "HSD"),
+        f"7-Zip shows hidden+system+directory on $RECYCLE.BIN (got Attributes={bin_attrs!r})",
     )
     workdir = tempfile.mkdtemp(prefix="forgeframe-m4l-7z-")
     try:
@@ -1069,6 +1232,13 @@ def main() -> int:
         and "docs/report copy.txt" not in entries1,
         "boot 1 host FAT32: final.txt is in the bin; moved, permanent and emptied entries are absent",
     )
+    check_recycle_attr_log(checks, boot1_log, "boot 1", "created", "yes", "lacks")
+    checks.ok(
+        check_recycle_attr_lines_ok(boot1_log),
+        "boot 1: every Recycle Bin ensure ends with hidden+system in stat and readdir",
+    )
+    check_kernel_stat_bin_attr(checks, boot1_log, "boot 1")
+    check_bin_fat_attr(checks, entries1, "boot 1", True)
 
     boot2_log = run_boot(
         args.image,
@@ -1097,9 +1267,41 @@ def main() -> int:
         and "docs/report copy.txt" not in entries2,
         "boot 2 host FAT32: bin is empty and all deleted or moved entries are absent",
     )
+    check_recycle_attr_log(checks, boot2_log, "boot 2", "existing", "no", "has")
+    checks.ok(
+        check_recycle_attr_lines_ok(boot2_log),
+        "boot 2: every Recycle Bin ensure reports hidden+system in stat and readdir",
+    )
+    check_kernel_stat_bin_attr(checks, boot2_log, "boot 2")
+    check_bin_fat_attr(checks, entries2, "boot 2", True)
+
+    clear_host_recycle_attrs(args.scratch)
+    entries_cleared = check_fat32(
+        checks, args.scratch, args.log_prefix + "-boot2-cleared-fat32.json", "boot 2 cleared"
+    )
+    check_bin_fat_attr(checks, entries_cleared, "boot 2 cleared", False)
+
+    boot3_log = run_boot(
+        args.image,
+        args.memory,
+        args.timeout,
+        args.scratch,
+        args.log_prefix + "-boot3.log",
+        check_boot3_flow,
+        checks,
+        "boot 3",
+    )
+    entries3 = check_fat32(checks, args.scratch, args.log_prefix + "-boot3-fat32.json", "boot 3")
+    check_recycle_attr_log(checks, boot3_log, "boot 3", "existing", "yes", "lacks")
+    checks.ok(
+        check_recycle_attr_lines_ok(boot3_log),
+        "boot 3: every Recycle Bin ensure reports hidden+system in stat and readdir after repair",
+    )
+    check_kernel_stat_bin_attr(checks, boot3_log, "boot 3")
+    check_bin_fat_attr(checks, entries3, "boot 3", True)
     check_7zip(checks, args.scratch)
 
-    for label, text_log in (("boot 1", boot1_log), ("boot 2", boot2_log)):
+    for label, text_log in (("boot 1", boot1_log), ("boot 2", boot2_log), ("boot 3", boot3_log)):
         checks.ok(
             "FORGEFRAME: BOOT COMPLETE" in text_log
             and "FORGEFRAME: FATAL:" not in text_log

@@ -125,6 +125,10 @@ USER_CONFIGS: list[tuple[str, list[str]]] = [
             "forgeframe-m4k-settings-probe",
         ],
     ),
+    (
+        "user-files",
+        ["build", "--profile", "files", "--target", "x86_64-unknown-none", "--bin", "forgeframe-m4c-files"],
+    ),
 ]
 
 

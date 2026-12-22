@@ -62,7 +62,6 @@ const PATH_MAX: usize = 128;
 const HISTORY_MAX: usize = 12;
 const NAME_UNIT_LIMIT: usize = 63;
 const COPY_CHUNK: usize = 4096;
-const FILE_READ_CHUNKS_PER_ITER: usize = 16;
 
 const LIST_X: i64 = 112;
 const LIST_Y: i64 = 74;
@@ -111,7 +110,6 @@ const ICON_RENAME: usize = 21;
 const ICON_DELETE: usize = 22;
 const ICON_SORT: usize = 23;
 const ICON_VIEW: usize = 24;
-const ICON_PROPERTIES: usize = 25;
 const ICON_RECYCLE: usize = 26;
 
 /// Scale a logical 100 percent length to the active display scale.
@@ -1193,11 +1191,82 @@ fn write_recycle_index() -> bool {
     true
 }
 
+/// Read the FAT attributes of `/disk/$RECYCLE.BIN` through the readdir metadata
+/// trailer so the Files log shows what readdir reports, not only stat.
+fn recycle_readdir_attr() -> Option<u64> {
+    let fd = sys::open_flags(b"/disk", sys::O_READ | sys::O_DIRECTORY);
+    if fd < 0 {
+        return None;
+    }
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(NAME_SCRATCH) };
+    let mut index = 0u64;
+    let mut found = None;
+    loop {
+        let len = sys::readdir_fd(fd as u64, index, &mut buf[..]);
+        index += 1;
+        if len <= 0 {
+            break;
+        }
+        let name_len = len as usize;
+        if name_len < buf.len() && eq_ignore_ascii(&buf[..name_len], b"$RECYCLE.BIN") {
+            // Trailer layout: NUL, modified DOS u32 LE, attribute byte, 3 zero bytes.
+            if name_len + 9 <= buf.len() {
+                found = Some(buf[name_len + 5] as u64);
+            }
+            break;
+        }
+    }
+    let _ = sys::close(fd as u64);
+    found
+}
+
 fn ensure_recycle_dir() -> bool {
+    let desired = sys::ATTR_HIDDEN | sys::ATTR_SYSTEM;
     let result = sys::mkdir(RECYCLE_DIR);
     if result != 0 && result != sys::E_EXISTS {
         return false;
     }
+    let created = result == 0;
+    let mut before_stat = sys::VfsStat::ZERO;
+    let before = if sys::stat(RECYCLE_DIR, &mut before_stat) >= 0 {
+        before_stat.attributes & 0xff
+    } else {
+        0
+    };
+    let lacks = (before & desired) != desired;
+    let set_required = created || lacks;
+    let mut set_ret = 0i64;
+    if set_required {
+        set_ret = sys::set_attr(RECYCLE_DIR, desired);
+    }
+    let mut after_stat = sys::VfsStat::ZERO;
+    let stat_attr = if sys::stat(RECYCLE_DIR, &mut after_stat) >= 0 {
+        after_stat.attributes & 0xff
+    } else {
+        0
+    };
+    let readdir_attr = recycle_readdir_attr();
+    log_begin();
+    put(b"recycle-bin action=");
+    put(if created { b"created" } else { b"existing" });
+    put(b" before=");
+    put_u64(before);
+    put(b" set-required=");
+    put(if set_required { b"yes" } else { b"no" });
+    put(b" set-ret=");
+    if set_required {
+        put_i64(set_ret);
+    } else {
+        put(b"none");
+    }
+    put(b" stat-attr=");
+    put_u64(stat_attr);
+    put(b" readdir-attr=");
+    match readdir_attr {
+        Some(attr) => put_u64(attr),
+        None => put(b"missing"),
+    }
+    put(b"\r\n");
     let fd = sys::open_flags(RECYCLE_INDEX, sys::O_WRITE | sys::O_CREATE | sys::O_APPEND);
     if fd >= 0 {
         let _ = sys::close(fd as u64);
@@ -4108,14 +4177,14 @@ fn open_properties_for(selected_index: Option<usize>) -> u8 {
     let current = s.path;
     let current_path = current.as_slice();
     let mut child = [0u8; PATH_MAX];
-    let mut child_len = 0usize;
+    let child_len: usize;
     let mut name_buf = [0u8; MAX_NAME];
-    let mut name_len = 0usize;
-    let mut is_dir = true;
-    let mut size = 0u64;
-    let mut type_text: &'static [u8] = b"Folder";
+    let name_len: usize;
+    let is_dir: bool;
+    let size: u64;
+    let type_text: &'static [u8];
     let mut location = [0u8; PATH_MAX];
-    let mut location_len = 0usize;
+    let location_len: usize;
     let mut info = sys::VfsStat::ZERO;
     let mut have_stat = false;
     if let Some(idx) = selected_index {
@@ -4874,19 +4943,6 @@ fn classify_entry_type_path(path: &[u8], name: &[u8]) -> u8 {
     }
 }
 
-fn classify_entry_type(idx: usize) -> u8 {
-    let s = st();
-    if idx >= s.entry_count {
-        return TYPE_FILE;
-    }
-    let entry = s.entries[idx];
-    let mut child = [0u8; PATH_MAX];
-    let Some(child_len) = make_child_path(s.path.as_slice(), entry.name_bytes(), &mut child) else {
-        return TYPE_FILE;
-    };
-    classify_entry_type_path(&child[..child_len], entry.name_bytes())
-}
-
 fn entry_type_text(entry: &Entry) -> &'static [u8] {
     if entry.is_dir {
         return b"Folder";
@@ -5450,15 +5506,6 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         b"Cancel",
         true,
     );
-}
-
-fn index_append(line: &mut [u8; 160], len: &mut usize, bytes: &[u8]) {
-    let mut i = 0usize;
-    while i < bytes.len() && *len < line.len() {
-        line[*len] = bytes[i];
-        *len += 1;
-        i += 1;
-    }
 }
 
 fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
