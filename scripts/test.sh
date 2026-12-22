@@ -124,8 +124,179 @@
 #      the suite uses and fail on any compiler warning (scripts/warnings_check.py).
 set -uo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${FORGEFRAME_TEST_ROOT:-}" ]]; then
+    ROOT="$FORGEFRAME_TEST_ROOT"
+else
+    ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
 cd "$ROOT"
+
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS M4I M4J M4K M4L M4H M5A M5B M5B2 M5C M5P M6 DESKTOP)
+FROM_GATE=""
+ONLY_GATE=""
+
+show_help() {
+    cat <<'EOF'
+Usage: scripts/test.sh [--from <gate> | --only <gate>] [--help]
+
+Without options, run the full suite. With --from, start at the named gate and
+run it and every later gate in run order. With --only, run just that gate.
+The preamble (pre-check, warnings check, build and smoke controls) always runs.
+
+Gate names in run order:
+  SERIAL      serial drop counter
+  M1A         exception delivery and negative controls
+  M1B         physical frame allocator
+  M1D         timer interrupts and x2APIC transition
+  M1E         local APIC timer
+  M1F         guarded kernel stack
+  M1G         kernel heap
+  M2A         isolated user process
+  M2B         static ELF64 loader
+  M2C         preemptive scheduler
+  M3A         read-only RAM filesystem
+  M3B         interrupt routing, console input and shell
+  ASSETS      Gate 2 boot screen, fonts, icons, brand and wallpaper assets
+  M3C         PCI enumeration and virtio-blk
+  M3D         VFS and FAT32
+  M3E         exec from disk
+  M4A         compositor and window model
+  M4B         input, focus and cursor
+  M4D         UI toolkit
+  M4C         desktop shell
+  M4E         Files app and window cap
+  M4F         tickless idle and display scaling
+  M4F-STRESS  tickless idle and input/wake stress
+  M4I         Editor app
+  M4J         desktop usability
+  M4K         Settings app
+  M4L         Files Windows 11 parity
+  M4H         close protocol, Terminal and Files close confirmation
+  M5A         FAT32 unlink, pipes and stdio redirection
+  M5B         virtio-net ARP, IPv4 and ICMP
+  M5B2        DHCP, UDP, DNS and network tools
+  M5C         FAT32 timestamps, shutdown/restart and process list
+  M5P         wait_event readiness and blocking
+  M6          xHCI USB input
+  DESKTOP     desktop integration
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --from)
+            if [[ $# -lt 2 ]]; then echo "test.sh: --from needs a gate name" >&2; exit 2; fi
+            FROM_GATE="$2"; shift 2 ;;
+        --from=*)
+            FROM_GATE="${1#--from=}"; shift ;;
+        --only)
+            if [[ $# -lt 2 ]]; then echo "test.sh: --only needs a gate name" >&2; exit 2; fi
+            ONLY_GATE="$2"; shift 2 ;;
+        --only=*)
+            ONLY_GATE="${1#--only=}"; shift ;;
+        -h|--help)
+            show_help; exit 0 ;;
+        *)
+            echo "test.sh: unknown argument: $1 (use --help)" >&2; exit 2 ;;
+    esac
+done
+if [[ -n "$FROM_GATE" && -n "$ONLY_GATE" ]]; then
+    echo "test.sh: use --from or --only, not both" >&2; exit 2
+fi
+gate_known() {
+    local wanted="$1" gate
+    for gate in "${GATE_ORDER[@]}"; do
+        if [[ "$gate" == "$wanted" ]]; then return 0; fi
+    done
+    return 1
+}
+if [[ -n "$FROM_GATE" ]]; then
+    FROM_GATE="${FROM_GATE^^}"
+    if ! gate_known "$FROM_GATE"; then
+        echo "test.sh: unknown gate '$FROM_GATE' (use --help for gate names)" >&2; exit 2
+    fi
+fi
+if [[ -n "$ONLY_GATE" ]]; then
+    ONLY_GATE="${ONLY_GATE^^}"
+    if ! gate_known "$ONLY_GATE"; then
+        echo "test.sh: unknown gate '$ONLY_GATE' (use --help for gate names)" >&2; exit 2
+    fi
+fi
+
+# Slice the script for --from or --only: keep the preamble and the selected
+# gate sections. Markers are plain comments (# @@GATE: NAME), so default runs
+# execute the file unchanged.
+if [[ -n "$FROM_GATE" || -n "$ONLY_GATE" ]]; then
+    SLICE_FILE="$(mktemp "${TMPDIR:-/tmp}/forgeframe-test-slice.XXXXXX.sh")" || exit 1
+    if ! awk -v from_gate="$FROM_GATE" -v only_gate="$ONLY_GATE" '
+        /^# @@GATE: / {
+            in_gates = 1
+            gate = $3
+            if (only_gate != "") {
+                take = (gate == only_gate)
+            } else {
+                if (!started && gate == from_gate) started = 1
+                take = started
+            }
+            if (take) selected++
+        }
+        { if (!in_gates || take) print }
+        END { if (selected == 0) exit 3 }
+    ' "$ROOT/scripts/test.sh" > "$SLICE_FILE"; then
+        echo "test.sh: could not build the selected gate slice" >&2
+        rm -f "$SLICE_FILE"
+        exit 1
+    fi
+    export FORGEFRAME_TEST_ROOT="$ROOT"
+    export FORGEFRAME_TEST_SLICE=1
+    bash "$SLICE_FILE"
+    SLICE_RC=$?
+    rm -f "$SLICE_FILE"
+    exit "$SLICE_RC"
+fi
+
+# Cheap pre-check: syntax-check every shell script and reject echo lines that
+# expand an unset variable (which would fail because the suite uses set -u).
+echo "== pre-check: bash -n on shell scripts and echo unset-variable scan =="
+PRECHECK_FAIL=0
+SH_FILES=()
+while IFS= read -r sh_file; do
+    SH_FILES+=("$sh_file")
+done < <(git ls-files '*.sh' 2>/dev/null || true)
+if [[ ${#SH_FILES[@]} -eq 0 ]]; then
+    while IFS= read -r sh_file; do
+        SH_FILES+=("$sh_file")
+    done < <(find scripts -type f -name '*.sh' | sort)
+fi
+for sh_file in "${SH_FILES[@]}"; do
+    if ! bash -n "$sh_file"; then
+        echo "PRECHECK: FAIL (bash -n $sh_file)"
+        PRECHECK_FAIL=1
+    fi
+done
+if command -v shellcheck >/dev/null 2>&1; then
+    echo "PRECHECK: shellcheck is installed; running shellcheck -S error on ${#SH_FILES[@]} scripts"
+    for sh_file in "${SH_FILES[@]}"; do
+        if ! shellcheck -S error "$sh_file"; then
+            echo "PRECHECK: FAIL (shellcheck $sh_file)"
+            PRECHECK_FAIL=1
+        fi
+    done
+    PRECHECK_METHOD="bash -n + shellcheck -S error"
+else
+    echo "PRECHECK: shellcheck is not installed; running echo unset-variable scan on ${#SH_FILES[@]} scripts"
+    if ! python -u scripts/echo_unbound_check.py "${SH_FILES[@]}"; then
+        echo "PRECHECK: FAIL (echo line expands a variable that is unset under set -u)"
+        PRECHECK_FAIL=1
+    fi
+    PRECHECK_METHOD="bash -n + echo unset-variable scan (shellcheck not installed)"
+fi
+if [[ $PRECHECK_FAIL -ne 0 ]]; then
+    echo "PRECHECK: FAIL"
+    exit 1
+fi
+echo "PRECHECK: PASS (${#SH_FILES[@]} shell scripts; $PRECHECK_METHOD)"
+echo ""
 
 TIMEOUT="${TIMEOUT:-120}"
 IMAGE="build/forgeframe-test.img"
@@ -289,6 +460,7 @@ echo "SMOKE TEST: PASS"
 record_resources
 
 # ---------------------------------------------------------------------------
+# @@GATE: SERIAL
 # Serial drop counter: the dedicated gate forces three transmit timeouts and
 # checks the probe, the BOOT COMPLETE resource line and sysinfo agree. Every
 # other gate fails if serial-dropped is non-zero.
@@ -315,6 +487,7 @@ echo "SERIAL DROP GATE: PASS (forced 3 drops checked in probe, resource line and
 echo ""
 
 # ---------------------------------------------------------------------------
+# @@GATE: M1A
 # Milestone 1A: real exception delivery. Each kind has its own image so a
 # fault cannot end the normal boot path used above.
 # ---------------------------------------------------------------------------
@@ -494,6 +667,7 @@ echo ""
 echo "EXCEPTION TESTS: PASS (pf, gp, df, rsp, rodata, exec, guard, hhdm)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M1B
 # Milestone 1B: physical frame allocator. One image, two RAM sizes. The gate
 # recomputes the expected counts from the raw memory map in the serial log.
 # ---------------------------------------------------------------------------
@@ -576,6 +750,7 @@ fi
 echo "M1B NEGATIVE CONTROL: PASS (an available protected frame fails the gate)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M1D
 # Milestone 1D: the first hardware interrupts. The positive image waits for a
 # fixed number of ticks across hlt at both RAM sizes; the masked image must make
 # no progress and fail by timeout.
@@ -650,6 +825,7 @@ fi
 echo "TIMER NEGATIVE CONTROL: PASS (IRQ0 masked made no progress; the gate failed by timeout)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M1E
 # Milestone 1E: the local APIC timer. The positive image waits for a fixed
 # number of ticks across hlt at both RAM sizes and proves every 8259 line is
 # masked with no stray PIC vector; the masked image must make no progress and
@@ -704,6 +880,7 @@ fi
 echo "APIC TIMER NEGATIVE CONTROL: PASS (LVT masked made no progress; the gate failed by timeout)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M1F
 # Milestone 1F: the guarded kernel stack and the higher-half APIC mapping. The
 # normal boot above already moved to the new stack. The overflow image must be
 # delivered as #DF on IST1 and labelled "kernel stack overflow" with an address
@@ -798,6 +975,7 @@ echo ""
 echo "M1F STACK: PASS (overflow labelled on IST1, deep load with ticks at 256 MiB and 512 MiB)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M1G
 # Milestone 1G: the kernel heap and the Rust alloc crate. The functional image
 # exercises Box, Vec growth, String, every size class, whole pages, alignments
 # 1..4096, the guard page, the 16 MiB cap exhaustion and recovery, at 256 and
@@ -884,6 +1062,7 @@ if [[ $? -ne 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# @@GATE: M2A
 # Milestone 2A: the first isolated ring-3 user process. A static ELF64 user
 # program embedded in the kernel, one process at a time, per-process page
 # tables with a guarded user stack and guarded kernel stack. The gate runs
@@ -950,6 +1129,7 @@ echo ""
 echo "M2A: PASS (all isolated user-process gates, 256 MiB and 512 MiB)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M2B
 # Milestone 2B: the static ELF64 loader. The kernel embeds two static ET_EXEC
 # x86_64 programs and a pack of malformed ELFs. The gate loads hello and the
 # M2A cases from ELF, refuses every malformed file with its expected reason
@@ -1082,6 +1262,7 @@ echo ""
 echo "M2B: PASS (static ELF64 loader gates, 256 MiB and 512 MiB)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M2C
 # Milestone 2C: single-core preemptive round-robin scheduler and multiple live
 # processes. The gate image embeds m2c.elf through the same M2B ELF loader and
 # runs fairness, fault containment, wait/exit/reap, FPU isolation, syscall
@@ -1118,6 +1299,7 @@ echo ""
 echo "M2C: PASS (scheduler and multiple live processes, 256 MiB and 512 MiB)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M3A
 # Milestone 3A: read-only RAM filesystem. The host script generates the
 # embedded FFRAMFS1 image and 21 malformed fixtures. The gate validates the
 # image at boot, reads four files whole and in 7-byte chunks with host-side
@@ -1157,6 +1339,7 @@ echo ""
 echo "M3A: PASS (read-only RAM filesystem, 256 MiB and 512 MiB)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M3B
 # Milestone 3B: ACPI MADT/IOAPIC interrupt routing, COM1 and PS/2 console
 # input, and the built-in user-space shell with restart supervisor. The host
 # script drives COM1 over TCP and sends keyboard keys through QMP sendkey.
@@ -1192,6 +1375,7 @@ echo ""
 echo "M3B: PASS (interrupt routing, console input and shell, 256 MiB and 512 MiB)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: ASSETS
 # Gate 2: real-logo boot screen. The normal build must render the embedded
 # logo at 1280x800 (divisor 1) and integer-downscale at 800x600 (divisor 2).
 # Malformed-data fixtures are covered by the M3B gate above.
@@ -1460,6 +1644,7 @@ echo ""
 echo "M3C NORMAL SYSCALL CHECK: PASS (no block syscall symbol; syscalls 9 and 0x7F00 return -1)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M3C
 # Milestone 3C: PCI enumeration (MCFG ECAM when present, legacy CF8/CFC
 # fallback) and modern virtio-blk. Each memory size gets a fresh zeroed scratch
 # image, a cold write/read/compare boot, a warm reboot on the same scratch
@@ -1508,6 +1693,7 @@ echo ""
 echo "M3C: PASS (PCI enumeration, modern virtio-blk, scratch persistence and no leaks)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M3D
 # Milestone 3D: VFS and FAT32 on modern virtio-blk. Each run uses a fresh
 # documented 64 MiB scratch image (512-byte clusters, fixed timestamp
 # 1980-01-01 00:00:00). The gate boots cold and warm through the same image,
@@ -1564,6 +1750,7 @@ echo ""
 echo "M3D: PASS (VFS, FAT32 write safety, 64 MiB scratch workflow and shell commands)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M3E
 # Milestone 3E: exec from disk. Each gate run gets a fresh 64 MiB FAT32
 # scratch image with the host-staged /disk/bin directory (two valid user ELFs,
 # readme.txt, nine M2B malformed ELF fixtures and a 262145-byte oversize ELF).
@@ -1640,6 +1827,7 @@ echo ""
 echo "M3E: PASS (exec from disk, argument page, refusals, concurrency, crash containment)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4A
 # M4A: user-space compositor and window model.
 # ---------------------------------------------------------------------------
 echo ""
@@ -1704,6 +1892,7 @@ echo ""
 echo "M4A: PASS (compositor, window model, damage tracking, isolation, crash restore, no leaks)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4B
 # M4B: input, focus, cursor, drag and window buffer limits.
 # ---------------------------------------------------------------------------
 echo ""
@@ -1738,6 +1927,7 @@ echo ""
 echo "M4B: PASS (IRQ12 mouse, compositor input/focus/cursor/drag, client isolation, 1920x1080 SHM, no leaks)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4D
 # M4D-core: shared UI toolkit, bitmap text, widgets, damage and idle blocking.
 # ---------------------------------------------------------------------------
 echo ""
@@ -1772,6 +1962,7 @@ echo ""
 echo "M4D: PASS (shared toolkit, bitmap text, widgets, damage, idle blocking, font fallback, no leaks)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4C
 # M4C: desktop shell, taskbar, Start, Quick Settings and notifications.
 # ---------------------------------------------------------------------------
 echo ""
@@ -1803,6 +1994,7 @@ echo ""
 echo "M4C: PASS (taskbar, Start, Files launch, Quick Settings, notifications, fixed clock, idle, no leaks)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4E
 # M4E: Files app and compositor window cap.
 # ---------------------------------------------------------------------------
 echo ""
@@ -1845,6 +2037,7 @@ echo ""
 echo "M4E: PASS (Files app, window-cap probe, disk full, non-ELF refusal, host FAT32 and 7-Zip checks, clean unmount, no leaks)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4F
 # M4F: tickless idle and display scaling (100, 125, 150, 200 percent).
 # ---------------------------------------------------------------------------
 echo ""
@@ -1886,6 +2079,7 @@ echo ""
 echo "M4F: PASS (fewer idle timer IRQs, on-time clock/sleep wake, scale rule + boot override, unclipped scaled layouts, screenshots)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4F-STRESS
 # M4F stabilisation stress gate: 10,000 sleep/wake and input/wake cycles,
 # tickless idle on, plus 2,000 characters typed via QMP while moving the mouse.
 # ---------------------------------------------------------------------------
@@ -1911,6 +2105,7 @@ echo ""
 echo "M4F STRESS GATE: PASS (tickless sleep/wake and input/wake stress plus exact 2,000-character QMP text with mouse motion)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4I
 # M4I: Editor app (Files launch, editing, picker, prompts, line endings,
 # size limit, /ram read-only, host FAT32 check).
 # ---------------------------------------------------------------------------
@@ -1941,6 +2136,7 @@ echo ""
 echo "M4I: PASS (Editor app, Files launch for .txt/.cfg, screenshots, host FAT32 checks)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4J
 # M4J: Desktop usability (shared clipboard, context menus, shortcuts, file
 # associations, drag-and-drop design doc, host FAT32 check).
 # ---------------------------------------------------------------------------
@@ -1975,6 +2171,7 @@ echo ""
 echo "M4J: PASS (desktop usability, screenshots, host FAT32 checks)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4K
 # M4K: Settings app (live theme/accent/wallpaper, auth, persistence,
 # malformed fixtures, read-only warning, idle 0 pixels, host FAT32 check).
 # ---------------------------------------------------------------------------
@@ -1998,6 +2195,7 @@ echo ""
 echo "M4K: PASS (Settings app, persistence, authorisation, host FAT32 check)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M4L
 # M4L: Files Windows 11 parity (command bar, search, editable address bar,
 # shortcuts, context menus, date order, Properties, Recycle Bin, restart).
 # ---------------------------------------------------------------------------
@@ -2025,9 +2223,21 @@ echo "M4L GATE: PASS (command bar New/Cut/Copy/Paste/Rename/Delete/Sort/View, se
 echo ""
 echo "M4L: PASS (Files Windows 11 parity, Recycle Bin, host FAT32 and 7-Zip)"
 
+# @@GATE: M4H
 # M4H: window close protocol, Terminal app, Files close confirmation and the
 # bounded non-responsive close timeout.
 # ---------------------------------------------------------------------------
+if [[ ! -f build/forgeframe-desktop.img ]]; then
+    echo "== M4H gate: build user programs and desktop image =="
+    if ! ./scripts/build-user.sh; then
+        echo "M4H GATE: FAIL (user build)"
+        exit 1
+    fi
+    if ! ./scripts/build.sh --desktop; then
+        echo "M4H GATE: FAIL (desktop image build)"
+        exit 1
+    fi
+fi
 echo ""
 echo "== M4H gate: Terminal built-ins/scrollback, Files copy close confirm/cancel, silent-client timeout =="
 python -u scripts/m4h_test.py \
@@ -2049,6 +2259,7 @@ echo ""
 echo "M4H: PASS (close protocol, bounded timeout, Terminal, Files close confirmation)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M5A
 # M5A: FAT32 unlink without a FAT scan, pipes, stdio redirection and kill.
 # ---------------------------------------------------------------------------
 echo ""
@@ -2082,6 +2293,7 @@ echo ""
 echo "M5A: PASS (FAT32 unlink without scan, pipes, stdio redirection, kill)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M5B
 # M5B: virtio-net modern PCI, ARP, IPv4 and ICMP echo over QEMU user-mode
 # networking, with a host socket peer, pcap evidence, malformed fixtures, a
 # bounded-queue frame flood during a runnable user process, tickless idle and
@@ -2128,6 +2340,7 @@ echo ""
 echo "M5B-1: PASS (virtio-net, ARP, IPv4, ICMP echo)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M5B2
 # M5B-2: DHCP client, kernel UDP, DNS resolver and network syscalls, then the
 # Windows-familiar /disk/bin network tools from the normal shell.
 # ---------------------------------------------------------------------------
@@ -2179,6 +2392,7 @@ echo ""
 echo "M5B-2: PASS (DHCP, UDP, DNS, net_info/icmp_echo/dns_resolve, ping/ipconfig/nslookup/hostname)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M5C
 # M5C: real FAT32 timestamps + stat, ACPI shutdown/restart, process list and
 # role-based kill rules. One scratch disk, two boots: restart then power off.
 # ---------------------------------------------------------------------------
@@ -2207,6 +2421,7 @@ echo ""
 echo "M5C: PASS (FAT32 timestamps + stat, shutdown/restart, process list and kill rules)"
 
 # ---------------------------------------------------------------------------
+# @@GATE: M5P
 # M5P: wait_event (syscall 37) readiness, error contract, blocked wakes,
 # EOF/broken pipe, kill while blocked, >10 KiB child output plus messages,
 # 10,000 wait/wake cycles and a tickless timeout at 256M and 512M.
@@ -2234,6 +2449,7 @@ echo "M5P: PASS (wait_event syscall 37)"
 echo ""
 
 # ---------------------------------------------------------------------------
+# @@GATE: M6
 # M6: xHCI USB input. Keyboard and mouse boot-protocol HID on QEMU q35 with
 # qemu-xhci at 256M and 512M: 2,000 typed characters while the mouse moves,
 # Caps Lock LED, typematic repeat, desktop focus/drag/right-click/shortcuts,
@@ -2295,6 +2511,7 @@ echo "M6: PASS (xHCI USB keyboard and mouse input, PS/2-only and USB-only deskto
 echo ""
 
 # ---------------------------------------------------------------------------
+# @@GATE: DESKTOP
 # Desktop integration: Files + Terminal + Editor together at 256/512 MiB and
 # 1280x800/800x600.
 # ---------------------------------------------------------------------------
