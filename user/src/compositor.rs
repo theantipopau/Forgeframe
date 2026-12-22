@@ -528,10 +528,6 @@ fn settings() -> settings_core::Settings {
     unsafe { *core::ptr::addr_of!(SETTINGS) }
 }
 
-fn theme_index() -> u64 {
-    settings().theme
-}
-
 fn current_theme() -> theme::Theme {
     settings().resolved_theme()
 }

@@ -119,7 +119,9 @@
 #      flood, no leaks) and fallback (silent server, static fallback) modes with
 #      a pcap per run, then boot the normal image with a fresh `/disk/bin`
 #      scratch disk and check ping, ipconfig, ipconfig /all, nslookup and
-#      hostname output from the serial shell.
+#      hostname output from the serial shell,
+#  26. build every kernel feature configuration and every user build profile
+#      the suite uses and fail on any compiler warning (scripts/warnings_check.py).
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -139,6 +141,17 @@ echo "EVIDENCE: per-run evidence directory: $RUN_DIR (serial logs, QMP logs, scr
 # resource report must describe this run only (the run directory is unique).
 rm -f "$RUN_DIR/resources.txt" "$RUN_DIR/smoke.log" "$RUN_DIR/smoke-timestamps.txt" \
     "$STRIPPED_ELF" "$RUN_DIR/stripped-release.log"
+
+# Compiler warnings: build every kernel feature configuration and every user
+# profile the suite uses. Any warning line or build failure fails the suite.
+echo ""
+echo "== compiler warnings check: every kernel feature configuration and user profile =="
+if ! python -u scripts/warnings_check.py --log "$RUN_DIR/warnings-check.log"; then
+    echo "WARNINGS CHECK: FAIL (see $RUN_DIR/warnings-check.log)"
+    exit 1
+fi
+echo "WARNINGS CHECK: PASS (every kernel feature configuration and user profile builds with 0 warnings)"
+echo ""
 
 # Resource report: recorded on every run, never a pass/fail gate yet. Call it
 # right after the smoke boot, or before any early exit, while the kernel ELF
@@ -2161,7 +2174,7 @@ if [[ $? -ne 0 ]]; then
     exit 1
 fi
 echo ""
-echo "M5C GATE: PASS (host dates preserved, current wall-clock timestamps in 7-Zip, rename keeps created time, seconds-apart ordering, stat/readdir metadata, process list, CPU ticks rise, shell kill, compositor/non-shell refusals, malformed FADT fixtures rejected, restart + power-off exit QEMU, clean FAT32 after copy-during-shutdown)"
+echo "M5C GATE: PASS (host dates preserved, current wall-clock timestamps in 7-Zip, rename keeps created time, seconds-apart ordering, stat/readdir metadata, set_attr hidden/system/read-only on a file and folder with other bits, /ram and missing paths refused and attrs visible in stat/readdir/FAT32 checker/7-Zip, process list, CPU ticks rise, shell kill, compositor/non-shell refusals, malformed FADT fixtures rejected, restart + power-off exit QEMU, clean FAT32 after copy-during-shutdown)"
 echo ""
 echo "M5C: PASS (FAT32 timestamps + stat, shutdown/restart, process list and kill rules)"
 

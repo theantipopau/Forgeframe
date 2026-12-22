@@ -58,6 +58,8 @@ pub const SYS_CHDIR: u64 = 15;
 pub const SYS_READDIR_FD: u64 = 16;
 /// M5C stat(path_ptr, path_len, stat_ptr) -> 0 or negative error.
 pub const SYS_STAT: u64 = 34;
+/// M6 set_attr(path_ptr, path_len, attrs) -> 0 or negative error.
+pub const SYS_SET_ATTR: u64 = 41;
 
 // Documented negative error codes.
 pub const E_INVALID_ARGUMENT: i64 = -1;
@@ -1695,6 +1697,104 @@ fn stat_op(
     0
 }
 
+fn set_attr_op(
+    root: u64,
+    pid: u64,
+    cwd: &[u8; MAX_PATH_BYTES],
+    cwd_len: u8,
+    pointer: u64,
+    length: u64,
+    attrs: u64,
+) -> u64 {
+    let mut path_buf = [0u8; MAX_PATH_BYTES];
+    let path_len = match copy_user_path(root, pid, "set-attr", pointer, length, &mut path_buf) {
+        Ok(len) => len,
+        Err(code) => return code as u64,
+    };
+    let mut norm = [0u8; MAX_PATH_BYTES];
+    let norm_len = match normalize_or_log(cwd, cwd_len, &path_buf[..path_len], &mut norm, "set-attr", pid) {
+        Ok(len) => len,
+        Err(code) => return code as u64,
+    };
+    let path = &norm[..norm_len];
+    let settable = fat32::ATTR_SETTABLE as u64;
+    if attrs & !settable != 0 {
+        kprintln!(
+            "FORGEFRAME: m5c fs set-attr refused pid={} path=\"{}\" reason=bad-attributes attrs=0x{:x} ret=-1",
+            pid,
+            path_str(path),
+            attrs
+        );
+        return E_INVALID_ARGUMENT as u64;
+    }
+    if is_ram_or_mount_path(path) || path.starts_with(b"/ram/") {
+        kprintln!(
+            "FORGEFRAME: m5c fs set-attr refused pid={} path=\"{}\" reason=read-only-filesystem attrs=0x{:x} ret=-3",
+            pid,
+            path_str(path),
+            attrs
+        );
+        return E_NOT_PERMITTED as u64;
+    }
+    if !path.starts_with(b"/disk/") {
+        kprintln!(
+            "FORGEFRAME: m5c fs set-attr refused pid={} path=\"{}\" reason=not-found attrs=0x{:x} ret=-5",
+            pid,
+            path_str(path),
+            attrs
+        );
+        return E_NOT_FOUND as u64;
+    }
+    if !fat32::is_mounted() {
+        kprintln!(
+            "FORGEFRAME: m5c fs set-attr refused pid={} path=\"{}\" reason=not-mounted attrs=0x{:x} ret=-5",
+            pid,
+            path_str(path),
+            attrs
+        );
+        return E_NOT_FOUND as u64;
+    }
+    let dir_cluster = match parent_cluster_for(path) {
+        Ok(cluster) => cluster,
+        Err(code) => {
+            kprintln!(
+                "FORGEFRAME: m5c fs set-attr refused pid={} path=\"{}\" reason=parent ret={}",
+                pid,
+                path_str(path),
+                code
+            );
+            return code as u64;
+        }
+    };
+    let Some((_, name, _)) = split_last(path) else {
+        return E_INVALID_ARGUMENT as u64;
+    };
+    match fat32::set_entry_attr(dir_cluster, name, attrs as u8) {
+        Ok(value) => {
+            kprintln!(
+                "FORGEFRAME: m5c fs set-attr pid={} path=\"{}\" attrs=0x{:02x} value=0x{:02x} ret=0",
+                pid,
+                path_str(path),
+                attrs,
+                value
+            );
+            0
+        }
+        Err(reason) => {
+            let code = map_fat_error(reason);
+            kprintln!(
+                "FORGEFRAME: m5c fs set-attr refused pid={} path=\"{}\" reason={} attrs=0x{:x} ret={}",
+                pid,
+                path_str(path),
+                reason,
+                attrs,
+                code
+            );
+            code as u64
+        }
+    }
+}
+
 fn unlink_op(
     root: u64,
     pid: u64,
@@ -2289,6 +2389,7 @@ pub fn dispatch(
         SYS_FSYNC => fsync_op(pid, fds, stdio, args[0]),
         SYS_CHDIR => chdir_op(root, pid, cwd, cwd_len, args[0], args[1]),
         SYS_STAT => stat_op(root, pid, cwd, *cwd_len, args[0], args[1], args[2]),
+        SYS_SET_ATTR => set_attr_op(root, pid, cwd, *cwd_len, args[0], args[1], args[2]),
         _ => E_INVALID_ARGUMENT as u64,
     }
 }

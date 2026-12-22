@@ -430,6 +430,111 @@ fn case_first() -> bool {
         passed += 1;
     }
 
+    // 6b. set_attr sets hidden, system and read-only on a file and a folder;
+    // other bits, /ram and missing paths are refused.
+    let both = sys::ATTR_READ_ONLY | sys::ATTR_HIDDEN | sys::ATTR_SYSTEM;
+    let set_file = sys::set_attr(b"/disk/new-a.txt", both);
+    let set_dir = sys::set_attr(b"/disk/newdir", both);
+    let file_after = stat_of(b"/disk/new-a.txt");
+    let dir_after = stat_of(b"/disk/newdir");
+    let mut readdir_file_attr = 0u8;
+    let mut readdir_dir_attr = 0u8;
+    let attr_fd = sys::open_flags(b"/disk", sys::O_READ | sys::O_DIRECTORY);
+    if attr_fd >= 0 {
+        let mut buf = [0u8; 300];
+        let mut index = 0u64;
+        loop {
+            let n = sys::readdir_fd(attr_fd as u64, index, &mut buf);
+            if n <= 0 {
+                break;
+            }
+            let name = &buf[..n as usize];
+            let meta_off = n as usize + 1;
+            if meta_off + 8 <= buf.len() {
+                let attr = buf[meta_off + 4];
+                if name == b"new-a.txt" {
+                    readdir_file_attr = attr;
+                }
+                if name == b"newdir" {
+                    readdir_dir_attr = attr;
+                }
+            }
+            index += 1;
+        }
+        let _ = sys::close(attr_fd as u64);
+    }
+    let file_ok = match file_after {
+        Some(s) => {
+            s.kind == 1
+                && (s.attributes & 0x27) == 0x27
+                && (s.attributes & 0x10) == 0
+                && readdir_file_attr == s.attributes as u8
+        }
+        None => false,
+    };
+    let dir_ok = match dir_after {
+        Some(s) => {
+            s.kind == 2
+                && (s.attributes & 0x17) == 0x17
+                && (s.attributes & 0x20) == 0
+                && readdir_dir_attr == s.attributes as u8
+        }
+        None => false,
+    };
+    let bad_archive = sys::set_attr(b"/disk/host.txt", 0x20);
+    let bad_label = sys::set_attr(b"/disk/host.txt", 0x08);
+    let bad_dirbit = sys::set_attr(b"/disk/host.txt", 0x10);
+    let host_after = stat_of(b"/disk/host.txt");
+    let host_unchanged = host_after.map_or(false, |s| (s.attributes & 0x27) == 0x20);
+    let ram_ret = sys::set_attr(b"/ram/hello.txt", sys::ATTR_HIDDEN);
+    let mount_ret = sys::set_attr(b"/disk", sys::ATTR_HIDDEN);
+    let missing_ret = sys::set_attr(b"/disk/does-not-exist", sys::ATTR_HIDDEN);
+    let empty_ret = sys::set_attr(b"", sys::ATTR_HIDDEN);
+    let refusals_ok = bad_archive == -1
+        && bad_label == -1
+        && bad_dirbit == -1
+        && host_unchanged
+        && ram_ret == -3
+        && mount_ret == -3
+        && missing_ret == -5
+        && empty_ret == -1;
+    let set_attr_ok = set_file == 0 && set_dir == 0 && file_ok && dir_ok && refusals_ok;
+    put(b"FORGEFRAME: m5c user set-attr file-ret=");
+    put_i64(set_file);
+    put(b" dir-ret=");
+    put_i64(set_dir);
+    put(b" file-attr=");
+    put_hex32(file_after.map_or(0, |s| s.attributes as u32));
+    put(b" readdir-file-attr=");
+    put_hex32(readdir_file_attr as u32);
+    put(b" dir-attr=");
+    put_hex32(dir_after.map_or(0, |s| s.attributes as u32));
+    put(b" readdir-dir-attr=");
+    put_hex32(readdir_dir_attr as u32);
+    put(b" bad-archive=");
+    put_i64(bad_archive);
+    put(b" bad-label=");
+    put_i64(bad_label);
+    put(b" bad-dirbit=");
+    put_i64(bad_dirbit);
+    put(b" host-unchanged=");
+    put_yes_no(host_unchanged);
+    put(b" ram=");
+    put_i64(ram_ret);
+    put(b" mount=");
+    put_i64(mount_ret);
+    put(b" missing=");
+    put_i64(missing_ret);
+    put(b" empty=");
+    put_i64(empty_ret);
+    put(b" pass=");
+    put_yes_no(set_attr_ok);
+    put(b"\r\n");
+    total += 1;
+    if set_attr_ok {
+        passed += 1;
+    }
+
     // 7. Process list matches known processes (driver + compositor).
     let (entries, count) = list_processes();
     let self_pid = sys::getpid() as u64;

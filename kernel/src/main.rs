@@ -89,6 +89,9 @@ mod m3b_tests;
 #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"))]
 #[cfg_attr(not(feature = "m3c-gate-test"), allow(dead_code))]
 mod virtio_blk;
+// The driver is compiled into every kernel configuration (the PCI log and the
+// network gates use it); gate-only helpers are unused in some configurations.
+#[allow(dead_code)]
 mod virtio_net;
 #[cfg(any(
     feature = "m1a-pf-test",

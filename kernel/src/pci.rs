@@ -440,18 +440,24 @@ pub fn enumerate(hhdm: u64) {
         );
     }
 
-    #[cfg_attr(any(feature = "m5b-gate-test", feature = "m5b2-gate-test"), allow(unused_mut))]
+    // Mutability depends on which drivers this feature configuration compiles.
+    #[allow(unused_mut)]
     let mut bound_virtio = false;
-    #[cfg_attr(any(feature = "m5b-gate-test", feature = "m5b2-gate-test"), allow(unused_mut))]
+    #[allow(unused_mut)]
     let mut saw_virtio_blk = false;
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
+    #[allow(unused_mut)]
     let mut bound_net = false;
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
+    #[allow(unused_mut)]
     let mut saw_virtio_net = false;
     for index in 0..count {
         let device = devices[index];
+        #[allow(unused_mut)]
         let mut state = "unbound";
+        #[allow(unused_mut)]
         let mut driver = "none";
+        #[allow(unused_mut)]
         let mut reason: &'static str = "no-driver";
         #[allow(unused_mut)]
         let mut handled = false;

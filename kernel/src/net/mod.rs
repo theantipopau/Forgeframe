@@ -10,6 +10,11 @@
 //! scheduler loop and from gate waits with interrupts disabled, never from the
 //! interrupt handler. Log lines start with `FORGEFRAME:`.
 
+// The stack is compiled into every kernel configuration. Gate and diagnostic
+// helpers are used only by the network gate images, so unused items are
+// allowed in hardware and other gate builds.
+#![allow(dead_code)]
+
 pub mod arp;
 pub mod dhcp;
 pub mod dns;

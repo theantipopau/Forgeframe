@@ -686,7 +686,6 @@ impl App {
             handle: 0,
         };
         let sent = sys::channel_send(0, &message);
-        let focus_changed = self.focus != control;
         self.focus = control;
         if sent != 0 {
             put(b"FORGEFRAME: m4k settings request-failed code=");

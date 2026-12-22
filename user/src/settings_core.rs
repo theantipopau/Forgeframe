@@ -6,6 +6,11 @@
 //! untrusted input: unknown keys are ignored, invalid values fall back to
 //! their default with a logged reason, and oversize or non-UTF-8 files are
 //! rejected to defaults.
+//!
+//! Shared by the compositor, shell and Settings app; each binary uses a
+//! different subset of this API, so unused items are allowed here.
+
+#![allow(dead_code)]
 
 use crate::sys;
 use crate::ui::theme::{accent_token, ACCENT_COUNT, ACCENT_PALETTE, SOLID_PALETTE};

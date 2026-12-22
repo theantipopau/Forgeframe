@@ -2180,6 +2180,7 @@ fn fs_syscall_needs_lock(number: u64) -> bool {
             | vfs::SYS_CHDIR
             | vfs::SYS_READDIR_FD
             | vfs::SYS_STAT
+            | vfs::SYS_SET_ATTR
     )
 }
 

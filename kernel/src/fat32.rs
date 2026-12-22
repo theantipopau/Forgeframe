@@ -1975,6 +1975,15 @@ fn build_new_entries(
 // Directory scanner (untrusted entries, LFN checksum validation).
 // ---------------------------------------------------------------------------
 
+/// FAT32 directory-entry attribute bits.
+pub const ATTR_READ_ONLY: u8 = 0x01;
+pub const ATTR_HIDDEN: u8 = 0x02;
+pub const ATTR_SYSTEM: u8 = 0x04;
+pub const ATTR_DIRECTORY: u8 = 0x10;
+pub const ATTR_ARCHIVE: u8 = 0x20;
+/// Bits a caller may set through `set_attr`: read-only, hidden and system.
+pub const ATTR_SETTABLE: u8 = ATTR_READ_ONLY | ATTR_HIDDEN | ATTR_SYSTEM;
+
 #[derive(Clone, Copy)]
 pub struct ScannedEntry {
     pub name_buf: [u8; MAX_NAME_BYTES],
@@ -2018,7 +2027,7 @@ impl ScannedEntry {
     }
 
     pub fn is_dir(&self) -> bool {
-        self.attr & 0x10 != 0
+        self.attr & ATTR_DIRECTORY != 0
     }
 }
 
@@ -3304,6 +3313,74 @@ pub fn update_entry_field(
     #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test")))]
     {
         let _ = (dir_cluster, short_slot, first_cluster, size);
+        Err("not-mounted")
+    }
+}
+
+fn set_entry_attr_io(
+    volume: &mut FatVolume,
+    io: &mut dyn BlockIo,
+    dir_cluster: u32,
+    name: &[u8],
+    attrs: u8,
+) -> Result<u8, &'static str> {
+    if attrs & !ATTR_SETTABLE != 0 {
+        return Err("invalid-attributes");
+    }
+    let Some(entry) = lookup_entry_generic(volume, io, dir_cluster, name)? else {
+        return Err("not-found");
+    };
+    let new_attr = (entry.attr & !ATTR_SETTABLE) | (attrs & ATTR_SETTABLE);
+    let (lba, off) = directory_slot_location_io(volume, io, dir_cluster, entry.short_slot)?;
+    if volume.dirent_cache.valid && volume.dirent_cache.dirty && volume.dirent_cache.lba != lba {
+        flush_dirent_cache(volume, io)?;
+    }
+    let mut sector = if volume.dirent_cache.valid && volume.dirent_cache.lba == lba {
+        volume.dirent_cache.data
+    } else {
+        let mut fresh = SectorBuf::zero();
+        io.read_sector(lba, &mut fresh.0)?;
+        fresh.0
+    };
+    sector[off + 11] = new_attr;
+    if volume.write_back {
+        volume.dirent_cache = DirCache {
+            valid: true,
+            dirty: true,
+            lba,
+            data: sector,
+        };
+    } else {
+        io.write_sector(lba, &sector)?;
+        volume.dirent_cache = DirCache {
+            valid: true,
+            dirty: false,
+            lba,
+            data: sector,
+        };
+    }
+    Ok(new_attr)
+}
+
+/// Set the read-only, hidden and system bits of `/disk` entry `name` in
+/// `dir_cluster`; directory and archive bits are preserved. Returns the new
+/// attribute byte. The caller's bits are validated: only `ATTR_SETTABLE`.
+pub fn set_entry_attr(dir_cluster: u32, name: &[u8], attrs: u8) -> Result<u8, &'static str> {
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"))]
+    {
+        let mut io = VirtioIo;
+        let Some(volume) = runtime_volume_mut() else {
+            return Err("not-mounted");
+        };
+        if volume.read_only {
+            return Err("read-only");
+        }
+        runtime_cache_namespace_reset(volume)?;
+        set_entry_attr_io(volume, &mut io, dir_cluster, name, attrs)
+    }
+    #[cfg(not(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test")))]
+    {
+        let _ = (dir_cluster, name, attrs);
         Err("not-mounted")
     }
 }

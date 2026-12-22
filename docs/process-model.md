@@ -339,6 +339,10 @@ programs today.
 
 ## Syscall ABI (M4B version)
 
+- **Return convention (SYS_SYSINFO, M4K).** `sysinfo` returns the number of
+  bytes written (`> 0`) on success and an error code (`<= 0`) on failure.
+  `0` is never a success return. Callers test `> 0`; the old M3B `0` success
+  return is gone.
 - x86_64 `syscall`/`sysret`; SYSCALL loads CS/SS from `IA32_STAR`, clears
   IF/DF/TF/AC via `IA32_FMASK`, and enters `IA32_LSTAR`. The entry stub
   `swapgs`s to the process `SyscallState`, saves the user RSP there, and loads
@@ -406,7 +410,8 @@ the test range. All other numbers are reserved and return `-1`
 | 38 | assigned (M5B-2) | `net_info(ptr, len)` | `rdi` writable buffer, `rsi` length; copies the read-only 536-byte `NetInfo` snapshot (67 u64 fields, below); returns `0`, `-1` length below 536, `-2` bad pointer. No network I/O or blocking |
 | 39 | assigned (M5B-2) | `icmp_echo(addr, payload_len, timeout_ticks)` | `rdi` packed IPv4 address (first octet in bits 31..24; must fit in 32 bits), `rsi` payload 0..=1400 bytes, `rdx` timeout 1..=3000 ticks. Returns round-trip ticks `>= 0`, `-1` invalid argument (payload/address/range/timeout), `-20` no link, `-23` unconfigured, `-21` timeout. Synchronous: retries the echo request every 25 ticks (10 while ARP resolves) until the reply or deadline and blocks in tickless idle |
 | 40 | assigned (M5B-2) | `dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks)` | `rdi` name bytes, `rsi` name length 1..=253, `rdx` writable output pointer (16 bytes are validated; up to 4 packed IPv4 addresses written in order as `count * 4` bytes), `r10` overall timeout 1..=3000 ticks. Returns address count 1..=4 or an error (below). Blocks in tickless idle until a response or deadline |
-| 38..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 41 | assigned (M6) | `set_attr(path_ptr, path_len, attrs)` | `rdi` path, `rsi` length, `rdx` attribute bits. Sets read-only (`0x01`), hidden (`0x02`) and system (`0x04`) on an existing `/disk` file or folder; directory (`0x10`) and archive (`0x20`) bits are preserved and any other bit is refused with `-1`. Path validation and normalization are the same as `open`. `/` and `/ram` (and `/disk` itself) return `-3`; missing paths return `-5`; bad path `-1`, bad pointer `-2`, read-only volume `-3`, I/O error `-14`. Returns `0` on success. Attributes are visible through `stat`, the `readdir_fd` metadata trailer and the host FAT32/7-Zip checks; the volume stays clean |
+| 42..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |

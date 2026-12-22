@@ -37,6 +37,12 @@ pub const SYS_WAIT_EVENT: u64 = 37;
 pub const SYS_NET_INFO: u64 = 38;
 pub const SYS_ICMP_ECHO: u64 = 39;
 pub const SYS_DNS_RESOLVE: u64 = 40;
+/// M6 set_attr: set FAT32 attributes on a `/disk` file or folder.
+pub const SYS_SET_ATTR: u64 = 41;
+/// FAT32 attribute bits accepted by `set_attr` (other bits are refused).
+pub const ATTR_READ_ONLY: u64 = 0x01;
+pub const ATTR_HIDDEN: u64 = 0x02;
+pub const ATTR_SYSTEM: u64 = 0x04;
 /// M5B-2 network error codes (negative syscall returns).
 pub const E_NET_INVALID: i64 = -1;
 pub const E_NET_BAD_POINTER: i64 = -2;
@@ -657,6 +663,20 @@ pub fn stat(path: &[u8], out: &mut VfsStat) -> i64 {
             path.as_ptr() as u64,
             path.len() as u64,
             out as *mut VfsStat as u64,
+        ) as i64
+    }
+}
+
+/// M6 set_attr: set hidden (0x02), system (0x04) and read-only (0x01) on an
+/// existing `/disk` file or folder. Other bits return -1; `/ram` returns -3.
+pub fn set_attr(path: &[u8], attrs: u64) -> i64 {
+    // SAFETY: kernel validates the path pointer and length.
+    unsafe {
+        syscall3(
+            SYS_SET_ATTR,
+            path.as_ptr() as u64,
+            path.len() as u64,
+            attrs,
         ) as i64
     }
 }

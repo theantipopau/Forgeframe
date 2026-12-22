@@ -156,6 +156,16 @@ def check_7z(checks: Checks, scratch: str) -> None:
         copy.get("Size") == "8192",
         f"7-Zip sees flushed copy.bin with 8192 bytes (got size={copy.get('Size')})",
     )
+    new_attrs = new_a.get("Attributes", "")
+    checks.ok(
+        all(flag in new_attrs for flag in "RHSA"),
+        f"7-Zip shows hidden+system+read-only on new-a.txt (got Attributes={new_attrs!r})",
+    )
+    dir_attrs = entries.get("newdir", {}).get("Attributes", "")
+    checks.ok(
+        all(flag in dir_attrs for flag in "RHSD"),
+        f"7-Zip shows hidden+system+read-only on newdir (got Attributes={dir_attrs!r})",
+    )
     workdir = tempfile.mkdtemp(prefix="forgeframe-m5c-extract-")
     try:
         xcode = subprocess.run(
@@ -210,6 +220,23 @@ def check_fat32(checks: Checks, scratch: str, log_path: str) -> dict:
     checks.ok(
         host_entry.get("modified_dos") == HOST_DOS,
         f"host checker shows preserved host.txt mtime 0x{HOST_DOS:08x} (got {host_entry.get('modified_dos')}, {host_entry.get('mtime')})",
+    )
+    new_a_entry = entries.get("new-a.txt", {})
+    new_a_attr = new_a_entry.get("attr", 0)
+    checks.ok(
+        (new_a_attr & 0x27) == 0x27 and (new_a_attr & 0x10) == 0,
+        f"host checker shows hidden+system+read-only+archive on new-a.txt (attr=0x{new_a_attr:02x})",
+    )
+    dir_entry = entries.get("newdir", {})
+    dir_attr = dir_entry.get("attr", 0)
+    checks.ok(
+        (dir_attr & 0x17) == 0x17 and (dir_attr & 0x20) == 0,
+        f"host checker shows hidden+system+read-only+directory on newdir (attr=0x{dir_attr:02x})",
+    )
+    host_attr = host_entry.get("attr", 0)
+    checks.ok(
+        (host_attr & 0x07) == 0,
+        f"host checker shows refused set_attr bits left host.txt unchanged (attr=0x{host_attr:02x})",
     )
     return report
 
@@ -345,6 +372,7 @@ def main() -> int:
         (r"FORGEFRAME: m5c user new-file .* pass=yes", "new file has plausible current dates and attrs"),
         (r"FORGEFRAME: m5c user readdir .* pass=yes", "readdir exposes modified time and attributes"),
         (r"FORGEFRAME: m5c user mkdir .* pass=yes", "mkdir sets directory dates and attr"),
+        (r"FORGEFRAME: m5c user set-attr file-ret=0 dir-ret=0 file-attr=0x00000027 readdir-file-attr=0x00000027 dir-attr=0x00000017 readdir-dir-attr=0x00000017 .*host-unchanged=yes ram=-3 mount=-3 missing=-5 empty=-1 pass=yes", "set_attr sets hidden/system/read-only on file and folder and refuses other bits, /ram and missing paths"),
         (r"FORGEFRAME: m5c user ordering .* pass=yes", "files written seconds apart order correctly"),
         (r"FORGEFRAME: m5c user rename-created-before=\S+ after=\S+ .* created-kept=yes .* pass=yes", "rename keeps created time; write/truncate update modified"),
         (r"FORGEFRAME: m5c user process-list count=\d+ .* self-found=yes compositor=\d+ pass=yes", "process list matches known processes"),

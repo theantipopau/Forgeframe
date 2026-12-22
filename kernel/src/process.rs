@@ -193,6 +193,8 @@ pub const SYS_WAIT_EVENT: u64 = 37;
 pub const SYS_NET_INFO: u64 = 38;
 pub const SYS_ICMP_ECHO: u64 = 39;
 pub const SYS_DNS_RESOLVE: u64 = 40;
+/// M6 set_attr(path_ptr, path_len, attrs) -> 0 or negative error.
+pub const SYS_SET_ATTR: u64 = 41;
 /// Test-only syscalls live in the reserved range 0x7F00..=0x7FFF and are
 /// compiled only into the gate images that need them. Normal builds never
 /// dispatch this range: every number in it returns -1 invalid argument.
@@ -1294,7 +1296,7 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
             }
         }
         SYS_UNLINK | SYS_MKDIR | SYS_RMDIR | SYS_RENAME | SYS_FSYNC | SYS_CHDIR
-        | SYS_READDIR_FD | SYS_STAT => {
+        | SYS_READDIR_FD | SYS_STAT | SYS_SET_ATTR => {
             if scheduled {
                 crate::sched::syscall_vfs_current(frame, number)
             } else {
