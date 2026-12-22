@@ -922,7 +922,7 @@ pub fn zombie_count() -> u64 {
 }
 
 /// Number of runnable processes (excludes the halt-only idle task).
-#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"))]
+#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"))]
 pub fn ready_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -974,7 +974,8 @@ pub fn init() -> bool {
         feature = "m4a-crash-test",
         feature = "m4b-gate-test",
         feature = "m4d-gate-test",
-        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
+        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test",
+        feature = "m6-usb-gate-test"
     ))]
     crate::ipc::init();
     INITIALIZED.store(true, Ordering::SeqCst);
@@ -4695,7 +4696,7 @@ pub fn run_for_ticks(ticks: u64) {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
 ))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
@@ -4711,7 +4712,7 @@ pub fn run_until_all_blocked() {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
 ))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
@@ -4730,6 +4731,13 @@ pub fn gate_terminate_all() {
             );
         }
     }
+}
+
+/// M6 gate helper: one scheduler service pass without running a process.
+#[cfg(feature = "m6-usb-gate-test")]
+pub fn service_pass() {
+    crate::net::poll();
+    crate::usb::service();
 }
 
 /// M4F gate helper: nearest pending sleep/clock deadline (absolute tick).

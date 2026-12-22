@@ -556,11 +556,9 @@ fn configure_ep_in(
         return Err("endpoint-dci-range");
     }
     hhdm_zero(input_ctx, 0, 4096);
-    // Add slot context and the interrupt-IN endpoint context; drop nothing.
-    let mut add = 1u32 | (1 << (dci - 1));
-    if dci == 1 {
-        add = 1;
-    }
+    // Add slot context (bit 0) and the context at DCI `dci` (bit `dci`);
+    // EP0 is DCI 1, so bit 1 is the first endpoint flag. Drop nothing.
+    let add = 1u32 | (1 << dci);
     hhdm_w32(input_ctx, 4, add);
     // Slot context keeps speed/port and advertises the highest DCI.
     hhdm_w32(input_ctx, 32, (speed << 20) | (dci << 27));
@@ -1640,6 +1638,18 @@ pub fn is_ready() -> bool {
 
 pub fn handle_irq() {
     xhci::handle_irq();
+}
+
+pub fn irq_mode_name() -> &'static str {
+    match xhci::irq_mode() {
+        xhci::IRQ_MSIX => "msix",
+        xhci::IRQ_MSI => "msi",
+        _ => "intx",
+    }
+}
+
+pub fn irq_count() -> u64 {
+    xhci::irq_count()
 }
 
 /// Drain controller events, handle port changes and HID time-based work. Runs

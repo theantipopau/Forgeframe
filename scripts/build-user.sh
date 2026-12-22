@@ -49,6 +49,7 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m4c-test-client buil
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4e-cap-probe build/user/m4e-cap-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4f-probe build/user/m4f-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4f-stress build/user/m4f-stress.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m6-probe build/user/m6-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-terminal build/user/terminal.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4h-silent build/user/m4h-silent.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a build/user/m5a.elf

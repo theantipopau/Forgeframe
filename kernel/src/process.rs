@@ -507,13 +507,15 @@ pub static M5B2_ELF: &[u8] = include_bytes!("../../build/user/m5b2.elf");
     feature = "m4d-gate-test",
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
-    feature = "m4f-gate-test"
+    feature = "m4f-gate-test",
+    feature = "m6-usb-gate-test"
 ))]
 pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.elf");
 #[cfg(any(
     feature = "m4a-gate-test",
     feature = "m4a-crash-test",
-    feature = "m4b-gate-test"
+    feature = "m4b-gate-test",
+    feature = "m6-usb-gate-test"
 ))]
 pub static DEMO_ELF: &[u8] = include_bytes!("../../build/user/demo.elf");
 /// M4D toolkit demo, embedded only for the M4D/M4C/M4F gates.
@@ -530,6 +532,9 @@ pub static M4F_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4f-probe.elf
 /// M4F stress sleepers and input/text consumer, embedded only in its gate image.
 #[cfg(feature = "m4f-stress-test")]
 pub static M4F_STRESS_ELF: &[u8] = include_bytes!("../../build/user/m4f-stress.elf");
+/// M6 USB input gate text/typematic probe (compositor role).
+#[allow(dead_code)]
+pub static M6_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m6-probe.elf");
 #[cfg(feature = "m4c-gate-test")]
 pub static M4C_TEST_CLIENT_ELF: &[u8] = include_bytes!("../../build/user/m4c-test-client.elf");
 /// M4E compositor window-cap probe, embedded only in the M4E gate image.

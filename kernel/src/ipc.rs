@@ -520,6 +520,13 @@ pub fn assign_compositor(slot: usize, pid: u64) -> bool {
     true
 }
 
+/// Release the compositor role after the M6 input probe exits so the gate can
+/// start the real compositor process. Test-only helper.
+#[cfg(feature = "m6-usb-gate-test")]
+pub fn release_gate_compositor_role() {
+    *compositor() = CompositorState::EMPTY;
+}
+
 pub fn compositor_assigned() -> bool {
     compositor().assigned
 }
