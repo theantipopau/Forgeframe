@@ -44,7 +44,7 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m4a-probe build/user
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4b-probe build/user/m4b-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-toolkit-demo build/user/toolkit-demo.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-shell build/user/shell.elf
-cp build/user-target/x86_64-unknown-none/release/forgeframe-m4c-files build/user/m4c-files.elf
+
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4c-test-client build/user/m4c-test-client.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4e-cap-probe build/user/m4e-cap-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4f-probe build/user/m4f-probe.elf
@@ -70,6 +70,11 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-nslookup build/user/
 cp build/user-target/x86_64-unknown-none/release/forgeframe-hostname build/user/hostname.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5b2 build/user/m5b2.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4j-clip-probe build/user/m4j-clip-probe.elf
+(
+    cd user
+    CARGO_TARGET_DIR=../build/user-target         cargo build --profile files --target x86_64-unknown-none --bin forgeframe-m4c-files
+)
+cp build/user-target/x86_64-unknown-none/files/forgeframe-m4c-files build/user/m4c-files.elf
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -144,6 +149,8 @@ python scripts/m4k_fixtures.py \
     --settings build/user/settings.elf \
     --probe build/user/m4k-settings-probe.elf \
     --out-dir "$STAGE_ROOT/m4k-disk"
+rm -rf "$STAGE_ROOT/m4l-disk"
+python scripts/m4l_fixtures.py     --files build/user/m4c-files.elf     --out-dir "$STAGE_ROOT/m4l-disk"
 rm -rf "$STAGE_ROOT/m5b2-disk"
 mkdir -p "$STAGE_ROOT/m5b2-disk/bin"
 cp build/user/ping.elf "$STAGE_ROOT/m5b2-disk/bin/ping"

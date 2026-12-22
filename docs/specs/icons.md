@@ -69,6 +69,15 @@ new icons after the last ID. The source file is
 | 15 | `battery` | `battery.svg` | Solid battery with a negative charge bar and terminal | Tray and Quick Settings 16/24 |
 | 16 | `notifications` | `notifications.svg` | Bell with clapper | Tray notifications button 16x16 |
 | 17 | `do-not-disturb` | `do-not-disturb.svg` | Crescent moon | Quick Settings Do Not Disturb tile 24x24 |
+| 18 | `cut` | `cut.svg` | Scissors for the Files command bar | Files command bar and item menu Cut |
+| 19 | `copy` | `copy.svg` | Two overlapping pages for the Files command bar | Files command bar and item menu Copy |
+| 20 | `paste` | `paste.svg` | Clipboard for the Files command bar | Files command bar and empty-area menu Paste |
+| 21 | `rename` | `rename.svg` | Pencil for the Files command bar | Files command bar and item menu Rename |
+| 22 | `delete` | `delete.svg` | Trash bin for the Files command bar | Files command bar and item menu Delete |
+| 23 | `sort` | `sort.svg` | Up and down arrows for the Files command bar | Files command bar Sort and Sort by menus |
+| 24 | `view` | `view.svg` | List rows for the Files command bar | Files command bar View and empty-area menu View |
+| 25 | `properties` | `properties.svg` | Details page for Properties | Files Properties dialog and item menu |
+| 26 | `recycle` | `recycle.svg` | Circular arrows for the Recycle Bin | Files Recycle Bin view and sidebar |
 
 ## Start mark options
 
@@ -315,10 +324,10 @@ python scripts/icon_nearest_match.py # 16 px nearest-match check against the blo
 
 Outputs:
 
-- `assets/icons/src/*.svg`: 18 original sources.
+- `assets/icons/src/*.svg`: 27 original sources.
 - `assets/icons/start-options/option-{a,b,c}.svg`: three Start mark options
   (`option-c.svg` is the current default and equals `src/start.svg`).
-- `assets/icons/forgeframe-icons.bin`: 30,346-byte embedded blob (144 glyphs).
+- `assets/icons/forgeframe-icons.bin`: 45,992-byte embedded blob (216 glyphs).
 - `assets/icons/icons.txt`: build manifest (key=value).
 - `assets/icons/fixtures/*.bin` and `fixtures/manifest.txt`: 33 malformed
   fixtures and their expected reasons.
@@ -337,7 +346,7 @@ options sheet with fresh renders pixel for pixel, and
 ## FFICON1 embedded format
 
 All integers are little-endian. The blob is a header, three tables and
-contiguous glyph streams. Version 1 has 18 icons, 4 sizes, 3 themes and 2
+contiguous glyph streams. Version 1 has 27 icons, 4 sizes, 3 themes and 2
 variants.
 
 ### Header (20 bytes)
@@ -346,13 +355,13 @@ variants.
 | --- | --- | --- | --- |
 | 0 | 8 | magic | `FFICON1\0` (`46 46 49 43 4f 4e 31 00`) |
 | 8 | 1 | version | `1` |
-| 9 | 1 | icon_count | `1..64`; this build `18` |
+| 9 | 1 | icon_count | `1..64`; this build `27` |
 | 10 | 1 | size_count | must be `4` |
 | 11 | 1 | theme_count | must be `3` |
 | 12 | 1 | variant_count | must be `2` |
 | 13 | 1 | reserved | must be `0` |
-| 14 | 2 | glyph_count | must equal `icon_count * size_count * variant_count` (`144`) |
-| 16 | 4 | total_bytes | must equal the blob length (`30,346`) |
+| 14 | 2 | glyph_count | must equal `icon_count * size_count * variant_count` (`216`) |
+| 16 | 4 | total_bytes | must equal the blob length (`45,992`) |
 
 ### Theme records (3 x 8 bytes, offset 20)
 
@@ -375,7 +384,7 @@ Theme order is dark, light, high contrast. Theme 0 and 1 use variant 0; theme
 
 The four records must be exactly `16, 24, 32, 48` in that order.
 
-### Glyph table (144 x 12 bytes, offset 60)
+### Glyph table (216 x 12 bytes, offset 60)
 
 Entries are sorted by `(icon_id, size_index, variant)` in canonical order:
 entry `i` has `icon_id = i / (size_count * variant_count)`,
@@ -391,7 +400,7 @@ entry `i` has `icon_id = i / (size_count * variant_count)`,
 | +4 | 4 | stream_offset | byte offset from blob start |
 | +8 | 4 | stream_bytes | stream length in bytes, at least `2` |
 
-Streams start immediately after the table (offset `60 + 144 * 12 = 1788`),
+Streams start immediately after the table (offset `60 + 216 * 12 = 2652`),
 are contiguous in table order, and the last stream ends exactly at
 `total_bytes`. There is no padding and no trailing data.
 
@@ -537,7 +546,7 @@ metadata, and runs seven negative controls against the SVG source validator.
 - Embed the committed blob with
   `include_bytes!("../../../assets/icons/forgeframe-icons.bin")` from
   `user/src/ui/icons.rs` (or copy it to `build/generated/` in `build.sh` and
-  include from there). The blob is 30,346 bytes.
+  include from there). The blob is 45,992 bytes.
 - Suggested API in `ui::icons`: `IconSet::parse(&'static [u8])` (validates all
   rules above and stores the slice plus `valid`), `is_valid()`,
   `glyph(icon_id, size_index, variant) -> Option<Glyph>`, and
@@ -546,8 +555,8 @@ metadata, and runs seven negative controls against the SVG source validator.
 - Map the shell's boxes to size indices: 16 px -> 0, 24 px -> 1, 32 px -> 2,
   48 px -> 3. Map themes: dark -> 0, light -> 1, high contrast -> 2. Use the
   theme's variant for the mask and the caller's token colour as the tint.
-- Suggested startup log line: `FORGEFRAME: icons result=ok icons=18
-  glyphs=144 bytes=30346` or `FORGEFRAME: icons result=invalid
+- Suggested startup log line: `FORGEFRAME: icons result=ok icons=27
+  glyphs=216 bytes=45992` or `FORGEFRAME: icons result=invalid
   reason=<code>`; on failure draw no icon and keep the shell running.
 - The M4C shell specs' placeholder rectangle glyphs are replaced by these
   assets. Use the mapping table below; do not pass the shell's existing

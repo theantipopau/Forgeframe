@@ -1384,7 +1384,7 @@ if ! python scripts/icon_nearest_match.py > $RUN_DIR/icons-nearest-match.out 2> 
     cat $RUN_DIR/icons-nearest-match.err
     exit 1
 fi
-echo "ICONS: PASS (18 icons, 144 glyphs, 33 malformed fixtures rejected, sheets match, 16 px nearest-match margin ok)"
+echo "ICONS: PASS (27 icons, 216 glyphs, 33 malformed fixtures rejected, sheets match, 16 px nearest-match margin ok)"
 
 # ---------------------------------------------------------------------------
 # Brand assets: the SVG sources in assets/brand/src/ render to the committed
@@ -1996,6 +1996,34 @@ echo ""
 echo "M4K GATE: PASS (Settings from Start, taskbar pin and Quick Settings link; live theme/accent/wallpaper pixel checks including high-contrast accent ignore; accent on focus border, selection, primary buttons and Start mark; compositor refuses unfocused/no-input/minimised requests; saved file persists on warm reboot; wiped file gives defaults; bad UTF-8, oversize, unknown keys and bad colours fall back; dirty read-only volume warns and still applies live; idle 0 pixels; host FAT32 check; no leaks)"
 echo ""
 echo "M4K: PASS (Settings app, persistence, authorisation, host FAT32 check)"
+
+# ---------------------------------------------------------------------------
+# M4L: Files Windows 11 parity (command bar, search, editable address bar,
+# shortcuts, context menus, date order, Properties, Recycle Bin, restart).
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4L Files parity gate: build the M4E gate image with clean M4L fixtures =="
+if ! ./scripts/build.sh --m4e-gate; then
+    echo "M4L GATE: FAIL (gate image build)"
+    exit 1
+fi
+echo ""
+echo "== M4L Files parity gate: two-boot QMP flow, host FAT32 and 7-Zip =="
+python -u scripts/m4l_test.py \
+    --image build/forgeframe-test-m4e-gate.img \
+    --memory 256M \
+    --log-prefix "$RUN_DIR/m4l-gate" \
+    --scratch "$RUN_DIR/m4l-scratch.img" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4L GATE: FAIL (see $RUN_DIR/m4l-gate-boot*.log, $RUN_DIR/m4l-gate*-fat32.json)"
+    exit 1
+fi
+echo ""
+echo "M4L GATE: PASS (command bar New/Cut/Copy/Paste/Rename/Delete/Sort/View, search filter, editable address bar and Ctrl+L, Files shortcuts, item/empty/recycle context menus, Sort by Date modified, day-first Australian date and 12-hour clock, Properties values, Delete to /disk/$RECYCLE.BIN with index, folder move to bin, Restore, Empty, Shift+Delete permanent confirm, second boot bin survival, host FAT32 clean without --allow-dirty and 7-Zip check)"
+echo ""
+echo "M4L: PASS (Files Windows 11 parity, Recycle Bin, host FAT32 and 7-Zip)"
 
 # M4H: window close protocol, Terminal app, Files close confirmation and the
 # bounded non-responsive close timeout.

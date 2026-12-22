@@ -192,6 +192,15 @@ debug = false
 strip = "symbols"
 overflow-checks = true
 
+# Files is optimized for size so its ELF stays under the kernel 256 KiB
+# spawn file limit (MAX_SPAWN_FILE_BYTES).
+[profile.files]
+inherits = "release"
+opt-level = "z"
+codegen-units = 1
+strip = true
+overflow-checks = false
+
 # Editor is optimized for size so its ELF stays under the kernel 256 KiB
 # spawn file limit (MAX_SPAWN_FILE_BYTES).
 [profile.editor]

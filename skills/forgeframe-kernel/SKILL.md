@@ -29,6 +29,13 @@ update them when behaviour, limits or errors change.
 - Visual and typography direction:
   [`docs/design-language.md`](../../docs/design-language.md) and
   [`docs/typography.md`](../../docs/typography.md) when present.
+- Windows 11 familiarity rule and parity tables:
+  [`docs/specs/windows-parity.md`](../../docs/specs/windows-parity.md). UI must
+  feel immediately familiar to a Windows 11 user: same placement, function
+  names, shortcuts, gestures and defaults; only identity differs. Write a 3 to
+  5 line "Windows 11 reference behaviour" note in the UI spec before designing
+  it. A deviation needs a written reason (unsafe, impossible or deliberate
+  improvement) in the parity table. If a task is silent, copy Windows.
 
 ## Work in milestone slices
 

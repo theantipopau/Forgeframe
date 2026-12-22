@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Sort: up and down arrows</title>
+  <desc>Forgeframe command bar sort glyph: paired vertical arrows pointing up and down.</desc>
+  <path fill="currentColor" d="M8,3 L13,9 L9.5,9 L9.5,20 L6.5,20 L6.5,9 L3,9 Z"/>
+  <path fill="currentColor" d="M16,21 L11,15 L14.5,15 L14.5,4 L17.5,4 L17.5,15 L21,15 Z"/>
+</svg>

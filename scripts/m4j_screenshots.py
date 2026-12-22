@@ -426,7 +426,7 @@ def main() -> int:
         offset = m4i.mark(driver)
         m4j.right_click(driver, *m4j.files_row_point(docs["notes.txt"][0]))
         m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files menu open kind=context name="notes.txt"', 10.0)
-        m4i.must_wait_after(driver, offset, "items=5", 5.0)
+        m4i.must_wait_after(driver, offset, "items=6", 5.0)
         files_menu_rect = (
             m4j.FILES_MENU_RECT[0],
             m4j.files_row_point(docs["notes.txt"][0])[1],
@@ -529,6 +529,8 @@ def main() -> int:
         m4e.select_row(driver, docs["program"][0])
         m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files select name="program"', 10.0)
         m4e.click(driver, m4e.COPY)
+        time.sleep(0.12)
+        m4e.click(driver, m4e.PASTE)
         time.sleep(0.12)
         m4e.click(driver, m4e.CONFIRM)
         m4i.must_wait_after(

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Properties: details page</title>
+  <desc>Forgeframe properties glyph: outlined page with three detail lines.</desc>
+  <path fill="currentColor" fill-rule="evenodd" d="M7,3 L17,3 Q19,3 19,5 L19,19 Q19,21 17,21 L7,21 Q5,21 5,19 L5,5 Q5,3 7,3 Z M7,5 L7,19 L17,19 L17,5 Z"/>
+  <rect x="8.5" y="8" width="7" height="1.8" rx="0.9" fill="currentColor"/>
+  <rect x="8.5" y="11.5" width="7" height="1.8" rx="0.9" fill="currentColor"/>
+  <rect x="8.5" y="15" width="4.5" height="1.8" rx="0.9" fill="currentColor"/>
+</svg>

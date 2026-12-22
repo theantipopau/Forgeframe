@@ -722,7 +722,7 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         "missing pinned app fails to launch with -5",
     )
     checks.ok(
-        "FORGEFRAME: icons result=ok icons=18 glyphs=144 bytes=30346" in log,
+        "FORGEFRAME: icons result=ok icons=27 glyphs=216 bytes=45992" in log,
         "shell and Files logged the validated FFICON1 icon set",
     )
     checks.ok(
