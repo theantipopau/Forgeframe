@@ -660,6 +660,30 @@ def check_log(
         and "dropped=0" in log.split("FORGEFRAME: m4e gate input", 1)[1].splitlines()[0],
         "compositor input ring recorded no dropped events",
     )
+    route_lines = re.findall(
+        r"FORGEFRAME: m4b compositor key-route owner=(\d+) id=(\d+) kind=\d+ code=\d+ mods=\d+ result=(-?\d+) key-drops=(\d+)",
+        log,
+    )
+    total_routes = log.count("FORGEFRAME: m4b compositor key-route ")
+    counts = [int(entry[3]) for entry in route_lines]
+    route_drops = sum(1 for entry in route_lines if int(entry[2]) == -4)
+    dropped_windows = {(entry[0], entry[1]) for entry in route_lines if int(entry[2]) == -4}
+    first_drop_lines = re.findall(
+        r"FORGEFRAME: m4b compositor key-drop owner=(\d+) id=(\d+) kind=\d+ code=\d+ mods=\d+ result=-4 total=(\d+)",
+        log,
+    )
+    first_windows = {(owner, wid) for owner, wid, _ in first_drop_lines}
+    checks.ok(
+        bool(route_lines)
+        and len(route_lines) == total_routes
+        and counts == sorted(counts)
+        and counts[-1] == route_drops,
+        f"every key-route line exposes the dropped-route count (routes={len(route_lines)}, drops={route_drops}, total={counts[-1] if counts else None})",
+    )
+    checks.ok(
+        first_windows == dropped_windows and len(first_drop_lines) == len(dropped_windows),
+        f"compositor logs the first key-route drop for each affected window (windows={sorted(first_windows)})",
+    )
     checks.ok(
         "FORGEFRAME: m4e gate no-leak label=final" in log
         and "pass=yes" in log.split("FORGEFRAME: m4e gate no-leak label=final", 1)[1].splitlines()[0]

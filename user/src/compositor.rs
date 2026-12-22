@@ -236,6 +236,7 @@ struct Window {
     restore_x: i64,
     restore_y: i64,
     close_deadline: u64,
+    key_drop_logged: bool,
 }
 
 impl Window {
@@ -259,6 +260,7 @@ impl Window {
         restore_x: 0,
         restore_y: 0,
         close_deadline: 0,
+        key_drop_logged: false,
     };
 
     fn outer_w(&self) -> i64 {
@@ -325,6 +327,7 @@ static mut DAMAGE: [Rect; MAX_DAMAGE] = [Rect::EMPTY; MAX_DAMAGE];
 static mut DAMAGE_COUNT: usize = 0;
 static mut FRAME_COUNT: u64 = 0;
 static mut TOTAL_PIXELS: u64 = 0;
+static mut KEY_ROUTE_DROPS: u64 = 0;
 static mut IDLE_LOGGED: bool = false;
 static mut FONT: Font<'static> = Font::fallback("uninit");
 static mut TITLE_SCRATCH: [u32; TITLE_SCRATCH_W * TITLE_SCRATCH_H] =
@@ -1008,6 +1011,11 @@ fn idle_logged() -> &'static mut bool {
 fn total_pixels() -> &'static mut u64 {
     // SAFETY: single-threaded user process.
     unsafe { &mut *core::ptr::addr_of_mut!(TOTAL_PIXELS) }
+}
+
+fn key_route_drops() -> &'static mut u64 {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(KEY_ROUTE_DROPS) }
 }
 
 fn overlaps(a: Rect, b: Rect) -> bool {
@@ -1997,6 +2005,7 @@ fn handle_create(message: &sys::Message) {
         restore_x: 0,
         restore_y: 0,
         close_deadline: 0,
+        key_drop_logged: false,
     };
     clear_title(index);
     *window_count() = index + 1;
@@ -3596,6 +3605,22 @@ fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
         handle: 0,
     };
     let result = sys::channel_send(owner, &message);
+    let mut first_drop = false;
+    let drops = if result == sys::E_QUEUE_FULL {
+        let total = key_route_drops();
+        *total += 1;
+        let total = *total;
+        if let Some(index) = find_window(owner, id) {
+            let window = &mut windows()[index];
+            if !window.key_drop_logged {
+                window.key_drop_logged = true;
+                first_drop = true;
+            }
+        }
+        total
+    } else {
+        *key_route_drops()
+    };
     if result == 0 {
         let qualifying = match event.kind {
             sys::INPUT_KEY_DOWN => {
@@ -3622,7 +3647,26 @@ fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
     put_u64(event.mods as u64);
     put(b" result=");
     put_i64(result);
+    put(b" key-drops=");
+    put_u64(drops);
     put(b"\r\n");
+    if first_drop {
+        put(b"FORGEFRAME: m4b compositor key-drop owner=");
+        put_u64(owner);
+        put(b" id=");
+        put_u64(id);
+        put(b" kind=");
+        put_u64(event.kind as u64);
+        put(b" code=");
+        put_u64(event.code as u64);
+        put(b" mods=");
+        put_u64(event.mods as u64);
+        put(b" result=");
+        put_i64(result);
+        put(b" total=");
+        put_u64(drops);
+        put(b"\r\n");
+    }
     result
 }
 
