@@ -232,15 +232,18 @@ def text_after(driver: m4c.Driver, offset: int) -> str:
 
 
 def tap(driver: m4c.Driver, qcode: str) -> None:
-    driver.harness.send_events([m4b.key_event(qcode, True)])
-    time.sleep(0.018)
-    driver.harness.send_events([m4b.key_event(qcode, False)])
-    time.sleep(0.022)
+    driver.harness.key_tap(qcode, 0.06)
+    driver.guest.read_serial(0.02)
 
 
 def type_text(driver: m4c.Driver, text: str) -> None:
     for ch in text:
-        tap(driver, TYPE_CODES[ch])
+        qcode = TYPE_CODES[ch]
+        before = m4c.frame_count(driver.guest.serial_bytes)
+        tap(driver, qcode)
+        driver.harness.wait_log(
+            lambda data, b=before: m4c.frame_count(data) > b, timeout=5.0
+        )
 
 
 def click(driver: m4c.Driver, point: tuple[int, int], pause: float = 0.06) -> bool:
