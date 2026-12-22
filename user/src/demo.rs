@@ -257,7 +257,8 @@ fn send_update(role_b: bool, frame: u64) -> bool {
 
 #[no_mangle]
 pub extern "C" fn user_main(case: u64) -> ! {
-    let role_b = case == 1 || case == 3 || case == 5;
+    let role_b = case == 1 || case == 3 || case == 5 || case == 7;
+    let pointer_events = case == 7;
     let continuous = case == 2 || case == 3;
     let crash_after = case == 4 || case == 5;
     let role = if role_b { b"B" } else { b"A" };
@@ -301,7 +302,12 @@ pub extern "C" fn user_main(case: u64) -> ! {
     let (x, y) = if role_b { (560u64, 300u64) } else { (120u64, 100u64) };
     let create = sys::Message {
         kind: sys::MSG_WINDOW_CREATE,
-        flags: sys::MSG_FLAG_PASS_HANDLE,
+        flags: sys::MSG_FLAG_PASS_HANDLE
+            | if pointer_events {
+                sys::MSG_FLAG_POINTER_EVENTS
+            } else {
+                0
+            },
         sender_pid: 0,
         arg0: WINDOW_ID,
         arg1: x,

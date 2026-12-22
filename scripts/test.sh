@@ -2206,6 +2206,67 @@ echo "M5P: PASS (wait_event syscall 37)"
 echo ""
 
 # ---------------------------------------------------------------------------
+# M6: xHCI USB input. Keyboard and mouse boot-protocol HID on QEMU q35 with
+# qemu-xhci at 256M and 512M: 2,000 typed characters while the mouse moves,
+# Caps Lock LED, typematic repeat, desktop focus/drag/right-click/shortcuts,
+# runtime device_del/device_add hot-plug, tickless idle, malformed fixtures and
+# leak checks. Then PS/2-only and USB-only (i8042 absent) desktops at both sizes.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M6 USB gate: build user programs, gate image and desktop image =="
+if ! ./scripts/build-user.sh; then
+    echo "M6 GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --m6-usb-gate; then
+    echo "M6 GATE: FAIL (gate image build)"
+    exit 1
+fi
+for size in 256M 512M; do
+    echo ""
+    echo "== M6 USB gate ($size): keyboard, mouse, shortcuts, hot-plug, idle and leaks =="
+    python -u scripts/m6_test.py \
+        --mode gate \
+        --image build/forgeframe-test-m6-usb-gate.img \
+        --memory "$size" \
+        --log-prefix "$RUN_DIR/m6-gate-$size" \
+        --timeout 300
+    if [[ $? -ne 0 ]]; then
+        echo ""
+        echo "M6 GATE: FAIL at $size (see $RUN_DIR/m6-gate-$size.log)"
+        exit 1
+    fi
+done
+echo ""
+echo "== M6 desktop machines: build the desktop image =="
+if ! ./scripts/build.sh --desktop; then
+    echo "M6 GATE: FAIL (desktop image build)"
+    exit 1
+fi
+for size in 256M 512M; do
+    for mode in desktop-ps2 desktop-usb; do
+        echo ""
+        echo "== M6 $mode ($size): boot to a working desktop =="
+        python -u scripts/m6_test.py \
+            --mode "$mode" \
+            --image build/forgeframe-desktop.img \
+            --memory "$size" \
+            --log-prefix "$RUN_DIR/m6-$mode-$size" \
+            --timeout 180
+        if [[ $? -ne 0 ]]; then
+            echo ""
+            echo "M6 $mode: FAIL at $size (see $RUN_DIR/m6-$mode-$size.log)"
+            exit 1
+        fi
+    done
+done
+echo ""
+echo "M6 GATE: PASS (256 MiB and 512 MiB: enumeration, 2,000 characters with mouse motion, Caps Lock LED, typematic repeat, modifiers and shortcuts, desktop focus/drag/right-click, keyboard and mouse hot-plug, tickless idle, malformed fixtures rejected, no frame/heap/DMA leaks)"
+echo ""
+echo "M6: PASS (xHCI USB keyboard and mouse input, PS/2-only and USB-only desktops)"
+echo ""
+
+# ---------------------------------------------------------------------------
 # Desktop integration: Files + Terminal + Editor together at 256/512 MiB and
 # 1280x800/800x600.
 # ---------------------------------------------------------------------------
