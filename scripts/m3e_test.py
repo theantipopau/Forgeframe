@@ -233,8 +233,24 @@ def run_gate_boot(args, checks: Checks) -> None:
         any("argc=4 " in line and "live=3 occupied=3 state=ready" in line for line in text.splitlines()),
         "gate: second concurrent disk program spawned while the first was live (live=3)",
     )
+    full_table_spawn = re.search(
+        r"FORGEFRAME: m3e spawn pid=\d+ parent=\d+ name=disk-program elf=disk\.elf argc=3 "
+        r"bytes=\d+ entry=0x[0-9a-f]+ live=(\d+) occupied=8 state=ready",
+        text,
+    )
+    table_full_refusal = re.search(
+        r'FORGEFRAME: m3e spawn refused pid=\d+ path="/disk/bin/args" argc=3 reason=table-full ret=-11',
+        text,
+    )
+    # Spawn is synchronous and the children block in yield, but the parent can
+    # block on disk reads long enough for earlier children to finish and become
+    # zombies. The table is full at 8 occupied slots (live plus zombies), so
+    # require occupied=8 on a successful spawn before the refusal.
     checks.ok(
-        any("live=8 occupied=8 state=ready" in line for line in text.splitlines()),
+        full_table_spawn is not None
+        and table_full_refusal is not None
+        and 1 <= int(full_table_spawn.group(1)) <= 8
+        and full_table_spawn.start() < table_full_refusal.start(),
         "gate: full process table reached 8 occupied slots before the table-full refusal",
     )
 
@@ -365,8 +381,8 @@ def run_gate_boot(args, checks: Checks) -> None:
         "FORGEFRAME: m3e user args argc=4 argv=args alpha beta exit=7",
         "FORGEFRAME: m3e user args argc=2 argv=args exit=6",
         "FORGEFRAME: m3e user args argc=8 argv=args one two three four five six exit=5",
-        "FORGEFRAME: m3e user args argc=4 argv=args one yield=200 exit=4",
-        "FORGEFRAME: m3e user args argc=4 argv=args two yield=200 exit=5",
+        "FORGEFRAME: m3e user args argc=4 argv=args one yield=5000 exit=4",
+        "FORGEFRAME: m3e user args argc=4 argv=args two yield=5000 exit=5",
         "FORGEFRAME: m3e user args argc=2 argv=args crash",
     ]
     for line in args_lines:

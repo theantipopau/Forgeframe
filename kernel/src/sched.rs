@@ -911,6 +911,16 @@ pub fn live_count() -> u64 {
     count
 }
 
+/// True when the live process `pid` is blocked waiting on a channel.
+/// Used by gates that wait for finite client programs to finish their work.
+#[allow(dead_code)]
+pub fn process_blocked_channel(pid: u64) -> bool {
+    match slot_for_pid(pid) {
+        Some(slot) => pcb_ref(slot).state == ProcessState::BlockedChannel,
+        None => false,
+    }
+}
+
 pub fn zombie_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {

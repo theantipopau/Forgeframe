@@ -41,7 +41,11 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     sys::exit(99)
 }
 
-fn put(bytes: &[u8]) {
+const OUT_CAP: usize = 512;
+static mut OUT_BUF: [u8; OUT_CAP] = [0; OUT_CAP];
+static mut OUT_LEN: usize = 0;
+
+fn raw_write(bytes: &[u8]) {
     let mut offset = 0usize;
     while offset < bytes.len() {
         let end = (offset + 200).min(bytes.len());
@@ -50,6 +54,37 @@ fn put(bytes: &[u8]) {
             return;
         }
         offset += result as usize;
+    }
+}
+
+fn flush_line() {
+    let len = unsafe { OUT_LEN };
+    if len == 0 {
+        return;
+    }
+    let buf = unsafe { &*core::ptr::addr_of!(OUT_BUF) };
+    raw_write(&buf[..len]);
+    unsafe {
+        OUT_LEN = 0;
+    }
+}
+
+/// Line-buffered output: a complete line is sent in one console write so
+/// concurrent programs and kernel logs cannot split it between put calls.
+fn put(bytes: &[u8]) {
+    for &byte in bytes {
+        if unsafe { OUT_LEN } >= OUT_CAP {
+            flush_line();
+        }
+        unsafe {
+            let buf = &mut *core::ptr::addr_of_mut!(OUT_BUF);
+            let len = OUT_LEN;
+            buf[len] = byte;
+            OUT_LEN = len + 1;
+        }
+        if byte == b'\n' {
+            flush_line();
+        }
     }
 }
 
@@ -472,7 +507,7 @@ fn case_concurrent() -> bool {
     let mut ok = true;
     let argv0 = b"args\0";
     let one = b"one\0";
-    let yield_a = b"yield=200\0";
+    let yield_a = b"yield=5000\0";
     let exit4 = b"exit=4\0";
     let argv_a = [
         argv0.as_ptr() as u64,
@@ -481,7 +516,7 @@ fn case_concurrent() -> bool {
         exit4.as_ptr() as u64,
     ];
     let two = b"two\0";
-    let yield_b = b"yield=200\0";
+    let yield_b = b"yield=5000\0";
     let exit5 = b"exit=5\0";
     let argv_b = [
         argv0.as_ptr() as u64,

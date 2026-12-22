@@ -142,15 +142,20 @@ pub fn run_gate() -> ! {
         demo_b
     );
 
-    // Run until the compositor and both finite demo clients are blocked: the
-    // demos finished their eight frames and the compositor is waiting for the
-    // next channel message. This is the idle desktop state. The demos start
-    // asleep and block between frames, so run enough ticks for all seven
-    // updates per client (frame 1 at tick 49, frame 7 at tick 145) before
-    // treating the desktop as idle; the screenshot must show the final odd
-    // frame 7, not whichever frame the host happened to capture.
-    sched::run_for_ticks(180);
-    sched::run_until_all_blocked();
+    // Run until both finite demo clients finished their eight frames and
+    // blocked waiting for the next channel message, and the compositor has
+    // drawn every update and blocked on input. This is the idle desktop state
+    // and the screenshot must show the final frame 8, not whichever frame the
+    // host happened to capture. A fixed tick wait races with process startup:
+    // the demos sleep between frames, so all-blocked is also reached while
+    // they are only part-way through their sequence.
+    loop {
+        sched::run_until_all_blocked();
+        if sched::process_blocked_channel(demo_a) && sched::process_blocked_channel(demo_b) {
+            break;
+        }
+        sched::run_for_ticks(1);
+    }
     require(sched::live_count() == 3, "live-three", &mut passed, &mut total);
     require(ipc::compositor_alive(), "compositor-alive", &mut passed, &mut total);
     require(ipc::compositor_fb_mapped(), "fb-mapped", &mut passed, &mut total);
@@ -214,7 +219,7 @@ pub fn run_gate() -> ! {
         sched::sleep_violation_count()
     );
     // Let the compositor process the probe's peer-gone event and block again.
-    sched::run_for_ticks(2);
+    sched::run_until_all_blocked();
 
     // A crashing client must remove only its own window; the compositor and
     // the two demo windows must survive.
@@ -227,7 +232,10 @@ pub fn run_gate() -> ! {
         &mut passed,
         &mut total,
     );
-    sched::run_for_ticks(4);
+    // Run until the compositor has processed the crashing client's peer-gone
+    // event (window removed, frame copied) and blocked again. A fixed tick
+    // count races with host scheduling and can terminate the compositor first.
+    sched::run_until_all_blocked();
     require(
         ipc::compositor_alive(),
         "compositor-alive-after-client-crash",
