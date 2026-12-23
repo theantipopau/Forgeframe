@@ -51,9 +51,41 @@ FIELD_CENTER = (200, 238)
 LIST_ROW2 = (162, 406)
 LIST_CENTER = (262, 392)
 
+FRAME_PREFIX = b"FORGEFRAME: m4a compositor frame="
+DEMO_FLUSH_RE = re.compile(rb"FORGEFRAME: m4d demo flush rects=(\d+)")
+
 
 def content(cx: int, cy: int) -> tuple[int, int]:
     return CONTENT_X + cx, CONTENT_Y + cy
+
+
+def marker_end(harness: m4b.Harness, marker: bytes, start: int = 0) -> int:
+    """Return the offset just past `marker`, or -1 when it is not in the log."""
+    data = bytes(harness.guest.serial_bytes)
+    position = data.find(marker, start)
+    return position + len(marker) if position >= 0 else -1
+
+
+def wait_flush_drawn(harness: m4b.Harness, offset: int, timeout: float = 10.0) -> bool:
+    """Wait until the compositor has drawn every rect of the demo flush that
+    follows `offset`.
+
+    The toolkit demo sends one MSG_BUFFER_UPDATE per damage rectangle and logs
+    `m4d demo flush rects=N`; the compositor draws and logs one frame per
+    update. A screenshot taken after the input log but before those frames
+    still shows the previous frame, so wait for all N frames before capture.
+    """
+    if offset < 0:
+        return False
+
+    def drawn(data: bytes) -> bool:
+        tail = bytes(data[offset:])
+        flush = DEMO_FLUSH_RE.search(tail)
+        if flush is None:
+            return False
+        return tail.count(FRAME_PREFIX) >= int(flush.group(1))
+
+    return harness.wait_log(drawn, timeout)
 
 
 def count_region(pixels: bytes, width: int, x: int, y: int, w: int, h: int, color: tuple[int, int, int]) -> int:
@@ -303,18 +335,28 @@ def main() -> int:
         checks.ok(harness.wait_marker(b"FORGEFRAME: m4d gate phase=hover"), "phase hover")
         moved = harness.move_cursor_to(*APPLY_CENTER)
         checks.ok(moved, f"cursor moved to Apply button centre {APPLY_CENTER}")
+        hover_marker = b"FORGEFRAME: m4d demo hover widget=Apply"
         checks.ok(
-            harness.wait_marker(b"FORGEFRAME: m4d demo hover widget=Apply", timeout=10.0),
+            harness.wait_marker(hover_marker, timeout=10.0),
             "demo reported Apply hover",
+        )
+        checks.ok(
+            wait_flush_drawn(harness, marker_end(harness, hover_marker)),
+            "compositor drew the hover flush before capture",
         )
         width, height, pixels = guest.capture(base_png + "-hover.png")
         check_hover_pixels(checks, width, height, pixels)
 
         checks.ok(harness.wait_marker(b"FORGEFRAME: m4d gate phase=press"), "phase press")
         harness.send_events([m4b.btn_event("left", True)])
+        pressed_marker = b"FORGEFRAME: m4d demo button-state name=Apply state=pressed"
         checks.ok(
-            harness.wait_marker(b"FORGEFRAME: m4d demo button-state name=Apply state=pressed", timeout=10.0),
+            harness.wait_marker(pressed_marker, timeout=10.0),
             "demo reported Apply pressed",
+        )
+        checks.ok(
+            wait_flush_drawn(harness, marker_end(harness, pressed_marker)),
+            "compositor drew the pressed flush before capture",
         )
         width, height, pixels = guest.capture(base_png + "-pressed.png")
         check_pressed_pixels(checks, width, height, pixels)
@@ -355,10 +397,19 @@ def main() -> int:
         )
 
         checks.ok(harness.wait_marker(b"FORGEFRAME: m4d gate phase=tab"), "phase tab")
+        tab_start = len(harness.guest.serial_bytes)
         harness.key_tap("tab")
+        focus_marker = b"FORGEFRAME: m4d demo focus widget=Apply index=1"
         checks.ok(
-            harness.wait_marker(b"FORGEFRAME: m4d demo focus widget=Apply index=1", timeout=10.0),
+            harness.wait_log(
+                lambda data: focus_marker in bytes(data[tab_start:]),
+                timeout=10.0,
+            ),
             "Tab moved focus to Apply",
+        )
+        checks.ok(
+            wait_flush_drawn(harness, marker_end(harness, focus_marker, tab_start)),
+            "compositor drew the focused flush before capture",
         )
         width, height, pixels = guest.capture(base_png + "-focused.png")
         check_focused_pixels(checks, width, height, pixels)
