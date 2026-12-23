@@ -336,6 +336,12 @@ const PENDING_INPUT_MAX: usize = 512;
 /// A client whose channel stays full for this many ticks is treated as hung:
 /// its queued input is dropped and reported instead of blocking other clients.
 const INPUT_STALL_TICKS: u64 = 2;
+/// Ticks of quiet (no input event and no queued channel work) before the
+/// compositor logs its idle marker. Desktop gates wait for that marker before
+/// a screenshot, so it must come after every frame queued for the last flush;
+/// a client that was just sent input gets this long to queue its redraw. The
+/// wait is a bounded input_read block, so the CPU stays idle during the grace.
+const IDLE_GRACE_TICKS: u64 = 10;
 
 #[derive(Clone, Copy)]
 struct PendingInput {
@@ -3922,10 +3928,10 @@ fn capture_input_burst() {
         if count > 0 {
             let mut index = 0usize;
             while index < count as usize {
+                // Every event of the batch is routed: when the pending queue is
+                // full send_input_to_client counts the drop through the normal
+                // key-drop path instead of losing the rest of the batch.
                 handle_input_event(&events[index]);
-                if pending_input_len() >= PENDING_INPUT_MAX {
-                    return;
-                }
                 index += 1;
             }
             spin_user(1024);
@@ -5160,12 +5166,60 @@ pub extern "C" fn user_main(case: u64) -> ! {
         }
         let pending = pending_input_len() > 0;
         if !pending && !*idle_logged() {
-            put(b"FORGEFRAME: m4a compositor idle frames=");
-            put_u64(*frame_count());
-            put(b" total-pixels=");
-            put_u64(*total_pixels());
-            put(b" action=input-read-block\r\n");
-            *idle_logged() = true;
+            // M4L2 screenshot sync: log the idle marker only after a bounded
+            // input_read grace wait and a final nonblocking poll prove that the
+            // input ring is empty and no channel work is queued. The marker
+            // then means every damage rectangle queued for the last flush was
+            // copied and the compositor is about to block; desktop gates wait
+            // for it before a screenshot. A client that was just sent input
+            // wakes the compositor through channel work during the grace, so
+            // its redraw is queued before the marker is logged. Blocking in
+            // input_read (instead of spinning) keeps the CPU idle.
+            let mut probe = sys::InputEvent::EMPTY;
+            let quiet = sys::input_read_timeout(&mut probe, IDLE_GRACE_TICKS);
+            let mut got_input = false;
+            let mut ready_to_block = false;
+            if quiet == 0 {
+                handle_input_event(&probe);
+                maybe_send_state();
+                if pending_input_len() > 0 {
+                    capturing = true;
+                }
+                got_input = true;
+            } else if quiet == sys::INPUT_READ_TIMEOUT {
+                let poll = sys::input_read_timeout(&mut probe, sys::INPUT_READ_POLL);
+                if poll == 0 {
+                    handle_input_event(&probe);
+                    maybe_send_state();
+                    if pending_input_len() > 0 {
+                        capturing = true;
+                    }
+                    got_input = true;
+                } else if poll == sys::INPUT_READ_TIMEOUT {
+                    ready_to_block = true;
+                } else if poll != 1 {
+                    put(b"FORGEFRAME: m4b compositor input-read-error ret=");
+                    put_i64(poll);
+                    put(b"\r\n");
+                    sys::exit(3);
+                }
+            } else if quiet != 1 {
+                put(b"FORGEFRAME: m4b compositor input-read-error ret=");
+                put_i64(quiet);
+                put(b"\r\n");
+                sys::exit(3);
+            }
+            if ready_to_block {
+                put(b"FORGEFRAME: m4a compositor idle frames=");
+                put_u64(*frame_count());
+                put(b" total-pixels=");
+                put_u64(*total_pixels());
+                put(b" action=input-read-block\r\n");
+                *idle_logged() = true;
+            }
+            if got_input {
+                continue;
+            }
         }
         let now = current_ticks();
         if check_close_timeouts(now) {

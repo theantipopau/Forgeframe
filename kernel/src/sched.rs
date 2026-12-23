@@ -2012,6 +2012,11 @@ pub fn syscall_input_batch_current(frame: &SyscallFrame) -> u64 {
     let pointer = frame.rdi;
     let max_events = frame.rsi;
     if max_events == 0 || max_events > 32 {
+        kprintln!(
+            "FORGEFRAME: m4b input batch refused pid={} reason=bad-count count={} ret=-1",
+            pid,
+            max_events
+        );
         return E_INVALID_ARGUMENT;
     }
     let bytes = max_events * crate::input::INPUT_EVENT_BYTES as u64;
@@ -4724,7 +4729,14 @@ fn scheduler_loop(
                 return;
             }
         }
-        if stop_all_blocked && pick_ready().is_none() && live_count() > 0 {
+        // A pending compositor input deadline (M4L2 idle grace or a bounded
+        // input_read wait) is a timer wakeup like a sleep deadline: let it
+        // expire and run the woken compositor before reporting all blocked.
+        if stop_all_blocked
+            && pick_ready().is_none()
+            && live_count() > 0
+            && next_input_deadline().is_none()
+        {
             return;
         }
         if let Some(slot) = pick_ready() {

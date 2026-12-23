@@ -663,7 +663,20 @@ and print nothing; the input ring is 64 events of 32 bytes.
   a still cursor copies 0 pixels and the compositor blocks in `input_read`; its
   idle log carries a real cumulative `total-pixels` counter, and the M4B gate
   measures zero compositor frame copies in the idle window while no process is
-  runnable and the CPU halts.
+  runnable and the CPU halts. The idle marker (`FORGEFRAME: m4a compositor idle
+  frames=F total-pixels=P action=input-read-block`) is logged only after a
+  bounded `input_read` grace wait (`IDLE_GRACE_TICKS`, 10 ticks) and a final
+  nonblocking poll find the ring empty and no channel work queued. A client
+  that was just sent input wakes the compositor through channel work during
+  the grace, so its redraw is queued before the marker. The marker therefore
+  means every damage rectangle queued for the last flushed frame has been
+  copied and the compositor is about to block; the CPU halts during the grace,
+  so disk I/O waits still idle-halt.
+  Desktop gates (`scripts/screenshot.py`: `compositor_settled`,
+  `wait_compositor_idle`, `capture_settled`) record the serial-log offset
+  before the action that triggers the redraw, wait for the first idle marker at
+  or after it whose `frames` equals the last logged frame, and only then take
+  the QEMU screenshot, instead of sleeping for a fixed time.
 
 The M4B verification gate (256 MiB and 512 MiB) drives QMP `input-send-event`
 for mouse moves, clicks, title-bar drag, Alt+Tab, Win+D, Alt+F and keys, checks
