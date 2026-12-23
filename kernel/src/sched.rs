@@ -4732,10 +4732,14 @@ fn scheduler_loop(
         // A pending compositor input deadline (M4L2 idle grace or a bounded
         // input_read wait) is a timer wakeup like a sleep deadline: let it
         // expire and run the woken compositor before reporting all blocked.
+        // An in-flight disk wait can likewise complete from the completion
+        // IRQ and ready its process; finish it first so a following idle probe
+        // cannot be interrupted by a newly runnable process.
         if stop_all_blocked
             && pick_ready().is_none()
             && live_count() > 0
             && next_input_deadline().is_none()
+            && !has_blocked_disk()
         {
             return;
         }
