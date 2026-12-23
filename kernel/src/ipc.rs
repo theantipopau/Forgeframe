@@ -331,6 +331,7 @@ struct CompositorState {
     fb_mapped: bool,
     fb_pages: usize,
     fb_offset: u64,
+    fb_wc: bool,
 }
 
 impl CompositorState {
@@ -342,6 +343,7 @@ impl CompositorState {
         fb_mapped: false,
         fb_pages: 0,
         fb_offset: 0,
+        fb_wc: false,
     };
 }
 
@@ -519,6 +521,7 @@ pub fn assign_compositor(slot: usize, pid: u64) -> bool {
     state.fb_mapped = false;
     state.fb_pages = 0;
     state.fb_offset = 0;
+    state.fb_wc = false;
     true
 }
 
@@ -539,6 +542,12 @@ pub fn compositor_alive() -> bool {
 
 pub fn compositor_fb_mapped() -> bool {
     compositor().fb_mapped
+}
+
+/// True when the compositor framebuffer was mapped write-combining through
+/// PAT entry 4 (false for the uncached fallback).
+pub fn compositor_fb_wc() -> bool {
+    compositor().fb_wc
 }
 
 /// True when a client channel has a compositor message or peer-gone event
@@ -887,7 +896,7 @@ fn shm_map(
             phys,
             true,
             true,
-            false,
+            paging::CacheMode::WriteBack,
             &mut resources.table_frames,
             &mut resources.table_frame_count,
         ) {
@@ -1084,6 +1093,7 @@ fn fb_map(
         return E_TOO_LARGE;
     }
     if !state.fb_mapped {
+        let cache = crate::pat::framebuffer_cache_mode();
         for page in 0..pages {
             let phys = start_phys + (page as u64) * 4096;
             let virt = FB_MAP_BASE + (page as u64) * 4096;
@@ -1094,7 +1104,7 @@ fn fb_map(
                 phys,
                 true,
                 true,
-                true,
+                cache,
                 &mut resources.table_frames,
                 &mut resources.table_frame_count,
             ) {
@@ -1116,6 +1126,7 @@ fn fb_map(
         state.fb_mapped = true;
         state.fb_pages = pages;
         state.fb_offset = offset;
+        state.fb_wc = cache == paging::CacheMode::WriteCombining;
         // Desktop keyboard input now goes to the compositor input ring.
         crate::input::set_desktop_mode(true);
         #[cfg(any(
@@ -1123,11 +1134,18 @@ fn fb_map(
             feature = "framebuffer-console"
         ))]
         crate::framebuffer::console_suspend_for_compositor();
+        let walk = paging::probe_from(root, FB_MAP_BASE, Some(hhdm));
+        let pat_index = if cache == paging::CacheMode::WriteCombining { 4 } else { 0 };
         kprintln!(
-            "FORGEFRAME: m4a fb mapped pid={} base=0x{:x} pages={} cache=uncached nx=yes owner=compositor console=serial-only desktop-input=compositor",
+            "FORGEFRAME: m4a fb mapped pid={} base=0x{:x} pages={} cache={} pat={} pcd={} pwt={} walked={} nx=yes owner=compositor console=serial-only desktop-input=compositor",
             pid,
             FB_MAP_BASE + offset,
-            pages
+            pages,
+            cache.name(),
+            pat_index,
+            yes_no(walk.pcd),
+            yes_no(walk.pwt),
+            yes_no(walk.walked && walk.mapped)
         );
     }
     let info = FbInfo {
@@ -1622,6 +1640,7 @@ pub fn release_process(slot: usize, pid: u64, root: u64) {
         state.fb_mapped = false;
         state.fb_pages = 0;
         state.fb_offset = 0;
+        state.fb_wc = false;
     }
     for handle in 0..HANDLE_TABLE_SLOTS {
         if handles()[slot][handle].kind != 0 {
@@ -1662,6 +1681,14 @@ pub fn release_process(slot: usize, pid: u64, root: u64) {
             }
             proc_channel()[slot] = -1;
         }
+    }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "yes"
+    } else {
+        "no"
     }
 }
 

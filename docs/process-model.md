@@ -394,7 +394,7 @@ the test range. All other numbers are reserved and return `-1`
 | 22 | assigned (M4A) | `channel_open()` | no arguments; opens the calling client's bounded channel to the compositor; returns `0`, `-3` compositor role, `-5` no compositor, `-7` already open, `-11` channel table full (8) |
 | 23 | assigned (M4A) | `channel_send(peer_pid, msg_ptr)` | `rdi` peer pid (0 for a client to the compositor; client pid for the compositor), `rsi` 64-byte message; returns `0`, `-1` bad peer/handle, `-2` bad pointer, `-3` no channel/role, `-4` queue full (8), `-5` peer gone, `-11` receiver handle table full |
 | 24 | assigned (M4A) | `channel_recv(msg_ptr)` | `rdi` 64-byte message destination; copies one queued message or blocks in `BlockedChannel` until one arrives; returns `0`, `-2` bad pointer, `-3` no channel, `-5` compositor gone; a dead client is reported to the compositor as `MSG_PEER_GONE` |
-| 25 | assigned (M4A) | `fb_map(info_ptr, len)` | `rdi` 96-byte `FbInfo` destination, `rsi` length; only the first process started as compositor may map the framebuffer; maps uncached (PCD+PWT), NX, read/write user pages and suspends the kernel text console; returns `0`, `-1` short buffer, `-2` bad pointer, `-3` not compositor, `-5` no framebuffer, `-11` table/frame limit, `-12` more than 4096 pages |
+| 25 | assigned (M4A, WC M4V) | `fb_map(info_ptr, len)` | `rdi` 96-byte `FbInfo` destination, `rsi` length; only the first process started as compositor may map the framebuffer; maps write-combining through IA32_PAT entry 4 (4 KiB leaf PAT bit set, PCD and PWT clear) when CPUID reports PAT and the PAT read-back keeps every other entry; falls back to uncached (PCD+PWT) otherwise and logs it; NX, read/write user pages, page-walker verified, and suspends the kernel text console; returns `0`, `-1` short buffer, `-2` bad pointer, `-3` not compositor, `-5` no framebuffer, `-11` table/frame limit, `-12` more than 4096 pages |
 | 26 | assigned (M4A) | `shm_size(handle)` | `rdi` handle; returns the object size in bytes or `-1` bad handle |
 | 27 | assigned (M4A, M4C wakeable) | `sleep(ticks)` | `rdi` tick count; blocks in `BlockedSleep` until the tick deadline and returns `0`; zero ticks returns immediately. Bit 63 (M4C) requests wake-on-channel: a queued compositor message wakes the sleeper early with return `1` and a pending message returns `1` before blocking |
 | 28 | assigned (M4B, M4G ordering, M4H timeout, M4L2 poll) | `input_read(event_ptr, len, timeout_ticks)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32), `rdx` bounded timeout in 100 Hz ticks (0 = no timeout, `u64::MAX` = nonblocking poll); compositor only. Copies one queued input event and returns `0` first; when the input ring is empty and channel work is pending, returns `1` without copying; returns `2` (`INPUT_READ_TIMEOUT`) without copying when a nonzero timeout expires or when a `u64::MAX` poll finds the ring empty. `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard, channel work wakes the compositor, or the optional tick deadline expires. A pending input deadline is included in the tickless idle deadline |
@@ -426,6 +426,23 @@ normal builds never dispatch the test range `0x7F00..=0x7FFF`.
 
 The shell, file manager and compositor use this same surface; none gets a
 privileged shortcut.
+
+### M4V visual enabler kernel interfaces
+
+- **Write-combining framebuffer.** At boot, when CPUID leaf 1 EDX bit 16
+  reports PAT, the kernel sets entry 4 of `IA32_PAT` (MSR `0x277`) to
+  write-combining (type 1) and keeps every other entry as firmware left it
+  (entry 0 stays write-back for ordinary RAM). It reloads CR3 to flush the TLB
+  and logs `m4v pat supported=yes enabled=yes ...`. When PAT is absent or the
+  read-back does not keep the other entries, it restores the old value, logs
+  `action=uncached-fallback` and the framebuffer stays uncached. `fb_map` maps
+  every framebuffer page with PAT index 4 (leaf bit 7, PCD clear, PWT clear)
+  and verifies the leaf through the page walker; all other mappings are
+  unchanged. A boot-time benchmark copies one full frame (pitch * height bytes)
+  into the same framebuffer pages through a temporary kernel window with the
+  uncached mapping and then the WC mapping and logs both TSC cycle counts with
+  `note=tcg-numbers-not-hardware-results` (QEMU TCG numbers are not hardware
+  results).
 
 ### M5A pipes, stdio redirection and kill
 

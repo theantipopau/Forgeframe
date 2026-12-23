@@ -74,6 +74,8 @@ const USER: u64 = 1 << 2;
 const PWT: u64 = 1 << 3;
 const PCD: u64 = 1 << 4;
 const PAGE_SIZE: u64 = 1 << 7;
+/// PAT bit in a 4 KiB leaf PTE (the same bit as PS in a large-page entry).
+const PAT_LEAF: u64 = 1 << 7;
 const NO_EXECUTE: u64 = 1 << 63;
 
 /// Result of walking one linear address.
@@ -100,6 +102,9 @@ pub struct Mapping {
     pub pcd: bool,
     /// The leaf entry sets page-level write-through (M1F checks both bits).
     pub pwt: bool,
+    /// The 4 KiB leaf entry sets the PAT bit (bit 7), selecting PAT index 4
+    /// when PCD and PWT are clear (M4V write-combining framebuffer).
+    pub pat: bool,
 }
 
 impl Mapping {
@@ -114,6 +119,7 @@ impl Mapping {
         uncached: false,
         pcd: false,
         pwt: false,
+        pat: false,
     };
 }
 
@@ -174,6 +180,7 @@ pub fn probe_from(root: u64, address: u64, hhdm: Option<u64>) -> Mapping {
                 uncached: false,
                 pcd: false,
                 pwt: false,
+                pat: false,
             };
         }
         writable &= entry & WRITABLE != 0;
@@ -198,6 +205,7 @@ pub fn probe_from(root: u64, address: u64, hhdm: Option<u64>) -> Mapping {
                 uncached: entry & (PWT | PCD) != 0,
                 pcd: entry & PCD != 0,
                 pwt: entry & PWT != 0,
+                pat: entry & PAT_LEAF != 0,
             };
         }
         table = entry & ADDRESS_MASK;
@@ -216,6 +224,7 @@ pub fn probe_from(root: u64, address: u64, hhdm: Option<u64>) -> Mapping {
         uncached: last & (PWT | PCD) != 0,
         pcd: last & PCD != 0,
         pwt: last & PWT != 0,
+        pat: last & PAT_LEAF != 0,
     }
 }
 
@@ -292,33 +301,82 @@ unsafe fn read_physical_u64(hhdm: u64, physical: u64) -> u64 {
 // Milestone 1C: build kernel-owned tables, verify them, then switch CR3.
 // ---------------------------------------------------------------------------
 
+/// Leaf cache mode for user mappings. PAT index 4 is programmed as
+/// write-combining by `pat::init`; it is the 4 KiB leaf PAT bit with PCD and
+/// PWT clear. WriteBack is the reset-default index 0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CacheMode {
+    WriteBack,
+    WriteCombining,
+    Uncached,
+}
+
+impl CacheMode {
+    pub const fn name(self) -> &'static str {
+        match self {
+            CacheMode::WriteBack => "write-back",
+            CacheMode::WriteCombining => "wc",
+            CacheMode::Uncached => "uncached",
+        }
+    }
+
+    const fn leaf_bits(self) -> u64 {
+        match self {
+            CacheMode::WriteBack => 0,
+            CacheMode::WriteCombining => PAT_LEAF,
+            CacheMode::Uncached => PCD | PWT,
+        }
+    }
+
+    fn matches(self, mapping: &Mapping) -> bool {
+        match self {
+            CacheMode::WriteBack => {
+                !mapping.uncached && !mapping.pat && !mapping.pcd && !mapping.pwt
+            }
+            CacheMode::WriteCombining => {
+                mapping.pat && !mapping.pcd && !mapping.pwt && !mapping.uncached
+            }
+            CacheMode::Uncached => {
+                mapping.pcd && mapping.pwt && !mapping.pat && mapping.uncached
+            }
+        }
+    }
+}
+
 /// Access permissions for one mapping. `bits()` is the page-table form.
 #[derive(Clone, Copy)]
 pub struct Permissions {
     pub writable: bool,
     pub no_execute: bool,
     pub uncached: bool,
+    pub pat: bool,
 }
 
 impl Permissions {
     /// Kernel code: read and execute, not writable.
     pub const fn text() -> Self {
-        Self { writable: false, no_execute: false, uncached: false }
+        Self { writable: false, no_execute: false, uncached: false, pat: false }
     }
 
     /// Constants: read only, no execute.
     pub const fn read_only() -> Self {
-        Self { writable: false, no_execute: true, uncached: false }
+        Self { writable: false, no_execute: true, uncached: false, pat: false }
     }
 
     /// Data, bss, stacks, page tables: read and write, no execute.
     pub const fn read_write() -> Self {
-        Self { writable: true, no_execute: true, uncached: false }
+        Self { writable: true, no_execute: true, uncached: false, pat: false }
     }
 
     /// MMIO such as the framebuffer: read and write, no execute, uncached.
     pub const fn io() -> Self {
-        Self { writable: true, no_execute: true, uncached: true }
+        Self { writable: true, no_execute: true, uncached: true, pat: false }
+    }
+
+    /// Framebuffer benchmark window: read and write, no execute, PAT index 4
+    /// write-combining (PCD and PWT clear).
+    pub const fn write_combining() -> Self {
+        Self { writable: true, no_execute: true, uncached: false, pat: true }
     }
 
     const fn bits(self) -> u64 {
@@ -326,6 +384,7 @@ impl Permissions {
             | if self.writable { WRITABLE } else { 0 }
             | if self.no_execute { NO_EXECUTE } else { 0 }
             | if self.uncached { PWT | PCD } else { 0 }
+            | if self.pat { PAT_LEAF } else { 0 }
     }
 }
 
@@ -712,6 +771,38 @@ pub fn map_active_4k(virt: u64, phys: u64, perms: Permissions, hhdm: u64) -> boo
         && mapping.writable == perms.writable
         && mapping.no_execute == perms.no_execute
         && mapping.uncached == perms.uncached
+        && mapping.pat == perms.pat
+}
+
+/// Remove one 4 KiB leaf from the active kernel page tables and invalidate
+/// its TLB entry. Intermediate tables stay allocated and owned by the kernel,
+/// as with [`map_active_4k`]. The page walker must show the address absent.
+pub fn unmap_active_4k(virt: u64, hhdm: u64) -> bool {
+    if virt & 0xfff != 0 {
+        return false;
+    }
+    let mut table = cpu::read_cr3() & ADDRESS_MASK;
+    for shift in [PML4_SHIFT, PDPT_SHIFT, PD_SHIFT] {
+        let index = (virt >> shift) & 0x1ff;
+        // SAFETY: `table` is a page-table page reached from the active root
+        // and the slot is inside it.
+        let entry = unsafe { read_physical_u64(hhdm, table + index * 8) };
+        if entry & PRESENT == 0 || entry & PAGE_SIZE != 0 {
+            return false;
+        }
+        table = entry & ADDRESS_MASK;
+    }
+    let slot = table + ((virt >> PT_SHIFT) & 0x1ff) * 8;
+    // SAFETY: `slot` is the leaf slot for `virt` in an active table page.
+    let old = unsafe { read_physical_u64(hhdm, slot) };
+    if old & PRESENT == 0 {
+        return false;
+    }
+    // SAFETY: as above; the leaf belongs to the active kernel tables.
+    unsafe { write_physical_u64(hhdm, slot, 0) };
+    cpu::invlpg(virt);
+    let mapping = probe(virt, Some(hhdm));
+    mapping.walked && !mapping.mapped
 }
 
 /// Map one 2 MiB page into the active page tables for the PCI ECAM window.
@@ -1546,7 +1637,7 @@ impl ProcessTables {
         phys: u64,
         writable: bool,
         no_execute: bool,
-        uncached: bool,
+        cache: CacheMode,
     ) -> Result<(), &'static str> {
         if virt & 0xfff != 0 || phys & 0xfff != 0 || !is_canonical(virt) {
             return Err("bad-address");
@@ -1589,15 +1680,12 @@ impl ProcessTables {
         let slot = table + ((virt >> 12) & 0x1ff) * 8;
         // SAFETY: `slot` is the leaf slot in a table owned by this process.
         let old = unsafe { read_physical_u64(self.hhdm, slot) };
-        let mut bits = PRESENT | USER;
+        let mut bits = PRESENT | USER | cache.leaf_bits();
         if writable {
             bits |= WRITABLE;
         }
         if no_execute {
             bits |= NO_EXECUTE;
-        }
-        if uncached {
-            bits |= PCD | PWT;
         }
         let new = phys | bits;
         if old & PRESENT != 0 {
@@ -1615,9 +1703,7 @@ impl ProcessTables {
             && mapping.writable == writable
             && mapping.no_execute == no_execute
             && mapping.user
-            && mapping.uncached == uncached
-            && mapping.pcd == uncached
-            && mapping.pwt == uncached
+            && cache.matches(&mapping)
         {
             Ok(())
         } else {
@@ -1806,7 +1892,7 @@ pub fn map_user_page_runtime(
     phys: u64,
     writable: bool,
     no_execute: bool,
-    uncached: bool,
+    cache: CacheMode,
     table_frames: &mut [u64; MAX_PROCESS_TABLES],
     table_count: &mut usize,
 ) -> Result<(), &'static str> {
@@ -1816,7 +1902,7 @@ pub fn map_user_page_runtime(
         tables: *table_frames,
         table_count: *table_count,
     };
-    let result = tables.map_user_page_runtime(virt, phys, writable, no_execute, uncached);
+    let result = tables.map_user_page_runtime(virt, phys, writable, no_execute, cache);
     *table_frames = tables.tables;
     *table_count = tables.table_count;
     result

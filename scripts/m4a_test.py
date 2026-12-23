@@ -351,8 +351,11 @@ def check_gate_log(checks: Checks, log: str) -> None:
     checks.ok(ipc_init is not None, "documented IPC limits logged")
     checks.ok(
         "FORGEFRAME: m4a fb mapped" in log
-        and "cache=uncached nx=yes owner=compositor console=serial-only" in log,
-        "compositor framebuffer grant is uncached, NX and serial-only console",
+        and (
+            "cache=wc pat=4 pcd=no pwt=no walked=yes nx=yes owner=compositor console=serial-only" in log
+            or "cache=uncached pat=0 pcd=yes pwt=yes walked=yes nx=yes owner=compositor console=serial-only" in log
+        ),
+        "compositor framebuffer grant is write-combining (or uncached fallback), NX and serial-only console",
     )
     checks.ok("FORGEFRAME: m4a console suspended action=serial-only" in log, "kernel console suspended")
     checks.ok("FORGEFRAME: m4a compositor ready" in log, "compositor ready")

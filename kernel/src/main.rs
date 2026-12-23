@@ -153,6 +153,7 @@ mod m2c_tests;
 mod m3a_tests;
 mod memory;
 mod panic_handler;
+mod pat;
 mod process;
 mod fpu;
 mod ramfs;
@@ -533,6 +534,12 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     // invalid values fall back to the fixed start time with a log line.
     rtc::init();
 
+    // M4V visual enabler: program PAT entry 4 as write-combining when the CPU
+    // reports PAT. Other PAT entries stay as the firmware left them.
+    if M3B_BOOT {
+        pat::init();
+    }
+
     match limine::framebuffer() {
         Some(fb) => {
             display::init(fb.width, fb.height);
@@ -555,6 +562,9 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
                 None => kprintln!(
                     "FORGEFRAME: framebuffer rotation=not-reported (response revision below 2)"
                 ),
+            }
+            if M3B_BOOT {
+                pat::benchmark_full_frame(fb);
             }
             match framebuffer::draw_boot_screen(fb, usable_mib) {
                 framebuffer::BootScreenOutcome::Logo {
