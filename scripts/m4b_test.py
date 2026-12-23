@@ -586,7 +586,9 @@ def main() -> int:
     harness = Harness(guest)
     wheel_sent = False
     try:
-        ready = harness.wait_marker(b"FORGEFRAME: m4b gate idle ", timeout=60.0)
+        # Boot to the idle desktop takes 40-65 s on a loaded TCG host; match
+        # the 120 s boot timeout the M4A and M4C/M4E gates use.
+        ready = harness.wait_marker(b"FORGEFRAME: m4b gate idle ", timeout=120.0)
         checks.ok(ready, "gate booted and reached idle desktop")
         wheel = "FORGEFRAME: m4b mouse init ready=yes wheel=yes" in harness.text()
 
