@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -143,6 +144,59 @@ class Qmp:
             if "event" in message:
                 continue
             return message
+
+
+FRAME_RE = re.compile(rb"FORGEFRAME: m4a compositor frame=(\d+) ")
+IDLE_MARKER_RE = re.compile(
+    rb"FORGEFRAME: m4a compositor idle frames=(\d+) total-pixels=(\d+) "
+    rb"action=input-read-block"
+)
+
+
+def compositor_settled(data: bytes, since: int = 0) -> bool:
+    """True when the compositor has logged an idle marker at or after `since`
+    that accounts for every frame drawn so far.
+
+    The compositor logs `FORGEFRAME: m4a compositor idle frames=F
+    total-pixels=P action=input-read-block` only after a nonblocking poll and
+    a quiet grace period prove the input ring is empty and no channel work is
+    queued, so the marker means every damage rectangle queued for the last
+    flush has been copied to the framebuffer and the compositor is about to
+    block in input_read. `since` is a serial-log byte offset recorded before
+    the action that triggers the redraw, so an older idle marker cannot
+    satisfy a later screenshot.
+    """
+    raw = bytes(data)
+    frames = FRAME_RE.findall(raw)
+    if not frames:
+        return False
+    latest = int(frames[-1])
+    markers = IDLE_MARKER_RE.findall(raw[since:])
+    if not markers:
+        return False
+    return int(markers[-1][0]) == latest
+
+
+def wait_compositor_idle(guest, since: int = 0, timeout: float = 10.0) -> bool:
+    """Wait for `compositor_settled` at or after `since`; False on timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if compositor_settled(guest.serial_bytes, since):
+            return True
+        if time.monotonic() >= deadline:
+            return compositor_settled(guest.serial_bytes, since)
+        guest.read_serial(0.02)
+
+
+def capture_settled(guest, png_path: str, since: int = 0, timeout: float = 10.0):
+    """Wait for the compositor to copy all queued damage and block idle, then
+    take the screenshot."""
+    if not wait_compositor_idle(guest, since, timeout):
+        raise RuntimeError(
+            f"capture {png_path}: compositor did not log an idle marker for all "
+            f"queued damage within {timeout:.1f}s (since byte {since})"
+        )
+    return guest.capture(png_path)
 
 
 def main() -> int:

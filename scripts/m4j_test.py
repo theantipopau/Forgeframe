@@ -229,7 +229,6 @@ def combo(driver: m4c.Driver, mods: list[str], name: str) -> None:
 
 def capture(driver: m4c.Driver, tag: str, w: int, h: int):
     driver.park(w, h)
-    time.sleep(0.25)
     png, width, height, pixels = driver.capture(tag, tag, w, h)
     print(f"captured {png}", flush=True)
     return png, width, height, pixels
@@ -472,7 +471,6 @@ def check_theme_and_corners(
     )
     corners = ((180, 48), (695, 48), (180, 467), (695, 467))
     driver.park(width, height)
-    time.sleep(0.15)
     png, w, h, pixels = capture(driver, "theme-wallpaper-dark", width, height)
     shots["theme-wallpaper-dark"] = png
     check_theme_pixels(checks, pixels, width, THEME_BY_NAME["dark"], corners)
@@ -603,8 +601,8 @@ def main() -> int:
         raise SystemExit(f"bad --resolution {args.resolution!r}")
     if (width, height) != (1280, 800):
         raise SystemExit("M4J gate uses fixed 1280x800 coordinates")
-    if args.memory != "256M":
-        raise SystemExit("M4J gate uses 256M")
+    if args.memory not in ("256M", "512M"):
+        raise SystemExit("M4J gate uses 256M or 512M")
 
     log_path = args.log_prefix + ".log"
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)

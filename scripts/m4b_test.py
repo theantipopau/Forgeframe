@@ -21,6 +21,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
 import m4a_test as m4a  # noqa: E402
+import screenshot  # noqa: E402
 
 GATE_EXIT = 77  # (0x26 << 1) | 1
 DESKTOP = m4a.DESKTOP
@@ -677,7 +678,7 @@ def main() -> int:
 
         ready_shot = harness.wait_marker(b"FORGEFRAME: m4b gate screenshot-ready")
         checks.ok(ready_shot, "gate reached screenshot-ready after drag")
-        width, height, pixels = guest.capture(png_path)
+        width, height, pixels = screenshot.capture_settled(guest, png_path, since=0)
         check_pixels(checks, width, height, pixels)
         exit_code = guest.wait_exit()
         checks.ok(exit_code == GATE_EXIT, f"QEMU exit status {GATE_EXIT} (got {exit_code})")

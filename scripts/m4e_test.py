@@ -1216,7 +1216,6 @@ def main() -> int:
             "docs listing shows all six files with correct kinds and sizes",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         driver.capture("files-docs", args.image, w, h)
 
         offset = mark(driver)
@@ -1825,7 +1824,6 @@ def main() -> int:
         # Phase final-shot: desktop has no Files window; kernel exits 83.
         checks.ok(wait_phase(driver, "final-shot", 30.0), "phase final-shot")
         driver.park(w, h)
-        time.sleep(0.15)
         _, _, _, px = driver.capture("desktop-final", args.image, w, h)
         checks.ok(
             m4a.pixel_at(px, w, OX + 100, OY + 100) == m4a.wallpaper_colour(OY + 100, h)

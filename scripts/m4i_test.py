@@ -320,7 +320,6 @@ def close_editor(driver: m4c.Driver) -> None:
 
 def capture(driver: m4c.Driver, tag: str, image: str, w: int, h: int) -> str:
     driver.park(w, h)
-    time.sleep(0.25)
     png, _, _, _ = driver.capture(tag, image, w, h)
     print(f"captured {png}", flush=True)
     return png

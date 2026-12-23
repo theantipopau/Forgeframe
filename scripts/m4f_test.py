@@ -499,7 +499,6 @@ def run_config(
 
         # Desktop screenshot: taskbar metrics and scaled Files window surfaces.
         driver.park(w, h)
-        time.sleep(0.15)
         _, _, _, px = driver.capture("desktop", image, w, h)
         g = taskbar_geom(w, h, scale, 0)
         ty = g["ty"][1]
@@ -552,8 +551,7 @@ def run_config(
         )
         sx, sy = start_origin(w, h, scale)
         start_w = min(p(560, scale), w - p(16, scale))
-        time.sleep(0.12)
-        _, _, _, px = driver.capture("start", image, w, h)
+        _, _, _, px = driver.capture("start", image, w, h, since=offset)
         expect_pixel(
             checks,
             f"{name} Start search field bg",
@@ -595,8 +593,7 @@ def run_config(
             f"{name}: Quick Settings opened from scaled taskbar button",
         )
         qx, qy = qs_origin(w, h, scale)
-        time.sleep(0.12)
-        _, _, _, px = driver.capture("qs", image, w, h)
+        _, _, _, px = driver.capture("qs", image, w, h, since=offset)
         expect_pixel(
             checks,
             f"{name} Quick Settings panel gap surface",
@@ -641,8 +638,7 @@ def run_config(
         )
         nx, ny = notif_origin(w, h, scale)
         notif_w = p(384, scale)
-        time.sleep(0.12)
-        _, _, _, px = driver.capture("notif", image, w, h)
+        _, _, _, px = driver.capture("notif", image, w, h, since=offset)
         expect_pixel(
             checks,
             f"{name} Notifications panel surface",
@@ -675,8 +671,7 @@ def run_config(
             harness.wait_marker(b"FORGEFRAME: m4f gate phase=toolkit", timeout=20.0),
             f"{name}: phase toolkit",
         )
-        time.sleep(0.12)
-        _, _, _, px = driver.capture("toolkit", image, w, h)
+        _, _, _, px = driver.capture("toolkit", image, w, h, since=0)
         tox, toy = p(120, scale) + p(2, scale), p(100, scale) + p(2, scale) + p(32, scale)
         expect_pixel(
             checks,

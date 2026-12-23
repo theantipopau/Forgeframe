@@ -164,7 +164,6 @@ def start_logger(guest: m4a.Guest, log_path: str, stop: threading.Event) -> None
 
 def capture(driver: m4c.Driver, tag: str, image: str):
     driver.park(W, H)
-    time.sleep(0.25)
     png, width, height, pixels = driver.capture(tag, image, W, H)
     print(f"captured {png}", flush=True)
     return png, pixels
@@ -621,7 +620,6 @@ def boot_and_check_pixels(
         for needle in expected_logs:
             checks.ok(needle in log, f"{tag}: log has {needle}")
         driver.park(W, H)
-        time.sleep(0.3)
         _, pixels = capture(driver, tag, image)
         expect_point(checks, pixels, f"{tag} wallpaper", (800, 600), wallpaper)
         expect_point(checks, pixels, f"{tag} Start mark", start_mark_pt, start_mark)

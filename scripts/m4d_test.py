@@ -23,6 +23,7 @@ sys.path.insert(0, HERE)
 
 import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
+import screenshot  # noqa: E402
 
 GATE_EXIT = 79  # (0x27 << 1) | 1
 DESKTOP = m4a.DESKTOP
@@ -51,10 +52,6 @@ FIELD_CENTER = (200, 238)
 LIST_ROW2 = (162, 406)
 LIST_CENTER = (262, 392)
 
-FRAME_PREFIX = b"FORGEFRAME: m4a compositor frame="
-DEMO_FLUSH_RE = re.compile(rb"FORGEFRAME: m4d demo flush rects=(\d+)")
-
-
 def content(cx: int, cy: int) -> tuple[int, int]:
     return CONTENT_X + cx, CONTENT_Y + cy
 
@@ -66,26 +63,12 @@ def marker_end(harness: m4b.Harness, marker: bytes, start: int = 0) -> int:
     return position + len(marker) if position >= 0 else -1
 
 
-def wait_flush_drawn(harness: m4b.Harness, offset: int, timeout: float = 10.0) -> bool:
-    """Wait until the compositor has drawn every rect of the demo flush that
-    follows `offset`.
-
-    The toolkit demo sends one MSG_BUFFER_UPDATE per damage rectangle and logs
-    `m4d demo flush rects=N`; the compositor draws and logs one frame per
-    update. A screenshot taken after the input log but before those frames
-    still shows the previous frame, so wait for all N frames before capture.
-    """
+def wait_flush_settled(harness: m4b.Harness, offset: int, timeout: float = 10.0) -> bool:
+    """Wait until the compositor has drawn every frame queued after `offset`
+    and logged that it blocked idle with an empty input ring."""
     if offset < 0:
         return False
-
-    def drawn(data: bytes) -> bool:
-        tail = bytes(data[offset:])
-        flush = DEMO_FLUSH_RE.search(tail)
-        if flush is None:
-            return False
-        return tail.count(FRAME_PREFIX) >= int(flush.group(1))
-
-    return harness.wait_log(drawn, timeout)
+    return screenshot.wait_compositor_idle(harness.guest, offset, timeout)
 
 
 def count_region(pixels: bytes, width: int, x: int, y: int, w: int, h: int, color: tuple[int, int, int]) -> int:
@@ -329,7 +312,7 @@ def main() -> int:
             harness.wait_marker(b"FORGEFRAME: m4d demo idle action=channel-recv-block", timeout=30.0),
             "toolkit demo blocked in channel_recv",
         )
-        width, height, pixels = guest.capture(base_png + "-initial.png")
+        width, height, pixels = screenshot.capture_settled(guest, base_png + "-initial.png", since=0)
         check_initial_pixels(checks, width, height, pixels)
 
         checks.ok(harness.wait_marker(b"FORGEFRAME: m4d gate phase=hover"), "phase hover")
@@ -341,8 +324,8 @@ def main() -> int:
             "demo reported Apply hover",
         )
         checks.ok(
-            wait_flush_drawn(harness, marker_end(harness, hover_marker)),
-            "compositor drew the hover flush before capture",
+            wait_flush_settled(harness, marker_end(harness, hover_marker)),
+            "compositor drew the hover flush and blocked idle before capture",
         )
         width, height, pixels = guest.capture(base_png + "-hover.png")
         check_hover_pixels(checks, width, height, pixels)
@@ -355,8 +338,8 @@ def main() -> int:
             "demo reported Apply pressed",
         )
         checks.ok(
-            wait_flush_drawn(harness, marker_end(harness, pressed_marker)),
-            "compositor drew the pressed flush before capture",
+            wait_flush_settled(harness, marker_end(harness, pressed_marker)),
+            "compositor drew the pressed flush and blocked idle before capture",
         )
         width, height, pixels = guest.capture(base_png + "-pressed.png")
         check_pressed_pixels(checks, width, height, pixels)
@@ -408,8 +391,8 @@ def main() -> int:
             "Tab moved focus to Apply",
         )
         checks.ok(
-            wait_flush_drawn(harness, marker_end(harness, focus_marker, tab_start)),
-            "compositor drew the focused flush before capture",
+            wait_flush_settled(harness, marker_end(harness, focus_marker, tab_start)),
+            "compositor drew the focused flush and blocked idle before capture",
         )
         width, height, pixels = guest.capture(base_png + "-focused.png")
         check_focused_pixels(checks, width, height, pixels)
@@ -470,8 +453,13 @@ def main() -> int:
             "wheel scrolled the list",
         )
 
+        scroll_marker = b"FORGEFRAME: m4d demo list-scroll offset=1"
         ready_shot = harness.wait_marker(b"FORGEFRAME: m4d gate screenshot-ready", timeout=30.0)
         checks.ok(ready_shot, "gate reached screenshot-ready")
+        checks.ok(
+            wait_flush_settled(harness, marker_end(harness, scroll_marker)),
+            "compositor drew the final list-scroll flush and blocked idle before capture",
+        )
         width, height, pixels = guest.capture(png_path)
         check_final_pixels(checks, width, height, pixels)
         exit_code = guest.wait_exit()

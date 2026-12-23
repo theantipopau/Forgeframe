@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 import evidence  # noqa: E402
 import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
+import screenshot  # noqa: E402
 
 GATE_EXIT = 81  # (0x28 << 1) | 1
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
@@ -141,6 +142,7 @@ class Driver:
         self.harness = harness
         self.prefix = prefix
         self.shots: list[str] = []
+        self.park_offset = 0
 
     def log(self) -> str:
         self.guest.read_serial(0.02)
@@ -162,9 +164,16 @@ class Driver:
         return self.wait_marker(f"FORGEFRAME: m4c gate phase={name}", timeout)
 
     def park(self, w: int, h: int) -> None:
-        self.harness.move_cursor_to(w - 20, 4, timeout=4.0)
-        time.sleep(0.08)
-        self.guest.read_serial(0.05)
+        # Move the pointer to the top-right corner and record the log offset
+        # `capture` uses as its sync point. If the pointer already sits on the
+        # corner, step one pixel off first so the move and the redraw it
+        # triggers are logged again.
+        self.guest.read_serial(0.02)
+        x, y = w - 20, 4
+        if self.harness.cursor_position() == (x, y):
+            self.harness.move_cursor_to(x - 1, y, timeout=4.0)
+        self.park_offset = len(self.guest.serial_bytes)
+        self.harness.move_cursor_to(x, y, timeout=4.0)
 
     def move(self, x: int, y: int) -> bool:
         ok = self.harness.move_cursor_to(x, y, timeout=4.0)
@@ -223,9 +232,10 @@ class Driver:
         time.sleep(0.08)
         self.guest.read_serial(0.03)
 
-    def capture(self, tag: str, image: str, w: int, h: int):
+    def capture(self, tag: str, image: str, w: int, h: int, since: int | None = None):
         png = os.path.join(self.prefix, f"{tag}.png")
-        width, height, pixels = self.guest.capture(png)
+        mark = self.park_offset if since is None else since
+        width, height, pixels = screenshot.capture_settled(self.guest, png, since=mark)
         self.shots.append(png)
         if width != w or height != h:
             raise RuntimeError(f"capture {tag}: got {width}x{height}, expected {w}x{h}")
@@ -979,7 +989,6 @@ def main() -> int:
         checks.ok(driver.phase("filter"), "phase filter")
         checks.ok(driver.type_text("files"), "typed 'files' into the focused search field")
         driver.park(w, h)
-        time.sleep(0.08)
         _, _, _, px = driver.capture("start-filter", args.image, w, h)
         check_start_filtered(checks, w, h, px, sx, sy)
 
@@ -1005,7 +1014,6 @@ def main() -> int:
             "Files window added a running taskbar entry and presented its first frame",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("files", args.image, w, h)
         check_files_window(checks, w, h, px, "visible")
         start_btn = g["start"]
@@ -1027,7 +1035,6 @@ def main() -> int:
             "clicking Files taskbar button activated and focused the Files window",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("files-focused", args.image, w, h)
         check_files_window(checks, w, h, px, "focused")
 
@@ -1043,7 +1050,6 @@ def main() -> int:
             "clicking focused Files taskbar button minimized the window",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("files-minimized", args.image, w, h)
         check_files_window(checks, w, h, px, "minimized")
 
@@ -1059,7 +1065,6 @@ def main() -> int:
             "clicking minimized Files taskbar button restored and focused the window",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("files-restored", args.image, w, h)
         check_files_window(checks, w, h, px, "focused")
 
@@ -1086,13 +1091,13 @@ def main() -> int:
         _, _, _, px = driver.capture("chrome-focus-files", args.image, w, h)
         check_chrome_pixels(checks, w, h, px, "focus-files")
 
+        hover_since = len(driver.guest.serial_bytes)
         checks.ok(driver.move(*FILES_MIN), "cursor moved to the Files minimise button")
-        time.sleep(0.12)
-        _, _, _, px = driver.capture("chrome-hover-min", args.image, w, h)
+        _, _, _, px = driver.capture("chrome-hover-min", args.image, w, h, since=hover_since)
         check_chrome_pixels(checks, w, h, px, "hover-min")
+        pressed_since = len(driver.guest.serial_bytes)
         harness.send_events([m4b.btn_event("left", True)])
-        time.sleep(0.1)
-        _, _, _, px = driver.capture("chrome-pressed-min", args.image, w, h)
+        _, _, _, px = driver.capture("chrome-pressed-min", args.image, w, h, since=pressed_since)
         check_chrome_pixels(checks, w, h, px, "pressed-min")
         harness.send_events([m4b.btn_event("left", False)])
         checks.ok(
@@ -1214,7 +1219,6 @@ def main() -> int:
             "Win tap opened Start with trigger=win",
         )
         driver.park(w, h)
-        time.sleep(0.08)
         _, _, _, px = driver.capture("win-start", args.image, w, h)
         check_start_initial(checks, w, h, px, sx, sy, recent_empty=False)
         driver.win_tap()
@@ -1243,7 +1247,6 @@ def main() -> int:
             "Quick Settings opened from the tray",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("qs", args.image, w, h)
         check_qs(checks, w, h, px, qx, qy, False)
         toggles_before = driver.count("FORGEFRAME: m4c shell quick-toggle")
@@ -1274,7 +1277,6 @@ def main() -> int:
             "clicking Do Not Disturb toggled it on",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("qs-dnd-on", args.image, w, h)
         check_qs(checks, w, h, px, qx, qy, True)
         driver.key("ret")
@@ -1346,7 +1348,6 @@ def main() -> int:
             "Notifications opened from the tray button",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("notifications-2", args.image, w, h)
         check_notifications(checks, w, h, px, nx, ny, 2)
         checks.ok(
@@ -1358,7 +1359,6 @@ def main() -> int:
             "clicking the test-client notification row dismissed it (count 1)",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("notifications-1", args.image, w, h)
         check_notifications(checks, w, h, px, nx, ny, 1)
         checks.ok(
@@ -1370,7 +1370,6 @@ def main() -> int:
             "Clear all removed the remaining notification and logged count=0",
         )
         driver.park(w, h)
-        time.sleep(0.1)
         _, _, _, px = driver.capture("notifications-empty", args.image, w, h)
         check_notifications(checks, w, h, px, nx, ny, 0)
 
@@ -1485,7 +1484,6 @@ def main() -> int:
         )
         checks.ok(driver.phase("final-shot"), "phase final-shot")
         driver.park(w, h)
-        time.sleep(0.15)
         _, _, _, px = driver.capture("final", args.image, w, h)
         checks.ok(
             m4a.pixel_at(px, w, pin0[0] + 19, h - 10) == SURFACE,

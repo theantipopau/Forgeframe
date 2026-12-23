@@ -613,7 +613,7 @@ def main() -> int:
         if args.mode == "gate":
             ready = guest.wait_for(b"FORGEFRAME: m4a gate screenshot-ready")
             checks.ok(ready, "gate reached screenshot-ready")
-            width, height, pixels = guest.capture(png_path)
+            width, height, pixels = screenshot.capture_settled(guest, png_path, since=0)
             check_desktop_pixels(checks, width, height, pixels)
             exit_code = guest.wait_exit()
             checks.ok(exit_code == GATE_EXIT, f"QEMU exit status {GATE_EXIT} (got {exit_code})")
@@ -629,10 +629,13 @@ def main() -> int:
             log = guest.serial_bytes.decode("utf-8", errors="replace")
             check_crash_log(checks, log)
         else:
+            # Record the log offset before the shell queues its taskbar update:
+            # the compositor draws that frame after the marker, so the idle
+            # marker that follows it proves the taskbar is on screen.
+            since = len(guest.serial_bytes)
             ready = guest.wait_for(b"FORGEFRAME: m4c shell taskbar shown w=1280 h=48")
             checks.ok(ready, "desktop reached taskbar shown state with no demo window")
-            time.sleep(0.3)
-            width, height, pixels = guest.capture(png_path)
+            width, height, pixels = screenshot.capture_settled(guest, png_path, since=since)
             check_desktop_profile_pixels(checks, width, height, pixels)
             prompt_ok = guest.wait_for(PROMPT, timeout=30.0)
             checks.ok(prompt_ok, "shell prompt appeared over COM1")
