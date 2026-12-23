@@ -46,7 +46,7 @@ const WINDOW_ID: u64 = 1;
 const TITLE: &[u8] = b"Terminal";
 const MAX_COLS: usize = 64;
 const MAX_LINES: usize = 512;
-const MAX_LINE: usize = shell_core::MAX_LINE;
+const MAX_LINE: usize = 256;
 const CTX_W: i64 = 120;
 const HINT: &[u8] = b"Ctrl+Shift+C copy  Ctrl+Shift+V paste  wheel: scrollback";
 
@@ -405,7 +405,7 @@ fn type_char(character: u8) {
         t.too_long = true;
         if !t.reported {
             t.reported = true;
-            t.out_bytes(b"\r\nerror: line too long (max 64) - line refused\r\n");
+            t.out_bytes(b"\r\nerror: line too long (max 256) - line refused\r\n");
         }
     }
 }
@@ -1132,7 +1132,7 @@ fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme) {
     }
     let mut damage = DamageList::new();
     damage.add(Rect::new(0, 0, win_w(), win_h()));
-    let _ = client.flush(&damage);
+    let _ = client.flush_merged(&damage);
 }
 
 fn log_ready(font: &Font) {
@@ -1179,19 +1179,66 @@ fn run_terminal() -> ! {
     log_ready(&font);
 
     loop {
-        let mut message = sys::Message::EMPTY;
-        let result = client.recv(&mut message);
+        let mut first = sys::Message::EMPTY;
+        let result = client.recv(&mut first);
         if result != 0 {
             put(b"FORGEFRAME: m4h terminal recv-error ret=");
             put_i64(result);
             put(b"\r\n");
             sys::exit(4);
         }
-        if message.kind == sys::MSG_PEER_GONE {
-            put(b"FORGEFRAME: m4h terminal peer-gone\r\n");
-            sys::exit(5);
-        }
-        if message.kind == sys::MSG_WINDOW_CLOSE {
+        // Drain every pending message first, then redraw once for the whole
+        // burst and send a single merged damage rectangle.
+        let mut dirty = false;
+        let mut close_requested = false;
+        let mut exit_now = false;
+        client.drain_pending(Some(&first), &mut |message| {
+            if message.kind == sys::MSG_PEER_GONE {
+                put(b"FORGEFRAME: m4h terminal peer-gone\r\n");
+                sys::exit(5);
+            }
+            if message.kind == sys::MSG_ACK {
+                return false;
+            }
+            if message.kind == sys::MSG_WINDOW_CLOSE {
+                close_requested = true;
+                return true;
+            }
+            if message.kind == sys::MSG_POPUP_DISMISS {
+                if close_context(b"focus-lost") {
+                    dirty = true;
+                }
+                return false;
+            }
+            if message.kind == sys::MSG_CLIPBOARD_DATA {
+                if apply_clipboard_data(message) {
+                    dirty = true;
+                }
+                return false;
+            }
+            if message.kind == sys::MSG_THEME {
+                theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
+                let token = theme::accent_token(message.arg1 as usize);
+                put(b"FORGEFRAME: m4j terminal theme name=");
+                put(theme.name.as_bytes());
+                put(b" accent=");
+                put(token.name.as_bytes());
+                put(b"\r\n");
+                dirty = true;
+                return false;
+            }
+            if message.kind == sys::MSG_INPUT {
+                if handle_message(message) {
+                    dirty = true;
+                }
+                if exit_pending() {
+                    exit_now = true;
+                    return true;
+                }
+            }
+            false
+        });
+        if close_requested {
             let _ = close_context(b"close");
             put(b"FORGEFRAME: m4h terminal close-request window=1\r\n");
             let ret = client.destroy_and_release();
@@ -1200,34 +1247,7 @@ fn run_terminal() -> ! {
             put(b"\r\n");
             sys::exit(0);
         }
-        if message.kind == sys::MSG_POPUP_DISMISS {
-            if close_context(b"focus-lost") {
-                redraw(&mut client, &font, &theme);
-            }
-            continue;
-        }
-        if message.kind == sys::MSG_CLIPBOARD_DATA {
-            if apply_clipboard_data(&message) {
-                redraw(&mut client, &font, &theme);
-            }
-            continue;
-        }
-        if message.kind == sys::MSG_THEME {
-            theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
-            let token = theme::accent_token(message.arg1 as usize);
-            put(b"FORGEFRAME: m4j terminal theme name=");
-            put(theme.name.as_bytes());
-            put(b" accent=");
-            put(token.name.as_bytes());
-            put(b"\r\n");
-            redraw(&mut client, &font, &theme);
-            continue;
-        }
-        if message.kind != sys::MSG_INPUT {
-            continue;
-        }
-        let dirty = handle_message(&message);
-        if exit_pending() {
+        if exit_now {
             put(b"FORGEFRAME: m4h terminal exit\r\n");
             let ret = client.destroy_and_release();
             put(b"FORGEFRAME: m4h terminal window-destroy ret=");

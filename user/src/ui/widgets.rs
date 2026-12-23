@@ -9,7 +9,7 @@ use super::font::{self, Font};
 use super::scale;
 use super::theme::Theme;
 
-pub const MAX_TEXT: usize = 64;
+pub const MAX_TEXT: usize = 256;
 pub const MAX_FIELD_CHARS: usize = 64;
 pub const MAX_BUTTON_LABEL: usize = 24;
 pub const MAX_LIST_ITEMS: usize = 8;
@@ -280,6 +280,7 @@ pub struct TextField {
     pub rect: Rect,
     pub text: TextBuffer,
     pub placeholder: &'static [u8],
+    pub max_chars: usize,
 }
 
 impl TextField {
@@ -288,7 +289,14 @@ impl TextField {
             rect,
             text: TextBuffer::new(),
             placeholder,
+            max_chars: MAX_FIELD_CHARS,
         }
+    }
+
+    /// Raise this field's character limit up to the TextBuffer capacity.
+    pub const fn with_max_chars(mut self, max_chars: usize) -> Self {
+        self.max_chars = if max_chars > MAX_TEXT { MAX_TEXT } else { max_chars };
+        self
     }
 
     pub fn contains(&self, x: i64, y: i64) -> bool {
@@ -296,7 +304,7 @@ impl TextField {
     }
 
     pub fn push_char(&mut self, byte: u8) -> bool {
-        if self.text.len() >= MAX_FIELD_CHARS || byte < 0x20 || byte >= 0x7F {
+        if self.text.len() >= self.max_chars || byte < 0x20 || byte >= 0x7F {
             return false;
         }
         self.text.push(byte)

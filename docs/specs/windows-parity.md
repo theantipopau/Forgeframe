@@ -31,16 +31,17 @@ with an owner), **Deviation** (deliberately different; reason required).
 | Search box right of the address bar filters the current folder as you type | Done | M4L search field with substring, case-insensitive filter and match log | Agent 2 |
 | Editable address bar: click to type, Enter goes, Ctrl+L focuses | Done | M4L path field; only `/disk` and `/ram` trees are accepted | Agent 2 |
 | Shortcuts: Ctrl+C/X/V/A, F2, Delete, Shift+Delete, Alt+Left/Right/Up, F5, Ctrl+Shift+N, Enter, Backspace, Ctrl+L | Done | M4L gate exercises each shortcut | Agent 2 |
-| Delete moves files to the Recycle Bin without a confirmation prompt | Deviation | Forgeframe keeps a confirmation dialog before moving to `/disk/$RECYCLE.BIN`; safer for a single-selection file manager and reused from M4E/M4J | Agent 2 |
-| Shift+Delete permanently deletes after a confirmation prompt | Done | M4L; `/ram` stays read-only and is never recycled | Agent 2 |
-| Recycle Bin lives at the volume root with hidden/system attributes and an index | Deviation | `/disk/$RECYCLE.BIN/INDEX.TXT` records original path, kind, stored name and time. `set_attr` syscall 41 is on `main` in commit `616a029` and documented in `docs/process-model.md`, but this branch is based on `3305f7b` and does not include it; Files hides `$RECYCLE.BIN` by name in `/disk` and does not call `set_attr` yet. Folders are moved to the bin with same-volume rename and stored as `D` | Agent 1 (merge), Agent 2 (Files attribute use later) |
+| Delete moves files to the Recycle Bin without a confirmation prompt | Done | M4L2 normal Delete moves to `/disk/$RECYCLE.BIN` immediately; Shift+Delete keeps its confirmation; `/ram` stays read-only | Agent 2 |
+| Shift+Delete permanently deletes after a confirmation prompt | Done | M4L2; Escape cancels, Enter permanently deletes; `/ram` stays read-only and is never recycled | Agent 2 |
+| Ctrl+Z restores the last delete from the Recycle Bin | Done | M4L2 restores the last normal Delete to its original path and removes its index line | Agent 2 |
+| Recycle Bin lives at the volume root with hidden/system attributes and an index | Done | M4L/M4L2 Files marks `/disk/$RECYCLE.BIN` hidden+system with `set_attr` syscall 41 and records `/disk/$RECYCLE.BIN/INDEX.TXT` with original path, kind, stored name and time; folders move with same-volume rename and store `D` | Agent 2 |
 | Recycle Bin view offers Restore and Empty | Done | M4L sidebar Recycle view, Restore button, Empty with confirmation, Delete permanently | Agent 2 |
 | Item context menu top group Cut, Copy, Rename, Delete, then Open, Properties | Done | M4L six-item menu | Agent 2 |
 | Empty-area context menu View, Sort by, New, Paste, Properties | Done | M4L five-item menu | Agent 2 |
 | Details view with Name, Type, Date modified, Size; List view; Sort by Name or Date modified | Done | Date modified uses day-first Australian order and 12-hour clock (`22/12/2026 8:30 am`) | Agent 2 |
 | Properties dialog: name, type, size, location, Created, Modified, Accessed | Done | M4L reads FAT32 timestamps from stat | Agent 2 |
-| Copy and paste files with progress and cancel; cut then paste moves | Done | Copy folders is refused with `not-supported` rather than faking a merge | Agent 2 |
-| Copying directories recursively | Planned | Cut/Paste moves folders and Delete moves folders to the Recycle Bin; recursive copy is refused with `not-supported` rather than faking a merge | Agent 2 |
+| Copy and paste files with progress and cancel; cut then paste moves | Done | M4L2 copy uses the existing progress and cancel UI; cut then paste moves folders on the same volume | Agent 2 |
+| Copying directories recursively | Done | M4L2 creates the destination folder and copies files and subfolders recursively with `copy-start kind=dir`, progress bytes and cancel cleanup; the copy lists as a folder | Agent 2 |
 
 ## Editor
 

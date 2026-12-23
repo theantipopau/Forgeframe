@@ -1970,8 +1970,13 @@ pub fn syscall_input_current(frame: &SyscallFrame) -> u64 {
     if crate::ipc::compositor_has_work() {
         return 1;
     }
-    save_current_syscall_context(frame, 0);
     let timeout = frame.rdx;
+    // A maximum tick count polls without blocking so the compositor can drain
+    // a fast input burst while it is already running.
+    if timeout == u64::MAX {
+        return crate::process::INPUT_READ_TIMEOUT;
+    }
+    save_current_syscall_context(frame, 0);
     let deadline = if timeout == 0 {
         0
     } else {
@@ -1984,6 +1989,78 @@ pub fn syscall_input_current(frame: &SyscallFrame) -> u64 {
     pcb.input_deadline = deadline;
     enter_scheduler()
 }
+
+/// M4B compositor-only nonblocking batch input read. Copies up to
+/// `max_events` (1..=32) queued events to user memory and returns the count, or
+/// 0 when the ring is empty. Used to drain a fast key burst with few syscalls.
+pub fn syscall_input_batch_current(frame: &SyscallFrame) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("input batch without a running process");
+    }
+    let (pid, root, is_compositor) = {
+        let pcb = pcb_ref(slot);
+        (pcb.pid, pcb.root, pcb.is_compositor)
+    };
+    if !is_compositor {
+        kprintln!(
+            "FORGEFRAME: m4b input batch refused pid={} reason=not-compositor ret=-3",
+            pid
+        );
+        return E_NOT_PERMITTED;
+    }
+    let pointer = frame.rdi;
+    let max_events = frame.rsi;
+    if max_events == 0 || max_events > 32 {
+        return E_INVALID_ARGUMENT;
+    }
+    let bytes = max_events * crate::input::INPUT_EVENT_BYTES as u64;
+    if let Err(reason) = process::validate_user_write(root, pointer, bytes) {
+        kprintln!(
+            "FORGEFRAME: m4b input batch refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid,
+            reason,
+            pointer
+        );
+        return E_BAD_POINTER;
+    }
+    // Pop into a kernel staging buffer, then copy the whole slice in one
+    // validated pass. Per-event copy_out would repeat page-table walks in the
+    // interrupt-starved capture window.
+    let staging = unsafe { &mut *core::ptr::addr_of_mut!(INPUT_BATCH_STAGING) };
+    let mut count = 0usize;
+    while count < max_events as usize {
+        let Some(event) = crate::input::pop_event() else {
+            break;
+        };
+        staging[count] = event;
+        count += 1;
+    }
+    if count == 0 {
+        return 0;
+    }
+    // SAFETY: InputEvent is repr(C) with size 32 and its field layout matches
+    // the user ABI; only the initialized prefix is copied.
+    let raw = unsafe {
+        core::slice::from_raw_parts(
+            staging.as_ptr() as *const u8,
+            count * crate::input::INPUT_EVENT_BYTES,
+        )
+    };
+    if let Err(reason) = process::copy_to_user_in_root(root, pointer, raw) {
+        kprintln!(
+            "FORGEFRAME: m4b input batch refused pid={} reason={} ptr=0x{:016x} ret=-2",
+            pid,
+            reason,
+            pointer
+        );
+        return E_BAD_POINTER;
+    }
+    count as u64
+}
+
+static mut INPUT_BATCH_STAGING: [crate::input::InputEvent; 32] =
+    [crate::input::InputEvent::EMPTY; 32];
 
 /// Wake the compositor blocked in input_read. Called with IF=0: only
 /// scheduler state changes, no allocation, lock or printing. Returns true

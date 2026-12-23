@@ -62,6 +62,8 @@ const PATH_MAX: usize = 128;
 const HISTORY_MAX: usize = 12;
 const NAME_UNIT_LIMIT: usize = 63;
 const COPY_CHUNK: usize = 4096;
+const COPY_DEPTH: usize = 6;
+const COPY_TREE_ENTRIES: u32 = 128;
 
 const LIST_X: i64 = 112;
 const LIST_Y: i64 = 74;
@@ -418,6 +420,18 @@ struct State {
     copy_dest_name_len: usize,
     copy_dest_path: [u8; PATH_MAX],
     copy_dest_path_len: usize,
+    copy_is_dir: bool,
+    copy_dir_depth: usize,
+    copy_dir_rel: [[u8; PATH_MAX]; COPY_DEPTH],
+    copy_dir_rel_len: [usize; COPY_DEPTH],
+    copy_dir_index: [u64; COPY_DEPTH],
+    undo_available: bool,
+    undo_name: [u8; MAX_NAME],
+    undo_name_len: usize,
+    undo_stored: [u8; 24],
+    undo_stored_len: usize,
+    undo_orig: [u8; PATH_MAX],
+    undo_orig_len: usize,
     context: ContextMenu,
     props_name: [u8; MAX_NAME],
     props_name_len: usize,
@@ -444,8 +458,8 @@ impl State {
     const fn empty() -> Self {
         Self {
             field: TextField::new(MODAL_FIELD_RECT, b"Name"),
-            address_field: TextField::new(CRUMB_RECT, b"Type a path"),
-            search_field: TextField::new(SEARCH_RECT, b"Search"),
+            address_field: TextField::new(CRUMB_RECT, b"Type a path").with_max_chars(256),
+            search_field: TextField::new(SEARCH_RECT, b"Search").with_max_chars(256),
             address_focused: false,
             search_focused: false,
             prompt_permanent: false,
@@ -497,6 +511,18 @@ impl State {
             copy_dest_name_len: 0,
             copy_dest_path: [0; PATH_MAX],
             copy_dest_path_len: 0,
+            copy_is_dir: false,
+            copy_dir_depth: 0,
+            copy_dir_rel: [[0; PATH_MAX]; COPY_DEPTH],
+            copy_dir_rel_len: [0; COPY_DEPTH],
+            copy_dir_index: [0; COPY_DEPTH],
+            undo_available: false,
+            undo_name: [0; MAX_NAME],
+            undo_name_len: 0,
+            undo_stored: [0; 24],
+            undo_stored_len: 0,
+            undo_orig: [0; PATH_MAX],
+            undo_orig_len: 0,
             context: ContextMenu::new(),
             props_name: [0; MAX_NAME],
             props_name_len: 0,
@@ -535,6 +561,25 @@ static mut CONFIRM_REC: RecycleRec = RecycleRec::EMPTY;
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
 static mut CLOSE_REQUESTED: bool = false;
+static mut SEARCH_LOG_PENDING: bool = false;
+
+fn search_changed() {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        *core::ptr::addr_of_mut!(SEARCH_LOG_PENDING) = true;
+    }
+    clamp_filter_state();
+}
+static mut COPY_SCAN_DIR: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_SCAN_CHILD: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_ROOT_SRC: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_ROOT_DST: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_DIR_SRC: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_DIR_DST: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_CHILD_SRC: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_CHILD_DST: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_REL_TMP: [u8; PATH_MAX] = [0; PATH_MAX];
+static mut COPY_NAME_TMP: [u8; MAX_NAME] = [0; MAX_NAME];
 
 fn st() -> &'static mut State {
     // SAFETY: single-threaded user process; callers take short borrows.
@@ -2041,8 +2086,8 @@ fn action_enabled(btn: u8) -> bool {
             current_is_disk()
                 && !recycle
                 && match s.selected {
-                    Some(idx) if idx < s.entry_count => !s.entries[idx].is_dir,
-                    _ => false,
+                    Some(idx) => idx < s.entry_count,
+                    None => false,
                 }
         }
         BTN_PASTE => current_is_disk() && !recycle && s.clip_mode != CLIP_NONE,
@@ -2184,6 +2229,98 @@ fn remove_recycle_record_at(index: usize) {
     let _ = write_recycle_index();
 }
 
+fn clear_undo() {
+    let s = st();
+    s.undo_available = false;
+    s.undo_name_len = 0;
+    s.undo_stored_len = 0;
+    s.undo_orig_len = 0;
+}
+
+fn clear_undo_for_stored(stored: &[u8]) {
+    let s = st();
+    let matched = s.undo_available
+        && eq_ignore_ascii(&s.undo_stored[..s.undo_stored_len], stored);
+    if matched {
+        s.undo_available = false;
+        s.undo_name_len = 0;
+        s.undo_stored_len = 0;
+        s.undo_orig_len = 0;
+    }
+}
+
+#[inline(never)]
+fn undo_last_delete() -> u8 {
+    let s = st();
+    if !s.undo_available {
+        log_begin();
+        put(b"undo result=noop reason=none\r\n");
+        set_status(b"Nothing to undo");
+        return D_STATUS;
+    }
+    let name_len = s.undo_name_len.min(MAX_NAME);
+    let name_buf = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_NAME) };
+    name_buf[..name_len].copy_from_slice(&s.undo_name[..name_len]);
+    let stored_len = s.undo_stored_len.min(24);
+    let mut stored = [0u8; 24];
+    stored[..stored_len].copy_from_slice(&s.undo_stored[..stored_len]);
+    let orig_len = s.undo_orig_len.min(PATH_MAX);
+    let orig = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_A) };
+    orig[..orig_len].copy_from_slice(&s.undo_orig[..orig_len]);
+    let name = &name_buf[..name_len];
+    let orig_path = &orig[..orig_len];
+    load_recycle_records();
+    let Some(rec_idx) = find_recycle_record(&stored[..stored_len]) else {
+        clear_undo();
+        log_begin();
+        put(b"undo name=");
+        put_quoted(name);
+        put(b" result=error reason=missing\r\n");
+        set_status(b"Nothing to undo");
+        return D_STATUS;
+    };
+    let src = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_B) };
+    let Some(src_len) = recycle_selected_path(&stored[..stored_len], &mut *src) else {
+        return D_STATUS;
+    };
+    if path_exists(orig_path) {
+        log_begin();
+        put(b"undo name=");
+        put_quoted(name);
+        put(b" original=");
+        put_quoted(orig_path);
+        put(b" result=error reason=exists\r\n");
+        set_status(b"Original location already has this item");
+        return D_FULL;
+    }
+    let result = sys::rename(&src[..src_len], orig_path);
+    if result != 0 {
+        log_begin();
+        put(b"undo name=");
+        put_quoted(name);
+        put(b" result=error reason=io code=");
+        put_i64(result);
+        put(b"\r\n");
+        set_status(b"Undo failed");
+        return D_FULL;
+    }
+    remove_recycle_record_at(rec_idx);
+    clear_undo();
+    log_begin();
+    put(b"undo name=");
+    put_quoted(name);
+    put(b" stored=\"");
+    put(&stored[..stored_len]);
+    put(b"\" original=");
+    put_quoted(orig_path);
+    put(b" result=ok\r\n");
+    let path = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_C) };
+    let len = current_path_into(&mut *path);
+    start_listing(&path[..len], b"refresh");
+    set_status(b"Delete undone");
+    D_FULL
+}
+
 fn restore_selected() -> u8 {
     if !is_recycle_path(st().path.as_slice()) {
         return 0;
@@ -2232,6 +2369,7 @@ fn restore_selected() -> u8 {
         return D_FULL;
     }
     remove_recycle_record_at(rec_idx);
+    clear_undo_for_stored(stored);
     let mut path = [0u8; PATH_MAX];
     let len = current_path_into(&mut path);
     log_begin();
@@ -2266,6 +2404,7 @@ fn empty_recycle() -> u8 {
     }
     s.recycle_count = 0;
     let _ = write_recycle_index();
+    clear_undo();
     let mut path = [0u8; PATH_MAX];
     let len = current_path_into(&mut path);
     log_begin();
@@ -2357,12 +2496,12 @@ fn trigger_action(btn: u8) -> u8 {
             }
             let selected = st().selected;
             let Some(idx) = selected else {
-                action_refused(b"copy", b"no-selection", b"Select a file to copy");
+                action_refused(b"copy", b"no-selection", b"Select a file or folder to copy");
                 return D_STATUS;
             };
             let s = st();
-            if idx >= s.entry_count || s.entries[idx].is_dir {
-                action_refused(b"copy", b"not-a-file", b"Select a file to copy");
+            if idx >= s.entry_count {
+                action_refused(b"copy", b"not-a-file", b"Select a file or folder to copy");
                 return D_STATUS;
             }
             let entry = s.entries[idx];
@@ -2378,7 +2517,7 @@ fn trigger_action(btn: u8) -> u8 {
             s.clip_path[..path_len].copy_from_slice(&path[..path_len]);
             s.clip_path_len = path_len;
             s.clip_size = entry.size;
-            s.clip_is_dir = false;
+            s.clip_is_dir = entry.is_dir;
             log_begin();
             put(b"clipboard action=copy name=");
             put_quoted(entry.name_bytes());
@@ -2457,10 +2596,6 @@ fn trigger_action(btn: u8) -> u8 {
                 set_status(b"Could not move item");
                 return D_STATUS;
             }
-            if s.clip_is_dir {
-                action_refused(b"paste", b"not-supported", b"Copying folders is not supported yet");
-                return D_STATUS;
-            }
             let name_len = s.clip_name_len.min(MAX_NAME);
             s.copy_src_name[..name_len].copy_from_slice(&s.clip_name[..name_len]);
             s.copy_src_name_len = name_len;
@@ -2510,7 +2645,7 @@ fn trigger_action(btn: u8) -> u8 {
                 return D_STATUS;
             }
             open_prompt(P_DELETE, b"");
-            D_MODAL
+            confirm_prompt()
         }
         BTN_SORT => open_sort_menu(sort_rect().x, sort_rect().y + sort_rect().h),
         BTN_VIEW => open_view_menu(view_rect().x, view_rect().y + view_rect().h),
@@ -2526,6 +2661,10 @@ fn open_delete_prompt(permanent: bool) -> u8 {
     };
     if idx >= st().entry_count {
         return 0;
+    }
+    if !permanent && !is_recycle_path(st().path.as_slice()) {
+        open_prompt(P_DELETE, b"");
+        return confirm_prompt();
     }
     open_prompt(P_DELETE, b"");
     st().prompt_permanent = permanent;
@@ -2555,8 +2694,11 @@ fn confirm_prompt() -> u8 {
         let dest_len = s.copy_dest_path_len;
         let dest = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_A) };
         dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+        let is_dir = s.copy_is_dir;
         close_copy_handles(s);
         s.copy_active = false;
+        s.copy_is_dir = false;
+        s.copy_dir_depth = 0;
         s.copy_chunks = 0;
         s.prompt = P_NONE;
         log_begin();
@@ -2565,7 +2707,11 @@ fn confirm_prompt() -> u8 {
         put(b" bytes=");
         put_u64(bytes);
         put(b" result=cancelled\r\n");
-        let removed = sys::unlink(&dest[..dest_len]);
+        let removed = if is_dir {
+            remove_tree(&dest[..dest_len], true, 8)
+        } else {
+            sys::unlink(&dest[..dest_len])
+        };
         log_begin();
         put(b"copy-cleanup dest=");
         put_quoted(&dest[..dest_len]);
@@ -2801,6 +2947,7 @@ fn confirm_prompt() -> u8 {
             let src_path = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_B) };
             src_path[..src_path_len].copy_from_slice(&st().copy_src_path[..src_path_len]);
             let total = st().clip_size;
+            let is_dir = st().clip_is_dir;
             close_prompt();
             start_copy(
                 &src_name[..src_name_len],
@@ -2808,6 +2955,7 @@ fn confirm_prompt() -> u8 {
                 name,
                 &dest_path[..dest_len],
                 total,
+                is_dir,
             );
             D_FULL
         }
@@ -2840,6 +2988,7 @@ fn confirm_prompt() -> u8 {
                     if let Some(rec_idx) = find_recycle_record(stored) {
                         remove_recycle_record_at(rec_idx);
                     }
+                    clear_undo_for_stored(stored);
                     let path = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_C) };
                     let len = current_path_into(&mut *path);
                     close_prompt();
@@ -2932,6 +3081,14 @@ fn confirm_prompt() -> u8 {
                 rec.time[..time_len].copy_from_slice(&time_buf[..time_len]);
                 rec.time_len = time_len;
                 let indexed = append_recycle_record(rec);
+                let undo_name_len = entry.name_len.min(MAX_NAME);
+                s.undo_available = true;
+                s.undo_name[..undo_name_len].copy_from_slice(&entry.name[..undo_name_len]);
+                s.undo_name_len = undo_name_len;
+                s.undo_stored[..stored_len].copy_from_slice(&stored_name[..stored_len]);
+                s.undo_stored_len = stored_len;
+                s.undo_orig[..child_len].copy_from_slice(&child[..child_len]);
+                s.undo_orig_len = child_len;
                 let path = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_C) };
                 let len = current_path_into(&mut *path);
                 close_prompt();
@@ -3001,12 +3158,122 @@ fn log_copy_error(dest: &[u8], reason: &[u8], code: i64, status: &[u8]) {
     set_status(status);
 }
 
+fn build_tree_path(root: &[u8], rel: &[u8], out: &mut [u8; PATH_MAX]) -> Option<usize> {
+    if rel.is_empty() {
+        if root.len() >= PATH_MAX {
+            return None;
+        }
+        out[..root.len()].copy_from_slice(root);
+        Some(root.len())
+    } else {
+        make_child_path(root, rel, out)
+    }
+}
+
+#[inline(never)]
+fn scan_tree_sizes(root: &[u8], bytes: &mut u64, entries: &mut u32) -> bool {
+    let s = st();
+    s.copy_dir_depth = 0;
+    s.copy_dir_rel_len[0] = 0;
+    s.copy_dir_index[0] = 0;
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(NAME_SCRATCH) };
+    let dir_path = unsafe { &mut *core::ptr::addr_of_mut!(COPY_SCAN_DIR) };
+    let child = unsafe { &mut *core::ptr::addr_of_mut!(COPY_SCAN_CHILD) };
+    let parent_rel = unsafe { &mut *core::ptr::addr_of_mut!(COPY_REL_TMP) };
+    loop {
+        let depth = s.copy_dir_depth;
+        let rel_len = s.copy_dir_rel_len[depth];
+        let dir_len = if rel_len == 0 {
+            if root.len() >= PATH_MAX {
+                return false;
+            }
+            dir_path[..root.len()].copy_from_slice(root);
+            root.len()
+        } else {
+            parent_rel[..rel_len].copy_from_slice(&s.copy_dir_rel[depth][..rel_len]);
+            match make_child_path(root, &parent_rel[..rel_len], &mut *dir_path) {
+                Some(len) => len,
+                None => return false,
+            }
+        };
+        let fd = sys::open_flags(&dir_path[..dir_len], sys::O_READ | sys::O_DIRECTORY);
+        if fd < 0 {
+            return false;
+        }
+        let idx = s.copy_dir_index[depth];
+        let n = sys::readdir_fd(fd as u64, idx, &mut scratch[..]);
+        let _ = sys::close(fd as u64);
+        if n < 0 {
+            return false;
+        }
+        if n == 0 {
+            if depth == 0 {
+                return true;
+            }
+            s.copy_dir_depth = depth - 1;
+            continue;
+        }
+        s.copy_dir_index[depth] = idx + 1;
+        let name_len = n as usize;
+        if name_len == 0 || name_len >= PATH_MAX || name_len > scratch.len() {
+            return false;
+        }
+        {
+            let name = &scratch[..name_len];
+            if name == b"." || name == b".." {
+                continue;
+            }
+            let Some(child_len) = make_child_path(&dir_path[..dir_len], name, &mut *child) else {
+                return false;
+            };
+            if *entries >= COPY_TREE_ENTRIES {
+                return false;
+            }
+            *entries += 1;
+            let mut info = sys::VfsStat::ZERO;
+            if sys::stat(&child[..child_len], &mut info) < 0 {
+                return false;
+            }
+            if info.kind != 2 {
+                *bytes = bytes.saturating_add(info.size);
+                continue;
+            }
+            if depth + 1 >= COPY_DEPTH {
+                return false;
+            }
+            let old_len = rel_len;
+            let new_len = if old_len == 0 { name_len } else { old_len + 1 + name_len };
+            if new_len >= PATH_MAX {
+                return false;
+            }
+            if old_len != 0 {
+                parent_rel[..old_len].copy_from_slice(&s.copy_dir_rel[depth][..old_len]);
+            }
+            if depth + 1 < COPY_DEPTH {
+                let dest_rel = &mut s.copy_dir_rel[depth + 1];
+                if old_len == 0 {
+                    dest_rel[..name_len].copy_from_slice(name);
+                } else {
+                    dest_rel[..old_len].copy_from_slice(&parent_rel[..old_len]);
+                    dest_rel[old_len] = b'/';
+                    dest_rel[old_len + 1..new_len].copy_from_slice(name);
+                }
+                s.copy_dir_rel_len[depth + 1] = new_len;
+                s.copy_dir_index[depth + 1] = 0;
+                s.copy_dir_depth = depth + 1;
+            }
+        }
+    }
+}
+
+#[inline(never)]
 fn start_copy(
     source_name: &[u8],
     source_path: &[u8],
     dest_name: &[u8],
     dest_path: &[u8],
     total: u64,
+    is_dir: bool,
 ) {
     let source_len = source_path.len();
     if source_len == 0 || source_len >= PATH_MAX {
@@ -3017,25 +3284,53 @@ fn start_copy(
         log_copy_error(dest_path, b"exists", sys::E_EXISTS, b"Name already exists");
         return;
     }
-    let src_fd = sys::open_flags(source_path, sys::O_READ);
-    if src_fd < 0 {
-        log_copy_error(dest_path, b"open-source", src_fd, b"Could not open file");
-        return;
+    let mut copy_total = total;
+    if is_dir {
+        let mut scanned = 0u64;
+        let mut entries = 0u32;
+        if !scan_tree_sizes(source_path, &mut scanned, &mut entries) {
+            log_copy_error(dest_path, b"scan", sys::E_IO, b"Could not read folder");
+            return;
+        }
+        let made = sys::mkdir(dest_path);
+        if made != 0 {
+            let (reason, status): (&[u8], &[u8]) = if made == sys::E_EXISTS {
+                (b"exists", b"Name already exists")
+            } else if made == sys::E_NOT_PERMITTED {
+                (b"read-only", b"Read-only location")
+            } else if made == sys::E_NO_SPACE {
+                (b"disk-full", b"Disk full")
+            } else {
+                (b"create", b"Could not create folder")
+            };
+            log_copy_error(dest_path, reason, made, status);
+            return;
+        }
+        copy_total = scanned;
     }
-    let dst_fd = sys::open_flags(dest_path, sys::O_WRITE | sys::O_CREATE);
-    if dst_fd < 0 {
-        let _ = sys::close(src_fd as u64);
-        let (reason, status): (&[u8], &[u8]) = if dst_fd == sys::E_EXISTS {
-            (b"exists", b"Name already exists")
-        } else if dst_fd == sys::E_NOT_PERMITTED {
-            (b"read-only", b"Read-only location")
-        } else if dst_fd == sys::E_NO_SPACE {
-            (b"disk-full", b"Disk full")
-        } else {
-            (b"create", b"Could not create file")
-        };
-        log_copy_error(dest_path, reason, dst_fd, status);
-        return;
+    let mut src_fd = 0i64;
+    let mut dst_fd = 0i64;
+    if !is_dir {
+        src_fd = sys::open_flags(source_path, sys::O_READ);
+        if src_fd < 0 {
+            log_copy_error(dest_path, b"open-source", src_fd, b"Could not open file");
+            return;
+        }
+        dst_fd = sys::open_flags(dest_path, sys::O_WRITE | sys::O_CREATE);
+        if dst_fd < 0 {
+            let _ = sys::close(src_fd as u64);
+            let (reason, status): (&[u8], &[u8]) = if dst_fd == sys::E_EXISTS {
+                (b"exists", b"Name already exists")
+            } else if dst_fd == sys::E_NOT_PERMITTED {
+                (b"read-only", b"Read-only location")
+            } else if dst_fd == sys::E_NO_SPACE {
+                (b"disk-full", b"Disk full")
+            } else {
+                (b"create", b"Could not create file")
+            };
+            log_copy_error(dest_path, reason, dst_fd, status);
+            return;
+        }
     }
     let s = st();
     let name_count = dest_name.len().min(MAX_NAME - 1);
@@ -3044,11 +3339,15 @@ fn start_copy(
     let path_count = dest_path.len().min(PATH_MAX - 1);
     s.copy_dest_path[..path_count].copy_from_slice(&dest_path[..path_count]);
     s.copy_dest_path_len = path_count;
-    s.copy_src_fd = src_fd as u64;
-    s.copy_dst_fd = dst_fd as u64;
-    s.copy_total = total;
+    s.copy_src_fd = if src_fd > 0 { src_fd as u64 } else { 0 };
+    s.copy_dst_fd = if dst_fd > 0 { dst_fd as u64 } else { 0 };
+    s.copy_total = copy_total;
     s.copy_bytes = 0;
     s.copy_chunks = 0;
+    s.copy_is_dir = is_dir;
+    s.copy_dir_depth = 0;
+    s.copy_dir_rel_len[0] = 0;
+    s.copy_dir_index[0] = 0;
     s.copy_start_tick = current_ticks();
     s.copy_active = true;
     s.hover_btn = BTN_NONE;
@@ -3060,9 +3359,12 @@ fn start_copy(
     put(b" dest=");
     put_quoted(dest_path);
     put(b" size=");
-    put_u64(total);
+    put_u64(copy_total);
     put(b" tick=");
     put_u64(s.copy_start_tick);
+    if is_dir {
+        put(b" kind=dir");
+    }
     put(b"\r\n");
 }
 
@@ -3098,6 +3400,7 @@ fn refresh_after_copy(status: &[u8]) {
     set_status(status);
 }
 
+#[inline(never)]
 fn cancel_copy_ui() -> u8 {
     let s = st();
     if !s.copy_active {
@@ -3106,10 +3409,14 @@ fn cancel_copy_ui() -> u8 {
     let bytes = s.copy_bytes;
     let start_tick = s.copy_start_tick;
     let dest_len = s.copy_dest_path_len;
-    let mut dest = [0u8; PATH_MAX];
-    dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+    let dest_buf = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_A) };
+    dest_buf[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+    let dest = &dest_buf[..dest_len];
+    let is_dir = s.copy_is_dir;
     close_copy_handles(s);
     s.copy_active = false;
+    s.copy_is_dir = false;
+    s.copy_dir_depth = 0;
     s.copy_chunks = 0;
     log_begin();
     put(b"copy-cancel dest=");
@@ -3122,7 +3429,11 @@ fn cancel_copy_ui() -> u8 {
     put(b" elapsed-ticks=");
     put_u64(now.saturating_sub(start_tick));
     put(b"\r\n");
-    let removed = sys::unlink(&dest[..dest_len]);
+    let removed = if is_dir {
+        remove_tree(&dest[..dest_len], true, 8)
+    } else {
+        sys::unlink(&dest[..dest_len])
+    };
     log_begin();
     put(b"copy-cleanup dest=");
     put_quoted(&dest[..dest_len]);
@@ -3139,15 +3450,20 @@ fn cancel_copy_ui() -> u8 {
     D_FULL
 }
 
+#[inline(never)]
 fn fail_copy(reason: &[u8], code: i64, status: &[u8]) -> u8 {
     let s = st();
     let bytes = s.copy_bytes;
     let start_tick = s.copy_start_tick;
     let dest_len = s.copy_dest_path_len;
-    let mut dest = [0u8; PATH_MAX];
-    dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+    let dest_buf = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_A) };
+    dest_buf[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
+    let dest = &dest_buf[..dest_len];
+    let is_dir = s.copy_is_dir;
     close_copy_handles(s);
     s.copy_active = false;
+    s.copy_is_dir = false;
+    s.copy_dir_depth = 0;
     s.copy_chunks = 0;
     log_begin();
     put(b"copy-cancel dest=");
@@ -3161,7 +3477,11 @@ fn fail_copy(reason: &[u8], code: i64, status: &[u8]) -> u8 {
     put_u64(now.saturating_sub(start_tick));
     put(b"\r\n");
     log_copy_error(&dest[..dest_len], reason, code, status);
-    let removed = sys::unlink(&dest[..dest_len]);
+    let removed = if is_dir {
+        remove_tree(&dest[..dest_len], true, 8)
+    } else {
+        sys::unlink(&dest[..dest_len])
+    };
     log_begin();
     put(b"copy-cleanup dest=");
     put_quoted(&dest[..dest_len]);
@@ -3178,6 +3498,7 @@ fn fail_copy(reason: &[u8], code: i64, status: &[u8]) -> u8 {
     D_FULL
 }
 
+#[inline(never)]
 fn copy_step() -> u8 {
     let s = st();
     if !s.copy_active {
@@ -3185,11 +3506,15 @@ fn copy_step() -> u8 {
     }
     let src_fd = s.copy_src_fd;
     let dst_fd = s.copy_dst_fd;
+    if src_fd == 0 || dst_fd == 0 {
+        if s.copy_is_dir {
+            return copy_tree_step();
+        }
+        return 0;
+    }
     let buf = io_buf();
     let n = sys::read(src_fd, &mut buf[..COPY_CHUNK]);
     if n == 0 {
-        let bytes = s.copy_bytes;
-        let start_tick = s.copy_start_tick;
         let sync = sys::fsync(dst_fd);
         if sync != 0 {
             return fail_copy(b"fsync", sync, b"Write error");
@@ -3198,10 +3523,15 @@ fn copy_step() -> u8 {
         s.copy_dst_fd = 0;
         let _ = sys::close(src_fd);
         s.copy_src_fd = 0;
+        if s.copy_is_dir {
+            return D_MODAL;
+        }
+        let bytes = s.copy_bytes;
+        let start_tick = s.copy_start_tick;
         s.copy_active = false;
         s.copy_chunks = 0;
         let dest_len = s.copy_dest_path_len;
-        let mut dest = [0u8; PATH_MAX];
+        let dest = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_A) };
         dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
         log_begin();
         put(b"copy-result dest=");
@@ -3241,15 +3571,197 @@ fn copy_step() -> u8 {
     s.copy_bytes = s.copy_bytes.saturating_add(count as u64);
     s.copy_chunks = s.copy_chunks.saturating_add(1);
     let done = s.copy_total != 0 && s.copy_bytes >= s.copy_total;
-    if s.copy_chunks % 4 == 0 || done {
+    if s.copy_chunks % 4 == 0 || done || s.copy_is_dir {
         let dest_len = s.copy_dest_path_len;
         let bytes = s.copy_bytes;
         let start_tick = s.copy_start_tick;
-        let mut dest = [0u8; PATH_MAX];
+        let dest = unsafe { &mut *core::ptr::addr_of_mut!(CONFIRM_A) };
         dest[..dest_len].copy_from_slice(&s.copy_dest_path[..dest_len]);
         log_copy_progress(&dest[..dest_len], bytes, start_tick);
     }
     D_MODAL
+}
+
+#[inline(never)]
+fn copy_tree_step() -> u8 {
+    let s = st();
+    let src_len = s.copy_src_path_len.min(PATH_MAX);
+    let dst_len = s.copy_dest_path_len.min(PATH_MAX);
+    let src_root = unsafe { &mut *core::ptr::addr_of_mut!(COPY_ROOT_SRC) };
+    let dst_root = unsafe { &mut *core::ptr::addr_of_mut!(COPY_ROOT_DST) };
+    let dir_src = unsafe { &mut *core::ptr::addr_of_mut!(COPY_DIR_SRC) };
+    let dir_dst = unsafe { &mut *core::ptr::addr_of_mut!(COPY_DIR_DST) };
+    let child_src = unsafe { &mut *core::ptr::addr_of_mut!(COPY_CHILD_SRC) };
+    let child_dst = unsafe { &mut *core::ptr::addr_of_mut!(COPY_CHILD_DST) };
+    let name_buf = unsafe { &mut *core::ptr::addr_of_mut!(COPY_NAME_TMP) };
+    let parent_rel = unsafe { &mut *core::ptr::addr_of_mut!(COPY_REL_TMP) };
+    src_root[..src_len].copy_from_slice(&s.copy_src_path[..src_len]);
+    dst_root[..dst_len].copy_from_slice(&s.copy_dest_path[..dst_len]);
+    loop {
+        let depth = s.copy_dir_depth;
+        let rel_len = s.copy_dir_rel_len[depth];
+        let dir_src_len = match build_tree_path(
+            &src_root[..src_len],
+            &s.copy_dir_rel[depth][..rel_len],
+            &mut *dir_src,
+        ) {
+            Some(len) => len,
+            None => {
+                return fail_copy(
+                    b"path-too-long",
+                    sys::E_INVALID_ARGUMENT,
+                    b"Folder path is too long",
+                );
+            }
+        };
+        let dir_dst_len = match build_tree_path(
+            &dst_root[..dst_len],
+            &s.copy_dir_rel[depth][..rel_len],
+            &mut *dir_dst,
+        ) {
+            Some(len) => len,
+            None => {
+                return fail_copy(
+                    b"path-too-long",
+                    sys::E_INVALID_ARGUMENT,
+                    b"Folder path is too long",
+                );
+            }
+        };
+        let fd = sys::open_flags(&dir_src[..dir_src_len], sys::O_READ | sys::O_DIRECTORY);
+        if fd < 0 {
+            return fail_copy(b"open-source", fd, b"Could not read folder");
+        }
+        let idx = s.copy_dir_index[depth];
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(NAME_SCRATCH) };
+        let n = sys::readdir_fd(fd as u64, idx, &mut scratch[..]);
+        let _ = sys::close(fd as u64);
+        if n < 0 {
+            return fail_copy(b"read-error", n, b"Could not read folder");
+        }
+        if n == 0 {
+            if depth == 0 {
+                let bytes = s.copy_bytes;
+                let start_tick = s.copy_start_tick;
+                let dest_name_len = dst_len;
+                s.copy_active = false;
+                s.copy_is_dir = false;
+                s.copy_chunks = 0;
+                s.copy_dir_depth = 0;
+                log_begin();
+                put(b"copy-result dest=");
+                put_quoted(&dst_root[..dest_name_len]);
+                put(b" bytes=");
+                put_u64(bytes);
+                put(b" fsync=0 result=ok tick=");
+                let now = current_ticks();
+                put_u64(now);
+                put(b" elapsed-ticks=");
+                put_u64(now.saturating_sub(start_tick));
+                put(b"\r\n");
+                refresh_after_copy(b"Copy complete");
+                return D_FULL;
+            }
+            s.copy_dir_depth = depth - 1;
+            continue;
+        }
+        s.copy_dir_index[depth] = idx + 1;
+        let name_len = n as usize;
+        if name_len == 0 || name_len >= MAX_NAME || name_len > scratch.len() {
+            return fail_copy(b"name-too-long", sys::E_INVALID_ARGUMENT, b"Name is too long");
+        }
+        name_buf[..name_len].copy_from_slice(&scratch[..name_len]);
+        let name = &name_buf[..name_len];
+        if name == b"." || name == b".." {
+            continue;
+        }
+        let Some(child_src_len) = make_child_path(&dir_src[..dir_src_len], name, &mut *child_src)
+        else {
+            return fail_copy(
+                b"path-too-long",
+                sys::E_INVALID_ARGUMENT,
+                b"Folder path is too long",
+            );
+        };
+        let Some(child_dst_len) = make_child_path(&dir_dst[..dir_dst_len], name, &mut *child_dst)
+        else {
+            return fail_copy(
+                b"path-too-long",
+                sys::E_INVALID_ARGUMENT,
+                b"Folder path is too long",
+            );
+        };
+        let mut info = sys::VfsStat::ZERO;
+        if sys::stat(&child_src[..child_src_len], &mut info) < 0 {
+            return fail_copy(b"stat", sys::E_IO, b"Could not read folder");
+        }
+        if info.kind == 2 {
+            if depth + 1 >= COPY_DEPTH {
+                return fail_copy(b"too-deep", sys::E_INVALID_ARGUMENT, b"Folder is too deep");
+            }
+            let made = sys::mkdir(&child_dst[..child_dst_len]);
+            if made != 0 {
+                let (reason, status): (&[u8], &[u8]) = if made == sys::E_EXISTS {
+                    (b"exists", b"Name already exists")
+                } else if made == sys::E_NOT_PERMITTED {
+                    (b"read-only", b"Read-only location")
+                } else if made == sys::E_NO_SPACE {
+                    (b"disk-full", b"Disk full")
+                } else {
+                    (b"create", b"Could not create folder")
+                };
+                return fail_copy(reason, made, status);
+            }
+            if rel_len != 0 {
+                parent_rel[..rel_len].copy_from_slice(&s.copy_dir_rel[depth][..rel_len]);
+            }
+            let new_len = if rel_len == 0 {
+                name_len
+            } else {
+                rel_len + 1 + name_len
+            };
+            if new_len >= PATH_MAX {
+                return fail_copy(
+                    b"path-too-long",
+                    sys::E_INVALID_ARGUMENT,
+                    b"Folder path is too long",
+                );
+            }
+            let dest_rel = &mut s.copy_dir_rel[depth + 1];
+            if rel_len == 0 {
+                dest_rel[..name_len].copy_from_slice(name);
+            } else {
+                dest_rel[..rel_len].copy_from_slice(&parent_rel[..rel_len]);
+                dest_rel[rel_len] = b'/';
+                dest_rel[rel_len + 1..new_len].copy_from_slice(name);
+            }
+            s.copy_dir_rel_len[depth + 1] = new_len;
+            s.copy_dir_index[depth + 1] = 0;
+            s.copy_dir_depth = depth + 1;
+            return D_MODAL;
+        }
+        let src_fd = sys::open_flags(&child_src[..child_src_len], sys::O_READ);
+        if src_fd < 0 {
+            return fail_copy(b"open-source", src_fd, b"Could not open file");
+        }
+        let dst_fd = sys::open_flags(&child_dst[..child_dst_len], sys::O_WRITE | sys::O_CREATE);
+        if dst_fd < 0 {
+            let _ = sys::close(src_fd as u64);
+            let (reason, status): (&[u8], &[u8]) = if dst_fd == sys::E_EXISTS {
+                (b"exists", b"Name already exists")
+            } else if dst_fd == sys::E_NOT_PERMITTED {
+                (b"read-only", b"Read-only location")
+            } else if dst_fd == sys::E_NO_SPACE {
+                (b"disk-full", b"Disk full")
+            } else {
+                (b"create", b"Could not create file")
+            };
+            return fail_copy(reason, dst_fd, status);
+        }
+        s.copy_src_fd = src_fd as u64;
+        s.copy_dst_fd = dst_fd as u64;
+        return D_MODAL;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3841,6 +4353,9 @@ fn handle_key_down(event: &sys::InputEvent) -> u8 {
     let ctrl = event.mods & sys::MOD_CTRL != 0;
     let alt = event.mods & sys::MOD_ALT != 0;
     let shift = event.mods & sys::MOD_SHIFT != 0;
+    if ctrl && !alt && event.code == 0x2C {
+        return undo_last_delete();
+    }
     if ctrl && !alt && event.code == 0x26 {
         focus_address(b"shortcut");
         return D_TOOLBAR;
@@ -3876,8 +4391,7 @@ fn handle_key_down(event: &sys::InputEvent) -> u8 {
         if event.code == 0x01 {
             s.search_field.text.clear();
             s.search_focused = false;
-            log_search();
-            clamp_filter_state();
+            search_changed();
             return D_TOOLBAR | D_LIST;
         }
         if event.code == 0x1C {
@@ -3886,15 +4400,13 @@ fn handle_key_down(event: &sys::InputEvent) -> u8 {
         }
         if event.code == 0x0E {
             s.search_field.backspace();
-            log_search();
-            clamp_filter_state();
+            search_changed();
             return D_TOOLBAR | D_LIST;
         }
         if !ctrl && !alt {
             if let Some(character) = scancode_char(event.code, event.mods) {
                 if s.search_field.push_char(character) {
-                    log_search();
-                    clamp_filter_state();
+                    search_changed();
                     return D_TOOLBAR | D_LIST;
                 }
             }
@@ -4046,11 +4558,10 @@ fn open_context(index: usize, x: i64, y: i64) -> u8 {
     if recycle {
         return open_recycle_item_menu(index, x, y);
     }
-    let is_dir = entry.is_dir;
     s.menu_kind = MK_ITEM;
     s.context.set_items(&[
         (b"Cut", disk),
-        (b"Copy", disk && !is_dir),
+        (b"Copy", disk),
         (b"Rename", disk),
         (b"Delete", disk),
         (b"Open", true),
@@ -5560,21 +6071,11 @@ fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme, bits: u8) {
             }
         }
     }
-    // Send one combined bounding-rectangle update per redraw. The compositor
+    // Send one merged bounding-rectangle update per redraw. The compositor
     // acknowledges each update; the event loop keeps at most one update in
     // flight and consumes its ACK before sending the next, so the bounded
     // 8-message channel can never fill from continuous listing or copy work.
-    let mut union = Rect::EMPTY;
-    let mut index = 0usize;
-    while index < damage.count() {
-        if let Some(rect) = damage.get(index) {
-            union = union.union(rect);
-        }
-        index += 1;
-    }
-    let mut single = DamageList::new();
-    single.add(union);
-    let result = client.flush(&single);
+    let result = client.flush_merged(&damage);
     if result != 0 {
         log_begin();
         put(b"flush-error ret=");
@@ -5692,7 +6193,7 @@ fn run_files() -> ! {
     }
     let mut damage = DamageList::new();
     damage.add(Rect::new(0, 0, win_w(), win_h()));
-    if client.flush(&damage) != 0 {
+    if client.flush_merged(&damage) != 0 {
         sys::exit(3);
     }
     log_layout();
@@ -5700,9 +6201,9 @@ fn run_files() -> ! {
     start_listing(b"/disk", b"startup");
 
     // At most one buffer update is in flight: the compositor ACKs every update
-    // and the ACK must be consumed before the next update is sent. With a
-    // single bounding-rect update per redraw this keeps the 8-message channel
-    // far from full during continuous listing and copy progress.
+    // and the ACK must be consumed before the next update is sent. Each loop
+    // drains every pending message first, applies the whole burst, and then
+    // redraws once with one merged damage rectangle.
     let mut dirty = 0u8;
     let mut awaiting_ack = false;
     let mut last_copy_tick = current_ticks();
@@ -5721,51 +6222,62 @@ fn run_files() -> ! {
             }
         }
         let _ = poll_children();
-        if dirty != 0 && !awaiting_ack {
-            redraw(&mut client, &font, &theme, dirty);
-            dirty = 0;
-            awaiting_ack = true;
-        }
         // A copy paused by the close-confirmation modal blocks on channel
         // messages like an idle app, so it does not tick-spin while asking.
         let active = st().listing_active || (st().copy_active && st().prompt == P_NONE);
+        let mut first = sys::Message::EMPTY;
+        let mut got_message = false;
         if active {
             let woke = sys::sleep_wakeable(1);
+            if woke < 0 {
+                sys::exit(4);
+            }
             if woke == 1 {
-                let mut message = sys::Message::EMPTY;
-                if client.recv(&mut message) != 0 {
+                if client.recv(&mut first) != 0 {
                     log_begin();
                     put(b"recv-error\r\n");
                     sys::exit(4);
                 }
-                let bits = dispatch_message(&client, &mut theme, &message);
-                if bits & D_ACK != 0 {
-                    awaiting_ack = false;
-                }
-                dirty |= bits & !D_ACK;
-                // SAFETY: single-threaded user process.
-                if unsafe { *core::ptr::addr_of!(CLOSE_REQUESTED) } {
-                    close_now(&mut client);
-                }
-            } else if woke < 0 {
-                sys::exit(4);
+                got_message = true;
             }
         } else {
-            let mut message = sys::Message::EMPTY;
-            if client.recv(&mut message) != 0 {
+            if client.recv(&mut first) != 0 {
                 log_begin();
                 put(b"recv-error\r\n");
                 sys::exit(4);
             }
-            let bits = dispatch_message(&client, &mut theme, &message);
-            if bits & D_ACK != 0 {
-                awaiting_ack = false;
-            }
-            dirty |= bits & !D_ACK;
+            got_message = true;
+        }
+        if got_message {
+            client.drain_pending(Some(&first), &mut |message| {
+                let bits = dispatch_message(&client, &mut theme, message);
+                if bits & D_ACK != 0 {
+                    awaiting_ack = false;
+                } else {
+                    dirty |= bits;
+                }
+                // Stop the burst after a close request.
+                // SAFETY: single-threaded user process.
+                unsafe { *core::ptr::addr_of!(CLOSE_REQUESTED) }
+            });
             // SAFETY: single-threaded user process.
             if unsafe { *core::ptr::addr_of!(CLOSE_REQUESTED) } {
                 close_now(&mut client);
             }
+        }
+        // Emit one search log for the whole drained burst instead of one per
+        // key, so a fast typist does not spend the burst writing serial lines.
+        // SAFETY: single-threaded user process.
+        if unsafe { *core::ptr::addr_of!(SEARCH_LOG_PENDING) } {
+            unsafe {
+                *core::ptr::addr_of_mut!(SEARCH_LOG_PENDING) = false;
+            }
+            log_search();
+        }
+        if dirty != 0 && !awaiting_ack {
+            redraw(&mut client, &font, &theme, dirty);
+            dirty = 0;
+            awaiting_ack = true;
         }
     }
 }

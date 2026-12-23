@@ -1305,8 +1305,6 @@ def main() -> int:
             key(driver, "down")
         key(driver, "ret")
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu action=delete", 10.0)
-        offset = m4i.mark(driver)
-        m4i.click_c(driver, *FILES_CONFIRM)
         m4i.must_wait_after(
             driver,
             offset,

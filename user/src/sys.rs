@@ -71,8 +71,12 @@ pub const SYS_SLEEP: u64 = 27;
 /// M4B compositor-only input read: input_read(event_ptr, 32, timeout_ticks).
 /// `timeout_ticks` is 0 to block, or a bounded 100 Hz tick timeout.
 pub const SYS_INPUT_READ: u64 = 28;
+/// Compositor-only nonblocking batch input read.
+pub const SYS_INPUT_READ_BATCH: u64 = 42;
 /// Return value of a compositor input read whose bounded timeout expired.
 pub const INPUT_READ_TIMEOUT: i64 = 2;
+/// Special input_read timeout value that polls without blocking.
+pub const INPUT_READ_POLL: u64 = u64::MAX;
 /// M4C current process id: getpid() -> pid.
 pub const SYS_GETPID: u64 = 29;
 /// M4C non-blocking child poll: wait_nohang(pid, status_ptr).
@@ -1028,6 +1032,21 @@ pub fn input_read_timeout(event: &mut InputEvent, timeout_ticks: u64) -> i64 {
 /// Compositor-only input read with no timeout bound.
 pub fn input_read(event: &mut InputEvent) -> i64 {
     input_read_timeout(event, 0)
+}
+
+/// Compositor-only nonblocking batch read: copy up to `events.len()` queued
+/// events and return the count, 0 when the ring is empty, or a negative error.
+pub fn input_read_batch(events: &mut [InputEvent]) -> i64 {
+    let max = events.len() as u64;
+    // SAFETY: the kernel validates the destination range and event bound.
+    unsafe {
+        syscall3(
+            SYS_INPUT_READ_BATCH,
+            events.as_mut_ptr() as u64,
+            max,
+            0,
+        ) as i64
+    }
 }
 
 pub fn exit(status: u64) -> ! {
