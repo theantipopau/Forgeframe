@@ -474,6 +474,14 @@ workflow end to end, not screen by screen.
   explicit driver targets, and repeatable benchmarks with sample counts,
   medians and tail latencies reported separately from VM results.
 
+### Remaining M5 items
+
+- NVMe driver (required: most PCs boot from NVMe), USB hub support, x2APIC
+  timer path, write-combining framebuffer, ACPI _S5 on real firmware (SSDT),
+  TCP and sockets, tickless idle on real hardware, first bare-metal boot.
+- Work order, owners and verification methods for these items are in
+  [`hardware-bringup-plan.md`](hardware-bringup-plan.md).
+
 ## M6 - Server edition (planned)
 
 - Headless boot profile, with no graphics stack loaded.
