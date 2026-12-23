@@ -17,7 +17,7 @@ if [[ ! -f build/generated/console_font.bin ]]; then
         --out build/generated/console_font.bin \
         --manifest build/generated/console_font.txt
 fi
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/terminal.elf build/user/m4h-silent.elf build/user/m4j-clip-probe.elf build/user/m4k-settings-probe.elf build/user/editor.elf build/user/settings.elf build/user/m5a.elf build/user/m5a-cat.elf build/user/m5a-bigout.elf build/user/m5a-crashout.elf build/user/m5a-killprobe.elf build/user/m5b-busy.elf build/user/m5c.elf build/user/m5c-child.elf build/user/m5c-busy.elf build/user/m5p.elf build/user/m5p-child.elf build/user/m5p-compositor.elf build/user/ping.elf build/user/ipconfig.elf build/user/nslookup.elf build/user/hostname.elf build/user/m5b2.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/terminal.elf build/user/m4h-silent.elf build/user/m4l2-hung.elf build/user/m4j-clip-probe.elf build/user/m4k-settings-probe.elf build/user/editor.elf build/user/settings.elf build/user/m5a.elf build/user/m5a-cat.elf build/user/m5a-bigout.elf build/user/m5a-crashout.elf build/user/m5a-killprobe.elf build/user/m5b-busy.elf build/user/m5c.elf build/user/m5c-child.elf build/user/m5c-busy.elf build/user/m5p.elf build/user/m5p-child.elf build/user/m5p-compositor.elf build/user/ping.elf build/user/ipconfig.elf build/user/nslookup.elf build/user/hostname.elf build/user/m5b2.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
 (
     cd user
     CARGO_TARGET_DIR=../build/user-target \
@@ -52,6 +52,7 @@ cp build/user-target/x86_64-unknown-none/release/forgeframe-m4f-stress build/use
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m6-probe build/user/m6-probe.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-terminal build/user/terminal.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m4h-silent build/user/m4h-silent.elf
+cp build/user-target/x86_64-unknown-none/release/forgeframe-m4l2-hung build/user/m4l2-hung.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a build/user/m5a.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a-cat build/user/m5a-cat.elf
 cp build/user-target/x86_64-unknown-none/release/forgeframe-m5a-bigout build/user/m5a-bigout.elf
@@ -157,6 +158,7 @@ python scripts/m4l2_fixtures.py \
     --editor build/user/editor.elf \
     --terminal build/user/terminal.elf \
     --settings build/user/settings.elf \
+    --hung build/user/m4l2-hung.elf \
     --out-dir "$STAGE_ROOT/m4l2-disk"
 rm -rf "$STAGE_ROOT/m5b2-disk"
 mkdir -p "$STAGE_ROOT/m5b2-disk/bin"

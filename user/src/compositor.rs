@@ -237,6 +237,8 @@ struct Window {
     restore_y: i64,
     close_deadline: u64,
     key_drop_logged: bool,
+    input_blocked_since: u64,
+    input_stalled: bool,
 }
 
 impl Window {
@@ -261,6 +263,8 @@ impl Window {
         restore_y: 0,
         close_deadline: 0,
         key_drop_logged: false,
+        input_blocked_since: 0,
+        input_stalled: false,
     };
 
     fn outer_w(&self) -> i64 {
@@ -329,6 +333,9 @@ static mut FRAME_COUNT: u64 = 0;
 static mut TOTAL_PIXELS: u64 = 0;
 static mut KEY_ROUTE_DROPS: u64 = 0;
 const PENDING_INPUT_MAX: usize = 512;
+/// A client whose channel stays full for this many ticks is treated as hung:
+/// its queued input is dropped and reported instead of blocking other clients.
+const INPUT_STALL_TICKS: u64 = 2;
 
 #[derive(Clone, Copy)]
 struct PendingInput {
@@ -2028,6 +2035,8 @@ fn handle_create(message: &sys::Message) {
         restore_y: 0,
         close_deadline: 0,
         key_drop_logged: false,
+        input_blocked_since: 0,
+        input_stalled: false,
     };
     clear_title(index);
     *window_count() = index + 1;
@@ -3009,6 +3018,21 @@ fn close_window(index: usize) {
         }
         return;
     }
+    if sent == sys::E_QUEUE_FULL {
+        // The client is not reading its channel. Keep the close request on the
+        // bounded timeout path so a hung window is still destroyed cleanly.
+        put(b"FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending ret=");
+        put_i64(sent);
+        put(b" owner=");
+        put_u64(window.owner);
+        put(b" id=");
+        put_u64(window.id);
+        put(b"\r\n");
+        if windows()[index].close_deadline == 0 {
+            windows()[index].close_deadline = current_ticks().saturating_add(CLOSE_TIMEOUT_TICKS);
+        }
+        return;
+    }
     put(b"FORGEFRAME: m4g compositor window-action action=close source=button close-request=failed ret=");
     put_i64(sent);
     put(b" owner=");
@@ -3744,32 +3768,89 @@ fn log_input_drop(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
     sys::E_QUEUE_FULL
 }
 
+fn input_message(window_id: u64, event: &sys::InputEvent) -> sys::Message {
+    sys::Message {
+        kind: sys::MSG_INPUT,
+        flags: 0,
+        sender_pid: 0,
+        arg0: (event.kind as u64) | ((event.mods as u64) << 32),
+        arg1: (event.code as u64) | (((event.value as u32) as u64) << 32),
+        arg2: ((event.dx as u32) as u64) | (((event.dy as u32) as u64) << 32),
+        arg3: window_id,
+        arg4: 0,
+        handle: 0,
+    }
+}
+
+/// Drop every queued event for one hung window, reporting each drop through
+/// the normal key-drop path so the count is never hidden.
+#[inline(never)]
+fn drop_pending_for_window(owner: u64, id: u64) {
+    // SAFETY: single-threaded user process; the queue is a static ring.
+    unsafe {
+        let head = *core::ptr::addr_of!(PENDING_HEAD);
+        let len = *core::ptr::addr_of!(PENDING_LEN);
+        let mut keep = 0usize;
+        let mut offset = 0usize;
+        while offset < len {
+            let item = (*(core::ptr::addr_of!(PENDING_INPUT)))[(head + offset) % PENDING_INPUT_MAX];
+            if item.owner == owner && item.id == id {
+                log_input_drop(item.owner, item.id, &item.event);
+            } else {
+                (*(core::ptr::addr_of_mut!(PENDING_INPUT)))[(head + keep) % PENDING_INPUT_MAX] = item;
+                keep += 1;
+            }
+            offset += 1;
+        }
+        *core::ptr::addr_of_mut!(PENDING_LEN) = keep;
+        if keep == 0 {
+            *core::ptr::addr_of_mut!(PENDING_HEAD) = 0;
+        }
+    }
+}
+
 /// Deliver buffered input events while the client's channel has room. A full
-/// channel leaves the event queued instead of dropping it; the compositor
-/// yields on a one-tick bounded input wait so the client can drain, then
-/// retries. This absorbs unpaced key bursts without increasing queue sizes.
+/// channel leaves the event queued for a short grace period; a client that
+/// keeps its channel full is marked stalled, its queued events are dropped and
+/// reported, and other clients keep receiving input in order.
 fn flush_pending_input() {
     loop {
         let Some(item) = pending_input_peek() else {
             return;
         };
-        let message = sys::Message {
-            kind: sys::MSG_INPUT,
-            flags: 0,
-            sender_pid: 0,
-            arg0: (item.event.kind as u64) | ((item.event.mods as u64) << 32),
-            arg1: (item.event.code as u64) | (((item.event.value as u32) as u64) << 32),
-            arg2: ((item.event.dx as u32) as u64) | (((item.event.dy as u32) as u64) << 32),
-            arg3: item.id,
-            arg4: 0,
-            handle: 0,
-        };
+        let message = input_message(item.id, &item.event);
         let result = sys::channel_send(item.owner, &message);
+        let mut stalled_drop = false;
         if result == sys::E_QUEUE_FULL {
-            return;
+            if let Some(index) = find_window(item.owner, item.id) {
+                let now = current_ticks();
+                let window = &mut windows()[index];
+                if window.input_blocked_since == 0 {
+                    window.input_blocked_since = now;
+                    return;
+                }
+                if now.saturating_sub(window.input_blocked_since) < INPUT_STALL_TICKS {
+                    return;
+                }
+                window.input_stalled = true;
+                stalled_drop = true;
+            } else {
+                pending_input_pop();
+                log_input_drop(item.owner, item.id, &item.event);
+                continue;
+            }
+        }
+        if stalled_drop {
+            drop_pending_for_window(item.owner, item.id);
+            continue;
         }
         pending_input_pop();
         if result == 0 {
+            if let Some(index) = find_window(item.owner, item.id) {
+                let window = &mut windows()[index];
+                window.input_blocked_since = 0;
+                window.input_stalled = false;
+            }
             note_input_delivered(item.owner, item.id, &item.event);
         }
         let drops = *key_route_drops();
@@ -3778,10 +3859,34 @@ fn flush_pending_input() {
 }
 
 fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
-    // Every routed input event enters the pending queue first. The main loop
-    // coalesces a fast burst while polling the kernel ring, then flushes the
-    // queue in order once input goes quiet; this keeps serial logging and
-    // channel backpressure out of the interrupt-heavy capture window.
+    // A stalled client still gets a direct attempt per event so it can recover
+    // if it starts reading again. Otherwise every routed input event enters the
+    // pending queue first: the main loop coalesces a fast burst while polling
+    // the kernel ring, then flushes the queue in order once input goes quiet.
+    let stalled = find_window(owner, id)
+        .map(|index| windows()[index].input_stalled)
+        .unwrap_or(false);
+    if stalled {
+        let message = input_message(id, event);
+        let result = sys::channel_send(owner, &message);
+        if result == 0 {
+            if let Some(index) = find_window(owner, id) {
+                let window = &mut windows()[index];
+                window.input_blocked_since = 0;
+                window.input_stalled = false;
+            }
+            note_input_delivered(owner, id, event);
+            let drops = *key_route_drops();
+            log_key_route(owner, id, event, result, drops, false);
+            return 0;
+        }
+        if result == sys::E_QUEUE_FULL {
+            return log_input_drop(owner, id, event);
+        }
+        let drops = *key_route_drops();
+        log_key_route(owner, id, event, result, drops, false);
+        return result;
+    }
     if pending_input_push(owner, id, event) {
         return 0;
     }
@@ -3818,13 +3923,12 @@ fn capture_input_burst() {
             let mut index = 0usize;
             while index < count as usize {
                 handle_input_event(&events[index]);
-                maybe_send_state();
                 if pending_input_len() >= PENDING_INPUT_MAX {
                     return;
                 }
                 index += 1;
             }
-            spin_user(4096);
+            spin_user(1024);
             idle_loops = 0;
             quiet = current_ticks();
             continue;
@@ -5045,6 +5149,7 @@ pub extern "C" fn user_main(case: u64) -> ! {
             // burst cannot overflow the 64-event ring while the client channel
             // is full. Once input goes quiet, flush the queued burst in order.
             capture_input_burst();
+            maybe_send_state();
             capturing = false;
         }
         if pending_input_len() > 0 {

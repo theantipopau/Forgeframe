@@ -23,7 +23,13 @@ It also checks the Files parity fixes driven through real input:
     permanently;
   * copying a folder recursively logs progress and copies the nested tree to
     `tree copy`;
-  * the compositor logs no dropped keys (`key-drop`) during the whole run.
+  * a hung client that stops reading its channel is isolated: its drops are
+    reported (not hidden), Files still gets the exact 200 unpaced characters
+    and the compositor keeps drawing; the hung window closes through the
+    500-tick timeout;
+  * a burst with Shift arrives in order with balanced modifier down/up pairs,
+    and unpaced Alt+Tab bursts still cycle focus;
+  * the compositor logs key drops only for the hung client.
 
 After closing the guest, `scripts/fat32_check.py --allow-dirty` checks the
 host FAT32 image, the restored file, the permanently deleted file, the saved
@@ -70,6 +76,9 @@ FILES_ROW_H = 24
 FILES_CLOSE = (80 + 516 - 18, 48 + 18)
 TERM_CLOSE = (80 + 564 - 18, 80 + 18)
 EDITOR_CLOSE = m4i.EDITOR_CLOSE
+HUNG_X, HUNG_Y, HUNG_W, HUNG_H = 680, 280, 240, 140
+HUNG_TITLE = (HUNG_X + 80, HUNG_Y + 16)
+HUNG_CLOSE = (HUNG_X + HUNG_W - 14, HUNG_Y + 18)
 TYPED = fixtures.TYPED_200
 TYPE_BYTES = TYPED.encode("ascii")
 TREE_TOTAL = fixtures.TREE_TOTAL
@@ -80,7 +89,7 @@ FINAL_DOCS = 5
 def generate_scratch(path: str) -> None:
     if not os.path.isdir(STAGE_DIR):
         raise RuntimeError(f"M4L2 staging directory missing: {STAGE_DIR}")
-    for name in ("files", "editor", "terminal", "settings"):
+    for name in ("files", "editor", "terminal", "settings", "hung"):
         if not os.path.isfile(os.path.join(STAGE_DIR, "bin", name)):
             raise RuntimeError(f"M4L2 staged app missing: m4l2-disk/bin/{name}")
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -144,6 +153,36 @@ def send_unpaced(driver: m4c.Driver, text: str) -> None:
         qcode = m4i.TYPE_CODES[ch]
         harness.send_events([m4b.key_event(qcode, True)])
         harness.send_events([m4b.key_event(qcode, False)])
+
+
+def send_burst(driver: m4c.Driver, events: list[tuple[str, bool]]) -> None:
+    """Send an unpaced ordered key burst (key down/up events, no sleeps)."""
+    harness = driver.harness
+    for qcode, down in events:
+        harness.send_events([m4b.key_event(qcode, down)])
+
+
+ROUTE_RE = re.compile(
+    r"FORGEFRAME: m4b compositor key-route owner=(\d+) id=(\d+) kind=(\d+) "
+    r"code=(\d+) mods=(\d+) result=(-?\d+) key-drops=(\d+)"
+)
+
+
+def key_routes(driver: m4c.Driver, offset: int, owner: int, codes: set[int]) -> list[tuple[str, str, str]]:
+    text = driver.log()[offset:]
+    routes = []
+    for match in ROUTE_RE.finditer(text):
+        if int(match.group(1)) == owner and int(match.group(4)) in codes:
+            routes.append((match.group(3), match.group(4), match.group(5)))
+    return routes
+
+
+def parse_focus_owner(text: str) -> int:
+    match = re.search(r"FORGEFRAME: m4b compositor click-focus owner=(\d+) id=1", text)
+    if match is None:
+        raise RuntimeError("click-focus owner marker missing")
+    return int(match.group(1))
+
 
 
 def wait_regex(driver: m4c.Driver, offset: int, pattern: str, timeout: float = 25.0) -> str:
@@ -438,9 +477,10 @@ def main() -> int:
         m4i.click_c(driver, g0["pin1"][0] + 20, g0["pin1"][1] + 20)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Terminal result=ok", 15.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal ready window=1", 20.0)
-        offset = m4i.mark(driver)
+        focus_offset = m4i.mark(driver)
         m4i.click_c(driver, 300, 250)
-        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
+        m4i.must_wait_after(driver, focus_offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
+        term_pid = parse_focus_owner(driver.log()[focus_offset:])
         offset = m4i.mark(driver)
         send_unpaced(driver, TYPED)
         key(driver, "ret")
@@ -448,6 +488,145 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, expected_command, 45.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal command-done", 20.0)
         checks.ok(True, "Terminal holds the exact 200 unpaced characters")
+
+        # ---- Burst ordering and balanced Shift modifier pair ----
+        burst_offset = m4i.mark(driver)
+        send_burst(
+            driver,
+            [("shift", True), ("a", True), ("a", False), ("b", True), ("b", False), ("shift", False)],
+        )
+        wait_regex(
+            driver,
+            burst_offset,
+            rf"FORGEFRAME: m4b compositor key-route owner={term_pid} id=1 kind=2 code=42 mods=0 ",
+            10.0,
+        )
+        routes = key_routes(driver, burst_offset, term_pid, {42, 30, 48})
+        expected_routes = [
+            ("1", "42", "1"),
+            ("1", "30", "1"),
+            ("2", "30", "1"),
+            ("1", "48", "1"),
+            ("2", "48", "1"),
+            ("2", "42", "0"),
+        ]
+        checks.ok(
+            routes == expected_routes,
+            f"Shift burst reached Terminal in order with balanced modifier down/up ({routes})",
+        )
+        offset = m4i.mark(driver)
+        combo(driver, ["ctrl"], "c")
+        m4i.must_wait_after(
+            driver, offset, "FORGEFRAME: m4j terminal shortcut name=ctrl-c action=cancel-line", 10.0
+        )
+
+        # ---- Slow client: a hung app must not block Files or the compositor ----
+        print("phase: slow client isolation", flush=True)
+        hung_phase = m4i.mark(driver)
+        offset = hung_phase
+        m4i.send_text(driver.guest, driver.harness, "hung")
+        key(driver, "ret")
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal command=hung", 8.0)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4l2 hung ready window=1", 20.0)
+        m4i.must_wait_after(
+            driver, offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Hung Probe", 10.0
+        )
+        offset = m4i.mark(driver)
+        m4i.click_c(driver, *HUNG_TITLE)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
+        hung_pid = parse_focus_owner(driver.log()[offset:])
+        frames_before = driver.log().count("FORGEFRAME: m4a compositor frame=")
+        slow_offset = m4i.mark(driver)
+        send_unpaced(driver, "abcdef")
+        wait_regex(
+            driver,
+            slow_offset,
+            rf"FORGEFRAME: m4b compositor key-route owner={hung_pid} id=1 kind=\d+ "
+            r"code=\d+ mods=\d+ result=-4 key-drops=\d+",
+            15.0,
+        )
+        slow_log = driver.log()[slow_offset:]
+        drop_first = re.search(
+            rf"FORGEFRAME: m4b compositor key-drop owner={hung_pid} id=1 [^\r\n]*result=-4 total=(\d+)",
+            slow_log,
+        )
+        drop_routes = re.findall(
+            rf"FORGEFRAME: m4b compositor key-route owner={hung_pid} id=1 [^\r\n]*result=-4 key-drops=(\d+)",
+            slow_log,
+        )
+        checks.ok(
+            drop_first is not None and bool(drop_routes) and int(drop_routes[-1]) > 0,
+            f"hung client key drops were reported, not hidden (first={drop_first.group(1) if drop_first else None}, total={drop_routes[-1] if drop_routes else None})",
+        )
+
+        # Close the hung window: full channel still uses the close timeout.
+        offset = m4i.mark(driver)
+        m4i.click_c(driver, *HUNG_CLOSE)
+        m4i.must_wait_after(
+            driver, offset, f"FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending ret=-4 owner={hung_pid} id=1", 8.0
+        )
+        close_started = time.monotonic()
+        m4i.must_wait_after(
+            driver, offset, f"FORGEFRAME: m4g compositor window-action action=close source=timeout close-request=timeout owner={hung_pid} id=1", 9.5
+        )
+        elapsed = time.monotonic() - close_started
+        checks.ok(
+            3.0 <= elapsed <= 9.5,
+            f"hung window close timeout fired after {elapsed:.2f}s (expected about 5s for 500 ticks)",
+        )
+        m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4a compositor window-destroy owner={hung_pid} id=1", 4.0)
+        checks.ok(True, "hung window closed through the bounded close timeout")
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=none name=Hung Probe", 8.0)
+
+        # Files is still healthy and gets the exact 200 characters unpaced
+        # while the hung process is alive and its channel stays unread.
+        offset = m4i.mark(driver)
+        m4i.click_c(driver, 300, 65)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
+        files_pid = parse_focus_owner(driver.log()[offset:])
+        offset = m4i.mark(driver)
+        cclick(driver, 430, 21)
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files search focus", 10.0)
+        offset = m4i.mark(driver)
+        send_unpaced(driver, TYPED)
+        m4i.must_wait_after(driver, offset, expected_search, 45.0)
+        checks.ok(True, "Files holds the exact 200 unpaced characters while a hung client is stalled")
+        offset = m4i.mark(driver)
+        key(driver, "esc")
+        m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files search query="" matches=5', 10.0)
+        frames_after = driver.log().count("FORGEFRAME: m4a compositor frame=")
+        checks.ok(
+            frames_after > frames_before,
+            f"compositor kept drawing while the hung client was stalled (frames {frames_before}->{frames_after})",
+        )
+        m4i.must_wait_after(driver, hung_phase, "FORGEFRAME: m4l2 hung timed-exit", 15.0)
+        m4i.must_wait_after(driver, hung_phase, "FORGEFRAME: m4h terminal command-done", 10.0)
+
+        # ---- Alt+Tab burst still cycles focus, with no leaked modifier events ----
+        def alt_tab_burst() -> int:
+            start = m4i.mark(driver)
+            send_burst(driver, [("alt", True), ("tab", True), ("tab", False), ("alt", False)])
+            return start
+
+        ab_offset = alt_tab_burst()
+        wait_regex(driver, ab_offset, rf"FORGEFRAME: m4b compositor focus-cycle owner={term_pid} id=1 ", 8.0)
+        m4i.must_wait_after(driver, ab_offset, "FORGEFRAME: m4b compositor shortcut-keyup code=15", 8.0)
+        seg = driver.log()[ab_offset:]
+        checks.ok(
+            not [m for m in ROUTE_RE.finditer(seg) if int(m.group(4)) in (15, 56)],
+            "Alt+Tab burst leaked no Alt or Tab key-route events to a client",
+        )
+        checks.ok(
+            "FORGEFRAME: m4b compositor shortcut-mod kind=1 code=56 mods=4 action=consume" in seg
+            and "FORGEFRAME: m4b compositor shortcut-mod kind=2 code=56 mods=0 action=consume" in seg,
+            "Alt+Tab burst consumed a balanced Alt down/up modifier pair",
+        )
+        checks.ok(True, "Alt+Tab burst cycled focus from Files to Terminal")
+        ab2_offset = alt_tab_burst()
+        wait_regex(driver, ab2_offset, rf"FORGEFRAME: m4b compositor focus-cycle owner={files_pid} id=1 ", 8.0)
+        m4i.must_wait_after(driver, ab2_offset, "FORGEFRAME: m4b compositor shortcut-keyup code=15", 8.0)
+        checks.ok(True, "second Alt+Tab burst cycled focus back to Files")
+
         offset = m4i.mark(driver)
         m4i.click_c(driver, *TERM_CLOSE)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal close-request window=1", 10.0)
@@ -495,9 +674,13 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files close-request state=closing", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files window-destroy ret=0", 10.0)
         log = driver.log()
+        drop_owners = {
+            int(match.group(1))
+            for match in re.finditer(r"FORGEFRAME: m4b compositor key-drop owner=(\d+)", log)
+        }
         checks.ok(
-            "FORGEFRAME: m4b compositor key-drop owner=" not in log,
-            "compositor logged no dropped keys during unpaced typing",
+            drop_owners == {hung_pid},
+            f"compositor logged dropped keys only for the hung client ({sorted(drop_owners)})",
         )
         checks.ok("recv-error" not in log, "no client reported recv-error")
         checks.ok(

@@ -628,14 +628,16 @@ and print nothing; the input ring is 64 events of 32 bytes.
   `input_read` tick timeout (used for the 500-tick window close fallback) marks
   the compositor ready with return `2` at its deadline; `next_input_deadline()`
   feeds the tickless idle deadline, so it adds at most one timer IRQ while a
-  close request is pending. For a fast burst the compositor polls with
+  close request is pending.   For a fast burst the compositor polls with
   `u64::MAX` (return `2` when empty) and drains up to 32 events per
   `input_read_batch` call, queueing routed events in a 512-entry pending input
   queue. After one quiet tick it flushes the queue to clients in order, waiting
-  up to one tick when a client channel is full instead of dropping input. The
-  toolkit drains all pending client messages, applies them, redraws once and
-  sends one merged damage rectangle; Files, Editor, Terminal and Settings use
-  this loop. The M4A channel receive path is unchanged for
+  up to one tick when a client channel is full instead of dropping input. A
+  client whose channel stays full for 20 ms is marked stalled: its queued events
+  are dropped and reported through the normal `key-drop`/`key-drops` path, and
+  other clients keep receiving input in order. The toolkit drains all pending
+  client messages, applies them, redraws once and sends one merged damage
+  rectangle; Files, Editor, Terminal and Settings use this loop. The M4A channel receive path is unchanged for
   clients. When the compositor exits or dies, desktop input mode is disabled
   and the ring is cleared.
 - **Compositor behaviour**: a 12x18 software cursor is drawn and clamped to the
@@ -731,8 +733,10 @@ and system over-limit refusals and no leaks.
   expires without an ACK or destroy, the compositor logs `close-request=timeout`
   and destroys the window itself (unmap buffer, forget focus, remove window,
   tell the shell); the client is not blocked and the compositor keeps serving
-  other windows. If the request cannot be queued, it logs
-  `close-request=failed ret=<code>` and uses the destroy path at once.
+  other windows. If the client channel is full (`-4`), it logs
+  `close-request=pending ret=-4` and still waits for the same timeout; any
+  other queue error logs `close-request=failed ret=<code>` and uses the
+  destroy path at once.
 - **Shell messages (user-space protocol, kinds 10..14 and 0x8005..0x800B):**
   `MSG_WINDOW_ACTIVATE` (10), `MSG_WINDOW_MINIMIZE` (11), `MSG_SHELL_HELLO`
   (12), `MSG_TEST_NOTIFY` (13), `MSG_SHELL_READY` (14, shell to compositor);

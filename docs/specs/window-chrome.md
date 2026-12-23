@@ -74,9 +74,10 @@ high for a `w x h` client buffer. Client content starts at outer
   and exits). A client that neither destroys the window nor sends the ACK
   within 500 ticks (5 s at 100 Hz) is non-responsive: the compositor destroys
   the window itself (unmap buffer, forget focus, remove window, tell the
-  shell) and logs `close-request=timeout`. If the request cannot be queued
-  (for example a dead or full channel), the compositor logs
-  `close-request=failed ret=<code>` and uses the destroy path at once.
+  shell) and logs `close-request=timeout`. If the client channel is full
+  (`-4`), the compositor logs `close-request=pending ret=-4` and still waits for
+  the bounded timeout; any other queue error logs `close-request=failed
+  ret=<code>` and uses the destroy path at once.
 - Clicking a control button raises and focuses its window first, like a click
   on the title bar.
 
@@ -168,10 +169,10 @@ high for a `w x h` client buffer. Client content starts at outer
 
 The compositor logs:
 - `FORGEFRAME: m4g compositor window-action action=minimize|maximize|restore|close source=button|title-double-click|timeout|client owner=<pid> id=<id> ...`;
-  close outcomes are `close-request=sent`, `close-request=deferred` (client
-  ACK received, timeout cancelled), `close-request=timeout` (500-tick
-  fallback) and `close-request=failed ret=<code>` (queue failure, destroyed at
-  once).
+  close outcomes are `close-request=sent`, `close-request=pending ret=-4`
+  (channel full, timeout still armed), `close-request=deferred` (client ACK
+  received, timeout cancelled), `close-request=timeout` (500-tick fallback) and
+  `close-request=failed ret=<code>` (other queue failure, destroyed at once).
 - `FORGEFRAME: m4a compositor window-destroy owner=<pid> id=<id>` when the
   window is destroyed.
 - `FORGEFRAME: m4c shell taskbar-run state=none name=<app>` when the shell

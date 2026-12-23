@@ -8,6 +8,7 @@ Layout mirrored into a 64 MiB FAT32 scratch image by
   bin/editor            built Editor ELF
   bin/terminal          built Terminal ELF
   bin/settings          built Settings ELF
+  bin/hung              slow-client probe ELF that never reads its channel
   docs/sample.txt       plain text fixture
   docs/delete-me.txt    deleted to the Recycle Bin then restored with Ctrl+Z
   docs/perm.txt         deleted permanently with Shift+Delete after confirm
@@ -37,6 +38,7 @@ def main() -> int:
     parser.add_argument("--editor", required=True, help="built Editor ELF")
     parser.add_argument("--terminal", required=True, help="built Terminal ELF")
     parser.add_argument("--settings", required=True, help="built Settings ELF")
+    parser.add_argument("--hung", required=True, help="built hung-client ELF")
     parser.add_argument("--out-dir", required=True, help="output staging directory")
     args = parser.parse_args()
     for label, path in (
@@ -44,6 +46,7 @@ def main() -> int:
         ("Editor", args.editor),
         ("Terminal", args.terminal),
         ("Settings", args.settings),
+        ("Hung probe", args.hung),
     ):
         if not os.path.isfile(path):
             raise SystemExit(f"missing {label} ELF: {path}")
@@ -56,6 +59,7 @@ def main() -> int:
     shutil.copyfile(args.editor, os.path.join(out, "bin", "editor"))
     shutil.copyfile(args.terminal, os.path.join(out, "bin", "terminal"))
     shutil.copyfile(args.settings, os.path.join(out, "bin", "settings"))
+    shutil.copyfile(args.hung, os.path.join(out, "bin", "hung"))
     docs = os.path.join(out, "docs")
     with open(os.path.join(docs, "sample.txt"), "wb") as handle:
         handle.write(SAMPLE)
