@@ -2,7 +2,7 @@
 //! cycles plus exact-text typing through the shared PS/2 controller.
 //!
 //! The host drives 10,000 QMP mouse moves (one input/wake cycle each, sent in
-//! small serial-acknowledged batches so the PS/2 queue and 64-event ring never
+//! small serial-acknowledged batches so the PS/2 queue and 512-event ring never
 //! overflow), then
 //! types 2,000 letters while moving the mouse and compares the consumer's
 //! reconstructed text. In parallel seven sleepers perform 10,003 one-tick

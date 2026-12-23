@@ -595,7 +595,7 @@ the copy helpers before use.
 ### M4B input, focus and window buffer limits
 
 All M4B input state is static and bounded. Interrupt handlers allocate nothing
-and print nothing; the input ring is 64 events of 32 bytes.
+and print nothing; the input ring is 512 events of 32 bytes.
 
 - **Devices**: the PS/2 mouse is initialised on the i8042 aux port. ISA IRQ12
   is routed through the IOAPIC to vector 67 (applying MADT overrides) only for

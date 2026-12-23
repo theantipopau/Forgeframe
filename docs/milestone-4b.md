@@ -23,7 +23,7 @@ gestures and GPU.
 
 | Limit | Value |
 | --- | --- |
-| Input ring | 64 events x 32 bytes, static |
+| Input ring | 512 events x 32 bytes, static |
 | Mouse IRQ | ISA IRQ12 -> vector 67 (desktop/M4B gate only) |
 | Pages per shared-memory object | 2025 (8,294,400 bytes) |
 | Shared-memory pages system-wide | `min(free_frames_at_boot/8, 16384)`, cap 64 MiB |

@@ -11,8 +11,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Fixed size of one input event in bytes.
 pub const INPUT_EVENT_BYTES: usize = 32;
-/// Bounded queue capacity.
-pub const INPUT_RING_SIZE: usize = 64;
+/// Bounded queue capacity. Sized to hold one unpaced 200-character typing
+/// burst (404 key events) while the compositor is preempted by a slow client
+/// that is draining the previous batch; a 64-entry ring dropped keys then.
+pub const INPUT_RING_SIZE: usize = 512;
 
 /// Event kinds shared with `user/src/sys.rs`.
 pub const INPUT_KEY_DOWN: u32 = 1;

@@ -5152,7 +5152,7 @@ pub extern "C" fn user_main(case: u64) -> ! {
     loop {
         if capturing && pending_input_len() > 0 {
             // Poll the kernel ring without blocking or logging so a fast key
-            // burst cannot overflow the 64-event ring while the client channel
+            // burst cannot overflow the 512-event ring while the client channel
             // is full. Once input goes quiet, flush the queued burst in order.
             capture_input_burst();
             maybe_send_state();

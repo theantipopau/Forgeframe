@@ -171,7 +171,7 @@ def check_boot_log(checks: m4a.Checks, log: str) -> dict:
     )
     checks.ok(mouse_match is not None, "PS/2 mouse initialised on i8042 aux / IRQ12")
     checks.ok(
-        "FORGEFRAME: m4b input init ring-size=64 event-bytes=32 mouse-irq=12 vector=67 compositor-only=yes"
+        "FORGEFRAME: m4b input init ring-size=512 event-bytes=32 mouse-irq=12 vector=67 compositor-only=yes"
         in log,
         "input ring limits logged",
     )
