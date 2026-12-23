@@ -3235,7 +3235,7 @@ fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme) {
     }
     let mut damage = DamageList::new();
     damage.add(Rect::new(0, 0, win_w(), win_h()));
-    let _ = client.flush(&damage);
+    let _ = client.flush_merged(&damage);
 }
 
 fn update_title(client: &WindowClient) {
@@ -3354,8 +3354,8 @@ fn run_editor(arg_path: &[u8]) -> ! {
             put(b"close-save result=ok\n");
             close_now(&mut client);
         }
-        let mut message = sys::Message::EMPTY;
-        let result = client.recv(&mut message);
+        let mut first = sys::Message::EMPTY;
+        let result = client.recv(&mut first);
         if result != 0 {
             log_begin();
             put(b"recv-error ret=");
@@ -3363,39 +3363,58 @@ fn run_editor(arg_path: &[u8]) -> ! {
             put(b"\n");
             sys::exit(4);
         }
-        if message.kind == sys::MSG_PEER_GONE {
-            log_begin();
-            put(b"peer-gone\n");
-            sys::exit(5);
-        }
-        if message.kind == sys::MSG_ACK {
-            continue;
-        }
+        // Drain every pending message first, then redraw once for the whole
+        // burst and send a single merged damage rectangle.
         let mut dirty = false;
-        if message.kind == sys::MSG_WINDOW_CLOSE {
-            // Acknowledge the close request so the compositor cancels its
-            // timeout; the client owns the close and either exits now or
-            // shows the Save / Don't save / Cancel prompt for as long as the
-            // user needs. Cancel leaves the window open.
-            let _ = client.ack_close();
-            dirty = handle_close(st());
-        } else if message.kind == sys::MSG_INPUT {
-            dirty = handle_input(&message);
-        } else if message.kind == sys::MSG_POPUP_DISMISS {
-            dirty = close_context(st(), b"focus-lost");
-        } else if message.kind == sys::MSG_CLIPBOARD_DATA {
-            dirty = apply_clipboard_data(st(), &message);
-        } else if message.kind == sys::MSG_THEME {
-            theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
-            let token = theme::accent_token(message.arg1 as usize);
-            log_begin();
-            put(b"theme name=");
-            put(theme.name.as_bytes());
-            put(b" accent=");
-            put(token.name.as_bytes());
-            put(b"\n");
-            dirty = true;
-        }
+        client.drain_pending(Some(&first), &mut |message| {
+            if message.kind == sys::MSG_PEER_GONE {
+                log_begin();
+                put(b"peer-gone\n");
+                sys::exit(5);
+            }
+            if message.kind == sys::MSG_ACK {
+                return false;
+            }
+            if message.kind == sys::MSG_WINDOW_CLOSE {
+                // Acknowledge the close request so the compositor cancels its
+                // timeout; the client owns the close and either exits now or
+                // shows the Save / Don't save / Cancel prompt for as long as
+                // the user needs. Cancel leaves the window open.
+                let _ = client.ack_close();
+                if handle_close(st()) {
+                    dirty = true;
+                }
+            } else if message.kind == sys::MSG_INPUT {
+                if handle_input(message) {
+                    dirty = true;
+                }
+                // Stop applying the burst once the app asks to exit.
+                if st().exit_requested
+                    || (st().exit_after_save && !st().picker.active && st().prompt == 0)
+                {
+                    return true;
+                }
+            } else if message.kind == sys::MSG_POPUP_DISMISS {
+                if close_context(st(), b"focus-lost") {
+                    dirty = true;
+                }
+            } else if message.kind == sys::MSG_CLIPBOARD_DATA {
+                if apply_clipboard_data(st(), message) {
+                    dirty = true;
+                }
+            } else if message.kind == sys::MSG_THEME {
+                theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
+                let token = theme::accent_token(message.arg1 as usize);
+                log_begin();
+                put(b"theme name=");
+                put(theme.name.as_bytes());
+                put(b" accent=");
+                put(token.name.as_bytes());
+                put(b"\n");
+                dirty = true;
+            }
+            false
+        });
         if dirty {
             redraw(&mut client, &font, &theme);
         }

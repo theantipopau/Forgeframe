@@ -54,14 +54,25 @@ impl DamageList {
             self.count += 1;
             return;
         }
-        let mut merged = rect;
+        self.rects[0] = self.bounds_with(rect);
+        self.count = 1;
+    }
+
+    /// One bounding rectangle covering every damage rectangle, or `Rect::EMPTY`
+    /// when the list is empty. This is the single rectangle a coalesced redraw
+    /// sends to the compositor.
+    pub fn bounds(&self) -> Rect {
+        self.bounds_with(Rect::EMPTY)
+    }
+
+    fn bounds_with(&self, extra: Rect) -> Rect {
+        let mut merged = extra;
         let mut index = 0usize;
         while index < self.count {
             merged = merged.union(self.rects[index]);
             index += 1;
         }
-        self.rects[0] = merged;
-        self.count = 1;
+        merged
     }
 }
 
@@ -105,6 +116,7 @@ const PENDING_CAP: usize = 4;
 static mut PENDING: [sys::Message; PENDING_CAP] = [sys::Message::EMPTY; PENDING_CAP];
 static mut PENDING_HEAD: usize = 0;
 static mut PENDING_COUNT: usize = 0;
+static mut DRAIN_MESSAGE: sys::Message = sys::Message::EMPTY;
 
 fn queue_pending(message: sys::Message) {
     // SAFETY: single-threaded user process.
@@ -290,6 +302,73 @@ impl WindowClient {
             index += 1;
         }
         0
+    }
+
+    /// Send one `MSG_BUFFER_UPDATE` for the bounding rectangle of all damage.
+    pub fn flush_merged(&self, damage: &DamageList) -> i64 {
+        let bounds = damage.bounds();
+        if bounds.is_empty() {
+            return 0;
+        }
+        self.send_update(bounds)
+    }
+
+    /// Try to receive one queued message without blocking. Returns true when a
+    /// message was copied; startup messages queued during `create` come first,
+    /// then pending channel messages are polled with a zero-timeout wait_event.
+    pub fn try_recv(&self, message: &mut sys::Message) -> bool {
+        if take_pending(message) {
+            return true;
+        }
+        sys::wait_event(Some(message), &[], 0) > 0
+    }
+
+    /// Drain every queued message in arrival order. `first` is an optional
+    /// message already received by the caller. `apply` returns true to stop
+    /// early, for example after a close or exit request.
+    ///
+    /// The receive buffer is a static so this helper adds no 64-byte message
+    /// frame to a caller that is already deep in a 4 KiB user stack.
+    #[inline(never)]
+    pub fn drain_pending<F: FnMut(&sys::Message) -> bool>(
+        &self,
+        first: Option<&sys::Message>,
+        apply: &mut F,
+    ) {
+        let mut applied = 0usize;
+        if let Some(message) = first {
+            applied += 1;
+            if apply(message) {
+                return;
+            }
+        }
+        loop {
+            // SAFETY: single-threaded user process; `try_recv` copies the
+            // message before `apply` runs and no recursive drain is entered.
+            let message = unsafe { &mut *core::ptr::addr_of_mut!(DRAIN_MESSAGE) };
+            if !self.try_recv(message) {
+                break;
+            }
+            applied += 1;
+            if apply(message) {
+                return;
+            }
+        }
+        // A multi-message burst may be split across channel batches while the
+        // compositor delivers buffered input. Keep draining across short gaps
+        // so the whole burst is applied before one redraw. A single key or
+        // click (two messages or fewer) still redraws immediately.
+        while applied >= 4 {
+            // SAFETY: single-threaded user process; same static buffer as above.
+            let message = unsafe { &mut *core::ptr::addr_of_mut!(DRAIN_MESSAGE) };
+            if sys::wait_event(Some(message), &[], 2) <= 0 {
+                break;
+            }
+            applied += 1;
+            if apply(message) {
+                return;
+            }
+        }
     }
 
     pub fn recv(&self, message: &mut sys::Message) -> i64 {

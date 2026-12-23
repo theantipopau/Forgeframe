@@ -38,11 +38,13 @@
 - New folder and New text file (empty file, validated name, no overwrite).
 - Cut, Copy and Paste use an in-app clipboard: cut then paste renames (moves)
   on the same volume; copy then paste opens the destination-name prompt and
-  uses the existing progress and cancel UI. Copying folders is refused with
-  `not-supported`. Copy and paste are refused on `/ram` with
+  uses the existing progress and cancel UI. Copying a folder creates the
+  destination folder and recursively copies each file and subfolder with the
+  same progress (`copy-progress` bytes and total) and cancel cleanup. Copy and
+  paste are refused on `/ram` with
   `action-refused action=copy|paste reason=read-only`.
 - Item context menu: Cut, Copy, Rename, Delete, Open, Properties (six items;
-  Copy disabled for folders and on `/ram`).
+  Copy and paste are enabled for folders on `/disk` and disabled on `/ram`).
 - Empty-area menu: View, Sort by, New, Paste, Properties (five items).
 - Sort menu: Name (folders first, case-insensitive) or Date modified. View
   menu: Details (Name, Type, Date modified, Size) or List (Name with icon).
@@ -51,7 +53,8 @@
 ## Shortcuts
 
 Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Ctrl+A select all, F2 rename, Delete
-move to Recycle Bin after confirm, Shift+Delete permanent after confirm,
+move to Recycle Bin immediately without a confirmation prompt, Shift+Delete
+permanent after confirm, Ctrl+Z undo the last delete from the Recycle Bin,
 Alt+Left back, Alt+Right forward, Alt+Up parent, F5 refresh, Ctrl+Shift+N new
 folder, Enter open, Backspace parent, Ctrl+L address bar, Ctrl+F search,
 Escape clears search or closes a menu/prompt.
@@ -71,7 +74,11 @@ Escape clears search or closes a menu/prompt.
   and `kind` is `F` or `D`. Times are local `YYYY-MM-DD HH:MM:SS`.
 - Normal Delete moves a file to the bin with `SYS_RENAME` on the same volume
   (same-volume rename, no copy) and appends the index line with fsync. Folders
-  are moved with the same rename.
+  are moved with the same rename. Delete runs immediately with no confirmation.
+  Ctrl+Z restores the last normal delete to its original path, removes its
+  index line, drops the undo record and logs `undo name=... result=ok`.
+- Shift+Delete keeps a confirmation prompt; Enter permanently removes the
+  selected file or folder tree and Escape cancels.
 - `/ram` is never recycled: delete is refused as read-only.
 - Files hides `$RECYCLE.BIN` in the normal `/disk` listing by name. FAT32
   hidden/system `set_attr` (syscall 41) is on `main` in commit `616a029`, but
@@ -93,10 +100,10 @@ recycle index writer. Those buffers now live in `static mut` storage:
 `INDEX_SCRATCH` (4 KiB index read), `NAME_SCRATCH` (256 B), `CONFIRM_A`,
 `CONFIRM_B` and `CONFIRM_C` (3 x 128 B paths), `CONFIRM_NAME` (96 B),
 `CONFIRM_ENTRY` (one `Entry`), `CONFIRM_REC` (one `RecycleRec`) and `LOG_BUF`
-(512 B). Static writable storage in the built ELF is 34,136 B (`.data`
-24,016 B + `.bss` 10,120 B, about 33.3 KiB). The ELF is 204,736 B against
-the kernel 256 KiB (262,144 B) spawn limit, leaving 57,408 B (56.1 KiB)
-headroom.
+(512 B), `SEARCH_LOG_PENDING` and folder-copy/undo fields in `STATE`. Static
+writable storage in the built ELF is 37,192 B (`.data` 25,760 B + `.bss`
+11,432 B, about 36.3 KiB). The ELF is 214,672 B against the kernel 256 KiB
+(262,144 B) spawn limit, leaving 47,472 B (46.4 KiB) headroom.
 
 ## Gate
 
@@ -104,4 +111,7 @@ headroom.
 paste, rename, delete to bin, restore, empty, search filter, editable address
 bar, each shortcut, sort by Date modified, Properties values, context menus,
 list view, restart on the same disk image with bin survival, and a clean host
-FAT32 check.
+FAT32 check. `scripts/m4l2_test.py` adds the Files parity checks: normal Delete
+without confirmation, Shift+Delete confirm and cancel, Ctrl+Z undo of a
+Recycle Bin delete, recursive folder copy with progress, and exact 200
+unpaced characters in the search field.

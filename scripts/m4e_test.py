@@ -518,14 +518,13 @@ def check_log(
         "FAT32 reserved name con was rejected and not created",
     )
     checks.ok(
-        'FORGEFRAME: m4e files delete-cancel name="delete-me.txt"' in log
+        'FORGEFRAME: m4e files recycle delete name="delete-me.txt" stored="$R1" original="/disk/docs/delete-me.txt"' in log
         and 'FORGEFRAME: m4e files delete name="delete-me.txt" kind=file result=ok' in log,
-        "delete confirmed after cancel removed delete-me.txt",
+        "Delete moved delete-me.txt to the Recycle Bin without a confirmation",
     )
     checks.ok(
-        'FORGEFRAME: m4e files delete name="delete-me.txt"' in log
-        and log.count('FORGEFRAME: m4e files delete-cancel name="delete-me.txt"') == 1,
-        "delete confirmation dialog was cancelled once before confirming",
+        'FORGEFRAME: m4e files delete-cancel name="delete-me.txt"' not in log,
+        "normal Delete did not show a confirmation dialog",
     )
 
     checks.ok(
@@ -1455,28 +1454,17 @@ def main() -> int:
         )
         wait_after(driver, offset, 'FORGEFRAME: m4e files select name="delete-me.txt"')
         checks.ok(click(driver, DELETE), "cursor moved to Delete button")
-        time.sleep(0.1)
-        checks.ok(click(driver, CANCEL), "cursor moved to delete Cancel button")
-        checks.ok(
-            wait_after(driver, offset, 'FORGEFRAME: m4e files delete-cancel name="delete-me.txt"'),
-            "delete confirmation was cancelled once",
-        )
-        checks.ok(
-            'FORGEFRAME: m4e files delete name="delete-me.txt"' not in text_after(driver, offset),
-            "cancelled delete did not remove the file",
-        )
-
-        offset = mark(driver)
-        checks.ok(click(driver, DELETE), "cursor moved to Delete button again")
-        time.sleep(0.1)
-        checks.ok(click(driver, CONFIRM), "cursor moved to delete Confirm button")
         checks.ok(
             wait_after(
                 driver,
                 offset,
-                'FORGEFRAME: m4e files delete name="delete-me.txt" kind=file result=ok',
+                'FORGEFRAME: m4e files recycle delete name="delete-me.txt" stored="$R1" original="/disk/docs/delete-me.txt"',
             ),
-            "confirmed delete removed delete-me.txt",
+            "Delete moved delete-me.txt to the Recycle Bin without a confirmation",
+        )
+        checks.ok(
+            'FORGEFRAME: m4e files delete-cancel name="delete-me.txt"' not in text_after(driver, offset),
+            "normal Delete had no confirmation dialog",
         )
         after_delete = wait_listing(driver, offset, "/disk/docs", 7)
         checks.ok(

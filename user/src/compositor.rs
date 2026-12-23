@@ -328,6 +328,28 @@ static mut DAMAGE_COUNT: usize = 0;
 static mut FRAME_COUNT: u64 = 0;
 static mut TOTAL_PIXELS: u64 = 0;
 static mut KEY_ROUTE_DROPS: u64 = 0;
+const PENDING_INPUT_MAX: usize = 512;
+
+#[derive(Clone, Copy)]
+struct PendingInput {
+    owner: u64,
+    id: u64,
+    event: sys::InputEvent,
+}
+
+impl PendingInput {
+    const EMPTY: Self = Self {
+        owner: 0,
+        id: 0,
+        event: sys::InputEvent::EMPTY,
+    };
+}
+
+static mut PENDING_INPUT: [PendingInput; PENDING_INPUT_MAX] = [PendingInput::EMPTY; PENDING_INPUT_MAX];
+static mut PENDING_HEAD: usize = 0;
+static mut PENDING_LEN: usize = 0;
+const INPUT_BATCH_MAX: usize = 32;
+static mut INPUT_BATCH: [sys::InputEvent; INPUT_BATCH_MAX] = [sys::InputEvent::EMPTY; INPUT_BATCH_MAX];
 static mut IDLE_LOGGED: bool = false;
 static mut FONT: Font<'static> = Font::fallback("uninit");
 static mut TITLE_SCRATCH: [u32; TITLE_SCRATCH_W * TITLE_SCRATCH_H] =
@@ -3592,49 +3614,79 @@ fn toggle_desktop() {
     put(b"\r\n");
 }
 
-fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
-    let message = sys::Message {
-        kind: sys::MSG_INPUT,
-        flags: 0,
-        sender_pid: 0,
-        arg0: (event.kind as u64) | ((event.mods as u64) << 32),
-        arg1: (event.code as u64) | (((event.value as u32) as u64) << 32),
-        arg2: ((event.dx as u32) as u64) | (((event.dy as u32) as u64) << 32),
-        arg3: id,
-        arg4: 0,
-        handle: 0,
-    };
-    let result = sys::channel_send(owner, &message);
-    let mut first_drop = false;
-    let drops = if result == sys::E_QUEUE_FULL {
-        let total = key_route_drops();
-        *total += 1;
-        let total = *total;
-        if let Some(index) = find_window(owner, id) {
-            let window = &mut windows()[index];
-            if !window.key_drop_logged {
-                window.key_drop_logged = true;
-                first_drop = true;
-            }
+fn pending_input_len() -> usize {
+    // SAFETY: single-threaded user process.
+    unsafe { *core::ptr::addr_of!(PENDING_LEN) }
+}
+
+fn pending_input_push(owner: u64, id: u64, event: &sys::InputEvent) -> bool {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let len = *core::ptr::addr_of!(PENDING_LEN);
+        if len >= PENDING_INPUT_MAX {
+            return false;
         }
-        total
-    } else {
-        *key_route_drops()
-    };
-    if result == 0 {
-        let qualifying = match event.kind {
-            sys::INPUT_KEY_DOWN => {
-                (event.mods & sys::MOD_CTRL != 0 && event.code == 0x2F)
-                    || event.code == 0x1C
-                    || event.code == 0x39
-            }
-            sys::INPUT_MOUSE_DOWN => event.code == 0,
-            _ => false,
+        let head = *core::ptr::addr_of!(PENDING_HEAD);
+        let index = (head + len) % PENDING_INPUT_MAX;
+        let queue = &mut *core::ptr::addr_of_mut!(PENDING_INPUT);
+        queue[index] = PendingInput {
+            owner,
+            id,
+            event: *event,
         };
-        if qualifying {
-            grant_clipboard_input(owner, id);
-        }
+        *core::ptr::addr_of_mut!(PENDING_LEN) = len + 1;
+        true
     }
+}
+
+fn pending_input_peek() -> Option<PendingInput> {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        if *core::ptr::addr_of!(PENDING_LEN) == 0 {
+            return None;
+        }
+        let head = *core::ptr::addr_of!(PENDING_HEAD);
+        let queue = &*core::ptr::addr_of!(PENDING_INPUT);
+        Some(queue[head % PENDING_INPUT_MAX])
+    }
+}
+
+fn pending_input_pop() {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        let len = *core::ptr::addr_of!(PENDING_LEN);
+        if len == 0 {
+            return;
+        }
+        let head = *core::ptr::addr_of!(PENDING_HEAD);
+        *core::ptr::addr_of_mut!(PENDING_HEAD) = (head + 1) % PENDING_INPUT_MAX;
+        *core::ptr::addr_of_mut!(PENDING_LEN) = len - 1;
+    }
+}
+
+fn note_input_delivered(owner: u64, id: u64, event: &sys::InputEvent) {
+    let qualifying = match event.kind {
+        sys::INPUT_KEY_DOWN => {
+            (event.mods & sys::MOD_CTRL != 0 && event.code == 0x2F)
+                || event.code == 0x1C
+                || event.code == 0x39
+        }
+        sys::INPUT_MOUSE_DOWN => event.code == 0,
+        _ => false,
+    };
+    if qualifying {
+        grant_clipboard_input(owner, id);
+    }
+}
+
+fn log_key_route(
+    owner: u64,
+    id: u64,
+    event: &sys::InputEvent,
+    result: i64,
+    drops: u64,
+    first_drop: bool,
+) {
     put(b"FORGEFRAME: m4b compositor key-route owner=");
     put_u64(owner);
     put(b" id=");
@@ -3667,7 +3719,126 @@ fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
         put_u64(drops);
         put(b"\r\n");
     }
-    result
+}
+
+fn log_input_drop(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
+    let total = key_route_drops();
+    *total += 1;
+    let drops = *total;
+    let mut first_drop = false;
+    if let Some(index) = find_window(owner, id) {
+        let window = &mut windows()[index];
+        if !window.key_drop_logged {
+            window.key_drop_logged = true;
+            first_drop = true;
+        }
+    }
+    log_key_route(
+        owner,
+        id,
+        event,
+        sys::E_QUEUE_FULL,
+        drops,
+        first_drop,
+    );
+    sys::E_QUEUE_FULL
+}
+
+/// Deliver buffered input events while the client's channel has room. A full
+/// channel leaves the event queued instead of dropping it; the compositor
+/// yields on a one-tick bounded input wait so the client can drain, then
+/// retries. This absorbs unpaced key bursts without increasing queue sizes.
+fn flush_pending_input() {
+    loop {
+        let Some(item) = pending_input_peek() else {
+            return;
+        };
+        let message = sys::Message {
+            kind: sys::MSG_INPUT,
+            flags: 0,
+            sender_pid: 0,
+            arg0: (item.event.kind as u64) | ((item.event.mods as u64) << 32),
+            arg1: (item.event.code as u64) | (((item.event.value as u32) as u64) << 32),
+            arg2: ((item.event.dx as u32) as u64) | (((item.event.dy as u32) as u64) << 32),
+            arg3: item.id,
+            arg4: 0,
+            handle: 0,
+        };
+        let result = sys::channel_send(item.owner, &message);
+        if result == sys::E_QUEUE_FULL {
+            return;
+        }
+        pending_input_pop();
+        if result == 0 {
+            note_input_delivered(item.owner, item.id, &item.event);
+        }
+        let drops = *key_route_drops();
+        log_key_route(item.owner, item.id, &item.event, result, drops, false);
+    }
+}
+
+fn send_input_to_client(owner: u64, id: u64, event: &sys::InputEvent) -> i64 {
+    // Every routed input event enters the pending queue first. The main loop
+    // coalesces a fast burst while polling the kernel ring, then flushes the
+    // queue in order once input goes quiet; this keeps serial logging and
+    // channel backpressure out of the interrupt-heavy capture window.
+    if pending_input_push(owner, id, event) {
+        return 0;
+    }
+    log_input_drop(owner, id, event)
+}
+
+#[inline(never)]
+fn spin_user(iterations: u32) {
+    let mut spin = 0u32;
+    while spin < iterations {
+        spin = spin.wrapping_add(1);
+        core::hint::black_box(spin);
+    }
+}
+
+/// Drain the kernel input ring in batches without blocking and queue every
+/// event until the ring stays empty for one full tick. The user-mode spin
+/// between syscalls lets pending keyboard IRQs run while interrupts are
+/// enabled, so the 16-byte PS/2 queue does not overflow.
+#[inline(never)]
+fn capture_input_burst() {
+    let mut quiet = current_ticks();
+    let mut idle_loops = 0u32;
+    loop {
+        let events = unsafe { &mut *core::ptr::addr_of_mut!(INPUT_BATCH) };
+        let count = sys::input_read_batch(&mut events[..]);
+        if count < 0 {
+            put(b"FORGEFRAME: m4b compositor input-read-error ret=");
+            put_i64(count);
+            put(b"\r\n");
+            sys::exit(3);
+        }
+        if count > 0 {
+            let mut index = 0usize;
+            while index < count as usize {
+                handle_input_event(&events[index]);
+                maybe_send_state();
+                if pending_input_len() >= PENDING_INPUT_MAX {
+                    return;
+                }
+                index += 1;
+            }
+            spin_user(4096);
+            idle_loops = 0;
+            quiet = current_ticks();
+            continue;
+        }
+        spin_user(16384);
+        idle_loops += 1;
+        if idle_loops >= 2 {
+            idle_loops = 0;
+            let now = current_ticks();
+            if now.saturating_sub(quiet) >= 1 {
+                return;
+            }
+        }
+    }
 }
 
 fn log_shortcut_mod(kind: u32, code: u32, mods: u32) {
@@ -4867,8 +5038,23 @@ pub extern "C" fn user_main(case: u64) -> ! {
 
     let crash_case = case == 2;
     let start_ticks = current_ticks();
+    let mut capturing = false;
     loop {
-        if !*idle_logged() {
+        if capturing && pending_input_len() > 0 {
+            // Poll the kernel ring without blocking or logging so a fast key
+            // burst cannot overflow the 64-event ring while the client channel
+            // is full. Once input goes quiet, flush the queued burst in order.
+            capture_input_burst();
+            capturing = false;
+        }
+        if pending_input_len() > 0 {
+            flush_pending_input();
+            if pending_input_len() == 0 {
+                continue;
+            }
+        }
+        let pending = pending_input_len() > 0;
+        if !pending && !*idle_logged() {
             put(b"FORGEFRAME: m4a compositor idle frames=");
             put_u64(*frame_count());
             put(b" total-pixels=");
@@ -4880,17 +5066,24 @@ pub extern "C" fn user_main(case: u64) -> ! {
         if check_close_timeouts(now) {
             maybe_send_state();
         }
-        // Only wait with a bounded timeout while a close request is pending;
-        // otherwise the compositor blocks in input_read as before.
-        let timeout = match next_close_deadline() {
+        // Bounded waits while a close request is pending or buffered input is
+        // waiting for the client to drain its channel; otherwise block as
+        // before.
+        let mut timeout = match next_close_deadline() {
             Some(deadline) => deadline.saturating_sub(current_ticks()).max(1),
             None => 0,
         };
+        if pending && (timeout == 0 || timeout > 1) {
+            timeout = 1;
+        }
         let mut event = sys::InputEvent::EMPTY;
         let input = sys::input_read_timeout(&mut event, timeout);
         if input == 0 {
             handle_input_event(&event);
             maybe_send_state();
+            if pending_input_len() > 0 {
+                capturing = true;
+            }
         } else if input == 1 {
             let mut message = sys::Message::EMPTY;
             let received = sys::channel_recv(&mut message);
@@ -4902,13 +5095,15 @@ pub extern "C" fn user_main(case: u64) -> ! {
             }
             handle_message(&message);
         } else if input == sys::INPUT_READ_TIMEOUT {
-            // Bounded close timeout expired: the top of the loop checks and
-            // runs the fallback destroy path.
+            // Bounded close timeout or buffered-input wait expired.
         } else {
             put(b"FORGEFRAME: m4b compositor input-read-error ret=");
             put_i64(input);
             put(b"\r\n");
             sys::exit(3);
+        }
+        if pending_input_len() > 0 && input != 0 {
+            flush_pending_input();
         }
         if crash_case {
             let now = current_ticks();

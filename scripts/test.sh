@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS M4I M4J M4K M4L M4H M5A M5B M5B2 M5C M5P M6 DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS M4I M4J M4K M4L M4L2 M4H M5A M5B M5B2 M5C M5P M6 DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -171,6 +171,7 @@ Gate names in run order:
   M4J         desktop usability
   M4K         Settings app
   M4L         Files Windows 11 parity
+  M4L2        input coalescing and Files parity fixes
   M4H         close protocol, Terminal and Files close confirmation
   M5A         FAT32 unlink, pipes and stdio redirection
   M5B         virtio-net ARP, IPv4 and ICMP
@@ -2222,6 +2223,42 @@ echo ""
 echo "M4L GATE: PASS (command bar New/Cut/Copy/Paste/Rename/Delete/Sort/View, search filter, editable address bar and Ctrl+L, Files shortcuts, item/empty/recycle context menus, Sort by Date modified, day-first Australian date and 12-hour clock, Properties values, Delete to /disk/\$RECYCLE.BIN with index, folder move to bin, Restore, Empty, Shift+Delete permanent confirm, second boot bin survival, hidden+system Recycle Bin attributes in stat/readdir/host FAT32/7-Zip and repair of an existing bin after attributes are cleared, host FAT32 clean without --allow-dirty and 7-Zip check)"
 echo ""
 echo "M4L: PASS (Files Windows 11 parity, Recycle Bin, host FAT32 and 7-Zip)"
+
+# ---------------------------------------------------------------------------
+# @@GATE: M4L2
+# M4L2: input coalescing (200 unpaced characters in Files, Editor and
+# Terminal) and Files parity fixes (recursive folder copy, Delete without
+# confirmation, Ctrl+Z undo).
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4L2 gate: build user programs and desktop image =="
+if ! ./scripts/build-user.sh; then
+    echo "M4L2 GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4L2 GATE: FAIL (desktop image build)"
+    exit 1
+fi
+echo ""
+echo "== M4L2 gate: unpaced typing, recursive folder copy, Delete/Ctrl+Z, host FAT32 check =="
+python -u scripts/m4l2_test.py \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --resolution 1280x800 \
+    --log-prefix "$RUN_DIR/m4l2-gate" \
+    --png-prefix "$RUN_DIR/screenshots/m4l2-gate" \
+    --scratch "$RUN_DIR/m4l2-scratch.img" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4L2 GATE: FAIL (see $RUN_DIR/m4l2-gate.log and $RUN_DIR/m4l2-gate-fat32.json)"
+    exit 1
+fi
+echo ""
+echo "M4L2 GATE: PASS (Files, Editor and Terminal accept 200 unpaced characters with exact text and no key drops; folder copy recurses with progress; normal Delete needs no confirm; Shift+Delete still confirms; Ctrl+Z restores the last Recycle Bin delete; host FAT32 check)"
+echo ""
+echo "M4L2: PASS (input coalescing and Files parity fixes)"
 
 # @@GATE: M4H
 # M4H: window close protocol, Terminal app, Files close confirmation and the

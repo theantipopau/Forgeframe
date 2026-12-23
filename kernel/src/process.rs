@@ -160,6 +160,9 @@ pub const SYS_FB_MAP: u64 = 25;
 pub const SYS_SHM_SIZE: u64 = 26;
 /// M4A blocking sleep syscall: sleep(ticks).
 pub const SYS_SLEEP: u64 = 27;
+/// M4B compositor batching helper: input_read_batch(events_ptr, max_events).
+pub const SYS_INPUT_READ_BATCH: u64 = 42;
+
 /// M4B compositor-only input event read: input_read(event_ptr, len, timeout_ticks).
 /// `rdx` is 0 to block until input or channel work, or a bounded 100 Hz tick
 /// timeout; `INPUT_READ_TIMEOUT` (2) is returned when the timeout expires.
@@ -1333,6 +1336,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_INPUT_READ => {
             if scheduled {
                 crate::sched::syscall_input_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_INPUT_READ_BATCH => {
+            if scheduled {
+                crate::sched::syscall_input_batch_current(frame)
             } else {
                 E_NOT_PERMITTED
             }

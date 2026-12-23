@@ -91,6 +91,8 @@ pub const MSG_NOOP: u32 = 8;
 pub const MSG_ACK: u32 = 0x8001;
 /// Kernel -> compositor: a client channel closed because its process died.
 pub const MSG_PEER_GONE: u32 = 0x8002;
+/// Compositor -> client: one input event (matches user/src/sys.rs).
+pub const MSG_INPUT: u32 = 0x8003;
 /// Compositor -> client: close request for one window. `arg0` is the window
 /// id; `arg1`..`arg4`, `flags` and `handle` are 0, and `sender_pid` is the
 /// compositor pid. The client destroys the window with `MSG_WINDOW_DESTROY`.
@@ -1259,11 +1261,17 @@ fn channel_send(
             return E_NOT_FOUND;
         }
         if channels()[found].s2c.len as usize >= CHANNEL_CAPACITY {
-            kprintln!(
-                "FORGEFRAME: m4a channel send refused pid={} peer={} reason=queue-full ret=-4",
-                pid,
-                peer_pid
-            );
+            // Input bursts are flow-controlled by the compositor: a full
+            // client channel returns -4 so the compositor keeps the event in
+            // its pending input queue instead of dropping a keystroke. Do not
+            // log that normal backpressure as a refusal.
+            if message.kind != MSG_INPUT {
+                kprintln!(
+                    "FORGEFRAME: m4a channel send refused pid={} peer={} reason=queue-full ret=-4",
+                    pid,
+                    peer_pid
+                );
+            }
             return E_QUEUE_FULL;
         }
         let receiver_slot = channels()[found].client_slot;

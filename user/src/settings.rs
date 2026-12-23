@@ -22,7 +22,7 @@ mod ui;
 
 use core::arch::global_asm;
 use settings_core::{Settings, WALLPAPER_DEFAULT};
-use ui::app::WindowClient;
+use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::scale;
@@ -768,7 +768,9 @@ fn redraw(client: &mut WindowClient, font: &Font, app: &App) -> i64 {
         let mut canvas = client.canvas();
         app.draw(&mut canvas, font);
     }
-    client.send_update(Rect::new(0, 0, p(WIN_W), p(WIN_H)))
+    let mut damage = DamageList::new();
+    damage.add(Rect::new(0, 0, p(WIN_W), p(WIN_H)));
+    client.flush_merged(&damage)
 }
 
 #[no_mangle]
@@ -808,38 +810,47 @@ pub extern "C" fn user_main() -> ! {
     put(b" window=1\r\n");
     log_settings(b"theme", &app.current);
     loop {
-        let mut message = sys::Message::EMPTY;
-        let result = client.recv(&mut message);
+        let mut first = sys::Message::EMPTY;
+        let result = client.recv(&mut first);
         if result != 0 {
             put(b"FORGEFRAME: m4k settings recv-error ret=");
             put_i64(result);
             put(b"\r\n");
             sys::exit(4);
         }
-        if message.kind == sys::MSG_PEER_GONE {
-            sys::exit(5);
-        }
-        if message.kind == sys::MSG_ACK {
-            continue;
-        }
-        if message.kind == sys::MSG_WINDOW_CLOSE {
+        // Drain every pending message first, then redraw once for the whole
+        // burst and send a single merged damage rectangle.
+        let mut dirty = false;
+        let mut close_requested = false;
+        client.drain_pending(Some(&first), &mut |message| {
+            if message.kind == sys::MSG_PEER_GONE {
+                sys::exit(5);
+            }
+            if message.kind == sys::MSG_ACK {
+                return false;
+            }
+            if message.kind == sys::MSG_WINDOW_CLOSE {
+                close_requested = true;
+                return true;
+            }
+            if message.kind == sys::MSG_INPUT {
+                let (redraw_needed, _requested) = app.handle_input(message);
+                if redraw_needed {
+                    dirty = true;
+                }
+            } else if message.kind == sys::MSG_THEME {
+                if app.apply_theme_message(message) {
+                    dirty = true;
+                }
+            }
+            false
+        });
+        if close_requested {
             let ret = client.destroy_and_release();
             put(b"FORGEFRAME: m4k settings closed destroy=");
             put_i64(ret);
             put(b"\r\n");
             sys::exit(0);
-        }
-        let mut dirty = false;
-        if message.kind == sys::MSG_INPUT {
-            let (redraw_needed, requested) = app.handle_input(&message);
-            if redraw_needed {
-                dirty = true;
-            }
-            if requested {
-                let _ = &app;
-            }
-        } else if message.kind == sys::MSG_THEME {
-            dirty = app.apply_theme_message(&message);
         }
         if dirty {
             let _ = redraw(&mut client, &font, &app);

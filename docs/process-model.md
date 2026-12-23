@@ -397,7 +397,7 @@ the test range. All other numbers are reserved and return `-1`
 | 25 | assigned (M4A) | `fb_map(info_ptr, len)` | `rdi` 96-byte `FbInfo` destination, `rsi` length; only the first process started as compositor may map the framebuffer; maps uncached (PCD+PWT), NX, read/write user pages and suspends the kernel text console; returns `0`, `-1` short buffer, `-2` bad pointer, `-3` not compositor, `-5` no framebuffer, `-11` table/frame limit, `-12` more than 4096 pages |
 | 26 | assigned (M4A) | `shm_size(handle)` | `rdi` handle; returns the object size in bytes or `-1` bad handle |
 | 27 | assigned (M4A, M4C wakeable) | `sleep(ticks)` | `rdi` tick count; blocks in `BlockedSleep` until the tick deadline and returns `0`; zero ticks returns immediately. Bit 63 (M4C) requests wake-on-channel: a queued compositor message wakes the sleeper early with return `1` and a pending message returns `1` before blocking |
-| 28 | assigned (M4B, M4G ordering, M4H timeout) | `input_read(event_ptr, len, timeout_ticks)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32), `rdx` bounded timeout in 100 Hz ticks (0 = no timeout); compositor only. Copies one queued input event and returns `0` first; when the input ring is empty and channel work is pending, returns `1` without copying; returns `2` (`INPUT_READ_TIMEOUT`) without copying when a nonzero timeout expires. `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard, channel work wakes the compositor, or the optional tick deadline expires. A pending input deadline is included in the tickless idle deadline |
+| 28 | assigned (M4B, M4G ordering, M4H timeout, M4L2 poll) | `input_read(event_ptr, len, timeout_ticks)` | `rdi` 32-byte `InputEvent` destination, `rsi` length (must be 32), `rdx` bounded timeout in 100 Hz ticks (0 = no timeout, `u64::MAX` = nonblocking poll); compositor only. Copies one queued input event and returns `0` first; when the input ring is empty and channel work is pending, returns `1` without copying; returns `2` (`INPUT_READ_TIMEOUT`) without copying when a nonzero timeout expires or when a `u64::MAX` poll finds the ring empty. `-1` bad length, `-2` bad pointer, `-3` not the compositor (checked first). Blocks in `BlockedInput` until an input event is pushed by IRQ/keyboard, channel work wakes the compositor, or the optional tick deadline expires. A pending input deadline is included in the tickless idle deadline |
 | 29 | assigned (M4C) | `getpid()` | no arguments; returns the calling process pid |
 | 30 | assigned (M4C) | `wait_nohang(pid, status_ptr)` | `rdi` child pid, `rsi` status pointer; returns `0` after reaping an exited child into `status_ptr` (reap reason `wait-nohang`), `1` when the child is still live, `-2` bad status pointer, `-3` not this process's child |
 | 31 | assigned (M5A) | `pipe(fds_ptr)` | `rdi` pointer to a 16-byte writable buffer; creates a bounded 4 KiB ring pipe and writes two little-endian u64 descriptor numbers (read end, write end) from the caller's fd table 3..10. Returns `0`; `-2` bad pointer, `-11` per-process pipe-end cap (8 ends = 4 pipes) or system pipe table full (16 pipes), `-6` no free fd slots. Precedence: per-process cap, then free fds, then system table |
@@ -411,7 +411,8 @@ the test range. All other numbers are reserved and return `-1`
 | 39 | assigned (M5B-2) | `icmp_echo(addr, payload_len, timeout_ticks)` | `rdi` packed IPv4 address (first octet in bits 31..24; must fit in 32 bits), `rsi` payload 0..=1400 bytes, `rdx` timeout 1..=3000 ticks. Returns round-trip ticks `>= 0`, `-1` invalid argument (payload/address/range/timeout), `-20` no link, `-23` unconfigured, `-21` timeout. Synchronous: retries the echo request every 25 ticks (10 while ARP resolves) until the reply or deadline and blocks in tickless idle |
 | 40 | assigned (M5B-2) | `dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks)` | `rdi` name bytes, `rsi` name length 1..=253, `rdx` writable output pointer (16 bytes are validated; up to 4 packed IPv4 addresses written in order as `count * 4` bytes), `r10` overall timeout 1..=3000 ticks. Returns address count 1..=4 or an error (below). Blocks in tickless idle until a response or deadline |
 | 41 | assigned (M6) | `set_attr(path_ptr, path_len, attrs)` | `rdi` path, `rsi` length, `rdx` attribute bits. Sets read-only (`0x01`), hidden (`0x02`) and system (`0x04`) on an existing `/disk` file or folder; directory (`0x10`) and archive (`0x20`) bits are preserved and any other bit is refused with `-1`. Path validation and normalization are the same as `open`. `/` and `/ram` (and `/disk` itself) return `-3`; missing paths return `-5`; bad path `-1`, bad pointer `-2`, read-only volume `-3`, I/O error `-14`. Returns `0` on success. Attributes are visible through `stat`, the `readdir_fd` metadata trailer and the host FAT32/7-Zip checks; the volume stays clean |
-| 42..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 42 | assigned (M4L2) | `input_read_batch(events_ptr, max_events)` | `rdi` destination for 32-byte `InputEvent` records, `rsi` maximum records 1..=32; compositor only and nonblocking. Copies all queued events up to `max_events` and returns the count, or `0` when the ring is empty. `-1` bad max, `-2` bad pointer, `-3` not the compositor. The compositor uses it with syscall 28 polling to drain a fast key burst with few syscalls |
+| 43..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -617,16 +618,24 @@ and print nothing; the input ring is 64 events of 32 bytes.
   `0x100` set for E0-extended keys (for example Win = `0x15B`). Mouse `dx`/`dy`
   are screen coordinates (positive right/down; raw PS/2 Y is negated in the
   kernel); button value is `1` for left.
-- **Compositor-only delivery**: `input_read` returns `-3` to every process that
-  is not the compositor. Queued input events are copied before pending channel
-  work is reported, so a client flooding buffer updates (for example Files
-  reading a large file during a directory listing) cannot starve pointer and
-  keyboard input. The compositor blocks in `ProcessState::BlockedInput` when no
-  event or channel message is pending; an IRQ push or a channel send marks the
-  compositor ready again. An optional `input_read` tick timeout (used for the
-  500-tick window close fallback) marks the compositor ready with return `2` at
-  its deadline; `next_input_deadline()` feeds the tickless idle deadline, so it
-  adds at most one timer IRQ while a close request is pending. The M4A channel receive path is unchanged for
+- **Compositor-only delivery**: `input_read` and `input_read_batch` return `-3`
+  to every process that is not the compositor. Queued input events are copied
+  before pending channel work is reported, so a client flooding buffer updates
+  (for example Files reading a large file during a directory listing) cannot
+  starve pointer and keyboard input. The compositor blocks in
+  `ProcessState::BlockedInput` when no event or channel message is pending; an
+  IRQ push or a channel send marks the compositor ready again. An optional
+  `input_read` tick timeout (used for the 500-tick window close fallback) marks
+  the compositor ready with return `2` at its deadline; `next_input_deadline()`
+  feeds the tickless idle deadline, so it adds at most one timer IRQ while a
+  close request is pending. For a fast burst the compositor polls with
+  `u64::MAX` (return `2` when empty) and drains up to 32 events per
+  `input_read_batch` call, queueing routed events in a 512-entry pending input
+  queue. After one quiet tick it flushes the queue to clients in order, waiting
+  up to one tick when a client channel is full instead of dropping input. The
+  toolkit drains all pending client messages, applies them, redraws once and
+  sends one merged damage rectangle; Files, Editor, Terminal and Settings use
+  this loop. The M4A channel receive path is unchanged for
   clients. When the compositor exits or dies, desktop input mode is disabled
   and the ring is cleared.
 - **Compositor behaviour**: a 12x18 software cursor is drawn and clamped to the

@@ -151,6 +151,13 @@ python scripts/m4k_fixtures.py \
     --out-dir "$STAGE_ROOT/m4k-disk"
 rm -rf "$STAGE_ROOT/m4l-disk"
 python scripts/m4l_fixtures.py     --files build/user/m4c-files.elf     --out-dir "$STAGE_ROOT/m4l-disk"
+rm -rf "$STAGE_ROOT/m4l2-disk"
+python scripts/m4l2_fixtures.py \
+    --files build/user/m4c-files.elf \
+    --editor build/user/editor.elf \
+    --terminal build/user/terminal.elf \
+    --settings build/user/settings.elf \
+    --out-dir "$STAGE_ROOT/m4l2-disk"
 rm -rf "$STAGE_ROOT/m5b2-disk"
 mkdir -p "$STAGE_ROOT/m5b2-disk/bin"
 cp build/user/ping.elf "$STAGE_ROOT/m5b2-disk/bin/ping"

@@ -672,8 +672,6 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
     select_row(driver, created_index, "created")
     offset = mark(driver)
     key(driver, "delete")
-    time.sleep(0.1)
-    key(driver, "ret")
     must_wait_after(
         driver,
         offset,
@@ -688,8 +686,6 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
     select_row(driver, alpha_index, "alpha.txt")
     offset = mark(driver)
     key(driver, "delete")
-    time.sleep(0.1)
-    key(driver, "ret")
     must_wait_after(
         driver,
         offset,
@@ -760,8 +756,6 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
     select_row(driver, created_index, "created")
     offset = mark(driver)
     key(driver, "delete")
-    time.sleep(0.1)
-    key(driver, "ret")
     must_wait_after(
         driver,
         offset,
@@ -785,8 +779,6 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
     select_row(driver, copy_index, "report copy.txt")
     offset = mark(driver)
     key(driver, "delete")
-    time.sleep(0.1)
-    key(driver, "ret")
     must_wait_after(
         driver,
         offset,
@@ -815,8 +807,6 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
     select_row(driver, final_index, "final.txt")
     offset = mark(driver)
     key(driver, "delete")
-    time.sleep(0.1)
-    key(driver, "ret")
     must_wait_after(
         driver,
         offset,
