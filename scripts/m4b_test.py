@@ -295,12 +295,16 @@ def check_logs(checks: m4a.Checks, log: str, wheel_sent: bool) -> None:
         and idle_pixels == 0,
         f"idle window measured 0 pixels copied ({len(idle_frames)} compositor frames) with no runnable work and CPU halting",
     )
+    # The idle marker is logged only after the compositor stays quiet for its
+    # grace period, so its frame count depends on when the demo traffic pauses.
     compositor_idle = re.search(
-        r"FORGEFRAME: m4a compositor idle frames=17 total-pixels=(\d+) action=input-read-block",
+        r"FORGEFRAME: m4a compositor idle frames=(\d+) total-pixels=(\d+) action=input-read-block",
         log,
     )
     checks.ok(
-        compositor_idle is not None and int(compositor_idle.group(1)) > 0,
+        compositor_idle is not None
+        and int(compositor_idle.group(1)) > 0
+        and int(compositor_idle.group(2)) > 0,
         "idle compositor reported its real cumulative pixel counter and blocked in input_read",
     )
     cursor_init = re.search(
