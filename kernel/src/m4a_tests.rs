@@ -221,6 +221,52 @@ pub fn run_gate() -> ! {
     // Let the compositor process the probe's peer-gone event and block again.
     sched::run_until_all_blocked();
 
+    // A write to a read-only shared mapping must fault and kill only the
+    // receiver process. Its object and frames must be released on teardown.
+    let (objects_before, _, _) = ipc::usage_snapshot();
+    let ro_pid = spawn_or_fail(
+        "m4a-ro-receiver",
+        process::M4A_RO_RECEIVER_ELF,
+        "m4a-ro-receiver.elf",
+        0,
+        false,
+    );
+    sched::run_until_pid_gone(ro_pid);
+    let ro_record = sched::history_for(ro_pid).unwrap_or_else(|| fail("ro-receiver-history"));
+    require(
+        ro_record.killed && ro_record.kill_reason == "user-write-denied",
+        "ro-receiver-write-fault",
+        &mut passed,
+        &mut total,
+    );
+    require(
+        ipc::compositor_alive(),
+        "compositor-alive-after-ro-fault",
+        &mut passed,
+        &mut total,
+    );
+    require(
+        sched::live_count() == 3,
+        "ro-fault-keeps-other-processes",
+        &mut passed,
+        &mut total,
+    );
+    let (objects_after, _, _) = ipc::usage_snapshot();
+    require(
+        objects_before == objects_after,
+        "ro-receiver-object-freed",
+        &mut passed,
+        &mut total,
+    );
+    kprintln!(
+        "FORGEFRAME: m4a gate ro-fault pid={} reason=user-write-denied compositor-alive=yes live={} objects-before={} objects-after={} pass={}",
+        ro_pid,
+        sched::live_count(),
+        objects_before,
+        objects_after,
+        yes_no(objects_before == objects_after)
+    );
+
     // A crashing client must remove only its own window; the compositor and
     // the two demo windows must survive.
     let crash_pid = spawn_or_fail("demo-crash", process::DEMO_ELF, "demo.elf", 4, false);

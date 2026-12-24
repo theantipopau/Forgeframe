@@ -68,6 +68,9 @@ pub const FB_MAP_BASE: u64 = 0x7000_0000;
 /// Documented maximum framebuffer pages mapped for the compositor.
 pub const MAX_FB_PAGES: usize = 4096;
 
+/// `shm_map` flag: map the object read-only (R, NX, user). A write by the
+/// process that holds the mapping faults and kills only that process.
+pub const SHM_MAP_FLAG_READ_ONLY: u64 = 1;
 /// Message flag: the sender's `handle` field names a shared-memory handle to
 /// translate into the receiver's handle table.
 pub const MSG_FLAG_PASS_HANDLE: u32 = 1;
@@ -855,7 +858,17 @@ fn shm_map(
     root: u64,
     resources: &mut ProcessResources,
     handle: u64,
+    flags: u64,
 ) -> u64 {
+    if flags != 0 && flags != SHM_MAP_FLAG_READ_ONLY {
+        kprintln!(
+            "FORGEFRAME: m4a shm map refused pid={} handle={} flags={} reason=bad-flags ret=-1",
+            pid,
+            handle,
+            flags
+        );
+        return E_INVALID_ARGUMENT;
+    }
     let Some(object) = lookup_handle(slot, handle) else {
         kprintln!(
             "FORGEFRAME: m4a shm map refused pid={} handle={} reason=bad-handle ret=-1",
@@ -886,6 +899,7 @@ fn shm_map(
     };
     let base = SHM_MAP_BASE + (mapping_slot as u64) * SHM_MAP_STRIDE;
     let pages = shm_objects()[object].pages as usize;
+    let read_only = flags == SHM_MAP_FLAG_READ_ONLY;
     for page in 0..pages {
         let phys = shm_objects()[object].frames[page];
         let virt = base + (page as u64) * 4096;
@@ -894,7 +908,7 @@ fn shm_map(
             hhdm,
             virt,
             phys,
-            true,
+            !read_only,
             true,
             paging::CacheMode::WriteBack,
             &mut resources.table_frames,
@@ -924,12 +938,13 @@ fn shm_map(
         base,
     };
     kprintln!(
-        "FORGEFRAME: m4a shm map pid={} handle={} base=0x{:x} pages={} object={}",
+        "FORGEFRAME: m4a shm map pid={} handle={} base=0x{:x} pages={} object={} perm={}",
         pid,
         handle,
         base,
         pages,
-        object
+        object,
+        if read_only { "ro" } else { "rw" }
     );
     base
 }
@@ -1710,7 +1725,7 @@ pub fn dispatch(
 ) -> IpcOutcome {
     let value = match number {
         process::SYS_SHM_CREATE => shm_create(slot, pid, frame.rdi),
-        process::SYS_SHM_MAP => shm_map(slot, pid, root, resources, frame.rdi),
+        process::SYS_SHM_MAP => shm_map(slot, pid, root, resources, frame.rdi, frame.rsi),
         process::SYS_SHM_UNMAP => shm_unmap(slot, pid, root, frame.rdi),
         process::SYS_HANDLE_CLOSE => handle_close(slot, pid, frame.rdi),
         process::SYS_CHANNEL_OPEN => channel_open(slot, pid, is_compositor),

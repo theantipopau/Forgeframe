@@ -954,9 +954,23 @@ pub fn shm_create(size: u64) -> i64 {
     unsafe { syscall3(SYS_SHM_CREATE, size, 0, 0) as i64 }
 }
 
+/// `shm_map` flag: map the object read-only (R, NX, user). A write by this
+/// process faults and kills only this process.
+pub const SHM_MAP_FLAG_READ_ONLY: u64 = 1;
+
 pub fn shm_map(handle: u64) -> i64 {
-    // SAFETY: the kernel validates the handle before mapping.
-    unsafe { syscall3(SYS_SHM_MAP, handle, 0, 0) as i64 }
+    shm_map_flags(handle, 0)
+}
+
+/// Map `handle` with `flags`: 0 maps read/write; `SHM_MAP_FLAG_READ_ONLY`
+/// maps read-only. Other flag values return `-1`.
+pub fn shm_map_flags(handle: u64, flags: u64) -> i64 {
+    // SAFETY: the kernel validates the handle and flags before mapping.
+    unsafe { syscall3(SYS_SHM_MAP, handle, flags, 0) as i64 }
+}
+
+pub fn shm_map_read_only(handle: u64) -> i64 {
+    shm_map_flags(handle, SHM_MAP_FLAG_READ_ONLY)
 }
 
 pub fn shm_unmap(address: u64) -> i64 {

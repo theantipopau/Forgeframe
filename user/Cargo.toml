@@ -58,6 +58,10 @@ name = "forgeframe-m4a-probe"
 path = "src/m4a_probe.rs"
 
 [[bin]]
+name = "forgeframe-m4a-ro-receiver"
+path = "src/m4a_ro_receiver.rs"
+
+[[bin]]
 name = "forgeframe-m4b-probe"
 path = "src/m4b_probe.rs"
 

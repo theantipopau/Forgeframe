@@ -166,6 +166,44 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         -12,
     );
 
+    // Read-only shared mapping: flag validation, readable content, and object
+    // lifetime across handle close and final unmap.
+    let ro_handle = sys::shm_create(4096);
+    check(b"shm-map-ro-create", ro_handle == 0, ro_handle);
+    let ro_rw = sys::shm_map(ro_handle as u64);
+    check(b"shm-map-rw-create", ro_rw > 0, ro_rw);
+    if ro_rw > 0 {
+        unsafe {
+            core::ptr::write_volatile(ro_rw as *mut u32, 0x1234_5678);
+        }
+    }
+    expect(
+        b"shm-map-ro-invalid-flag",
+        sys::shm_map_flags(ro_handle as u64, 2),
+        -1,
+    );
+    expect(b"shm-map-ro-unmap-rw", sys::shm_unmap(ro_rw as u64), 0);
+    let ro_base = sys::shm_map_read_only(ro_handle as u64);
+    check(b"shm-map-readonly", ro_base > 0, ro_base);
+    if ro_base > 0 {
+        let value = unsafe { core::ptr::read_volatile(ro_base as *const u32) };
+        check(b"shm-map-ro-content", value == 0x1234_5678, value as i64);
+    }
+    expect(
+        b"shm-map-ro-handle-close",
+        sys::handle_close(ro_handle as u64),
+        0,
+    );
+    if ro_base > 0 {
+        let value = unsafe { core::ptr::read_volatile(ro_base as *const u32) };
+        check(
+            b"shm-map-ro-after-handle-close",
+            value == 0x1234_5678,
+            value as i64,
+        );
+        expect(b"shm-map-ro-unmap", sys::shm_unmap(ro_base as u64), 0);
+    }
+
     // Mapping limit: twenty mappings per process.
     let handle = sys::shm_create(4096);
     check(b"shm-create-4k", handle == 0, handle);

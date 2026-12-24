@@ -400,12 +400,79 @@ def check_gate_log(checks: Checks, log: str) -> None:
     checks.ok("FORGEFRAME: m4a gate screenshot-ready" in log, "gate requested screenshot")
     checks.ok("FORGEFRAME: m4a gate screenshot-done" in log, "gate continued after screenshot")
     checks.ok("FORGEFRAME: m4a probe PASS failures=0" in log, "isolation/limit probe passed")
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m4a shm map refused pid=\d+ handle=0 flags=2 reason=bad-flags ret=-1",
+            log,
+        )
+        is not None,
+        "shm_map rejects unknown flags with -1",
+    )
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m4a shm map pid=\d+ handle=0 base=0x40000000 pages=1 object=\d+ perm=ro",
+            log,
+        )
+        is not None,
+        "read-only shared mapping logged perm=ro",
+    )
+    checks.ok(
+        "perm=rw" in log,
+        "read-write shared mapping logged perm=rw",
+    )
+    checks.ok(
+        "FORGEFRAME: m4a ro-receiver mapped base=0x40000000 perm=ro" in log,
+        "receiver mapped the shared object read-only",
+    )
+    ro_fault = re.search(
+        r"FORGEFRAME: m4a gate ro-fault pid=(\d+) reason=user-write-denied "
+        r"compositor-alive=yes live=3 objects-before=(\d+) objects-after=(\d+) pass=yes",
+        log,
+    )
+    checks.ok(
+        ro_fault is not None,
+        "read-only receiver write fault killed only the receiver; compositor and demos survived",
+    )
+    if ro_fault is not None:
+        ro_pid = ro_fault.group(1)
+        checks.ok(
+            ro_fault.group(2) == ro_fault.group(3),
+            "receiver shared-memory object freed after handle and mapping release",
+        )
+        ro_fault_line = re.search(
+            rf"FORGEFRAME: m2a user fault pid={ro_pid} kind=page-fault vector=14 "
+            r"error=0x([0-9a-f]+) rip=0x[0-9a-f]+ address=0x0*40000000 "
+            r"address-source=cr2 reason=user-write-denied cs=0x0023",
+            log,
+        )
+        checks.ok(
+            ro_fault_line is not None and (int(ro_fault_line.group(1), 16) & 0x7) == 0x7,
+            "read-only mapping write faulted as present+write+user at the shared mapping base",
+        )
+        checks.ok(
+            re.search(
+                rf"FORGEFRAME: m2a process killed pid={ro_pid} name=m4a-ro-receiver "
+                r"reason=user-write-denied",
+                log,
+            )
+            is not None,
+            "receiver kill line names user-write-denied",
+        )
     for check in [
         "fb-map-denied result=PASS value=-3",
         "input-read-denied result=PASS value=-3",
         "shm-map-forged-999 result=PASS value=-1",
         "shm-map-empty-table result=PASS value=-1",
         "shm-create-too-large result=PASS value=-12",
+        "shm-map-ro-create result=PASS value=0",
+        "shm-map-rw-create result=PASS",
+        "shm-map-ro-invalid-flag result=PASS value=-1",
+        "shm-map-ro-unmap-rw result=PASS value=0",
+        "shm-map-readonly result=PASS",
+        "shm-map-ro-content result=PASS value=305419896",
+        "shm-map-ro-handle-close result=PASS value=0",
+        "shm-map-ro-after-handle-close result=PASS value=305419896",
+        "shm-map-ro-unmap result=PASS value=0",
         "shm-map-twenty result=PASS value=20",
         "shm-map-twenty-first-denied result=PASS value=-11",
         "handle-table-twenty result=PASS value=20",

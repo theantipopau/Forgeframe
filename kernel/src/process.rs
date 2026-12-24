@@ -572,6 +572,9 @@ pub static M4E_CAP_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4e-cap-p
 /// M4A isolation/limit probe, embedded only in the M4A gate image.
 #[cfg(feature = "m4a-gate-test")]
 pub static M4A_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4a-probe.elf");
+/// M4A read-only shared-memory receiver fault probe, embedded only in the M4A gate image.
+#[cfg(feature = "m4a-gate-test")]
+pub static M4A_RO_RECEIVER_ELF: &[u8] = include_bytes!("../../build/user/m4a-ro-receiver.elf");
 /// M4B buffer-limit and input-isolation probe, embedded only in the M4B gate.
 #[cfg(feature = "m4b-gate-test")]
 pub static M4B_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4b-probe.elf");

@@ -44,9 +44,12 @@ M4C raised the handle, mapping and object counts. The current values are:
 | Shared-memory mapping window | `0x40000000`, twenty 8,294,400-byte slots |
 | Framebuffer mapping window | `0x50000000`, up to 4096 pages |
 
-- **Shared memory**: `shm_create`, `shm_map`, `shm_unmap`, `shm_size`,
-  `handle_close`. Sizes must be non-zero multiples of 4096. Mappings are
-  read/write, NX and user; the writable+executable combination is refused.
+- **Shared memory**: `shm_create`, `shm_map(handle, flags)`, `shm_unmap`,
+  `shm_size`, `handle_close`. Sizes must be non-zero multiples of 4096.
+  Mappings are NX and user; `flags=0` maps read/write and
+  `flags=1` (`SHM_MAP_FLAG_READ_ONLY`) maps read-only pages (R, NX, user). A
+  write to a read-only mapping faults with `user-write-denied` and kills only
+  the process that wrote. The writable+executable combination is refused.
   Objects are freed when the last handle and the last mapping are gone.
 - **Handles**: a per-process table of 20 entries. A handle is meaningful only
   in its owning process. Handles are translated only when a message carries

@@ -214,6 +214,10 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   [`fonts/console/compare.png`](fonts/console/compare.png).
 - **Isolated processes:** each ring-3 process has its own lower-half page
   table and guarded stack; a fault kills only that process.
+- **Read-only shared mappings:** `shm_map(handle, flags)` with
+  `SHM_MAP_FLAG_READ_ONLY` maps NX user pages without write permission. A
+  write by the receiver faults with `user-write-denied` and kills only that
+  process; frames are freed when the last handle and mapping close.
 - **Preemptive scheduler:** multiple live processes share the CPU fairly while
   XMM0..15 and MXCSR survive preemption, with no frame or heap leaks.
 - **Shell with Windows and Unix command names:** the built-in shell accepts
