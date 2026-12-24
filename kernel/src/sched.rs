@@ -1951,6 +1951,26 @@ pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
     enter_scheduler()
 }
 
+/// Execute one M4V anonymous-memory syscall for the current process.
+pub fn syscall_anon_current(frame: &SyscallFrame, number: u64) -> u64 {
+    let slot = current_slot();
+    if slot >= MAX_PROCESSES {
+        fatal("anon syscall without a running process");
+    }
+    let (pid, root) = {
+        let pcb = pcb_ref(slot);
+        (pcb.pid, pcb.root)
+    };
+    match number {
+        process::SYS_MAP_ANON => {
+            let pcb = pcb_mut(slot);
+            crate::anon::map(slot, pid, root, &mut pcb.resources, frame.rdi)
+        }
+        process::SYS_UNMAP_ANON => crate::anon::unmap(slot, pid, root, frame.rdi),
+        _ => process::E_INVALID_ARGUMENT,
+    }
+}
+
 /// M4B compositor-only input read. Copies one fixed 32-byte event and returns
 /// 0, returns 1 without copying when channel work is pending, returns -1 bad
 /// length, -2 bad pointer or -3 for any non-compositor caller. Blocks in
@@ -4142,6 +4162,14 @@ fn record_and_reap(slot: usize, reason: &'static str) {
             snapshot.kill_reason
         );
     }
+    // M4V: unmap anonymous mappings and free their data frames on exit, fault
+    // or kill, before the process's own page-table frames are freed.
+    let anon_reason = if snapshot.killed {
+        snapshot.kill_reason
+    } else {
+        "exit"
+    };
+    crate::anon::release_process(slot, snapshot.pid, snapshot.root, anon_reason);
     // M4A: unmap shared/framebuffer pages and release handles/channels before
     // the process's own page-table frames are freed.
     crate::ipc::release_process(slot, snapshot.pid, snapshot.root);

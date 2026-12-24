@@ -168,6 +168,9 @@ pub const SLEEP_DEADLINE_NS: u64 = 1 << 62;
 pub const WAIT_EVENT_FLAG_DEADLINE_NS: u64 = 1;
 /// M4V monotonic nanosecond clock: clock_ns() -> nanoseconds.
 pub const SYS_CLOCK_NS: u64 = 43;
+/// M4V anonymous memory: map_anon(pages) -> base or error; unmap_anon(addr).
+pub const SYS_MAP_ANON: u64 = 44;
+pub const SYS_UNMAP_ANON: u64 = 45;
 /// M4B compositor batching helper: input_read_batch(events_ptr, max_events).
 pub const SYS_INPUT_READ_BATCH: u64 = 42;
 
@@ -1341,6 +1344,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_SLEEP => {
             if scheduled {
                 crate::sched::syscall_sleep_current(frame, frame.rdi)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_MAP_ANON | SYS_UNMAP_ANON => {
+            if scheduled {
+                crate::sched::syscall_anon_current(frame, number)
             } else {
                 E_NOT_PERMITTED
             }

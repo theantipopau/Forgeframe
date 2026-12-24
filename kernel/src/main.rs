@@ -153,6 +153,7 @@ mod m2c_tests;
 mod m3a_tests;
 mod memory;
 mod panic_handler;
+mod anon;
 mod pat;
 mod process;
 mod fpu;

@@ -413,7 +413,9 @@ the test range. All other numbers are reserved and return `-1`
 | 41 | assigned (M6) | `set_attr(path_ptr, path_len, attrs)` | `rdi` path, `rsi` length, `rdx` attribute bits. Sets read-only (`0x01`), hidden (`0x02`) and system (`0x04`) on an existing `/disk` file or folder; directory (`0x10`) and archive (`0x20`) bits are preserved and any other bit is refused with `-1`. Path validation and normalization are the same as `open`. `/` and `/ram` (and `/disk` itself) return `-3`; missing paths return `-5`; bad path `-1`, bad pointer `-2`, read-only volume `-3`, I/O error `-14`. Returns `0` on success. Attributes are visible through `stat`, the `readdir_fd` metadata trailer and the host FAT32/7-Zip checks; the volume stays clean |
 | 42 | assigned (M4L2) | `input_read_batch(events_ptr, max_events)` | `rdi` destination for 32-byte `InputEvent` records, `rsi` maximum records 1..=32; compositor only and nonblocking. Copies all queued events up to `max_events` and returns the count, or `0` when the ring is empty. `-1` bad max, `-2` bad pointer, `-3` not the compositor. The compositor uses it with syscall 28 polling to drain a fast key burst with few syscalls |
 | 43 | assigned (M4V) | `clock_ns()` | no arguments; returns monotonic nanoseconds from the kernel clock. Source is the TSC calibrated against PIT channel 2 at boot only when CPUID reports an invariant TSC (leaf 1 EDX bit 4 and leaf `0x80000007` EDX bit 8); otherwise the value derives from the 100 Hz tick count (10 ms resolution). `SysInfo.clock_source` reports 1 for invariant TSC and 2 for ticks, and `SysInfo.clock_hz` reports the calibrated TSC rate or 100 |
-| 44..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 44 | assigned (M4V) | `map_anon(pages)` | `rdi` page count 1..=1024; allocates zeroed, read/write, NX, user pages in the caller's private `0x5000_0000..0x5200_0000` window (8192 pages, 32 MiB) backed by managed frames and returns the page-aligned base address. Allocations are first-fit, contiguous and page aligned; each process may hold at most 1024 live pages across 32 mappings. Errors: `-1` zero/invalid pages, `-12` per-process page or mapping cap, `-11` system cap (`min(free_frames/8, 4096)` pages), window exhaustion or frame shortage. Every mapping is verified through the page walker and logged; frames are freed by `unmap_anon`, exit and fault teardown |
+| 45 | assigned (M4V) | `unmap_anon(addr)` | `rdi` page-aligned mapping base returned by `map_anon`; unmaps every page of that mapping, frees its frames and returns `0`. `-1` for an unaligned, unmapped or non-anon address; unmapping twice returns `-1` |
+| 46..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -461,6 +463,17 @@ privileged shortcut.
   tick-derived clock a nanosecond deadline rounds up to the next tick boundary
   because the clock only advances there. The `m4v-pace` probe sleeps 120 frames
   at 16,666,667 ns intervals and reports mean and maximum frame-interval error.
+- **Anonymous memory.** Syscalls 44 `map_anon(pages)` and 45 `unmap_anon(addr)`
+  give each process a private window at `0x5000_0000..0x5200_0000` (8192
+  pages, 32 MiB). Pages are zeroed before mapping, read/write, NX and user;
+  each mapping is checked with the page walker. Limits: 1024 live pages and 32
+  mappings per process, and `min(free_frames / 8, 4096)` pages system-wide
+  (capped at 16 MiB). The first free contiguous run in the window is used, so
+  a freed base is reused. `unmap_anon` returns `0` or `-1` (bad address,
+  unaligned, not mapped). `map_anon` returns the base or `-1` bad page count,
+  `-12` per-process cap, `-11` system cap/window/frame exhaustion. Frames are
+  freed on unmap, process exit and fault teardown (the release hook runs
+  before the generic process resource release).
 
 ### M5A pipes, stdio redirection and kill
 

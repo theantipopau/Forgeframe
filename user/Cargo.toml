@@ -94,6 +94,10 @@ name = "forgeframe-m4v-pace"
 path = "src/m4v_pace.rs"
 
 [[bin]]
+name = "forgeframe-m4v-anon"
+path = "src/m4v_anon.rs"
+
+[[bin]]
 name = "forgeframe-m6-probe"
 path = "src/m6_probe.rs"
 

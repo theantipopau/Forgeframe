@@ -41,6 +41,10 @@ pub const SYS_DNS_RESOLVE: u64 = 40;
 pub const SYS_SET_ATTR: u64 = 41;
 /// M4V monotonic nanosecond clock: clock_ns() -> nanoseconds.
 pub const SYS_CLOCK_NS: u64 = 43;
+/// M4V anonymous memory: map_anon(pages) -> address or negative error;
+/// unmap_anon(addr) -> 0 or negative error.
+pub const SYS_MAP_ANON: u64 = 44;
+pub const SYS_UNMAP_ANON: u64 = 45;
 /// Clock source identifiers reported in SysInfo.clock_source.
 pub const CLOCK_SOURCE_TSC: u64 = 1;
 pub const CLOCK_SOURCE_TICKS: u64 = 2;
@@ -1104,6 +1108,22 @@ pub fn sleep_until_ns(deadline_ns: u64) -> i64 {
 pub fn sleep_ns(nanoseconds: u64) -> i64 {
     let deadline = clock_ns().saturating_add(nanoseconds);
     sleep_until_ns(deadline)
+}
+
+/// Allocate `pages` zeroed read/write NX user pages in the per-process
+/// anonymous window. Returns the base address (4 KiB aligned) or a negative
+/// error: -1 invalid page count, -12 over the per-process page cap, -11 out of
+/// frames or mapping slots.
+pub fn map_anon(pages: u64) -> i64 {
+    // SAFETY: scalar argument validated by the kernel.
+    unsafe { syscall3(SYS_MAP_ANON, pages, 0, 0) as i64 }
+}
+
+/// Unmap an anonymous range previously returned by `map_anon`. Returns 0, or
+/// -1 for an unknown/unaligned base address.
+pub fn unmap_anon(address: u64) -> i64 {
+    // SAFETY: scalar argument validated by the kernel.
+    unsafe { syscall3(SYS_UNMAP_ANON, address, 0, 0) as i64 }
 }
 
 /// Compositor-only input read. Returns 0 when one 32-byte event was copied,
