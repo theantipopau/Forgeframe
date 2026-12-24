@@ -8,6 +8,7 @@ The directory is mirrored into a 64 MiB FAT32 scratch image by
   bin/terminal    built M4H Terminal ELF
   bin/editor      built M4I Editor ELF
   bin/silent      built M4H silent close probe (ignores MSG_WINDOW_CLOSE)
+  system/fonts/forgeframe-sans.fffont  built FFFONT2 UI font
   docs/sample.txt small text file
   docs/large.bin  1 MiB file for the Files close-during-copy checks
   docs/large2.bin second 1 MiB file with different content
@@ -25,6 +26,7 @@ import shutil
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--font", required=True, help="built FFFONT2 UI font blob")
     parser.add_argument("--files", required=True, help="built Files ELF")
     parser.add_argument("--terminal", required=True, help="built Terminal ELF")
     parser.add_argument("--editor", required=True, help="built Editor ELF")
@@ -42,14 +44,18 @@ def main() -> int:
     for label, path, _ in sources:
         if not os.path.isfile(path):
             raise SystemExit(f"missing {label} ELF: {path}")
+    if not os.path.isfile(args.font):
+        raise SystemExit(f"missing UI font blob: {args.font}")
     out = os.path.abspath(args.out_dir)
     # The caller removes its per-run staging directory first. Refuse an
     # existing directory instead of deleting it: a shared or unexpected path
     # must fail loudly, not race another build's cleanup.
     os.makedirs(os.path.join(out, "bin"), exist_ok=False)
     os.makedirs(os.path.join(out, "docs"), exist_ok=False)
+    os.makedirs(os.path.join(out, "system", "fonts"), exist_ok=False)
     for _, path, name in sources:
         shutil.copyfile(path, os.path.join(out, "bin", name))
+    shutil.copyfile(args.font, os.path.join(out, "system", "fonts", "forgeframe-sans.fffont"))
     docs = os.path.join(out, "docs")
     with open(os.path.join(docs, "sample.txt"), "wb") as handle:
         handle.write(b"alpha\nbeta\ngamma\n")

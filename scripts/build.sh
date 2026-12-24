@@ -408,6 +408,12 @@ if ! python scripts/font_asset.py --out build/generated/console_font.bin --manif
     exit 1
 fi
 
+echo "== UI font asset (host-only Pillow + fontTools) =="
+if ! python scripts/ui_font_asset.py --out build/generated/ui_font.fffont --manifest build/generated/ui_font.txt --fixtures-dir fonts/ui/fixtures --specimen fonts/ui/specimen.png; then
+    echo "error: UI font conversion failed" >&2
+    exit 1
+fi
+
 echo "== boot logo asset (host-only Python standard library) =="
 if ! python scripts/logo_asset.py --out build/generated/boot_logo.bin --manifest build/generated/boot_logo.txt; then
     echo "error: boot logo conversion failed" >&2

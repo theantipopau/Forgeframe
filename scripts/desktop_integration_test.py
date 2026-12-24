@@ -253,8 +253,8 @@ def main() -> int:
         )
         fpid = window_owner(driver, offset, FILES)
         checks.ok(fpid is not None, "Files created its window at (80,48)")
-        listing = m4i.wait_files_listing(driver, offset, "/disk", 2, 30.0)
-        checks.ok(set(listing) == {"bin", "docs"}, "Files listed /disk with bin and docs")
+        listing = m4i.wait_files_listing(driver, offset, "/disk", 3, 30.0)
+        checks.ok(set(listing) == {"bin", "docs", "system"}, "Files listed /disk with bin, docs and system")
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Files", 10.0)
 
         # Launch Terminal from Start.

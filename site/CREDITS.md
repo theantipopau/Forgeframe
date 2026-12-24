@@ -67,6 +67,16 @@ SOFTWARE.
 
 ## Images and fonts
 
+The site itself loads no third-party web fonts. Forgeframe's UI font source
+uses **Inter 4.1**, copyright (c) 2016 The Inter Project Authors
+(<https://github.com/rsms/inter>), licensed under the **SIL Open Font License
+1.1** with no Reserved Font Name. The pinned Regular and SemiBold TTF sources
+and the full upstream licence are in `fonts/ui/Inter-Regular.ttf`,
+`fonts/ui/Inter-SemiBold.ttf` and `fonts/ui/Inter-LICENSE.txt`; the host build
+rasterises them into the FFFONT2 UI atlases (`fonts/ui/specimen.png` shows
+the specimen, `fonts/ui/files-before-after.png` the Files before/after sheet).
+No Microsoft font is used.
+
 | Site asset | Source in this repository | Notes |
 | --- | --- | --- |
 | `assets/hero-banner.webp` | `imgs/hero_banner_ondark.png` | Forgeframe banner, 1672x501, lossless WebP (rendered from `assets/brand/src/hero_banner.svg`). |

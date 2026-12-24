@@ -3189,6 +3189,7 @@ fn add_shell_child(pid: u64) {
     }
 }
 
+#[inline(never)]
 fn handle_reap(pid: u64) {
     let s = st();
     let mut index = None;
@@ -3390,6 +3391,7 @@ fn toggle_group(owner: u64) {
 // State transitions and logs
 // ---------------------------------------------------------------------------
 
+#[inline(never)]
 fn close_current(reason: &[u8]) {
     hide_tooltip(b"panel");
     let open = st().open;
@@ -3610,6 +3612,7 @@ fn activate_control(surface_id: u8, ctrl: i32) {
     }
 }
 
+#[inline(never)]
 fn handle_shell_command(command: u64) {
     let open = st().open;
     if command == 1 {
@@ -4003,6 +4006,7 @@ fn handle_key(code: u32, mods: u32) {
     }
 }
 
+#[inline(never)]
 fn handle_input(message: &sys::Message) {
     let kind = (message.arg0 & 0xffff_ffff) as u32;
     let mods = (message.arg0 >> 32) as u32;
@@ -4054,6 +4058,13 @@ fn handle_input(message: &sys::Message) {
 // ---------------------------------------------------------------------------
 // Window metadata
 // ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn install_theme(index: u64, accent: usize) {
+    let mut resolved = theme::resolved(index, accent);
+    resolved = resolved.scaled(scale::percent());
+    *th_mut() = resolved;
+}
 
 fn apply_meta_snapshot() {
     let s = st();
@@ -4200,6 +4211,7 @@ fn apply_meta_snapshot() {
     let _ = send_update_rect(SURF_TASKBAR, Rect::new(0, 0, surf.w, surf.h));
 }
 
+#[inline(never)]
 fn handle_state_message(message: &sys::Message) {
     let arg0 = message.arg0;
     let count = ((arg0 >> 48) & 0xff) as u8;
@@ -4260,6 +4272,7 @@ fn handle_state_message(message: &sys::Message) {
     }
 }
 
+#[inline(never)]
 fn handle_notify_message(message: &sys::Message) {
     let lengths = message.arg0;
     let title_len = (lengths & 0xff) as usize;
@@ -4317,8 +4330,9 @@ fn handle_notify_message(message: &sys::Message) {
     add_notif(&title[..tl], &body[..bl]);
 }
 
+#[inline(never)]
 fn apply_theme(index: u64, accent: usize, _wallpaper_mode: u64, _wallpaper_colour: u32) {
-    *th_mut() = theme::resolved(index, accent).scaled(scale::percent());
+    install_theme(index, accent);
     // SAFETY: single-threaded shell process.
     unsafe {
         *core::ptr::addr_of_mut!(SHELL_THEME_INDEX) = index;
@@ -4460,7 +4474,7 @@ pub extern "C" fn user_main(_case: u64) -> ! {
                         wallpaper: message.arg4 as u32,
                     };
                     settings_core::log_source(put, b"shell", (packed >> 16) & 1 != 0, &loaded);
-                    *th_mut() = loaded.resolved_theme().scaled(scale::percent());
+                    install_theme(loaded.theme, loaded.accent);
                     // SAFETY: single-threaded shell process.
                     unsafe {
                         *core::ptr::addr_of_mut!(SHELL_THEME_INDEX) = loaded.theme;

@@ -30,6 +30,8 @@ use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::icons;
 use ui::scale;
+use ui::text;
+use ui::ui_font_loader;
 use ui::theme::{self, Theme};
 use ui::widgets::{
     Button, ButtonState, ContextMenu, TextField, MENU_KEY_ACTIVATE, MENU_KEY_CONSUMED,
@@ -559,6 +561,27 @@ static mut CONFIRM_NAME: [u8; MAX_NAME] = [0; MAX_NAME];
 static mut CONFIRM_ENTRY: Entry = Entry::EMPTY;
 static mut CONFIRM_REC: RecycleRec = RecycleRec::EMPTY;
 static mut LOG_BUF: [u8; 512] = [0; 512];
+static mut THEME: Theme = theme::DARK;
+
+#[inline(never)]
+fn init_theme() {
+    let resolved = theme::DARK.scaled(scale::percent());
+    // SAFETY: single-threaded user process; written once at startup.
+    unsafe {
+        *core::ptr::addr_of_mut!(THEME) = resolved;
+    }
+}
+
+fn theme_ref() -> &'static Theme {
+    // SAFETY: single-threaded user process; initialised before drawing.
+    unsafe { &*core::ptr::addr_of!(THEME) }
+}
+
+fn theme_mut() -> &'static mut Theme {
+    // SAFETY: single-threaded user process; only the app main loop mutates it.
+    unsafe { &mut *core::ptr::addr_of_mut!(THEME) }
+}
+
 static mut LOG_LEN: usize = 0;
 static mut CLOSE_REQUESTED: bool = false;
 static mut SEARCH_LOG_PENDING: bool = false;
@@ -5074,7 +5097,7 @@ fn handle_input(message: &sys::Message) -> u8 {
 // ---------------------------------------------------------------------------
 
 fn text_y(rect: Rect, scale: i64) -> i64 {
-    rect.y + (rect.h - font::CELL_HEIGHT * scale) / 2
+    rect.y + (rect.h - text::line_height(scale)) / 2
 }
 
 fn draw_button(
@@ -5151,14 +5174,14 @@ fn draw_cmd_button(
     let body_scale = theme.font_scale_body;
     let icon_px = p(16);
     let gap = p(2);
-    let text_w = font::text_width(font, label, body_scale);
+    let text_w = text::text_width(font, label, body_scale);
     let total = icon_px + gap + text_w;
     let start_x = rect.x + ((rect.w - total) / 2).max(p(2));
     let icon_y = rect.y + (rect.h - icon_px) / 2;
     draw_cmd_icon(canvas, theme, start_x, icon_y, icon_id, color);
-    let ty = rect.y + (rect.h - font::CELL_HEIGHT * body_scale) / 2;
+    let ty = rect.y + (rect.h - text::line_height(body_scale)) / 2;
     let clip = Rect::new(rect.x + p(2), rect.y, rect.w - p(4), rect.h);
-    font::draw_text_clipped(
+    text::draw_text_clipped(
         canvas,
         font,
         start_x + icon_px + gap,
@@ -5206,7 +5229,7 @@ fn draw_toolbar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
             theme.color_border,
         );
         let clip = Rect::new(crumb.x + p(6), crumb.y, crumb.w - p(12), crumb.h);
-        font::draw_text_clipped(
+        text::draw_text_clipped(
             canvas,
             font,
             crumb.x + p(8),
@@ -5358,7 +5381,7 @@ fn draw_side_item(
     let icon_size = 16i64;
     let gap = p(6);
     let body_scale = theme.font_scale_body;
-    let width = font::text_width(font, label, body_scale);
+    let width = text::text_width(font, label, body_scale);
     let icon_px = p(icon_size);
     let total = icon_px + gap + width;
     let start_x = rect.x + (rect.w - total) / 2;
@@ -5380,7 +5403,7 @@ fn draw_side_item(
             draw_folder_shape(canvas, start_x, icon_y, p(icon_size), color);
         }
     }
-    font::draw_text(
+    text::draw_text(
         canvas,
         font,
         start_x + icon_px + gap,
@@ -5410,7 +5433,7 @@ fn draw_sidebar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
         theme.radius_md,
         theme.color_border,
     );
-    font::draw_text(
+    text::draw_text(
         canvas,
         font,
         p(18),
@@ -5561,15 +5584,15 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         header_h() - p(1),
         theme.color_surface_alt,
     );
-    let header_y = list_y() + (header_h() - font::CELL_HEIGHT * body_scale) / 2;
+    let header_y = list_y() + (header_h() - text::line_height(body_scale)) / 2;
     if state.view_mode == 0 {
-        font::draw_text(canvas, font, p(136), header_y, b"Name", body_scale, theme.color_text_muted);
-        font::draw_text(canvas, font, p(236), header_y, b"Type", body_scale, theme.color_text_muted);
-        font::draw_text(canvas, font, p(296), header_y, b"Date modified", body_scale, theme.color_text_muted);
-        let size_w = font::text_width(font, b"Size", body_scale);
-        font::draw_text(canvas, font, p(500) - size_w, header_y, b"Size", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, p(136), header_y, b"Name", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, p(236), header_y, b"Type", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, p(296), header_y, b"Date modified", body_scale, theme.color_text_muted);
+        let size_w = text::text_width(font, b"Size", body_scale);
+        text::draw_text(canvas, font, p(500) - size_w, header_y, b"Size", body_scale, theme.color_text_muted);
     } else {
-        font::draw_text(canvas, font, p(136), header_y, b"Name", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, p(136), header_y, b"Name", body_scale, theme.color_text_muted);
     }
     canvas.fill_rect(list_x() + p(1), list_y() + header_h(), list_w() - p(2), p(1), theme.color_border);
 
@@ -5595,7 +5618,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         } else {
             theme.color_text
         };
-        let ty = y + (row_h() - font::CELL_HEIGHT * body_scale) / 2;
+        let ty = y + (row_h() - text::line_height(body_scale)) / 2;
         draw_file_icon(
             canvas,
             theme,
@@ -5606,7 +5629,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             entry.is_dir,
         );
         if state.view_mode == 0 {
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 p(136),
@@ -5616,7 +5639,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
                 text_color,
                 Rect::new(p(136), y, p(96), row_h()),
             );
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 p(236),
@@ -5628,7 +5651,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             );
             let mut date_buf = [0u8; 24];
             let date_len = format_dos_datetime(entry.modified_dos, &mut date_buf);
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 p(296),
@@ -5640,9 +5663,9 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             );
             let mut size_buf = [0u8; 32];
             let size_len = entry_size_text(&entry, &mut size_buf);
-            let width = font::text_width(font, &size_buf[..size_len], body_scale);
+            let width = text::text_width(font, &size_buf[..size_len], body_scale);
             let sx = p(500) - width;
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 sx,
@@ -5653,7 +5676,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
                 Rect::new(p(452), y, p(48), row_h()),
             );
         } else {
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 p(136),
@@ -5704,9 +5727,9 @@ fn draw_status(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         len += 1;
         index += 1;
     }
-    font::draw_text(canvas, font, p(18), ty, &count_buf[..len], body_scale, theme.color_text);
+    text::draw_text(canvas, font, p(18), ty, &count_buf[..len], body_scale, theme.color_text);
     if state.status_len != 0 {
-        font::draw_text_clipped(
+        text::draw_text_clipped(
             canvas,
             font,
             p(98),
@@ -5782,9 +5805,9 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
     let heading_scale = theme.font_scale_heading;
     let body_scale = theme.font_scale_body;
     if state.copy_active && state.prompt == P_NONE {
-        font::draw_text(canvas, font, p(96), p(122), b"Copying", heading_scale, theme.color_text);
+        text::draw_text(canvas, font, p(96), p(122), b"Copying", heading_scale, theme.color_text);
         let dest = &state.copy_dest_name[..state.copy_dest_name_len];
-        font::draw_text_clipped(
+        text::draw_text_clipped(
             canvas,
             font,
             p(96),
@@ -5817,7 +5840,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             }
             len += size_text(state.copy_total, &mut info[len..]);
         }
-        font::draw_text(canvas, font, p(96), p(202), &info[..len], body_scale, theme.color_text);
+        text::draw_text(canvas, font, p(96), p(202), &info[..len], body_scale, theme.color_text);
         draw_button(
             canvas, font, theme, state, BTN_CANCEL, modal_cancel_rect(), b"Cancel", true,
         );
@@ -5826,14 +5849,14 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
 
     if prompt == P_PROPERTIES {
         let props = props_rect();
-        font::draw_text(canvas, font, props.x + p(24), props.y + p(16), b"Properties", heading_scale, theme.color_text);
+        text::draw_text(canvas, font, props.x + p(24), props.y + p(16), b"Properties", heading_scale, theme.color_text);
         let lx = props.x + p(24);
         let clip = Rect::new(lx, props.y + p(40), props.w - p(48), p(16));
         let mut line = [0u8; 320];
         let mut len = props_line(b"Name: ", &state.props_name[..state.props_name_len], &mut line);
-        font::draw_text_clipped(canvas, font, lx, props.y + p(48), &line[..len], body_scale, theme.color_text, clip);
+        text::draw_text_clipped(canvas, font, lx, props.y + p(48), &line[..len], body_scale, theme.color_text, clip);
         len = props_line(b"Type: ", &state.props_type[..state.props_type_len], &mut line);
-        font::draw_text_clipped(canvas, font, lx, props.y + p(64), &line[..len], body_scale, theme.color_text, clip);
+        text::draw_text_clipped(canvas, font, lx, props.y + p(64), &line[..len], body_scale, theme.color_text, clip);
         let mut size_buf = [0u8; 32];
         let mut size_text_buf = [0u8; 64];
         let size_len = size_text(state.props_size, &mut size_buf[..]);
@@ -5866,15 +5889,15 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             size_text_buf[s_len] = b')';
             s_len += 1;
         }
-        font::draw_text_clipped(canvas, font, lx, props.y + p(80), &size_text_buf[..s_len], body_scale, theme.color_text, clip);
+        text::draw_text_clipped(canvas, font, lx, props.y + p(80), &size_text_buf[..s_len], body_scale, theme.color_text, clip);
         len = props_line(b"Location: ", &state.props_location[..state.props_location_len], &mut line);
-        font::draw_text_clipped(canvas, font, lx, props.y + p(96), &line[..len], body_scale, theme.color_text, clip);
+        text::draw_text_clipped(canvas, font, lx, props.y + p(96), &line[..len], body_scale, theme.color_text, clip);
         len = props_line(b"Created: ", &state.props_created[..state.props_created_len], &mut line);
-        font::draw_text_clipped(canvas, font, lx, props.y + p(112), &line[..len], body_scale, theme.color_text, clip);
+        text::draw_text_clipped(canvas, font, lx, props.y + p(112), &line[..len], body_scale, theme.color_text, clip);
         len = props_line(b"Modified: ", &state.props_modified[..state.props_modified_len], &mut line);
-        font::draw_text_clipped(canvas, font, lx, props.y + p(128), &line[..len], body_scale, theme.color_text, clip);
+        text::draw_text_clipped(canvas, font, lx, props.y + p(128), &line[..len], body_scale, theme.color_text, clip);
         len = props_line(b"Accessed: ", &state.props_accessed[..state.props_accessed_len], &mut line);
-        font::draw_text_clipped(canvas, font, lx, props.y + p(144), &line[..len], body_scale, theme.color_text, clip);
+        text::draw_text_clipped(canvas, font, lx, props.y + p(144), &line[..len], body_scale, theme.color_text, clip);
         draw_button(
             canvas, font, theme, state, BTN_CONFIRM, modal_confirm_rect(), b"OK", true,
         );
@@ -5884,9 +5907,9 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         return;
     }
 
-    font::draw_text(canvas, font, p(96), p(122), modal_title(prompt), heading_scale, theme.color_text);
+    text::draw_text(canvas, font, p(96), p(122), modal_title(prompt), heading_scale, theme.color_text);
     if prompt == P_CLOSE {
-        font::draw_text_clipped(
+        text::draw_text_clipped(
             canvas,
             font,
             p(96),
@@ -5896,7 +5919,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             theme.color_text,
             Rect::new(p(96), p(158), p(320), p(22)),
         );
-        font::draw_text(
+        text::draw_text(
             canvas,
             font,
             p(96),
@@ -5938,7 +5961,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
                 len += 1;
             }
         }
-        font::draw_text_clipped(
+        text::draw_text_clipped(
             canvas,
             font,
             p(96),
@@ -5948,7 +5971,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             theme.color_text,
             Rect::new(p(96), p(162), p(320), p(22)),
         );
-        font::draw_text(
+        text::draw_text(
             canvas,
             font,
             p(96),
@@ -5962,7 +5985,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             theme.color_text_muted,
         );
     } else if prompt == P_EMPTY {
-        font::draw_text_clipped(
+        text::draw_text_clipped(
             canvas,
             font,
             p(96),
@@ -5972,7 +5995,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             theme.color_text,
             Rect::new(p(96), p(158), p(320), p(22)),
         );
-        font::draw_text(
+        text::draw_text(
             canvas,
             font,
             p(96),
@@ -5982,7 +6005,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             theme.color_text_muted,
         );
     } else {
-        font::draw_text(
+        text::draw_text(
             canvas,
             font,
             p(96),
@@ -6150,8 +6173,31 @@ fn close_now(client: &mut WindowClient) -> ! {
     sys::exit(0);
 }
 
+fn log_ui_font() {
+    let info = ui_font_loader::init();
+    log_begin();
+    put(b"ui-font path=");
+    put(ui_font_loader::PATH);
+    put(b" status=");
+    put(info.status.as_bytes());
+    put(b" reason=");
+    put(info.reason.as_bytes());
+    put(b" source=");
+    put(info.source.as_bytes());
+    put(b" bytes=");
+    put_u64(info.bytes as u64);
+    put(b" atlases=");
+    put_u64(info.atlases as u64);
+    put(b" glyphs=");
+    put_u64(info.glyphs as u64);
+    put(b"
+
+");
+}
+
 fn run_files() -> ! {
     scale::set_percent(scale::from_sysinfo());
+    log_ui_font();
     let mut client = match WindowClient::create(
         WINDOW_ID,
         p(WIN_X),
@@ -6173,7 +6219,7 @@ fn run_files() -> ! {
     let font = font::embedded_font();
     *file_icons_mut() = icons::embedded();
     log_icons();
-    let mut theme = theme::DARK.scaled(scale::percent());
+    init_theme();
     {
         let s = st();
         s.path.bytes[..5].copy_from_slice(b"/disk");
@@ -6189,7 +6235,7 @@ fn run_files() -> ! {
     {
         let state = st();
         let mut canvas = client.canvas();
-        draw_all(&mut canvas, &font, &theme, state);
+        draw_all(&mut canvas, &font, theme_ref(), state);
     }
     let mut damage = DamageList::new();
     damage.add(Rect::new(0, 0, win_w(), win_h()));
@@ -6250,7 +6296,7 @@ fn run_files() -> ! {
         }
         if got_message {
             client.drain_pending(Some(&first), &mut |message| {
-                let bits = dispatch_message(&client, &mut theme, message);
+                let bits = dispatch_message(&client, theme_mut(), message);
                 if bits & D_ACK != 0 {
                     awaiting_ack = false;
                 } else {
@@ -6275,7 +6321,7 @@ fn run_files() -> ! {
             log_search();
         }
         if dirty != 0 && !awaiting_ack {
-            redraw(&mut client, &font, &theme, dirty);
+            redraw(&mut client, &font, theme_ref(), dirty);
             dirty = 0;
             awaiting_ack = true;
         }

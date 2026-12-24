@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4V1 M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -168,6 +168,7 @@ Gate names in run order:
   M4F         tickless idle and display scaling
   M4F-STRESS  tickless idle and input/wake stress
   ENABLERS    M4V visual enablers: PAT WC, clock/pacing, anon memory, resolution profiles
+  M4V1        UI font FFFONT2 parser, fixtures, runtime load and console fallback
   M4I         Editor app
   M4J         desktop usability
   M4K         Settings app
@@ -2337,6 +2338,40 @@ echo ""
 echo "M4L3 GATE: PASS (Terminal runs /disk/bin programs over pipes, Ctrl+C kills ping -t, close kills and reaps the child with no leaks, failing spawn closes four pipe ends, and the network tray icon, tooltip and Quick Settings tile show connected/no-link/no-IP states)"
 echo ""
 echo "M4L2: PASS (input coalescing and Files parity fixes)"
+
+# @@GATE: M4V1
+# M4V-1 UI font: FFFONT2 host parser/fixtures, build wiring, runtime
+# map_anon load and missing-font console fallback in Files.
+echo ""
+echo "== M4V-1 UI font gate: host parser, malformed fixtures and specimen =="
+if ! python scripts/ui_font_check.py; then
+    echo "M4V1 GATE: FAIL (ui_font_check.py)"
+    exit 1
+fi
+echo ""
+echo "== M4V-1 UI font gate: build user programs and desktop image =="
+if ! ./scripts/build-user.sh; then
+    echo "M4V1 GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4V1 GATE: FAIL (desktop image build)"
+    exit 1
+fi
+for mode in valid missing; do
+    echo ""
+    echo "== M4V-1 UI font gate: runtime mode=$mode =="
+    python -u scripts/m4v1_test.py         --mode "$mode"         --image build/forgeframe-desktop.img         --memory 256M         --resolution 1280x800         --log-prefix "$RUN_DIR/m4v1-gate"         --png-prefix "$RUN_DIR/screenshots/m4v1-gate"         --scratch "$RUN_DIR/m4v1-gate-$mode.img"         --capture "$RUN_DIR/screenshots/m4v1-gate/files-$mode.png"         --timeout 300
+    if [[ $? -ne 0 ]]; then
+        echo ""
+        echo "M4V1 GATE: FAIL in mode=$mode (see $RUN_DIR/m4v1-gate-$mode.log and $RUN_DIR/screenshots/m4v1-gate/)"
+        exit 1
+    fi
+done
+echo ""
+echo "M4V1 GATE: PASS (FFFONT2 parser and 25 malformed fixtures; blob 2,486,577 bytes 28 atlases 192 glyphs; Files loads via map_anon and logs ui-font status=ok; missing font falls back to console-font with ui-font-missing; settled anti-aliased Files screenshot; Files /disk has bin, docs, system)"
+echo "M4V1: PASS (UI font FFFONT2 build, parser, fixtures, runtime load and fallback)"
+echo ""
 
 # @@GATE: M4H
 # M4H: window close protocol, Terminal app, Files close confirmation and the

@@ -1,7 +1,8 @@
 # Forgeframe typography
 
-Status: console bitmap font implemented; vector font plans are planned for
-M4D and later. This document adds no GUI code.
+Status: console bitmap font implemented; Forgeframe Sans UI atlases
+(FFFONT2, M4V-1) implemented from Inter 4.1; vector outline redesign plans
+remain for M4D and later.
 
 ## Family
 
@@ -13,8 +14,10 @@ Forgeframe uses one type family across the system:
 - **Forgeframe Mono** only for the planned vector CLI and terminal font, a
   custom Iosevka build planned for M4D. Do not use this name for the bitmap
   face.
-- **Forgeframe Sans** for the GUI shell, apps and UI controls. It is a
-  derivative of an OFL-licensed base, planned for M4D or later.
+- **Forgeframe Sans** for the GUI shell, apps and UI controls: a proportional
+  UI face built from the OFL-licensed Inter 4.1 base (no Reserved Font Name),
+  rasterised at build time into FFFONT2 coverage atlases (M4V-1). The
+  console face stays the Terminal font and the UI fallback.
 
 All Forgeframe fonts are licensed **SIL Open Font License 1.1 (OFL-1.1)** with
 Reserved Font Name **"Forgeframe"** (`fonts/OFL.txt`). The font licence is separate from
@@ -269,6 +272,94 @@ from either font would need explicit maintainer approval, the upstream
 notice/licence and a new name (Forgeframe's OFL-1.1 RFN "Forgeframe" also
 forbids reusing that name on modified versions).
 
+## Forgeframe Sans UI font (FFFONT2, implemented M4V-1)
+
+The M4V-1 UI font uses the approved base **Inter 4.1** (Regular 400 and
+SemiBold 600). Inter is copyright (c) 2016 The Inter Project Authors
+(<https://github.com/rsms/inter>) under **OFL-1.1 with no Reserved Font
+Name**. The unmodified upstream TTF sources and full licence are pinned in
+`fonts/ui/Inter-Regular.ttf`, `fonts/ui/Inter-SemiBold.ttf` and
+`fonts/ui/Inter-LICENSE.txt`; hashes are recorded in
+[`dependencies.md`](dependencies.md). No Microsoft font is used, and the
+console bitmap face remains the Terminal font (Terminal does not load the UI
+font). The later Forgeframe Sans outline redesign list below remains a
+future task; the M4V-1 system name for the compiled UI atlases is Forgeframe
+Sans and credits the Inter source.
+
+### Format FFFONT2
+
+`scripts/ui_font_asset.py` uses host-only Pillow 12.3.0 and fonttools 4.66.0
+(approved build tools, nothing runs in Forgeframe) to rasterise Inter into one
+compact blob, `build/generated/ui_font.fffont` (2,486,577 bytes, sha256
+`7c88fba75232296892c54ca99ddf7da4c72abda1bee654e5cc75e6b8b94f04ba`), staged
+at `/disk/system/fonts/forgeframe-sans.fffont`. All integers are
+little-endian:
+
+- 64-byte file header: magic `"FFFONT2 "`, version 2, flags 0, header bytes
+  64, atlas count (28), glyph count (192), fallback index, style count (2),
+  size count (14), total bytes, code/style/size/atlas table offsets and
+  lengths.
+- Code table: 192 sorted u32 code points — printable ASCII `0x20..0x7E`,
+  Latin-1 `0xA0..0xFF` and `U+FFFD`. Inter 4.1 lacks `U+00AD` and `U+FFFD`;
+  the generator emits `U+00AD` as a blank glyph with zero advance and aliases
+  `U+FFFD` to `?`.
+- Style table: weight u16 (400, 600), flags u16, reserved u32. Size table:
+  u16 physical pixel size. Atlas table: atlas offset, byte length, reserved.
+  Atlases are size-major (`size_index * style_count + style`).
+- 28 atlases for 14 physical sizes (`12, 14, 15, 18, 20, 21, 24, 25, 28, 30,
+  35, 40, 42, 56` px, covering the type ramp at 100/125/150/200 percent) and
+  two styles. Each atlas starts with a 40-byte `ATL2` header (ascent, descent,
+  line height, pixel size, table offsets/lengths, weight class), then 192
+  16-byte glyph descriptors (`<IHhhBBI`: data offset relative to the atlas,
+  advance in quarter-pixels, x/y offset from baseline, width, height, reserved)
+  and tight 8-bit coverage pixels (row-major, one byte per pixel), followed by
+  sorted 6-byte kerning entries (`<HHh`: left index, right index, delta in
+  quarter-pixels; 116,955 pairs from the Inter GPOS table).
+
+### Untrusted parsing and fallback
+
+`user/src/ui/ui_font.rs` parses the blob as untrusted input in user space:
+every offset, count, sorted order, descriptor bound, pixel rectangle,
+kerning index and atlas overlap is checked before use. Stable failure reasons
+are `font2-truncated`, `font2-bad-magic`, `font2-bad-version`,
+`font2-bad-header`, `font2-bad-total`, `font2-bad-count`, `font2-bad-table`,
+`font2-bad-codes`, `font2-bad-styles`, `font2-bad-sizes`, `font2-bad-atlas`,
+`font2-bad-glyph`, `font2-bad-kerning` and `font2-overlap`. The 25 malformed
+fixtures in `fonts/ui/fixtures/` (manifest `manifest.txt`) cover each check;
+`scripts/ui_font_check.py` independently decodes the blob in Python, compiles
+and runs `scripts/ui_font_parser_harness.rs` against the valid blob and every
+fixture, and checks `fonts/ui/specimen.png`.
+
+`user/src/ui/ui_font_loader.rs` loads the font at app startup (File Manager is
+the first app to call `ui_font_loader::init()`): it stats the file, rejects
+empty or over-3 MiB files, reads it into anonymous pages from `sys::map_anon` in 4 KiB chunks
+(the kernel VFS read limit; a static 2.5 MiB buffer would exceed the 512 KiB
+user image limit), parses, and unmaps on failure. If `map_anon` is unavailable it falls back to the
+console font with reason `ui-font-map-failed`. It
+logs `FORGEFRAME: m4e files ui-font path=... status=ok reason=ok
+source=map-anon bytes=2486577 atlases=28 glyphs=192`; on a missing or invalid
+file it records `status=fallback reason=<reason> source=console-font` and all
+text draws through `ui::text` use Forgeframe Console. Other apps still draw
+with the console font through `ui::text` fallback paths and will adopt the UI
+font when they load it in Part C. Terminal deliberately never loads it.
+
+### Rendering and specimen
+
+`ui::text` selects the atlas for the active display percentage and type role
+(Caption 12, Body 14, Body Strong 14 SemiBold, Subtitle 20, Title 28 logical
+px), using physical sizes `px(size)`. Glyph coverage is blended through a
+gamma-corrected table (`gamma = 2.0`, 256-entry encode/decode lookup) with no
+subpixel RGB colour. Advance and kerning units are quarter-pixels and widths
+are integer. Line height is the atlas ascent plus descent (15/18/25/35 px at
+100 percent). `fonts/ui/specimen.png` renders every physical size, both
+weights, in light and dark panels; `fonts/ui/files-before-after.png` compares
+Files with the console font and with the FFFONT2 UI font. The user stack is
+4 KiB, so the `ui::text` wrappers are inlined on the console fast path and
+the parser keeps large tables in the mapped blob, re-reads earlier atlas
+directory entries instead of using stack arrays, and the loader and parser are
+kept out of app main stack frames (`#[inline(never)]`). The loader reads the
+file in 4 KiB chunks, matching the kernel VFS read limit.
+
 ## Forgeframe Mono vector plan (M4D)
 
 Base: **Iosevka** by Renzhi Li (Belleve Invis), <https://github.com/be5invis/Iosevka>.
@@ -371,6 +462,7 @@ redesigned glyphs do not look isolated. Keep the result under `fonts/OFL.txt`
 - Fonts and font sources in `fonts/`: **OFL-1.1 with Reserved Font Name
   "Forgeframe"** (`fonts/OFL.txt`). Do not use the reserved name for modified
   versions unless written permission is granted.
-- Upstream base copyright notices stay with the derivative files when the
-  vector fonts are added (Iosevka for Forgeframe Mono; Inter for Forgeframe
-  Sans). `docs/dependencies.md` records them.
+- Upstream base copyright notices stay with the derivative files (Iosevka
+  for the planned Forgeframe Mono; Inter 4.1 for the implemented Forgeframe
+  Sans UI atlases; see `fonts/ui/Inter-LICENSE.txt`). `docs/dependencies.md`
+  records versions, hashes and licences.

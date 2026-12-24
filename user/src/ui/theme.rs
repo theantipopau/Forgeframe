@@ -34,9 +34,9 @@ pub struct Stroke {
 /// A soft neutral-black shadow token. `dy` is downward, `blur` is the falloff.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Shadow {
-    pub dx: i64,
-    pub dy: i64,
-    pub blur: i64,
+    pub dx: i16,
+    pub dy: i16,
+    pub blur: i16,
     pub alpha: u8,
 }
 
@@ -57,8 +57,8 @@ pub const MOTION_LEAVE: MotionCurve = MotionCurve { x1: 700, y1: 0, x2: 1000, y2
 /// One step in the UI type ramp, in logical pixels.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct TypeToken {
-    pub size_px: i64,
-    pub line_height_px: i64,
+    pub size_px: i16,
+    pub line_height_px: i16,
     pub weight: u16,
 }
 
@@ -73,11 +73,11 @@ pub struct TypeRamp {
 }
 
 pub const TYPE_RAMP: TypeRamp = TypeRamp {
-    caption: TypeToken { size_px: 12, line_height_px: 16, weight: WEIGHT_REGULAR },
-    body: TypeToken { size_px: 14, line_height_px: 20, weight: WEIGHT_REGULAR },
-    body_strong: TypeToken { size_px: 14, line_height_px: 20, weight: WEIGHT_SEMIBOLD },
-    subtitle: TypeToken { size_px: 20, line_height_px: 28, weight: WEIGHT_SEMIBOLD },
-    title: TypeToken { size_px: 28, line_height_px: 36, weight: WEIGHT_SEMIBOLD },
+    caption: TypeToken { size_px: 12, line_height_px: 15, weight: WEIGHT_REGULAR },
+    body: TypeToken { size_px: 14, line_height_px: 18, weight: WEIGHT_REGULAR },
+    body_strong: TypeToken { size_px: 14, line_height_px: 18, weight: WEIGHT_SEMIBOLD },
+    subtitle: TypeToken { size_px: 20, line_height_px: 25, weight: WEIGHT_SEMIBOLD },
+    title: TypeToken { size_px: 28, line_height_px: 35, weight: WEIGHT_SEMIBOLD },
 };
 
 pub const ELEVATION_FLAT: Shadow = Shadow { dx: 0, dy: 0, blur: 0, alpha: 0 };
@@ -201,14 +201,14 @@ impl Theme {
     pub fn scaled(&self, percent: i64) -> Theme {
         let px = |value: i64| scale::px_at(value, percent);
         let token = |t: TypeToken| TypeToken {
-            size_px: px(t.size_px),
-            line_height_px: px(t.line_height_px),
+            size_px: px(t.size_px as i64) as i16,
+            line_height_px: px(t.line_height_px as i64) as i16,
             weight: t.weight,
         };
         let shadow = |s: Shadow| Shadow {
-            dx: px(s.dx),
-            dy: px(s.dy),
-            blur: px(s.blur),
+            dx: px(s.dx as i64) as i16,
+            dy: px(s.dy as i64) as i16,
+            blur: px(s.blur as i64) as i16,
             alpha: s.alpha,
         };
         Theme {

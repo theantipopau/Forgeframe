@@ -5,7 +5,8 @@
 //! code works for every Forgeframe app.
 
 use super::draw::{Canvas, Color, Rect};
-use super::font::{self, Font};
+use super::font::Font;
+use super::text;
 use super::scale;
 use super::theme::Theme;
 
@@ -126,7 +127,7 @@ impl Label {
         );
         let old = canvas.clip();
         canvas.set_clip(self.rect);
-        font::draw_text(canvas, font, self.rect.x, self.rect.y, text, scale, color);
+        text::draw_text(canvas, font, self.rect.x, self.rect.y, text, scale, color);
         canvas.set_clip(old);
     }
 }
@@ -211,12 +212,12 @@ impl Button {
             );
         }
         let scale = theme.font_scale_body;
-        let text_w = font::text_width(font, self.label(), scale);
+        let text_w = text::text_width(font, self.label(), scale);
         let tx = self.rect.x + (self.rect.w - text_w) / 2;
-        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let ty = self.rect.y + (self.rect.h - text::line_height(scale)) / 2;
         let old = canvas.clip();
         canvas.set_clip(self.rect);
-        font::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
+        text::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
         canvas.set_clip(old);
     }
 
@@ -265,12 +266,12 @@ impl Button {
             );
         }
         let scale = theme.font_scale_body;
-        let text_w = font::text_width(font, self.label(), scale);
+        let text_w = text::text_width(font, self.label(), scale);
         let tx = self.rect.x + (self.rect.w - text_w) / 2;
-        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let ty = self.rect.y + (self.rect.h - text::line_height(scale)) / 2;
         let old = canvas.clip();
         canvas.set_clip(self.rect);
-        font::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
+        text::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
         canvas.set_clip(old);
     }
 }
@@ -337,11 +338,11 @@ impl TextField {
         }
         let scale = theme.font_scale_body;
         let tx = self.rect.x + theme.space_sm;
-        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let ty = self.rect.y + (self.rect.h - text::line_height(scale)) / 2;
         let old = canvas.clip();
         canvas.set_clip(self.rect);
         if self.text.len() == 0 {
-            font::draw_text(
+            text::draw_text(
                 canvas,
                 font,
                 tx,
@@ -351,7 +352,7 @@ impl TextField {
                 theme.color_text_muted,
             );
         } else {
-            font::draw_text(
+            text::draw_text(
                 canvas,
                 font,
                 tx,
@@ -362,12 +363,12 @@ impl TextField {
             );
         }
         if focused {
-            let cursor_x = tx + (self.text.len() as i64) * font::CELL_WIDTH * scale;
+            let cursor_x = tx + text::text_width(font, self.text.as_bytes(), scale);
             canvas.fill_rect(
                 cursor_x,
                 ty,
                 scale::px(2),
-                font::CELL_HEIGHT * scale,
+                text::line_height(scale),
                 theme.color_cursor,
             );
         }
@@ -522,8 +523,8 @@ impl List {
             } else {
                 theme.color_text
             };
-            let text_y = row_y + (row_height - font::CELL_HEIGHT * scale) / 2;
-            font::draw_text(
+            let text_y = row_y + (row_height - text::line_height(scale)) / 2;
+            text::draw_text(
                 canvas,
                 font,
                 row_x + theme.space_sm,
@@ -823,8 +824,8 @@ impl ContextMenu {
             } else {
                 theme.color_text
             };
-            let ty = row_y + (self.row_h - font::CELL_HEIGHT * scale).max(0) / 2;
-            font::draw_text(
+            let ty = row_y + (self.row_h - text::line_height(scale)).max(0) / 2;
+            text::draw_text(
                 canvas,
                 font,
                 r.x + self.label_pad,
@@ -863,10 +864,10 @@ impl TitleBar {
         }
         let scale = theme.font_scale_body;
         let tx = rect.x + scale::px(32);
-        let ty = rect.y + (rect.h - font::CELL_HEIGHT * scale) / 2;
+        let ty = rect.y + (rect.h - text::line_height(scale)) / 2;
         let old = canvas.clip();
         canvas.set_clip(rect);
-        font::draw_text(
+        text::draw_text(
             canvas,
             font,
             tx,

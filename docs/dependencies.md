@@ -14,6 +14,8 @@ installed system-wide.
 | OVMF (edk2 via `rust-osdev/ovmf-prebuilt`) | `edk2-stable202611-r1` (`-bin.tar.xz`, sha256 `b8d88df5e1e8c485b133e704bb8c2bf73b054fb721de6832e8f926319a923554`) | BSD-2-Clause-Patent | UEFI firmware in the VM | `x64/code.fd` (3,653,632 bytes) and `x64/vars.fd` (540,672 bytes) |
 | QEMU for Windows x86_64 | 10.2.0, build `20251224` (`qemu-w64-setup-20251224.exe`, sha512 `f37d9ee8f498879b7ca92a9959d30ce7971f9894f584de574f2ac6f5ba925a7265e9d8556d0f56bc75e4e384fc7cac6baed78a89c2e42cdbef109724f01ec16c`) | GPL-2.0 | Running the VM | `qemu-system-x86_64.exe`, BIOS/VGA ROMs, `isa-debug-exit` |
 | Python | 3.12 (host) | PSF-2.0 | Image builder, logo converter, brand asset renderer, font compiler, icon compiler, smoke test, screenshot tool | `scripts/*.py` need no third-party packages; `scripts/logo_asset.py`, `scripts/brand_asset.py`, `scripts/webp_lossless.py`, `scripts/font_asset.py`, `scripts/font_gap_check.py`, `scripts/font_nearest_match.py`, `scripts/icon_asset.py` and `scripts/icon_check.py` use only the Python standard library (PNG decode, palette/RLE encode, brand SVG-subset parse and 4x-supersample rasterise, PNG/ICO writer, lossless WebP VP8L encoder, brand sheet renderer, glyph-source validation, bitmap compile, PNG specimen/compare/word-check writer, box/block gap check, 16x32-to-8x16 nearest-match check, strict SVG-subset parse and rasterise, FFICON1 compile/fixture writer/sheet renderer and strict decoder/check) |
+| Pillow | 12.3.0 (host only, approved for asset builds) | MIT-CMU (HPND) | Host-only UI font rasterising, specimen and screenshot sheets | `scripts/ui_font_asset.py` uses Pillow/FreeType to rasterise Inter TTF outlines into 8-bit FFFONT2 coverage atlases and writes `fonts/ui/specimen.png`; `scripts/ui_font_check.py` checks the specimen; `scripts/m4v1_screenshots.py` builds the before/after sheet. Nothing from Pillow runs inside Forgeframe. |
+| fonttools | 4.66.0 (host only, approved for asset builds) | MIT | Host-only kerning and font metrics extraction | `scripts/ui_font_asset.py` reads Inter 4.1 GPOS kerning and metrics while building the FFFONT2 blob. Nothing from fonttools runs inside Forgeframe. |
 | 7-Zip | host install | LGPL-2.1-or-later | Unpacking the QEMU installer and the OVMF archive | Never invoked by the kernel or the image itself |
 | Git Bash (MSYS2) | host install | GPL-2.0-or-later | Shell for the scripts | Bash, `curl`, `sha256sum`, `unzip` |
 
@@ -75,12 +77,37 @@ These cost real debugging time, so they are recorded rather than hidden.
   no glyphs were copied or derived (see [`typography.md`](typography.md)).
 - **Forgeframe Mono** (vector, planned M4D) is a custom build of Iosevka
   (OFL-1.1, no Reserved Font Name declared in its `LICENSE.md` checked
-  2026-12-16). **Forgeframe Sans** (vector, planned M4D or later) derives from
-  Inter (OFL-1.1, no Reserved Font Name declared in its `LICENSE.txt` checked
-  2026-12-16); the derivative is named Forgeframe Sans. Pin the upstream
-  release, hashes, full licence text and copyright notices at M4D. No vector
-  font binaries are bundled yet. Plans and base evaluation are in
-  [`typography.md`](typography.md).
+  2026-12-16). No vector font binaries are bundled yet; plans and base
+  evaluation are in [`typography.md`](typography.md).
+- **Forgeframe Sans** (UI bitmap atlases, M4V-1 implemented) is built at host
+  build time from **Inter 4.1** (OFL-1.1, no Reserved Font Name declared in
+  its `LICENSE.txt` checked 2026-12-16), copyright `Copyright (c) 2016 The
+  Inter Project Authors (https://github.com/rsms/inter)`. Upstream source
+  files are pinned unmodified in `fonts/ui/`:
+  - `fonts/ui/Inter-Regular.ttf` (sha256
+    `40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82`)
+  - `fonts/ui/Inter-SemiBold.ttf` (sha256
+    `78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3`)
+  - `fonts/ui/Inter-LICENSE.txt` (upstream OFL-1.1 text, sha256
+    `262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a`)
+  The source archive is Inter 4.1 (`Inter-4.1.zip`, sha256
+  `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`, recorded
+  in the build manifest as `inter_version=4.1`); `fonts/ui/Inter-LICENSE.txt` is shipped
+  with the pinned TTF sources and the compiled atlases remain under
+  `fonts/OFL.txt` (OFL-1.1, RFN "Forgeframe"). The derivative font name
+  used by the system is **Forgeframe Sans**; the display string in UI code
+  and docs credits the Inter source. `scripts/ui_font_asset.py` (host-only
+  Pillow and fonttools) rasterises Regular 400 and SemiBold 600 at 100/125/
+  150/200 percent into FFFONT2 atlases: 192 codes (printable ASCII, Latin-1
+  and U+FFFD), 14 physical sizes, 28 atlases, 116,955 GPOS kerning pairs,
+  stored in `/disk/system/fonts/forgeframe-sans.fffont`. The build output
+  manifest (`build/generated/ui_font.txt`) records the current blob size
+  2,486,577 bytes and sha256
+  `7c88fba75232296892c54ca99ddf7da4c72abda1bee654e5cc75e6b8b94f04ba`.
+  The format, strict untrusted parser (`user/src/ui/ui_font.rs`), 25 malformed
+  fixtures (`fonts/ui/fixtures/`), load-at-startup path with `map_anon` and
+  console fallback, gamma-corrected coverage blending and specimen
+  (`fonts/ui/specimen.png`) are described in [`typography.md`](typography.md).
 - No Microsoft font (Segoe UI, Cascadia or any other) is shipped, embedded or
   copied, and no outline is traced from another font. Cascadia is excluded
   unless its own licence is checked and recorded before use.

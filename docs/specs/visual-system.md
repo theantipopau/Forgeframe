@@ -151,13 +151,15 @@ is defined in `ui::theme` as `Theme::type_ramp` (`TypeRamp`):
 
 | Token | Size | Weight | Line height | Use |
 | --- | --- | --- | --- | --- |
-| `caption` | 12 px | Regular | 16 px | Column headers, metadata, badges, secondary status |
-| `body` | 14 px | Regular | 20 px | Menus, lists, fields, buttons, sidebar, shell labels |
-| `body_strong` | 14 px | SemiBold | 20 px | Emphasis in body text, active labels, selected row heading |
-| `subtitle` | 20 px | SemiBold | 28 px | Dialog titles, section headings, Settings headings |
-| `title` | 28 px | SemiBold | 36 px | Empty-state and page titles, clock in notification flyout |
+| `caption` | 12 px | Regular | 15 px | Column headers, metadata, badges, secondary status |
+| `body` | 14 px | Regular | 18 px | Menus, lists, fields, buttons, sidebar, shell labels |
+| `body_strong` | 14 px | SemiBold | 18 px | Emphasis in body text, active labels, selected row heading |
+| `subtitle` | 20 px | SemiBold | 25 px | Dialog titles, section headings, Settings headings |
+| `title` | 28 px | SemiBold | 35 px | Empty-state and page titles, clock in notification flyout |
 
-- The physical pixel size is `px(size)` at the active display percentage.
+- The physical pixel size is `px(size)` at the active display percentage; the
+  line height is the FFFONT2 atlas ascent plus descent (at 100 percent: 15, 18,
+  25 and 35 px for the four sizes).
   Glyph atlases are pre-rasterised at 12, 15, 18, 24, 14, 18, 21, 28, 20, 25,
   30, 40, 28, 35, 42 and 56 px for 100/125/150/200 percent.
 - The UI font is Forgeframe's FFFONT2 atlas set, loaded from

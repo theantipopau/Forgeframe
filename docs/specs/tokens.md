@@ -175,15 +175,16 @@ contrast, and stays `#e6ebf2` in light until components move to
 
 `ui::theme::TYPE_RAMP` (also `Theme::type_ramp`) defines the five-step
 logical-pixel ramp. Physical sizes are rounded with `ui::scale::px` and
-loaded from the FFFONT2 atlas for that size and weight.
+loaded from the FFFONT2 atlas for that size and weight. Line height is the
+atlas ascent plus descent at 100 percent (`12+3`, `14+4`, `20+5`, `28+7`).
 
 | Token | Logical size | Weight | Line height | Use |
 | --- | --- | --- | --- | --- |
-| `caption` | 12 px | Regular 400 | 16 px | Column headers, metadata, badges |
-| `body` | 14 px | Regular 400 | 20 px | Lists, buttons, fields, sidebar, shell labels |
-| `body_strong` | 14 px | SemiBold 600 | 20 px | Emphasised body text and active labels |
-| `subtitle` | 20 px | SemiBold 600 | 28 px | Dialog and section headings |
-| `title` | 28 px | SemiBold 600 | 36 px | Page and empty-state titles |
+| `caption` | 12 px | Regular 400 | 15 px | Column headers, metadata, badges |
+| `body` | 14 px | Regular 400 | 18 px | Lists, buttons, fields, sidebar, shell labels |
+| `body_strong` | 14 px | SemiBold 600 | 18 px | Emphasised body text and active labels |
+| `subtitle` | 20 px | SemiBold 600 | 25 px | Dialog and section headings |
+| `title` | 28 px | SemiBold 600 | 35 px | Page and empty-state titles |
 
 The console face below stays for Terminal and as the UI fallback when the
 FFFONT2 atlas is missing or invalid.
