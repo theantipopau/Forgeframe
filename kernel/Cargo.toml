@@ -114,6 +114,9 @@ m4f-gate-test = ["qemu-test-exit", "framebuffer-console"]
 # Stabilisation stress gate: 10,000 sleep/wake and input/wake cycles plus
 # 2,000-character QMP typing with mouse motion.
 m4f-stress-test = ["qemu-test-exit", "framebuffer-console"]
+# Milestone 4V visual-enablers gate (PAT framebuffer, high-resolution clock
+# and frame pacing, anonymous memory). Serial-only gate plus desktop profile.
+m4-enablers-test = ["qemu-test-exit", "framebuffer-console"]
 # Milestone 5A gate: FAT32 unlink without a FAT scan plus pipes, stdio
 # redirection and kill. Serial-only; never enable this for hardware.
 m5a-gate-test = ["qemu-test-exit"]

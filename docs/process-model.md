@@ -474,6 +474,22 @@ privileged shortcut.
   `-12` per-process cap, `-11` system cap/window/frame exhaustion. Frames are
   freed on unmap, process exit and fault teardown (the release hook runs
   before the generic process resource release).
+- **Display resolution profiles.** `boot/limine-1080p.conf` and
+  `boot/limine-1440p.conf` use Limine's `resolution:` directive to select
+  1920x1080 and 2560x1440 and pass `forgeframe.resolution=WxH` on the cmdline.
+  The kernel parses `forgeframe.resolution=WxH`, logs
+  `m4v resolution requested=WxH actual=WxH match=yes/no source=cmdline` (or
+  `requested=none ... source=boot-profile` when absent) and leaves the existing
+  scale rule in charge: width < 1600 gives 100 percent, width < 2240 gives 125
+  percent (1920x1080), width < 2880 gives 150 percent (2560x1440), otherwise
+  200 percent. Build with `./scripts/build.sh --desktop-1080p` or
+  `--desktop-1440p`. To change the resolution, edit the `resolution:` line in
+  `boot/limine.conf` (or a profile config) so Limine selects the mode, and
+  update `forgeframe.resolution=WxH` to match; the boot option records and
+  verifies the requested mode against the selected framebuffer. At 2560x1440
+  the compositor renders the wallpaper and 150 percent scale rule, while the
+  full-screen desktop shell surface is still capped at 1920x1080 by the
+  compositor's existing window limit (left for the visual overhaul).
 
 ### M5A pipes, stdio redirection and kill
 

@@ -988,7 +988,7 @@ pub fn init() -> bool {
         feature = "m4a-crash-test",
         feature = "m4b-gate-test",
         feature = "m4d-gate-test",
-        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test",
+        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4-enablers-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test",
         feature = "m6-usb-gate-test"
     ))]
     crate::ipc::init();
@@ -4927,6 +4927,7 @@ pub fn run_for_ticks(ticks: u64) {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
+    feature = "m4-enablers-test",
     feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
 ))]
 pub fn run_until_all_blocked() {
@@ -4943,6 +4944,7 @@ pub fn run_until_all_blocked() {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
+    feature = "m4-enablers-test",
     feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
 ))]
 pub fn gate_terminate_all() {
@@ -4977,9 +4979,9 @@ pub fn gate_next_sleep_deadline() -> Option<u64> {
     next_sleep_deadline()
 }
 
-/// M4F gate helper: terminate one process so a later phase can start another
-/// app without opening a second overlapping window.
-#[cfg(feature = "m4f-gate-test")]
+/// M4F/M4V gate helper: terminate one process so a later phase can start
+/// another app without opening a second overlapping window.
+#[cfg(any(feature = "m4f-gate-test", feature = "m4-enablers-test"))]
 pub fn gate_terminate_pid(pid: u64) {
     if let Some(slot) = slot_for_pid(pid) {
         mark_zombie(

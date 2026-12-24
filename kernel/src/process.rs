@@ -526,6 +526,7 @@ pub static M5B2_ELF: &[u8] = include_bytes!("../../build/user/m5b2.elf");
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
+    feature = "m4-enablers-test",
     feature = "m6-usb-gate-test"
 ))]
 pub static COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/compositor.elf");
@@ -540,8 +541,13 @@ pub static DEMO_ELF: &[u8] = include_bytes!("../../build/user/demo.elf");
 #[cfg(any(feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4f-gate-test"))]
 pub static TOOLKIT_DEMO_ELF: &[u8] = include_bytes!("../../build/user/toolkit-demo.elf");
 /// M4C desktop shell and test client, embedded for desktop and the M4C gate.
-#[cfg(any(feature = "m4a-desktop", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test"))]
+#[cfg(any(feature = "m4a-desktop", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4-enablers-test"))]
 pub static DESKTOP_SHELL_ELF: &[u8] = include_bytes!("../../build/user/shell.elf");
+/// M4V pacing and anonymous-memory probes, embedded only in the enablers gate.
+#[cfg(feature = "m4-enablers-test")]
+pub static M4V_PACE_ELF: &[u8] = include_bytes!("../../build/user/m4v-pace.elf");
+#[cfg(feature = "m4-enablers-test")]
+pub static M4V_ANON_ELF: &[u8] = include_bytes!("../../build/user/m4v-anon.elf");
 /// M4F Files window and sleep probe, embedded only in the M4F gate image.
 #[cfg(feature = "m4f-gate-test")]
 pub static M4F_FILES_ELF: &[u8] = include_bytes!("../../build/user/m4c-files.elf");

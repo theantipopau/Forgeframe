@@ -641,6 +641,64 @@ pub fn scale_override_percent() -> Option<u64> {
     None
 }
 
+/// Parsed `forgeframe.resolution=WxH` boot option.
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum ResolutionOption {
+    Absent,
+    Valid { width: u64, height: u64 },
+    Invalid,
+}
+
+fn parse_resolution_bytes(bytes: &[u8]) -> Option<(u64, u64)> {
+    let mut index = 0usize;
+    let mut width = 0u64;
+    let mut width_digits = 0usize;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        width = width.checked_mul(10)?.checked_add((bytes[index] - b'0') as u64)?;
+        width_digits += 1;
+        if width_digits > 5 {
+            return None;
+        }
+        index += 1;
+    }
+    if width_digits == 0 || index >= bytes.len() || (bytes[index] != b'x' && bytes[index] != b'X') {
+        return None;
+    }
+    index += 1;
+    let mut height = 0u64;
+    let mut height_digits = 0usize;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        height = height.checked_mul(10)?.checked_add((bytes[index] - b'0') as u64)?;
+        height_digits += 1;
+        if height_digits > 5 {
+            return None;
+        }
+        index += 1;
+    }
+    if height_digits == 0 || index != bytes.len() {
+        return None;
+    }
+    if !(320..=4096).contains(&width) || !(200..=4096).contains(&height) {
+        return None;
+    }
+    Some((width, height))
+}
+
+/// Parse `forgeframe.resolution=WxH` from the captured boot command line.
+/// The Limine config `resolution:` directive selects the actual GOP mode; this
+/// option records the requested mode and is checked against the framebuffer.
+#[allow(dead_code)]
+pub fn resolution_option() -> ResolutionOption {
+    match cmdline_value(b"forgeframe.resolution=") {
+        None => ResolutionOption::Absent,
+        Some(value) => match parse_resolution_bytes(value) {
+            Some((width, height)) => ResolutionOption::Valid { width, height },
+            None => ResolutionOption::Invalid,
+        },
+    }
+}
+
 // Layout guards. The bootloader reads and writes these structures by offset, so
 // a field reordering, a missing `repr(C)`, or a changed pointer width would
 // corrupt every field after it without a compile error. These fail the build

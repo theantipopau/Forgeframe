@@ -72,6 +72,8 @@ mod m4e_tests;
 mod m4f_tests;
 #[cfg(feature = "m4f-stress-test")]
 mod m4f_stress_tests;
+#[cfg(feature = "m4-enablers-test")]
+mod m4_enablers_tests;
 #[cfg(feature = "m5a-gate-test")]
 mod m5a_tests;
 #[cfg(feature = "m5b-gate-test")]
@@ -214,6 +216,7 @@ const _: () = {
     let m4e_gate = cfg!(feature = "m4e-gate-test") as u8;
     let m4f_gate = cfg!(feature = "m4f-gate-test") as u8;
     let m4f_stress = cfg!(feature = "m4f-stress-test") as u8;
+    let m4_enablers = cfg!(feature = "m4-enablers-test") as u8;
     let m5a_gate = cfg!(feature = "m5a-gate-test") as u8;
     let m5b_gate = cfg!(feature = "m5b-gate-test") as u8;
     let m5b2_gate = cfg!(feature = "m5b2-gate-test") as u8;
@@ -222,10 +225,10 @@ const _: () = {
     let m6_usb_gate = cfg!(feature = "m6-usb-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8
-        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate);
+        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m4_enablers + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate);
     assert!(
         m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c + m3d + m3e
-            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate
+            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m4_enablers + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate
             <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
@@ -247,6 +250,7 @@ const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
     || cfg!(feature = "m4e-gate-test")
     || cfg!(feature = "m4f-gate-test")
     || cfg!(feature = "m4f-stress-test")
+    || cfg!(feature = "m4-enablers-test")
     || cfg!(feature = "m5a-gate-test")
     || cfg!(feature = "m5b-gate-test")
     || cfg!(feature = "m5b2-gate-test")
@@ -369,6 +373,7 @@ pub extern "C" fn kernel_main() -> ! {
         feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test",
         feature = "m5b-gate-test", feature = "m5b2-gate-test",
         feature = "m4f-stress-test",
+        feature = "m4-enablers-test",
         feature = "m6-usb-gate-test"
     ))]
     kprintln!(
@@ -544,6 +549,28 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     match limine::framebuffer() {
         Some(fb) => {
             display::init(fb.width, fb.height);
+            if M3B_BOOT {
+                match limine::resolution_option() {
+                    limine::ResolutionOption::Valid { width, height } => kprintln!(
+                        "FORGEFRAME: m4v resolution requested={}x{} actual={}x{} match={} source=cmdline rule=limine-resolution-directive",
+                        width,
+                        height,
+                        fb.width,
+                        fb.height,
+                        if width == fb.width && height == fb.height { "yes" } else { "no" }
+                    ),
+                    limine::ResolutionOption::Absent => kprintln!(
+                        "FORGEFRAME: m4v resolution requested=none actual={}x{} match=yes source=boot-profile rule=limine-resolution-directive",
+                        fb.width,
+                        fb.height
+                    ),
+                    limine::ResolutionOption::Invalid => kprintln!(
+                        "FORGEFRAME: m4v resolution requested=invalid actual={}x{} action=use-actual-mode source=cmdline rule=limine-resolution-directive",
+                        fb.width,
+                        fb.height
+                    ),
+                }
+            }
             kprintln!(
                 "FORGEFRAME: framebuffer {}x{} pitch={} bpp={} memory_model={} r:{}@{} g:{}@{} b:{}@{}",
                 fb.width,
@@ -807,6 +834,7 @@ fn m3b_init() -> Result<(), &'static str> {
         || cfg!(feature = "m4e-gate-test")
         || cfg!(feature = "m4f-gate-test")
         || cfg!(feature = "m4f-stress-test")
+        || cfg!(feature = "m4-enablers-test")
         || cfg!(feature = "m6-usb-gate-test");
     // Probe the i8042 with bounded timeouts. Machines without it (or with a
     // silent controller) continue USB-only instead of waiting forever.
@@ -1051,6 +1079,11 @@ fn run_exception_test() {
     m4f_stress_tests::run_gate()
 }
 
+#[cfg(feature = "m4-enablers-test")]
+fn run_exception_test() {
+    m4_enablers_tests::run_gate()
+}
+
 #[cfg(feature = "m5a-gate-test")]
 fn run_exception_test() {
     m5a_tests::run_gate()
@@ -1130,6 +1163,7 @@ fn run_exception_test() {
     feature = "m5c-gate-test",
     feature = "m5p-gate-test",
     feature = "m4f-stress-test",
+    feature = "m4-enablers-test",
     feature = "m6-usb-gate-test"
 )))]
 fn run_exception_test() {}

@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS M4I M4J M4K M4L M4L2 M4H M5A M5B M5B2 M5C M5P M6 DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4H M5A M5B M5B2 M5C M5P M6 DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -167,6 +167,7 @@ Gate names in run order:
   M4E         Files app and window cap
   M4F         tickless idle and display scaling
   M4F-STRESS  tickless idle and input/wake stress
+  ENABLERS    M4V visual enablers: PAT WC, clock/pacing, anon memory, resolution profiles
   M4I         Editor app
   M4J         desktop usability
   M4K         Settings app
@@ -2104,6 +2105,45 @@ if [[ $? -ne 0 ]]; then
 fi
 echo ""
 echo "M4F STRESS GATE: PASS (tickless sleep/wake and input/wake stress plus exact 2,000-character QMP text with mouse motion)"
+
+# ---------------------------------------------------------------------------
+# @@GATE: ENABLERS
+# M4V visual enablers gate: PAT write-combining framebuffer and copy benchmark,
+# clock_ns source and 120-frame pacing probe, anonymous memory caps/release,
+# 10-second idle timer IRQ count, and the 1920x1080 and 2560x1440 boot profiles.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4V enablers gate: build the gate image and the 1920x1080 and 2560x1440 profiles =="
+if ! ./scripts/build.sh --m4v-enablers-gate; then
+    echo "M4V ENABLERS GATE: FAIL (gate image build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop-1080p; then
+    echo "M4V ENABLERS GATE: FAIL (1920x1080 desktop image build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop-1440p; then
+    echo "M4V ENABLERS GATE: FAIL (2560x1440 desktop image build)"
+    exit 1
+fi
+echo ""
+echo "== M4V enablers gate: PAT, clock/pacing, anon memory, idle IRQ, resolution profiles =="
+python -u scripts/m4_enablers_test.py \
+    --mode all \
+    --image build/forgeframe-test-m4v-enablers.img \
+    --desktop-1080p build/forgeframe-desktop-1080p.img \
+    --desktop-1440p build/forgeframe-desktop-1440p.img \
+    --memory 256M \
+    --log-prefix "$RUN_DIR/m4v-enablers" \
+    --png-prefix "$RUN_DIR/screenshots/m4v" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4V ENABLERS GATE: FAIL (see $RUN_DIR/m4v-enablers-*.log and $RUN_DIR/screenshots/m4v-*.png)"
+    exit 1
+fi
+echo ""
+echo "M4V ENABLERS GATE: PASS (PAT write-combining, clock source and 120-frame pacing, anon memory caps and release with no leaks, one idle timer IRQ in 10 s, 1920x1080 125% and 2560x1440 150% profiles)"
 
 # ---------------------------------------------------------------------------
 # @@GATE: M4I

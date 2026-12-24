@@ -127,6 +127,10 @@ pub const QEMU_M5B2_EXIT_CODE: u32 = 0x30;
 /// Exit value for a passed M6 USB input gate. QEMU reports (0x31 << 1) | 1 = 99.
 #[cfg(feature = "m6-usb-gate-test")]
 pub const QEMU_M6_EXIT_CODE: u32 = 0x31;
+/// Exit value for the M4V visual-enablers gate (slots 1-3). QEMU reports
+/// (0x40 << 1) | 1 = 129.
+#[cfg(feature = "m4-enablers-test")]
+pub const QEMU_M4V_ENABLERS_EXIT_CODE: u32 = 0x40;
 
 /// Write one byte to an I/O port.
 ///

@@ -98,6 +98,9 @@ M3C_GATE=0
 M3D_GATE=0
 M3E_GATE=0
 DESKTOP=0
+DESKTOP_1080P=0
+DESKTOP_1440P=0
+M4_ENABLERS_GATE=0
 M4A_GATE=0
 M4A_CRASH=0
 M4B_GATE=0
@@ -107,7 +110,7 @@ M4E_GATE=0
 M4F_GATE=0
 M6_USB_GATE=0
 CONFIG="boot/limine.conf"
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--m4c-gate] [--m4e-gate] [--m4f-gate] [--m4f-stress] [--m5a-gate] [--m5b-gate] [--m5b2-gate] [--m5c-gate] [--m5p-gate] [--m6-usb-gate] [--serial-drop-test] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--desktop-1080p] [--desktop-1440p] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--m4c-gate] [--m4e-gate] [--m4f-gate] [--m4f-stress] [--m4v-enablers-gate] [--m5a-gate] [--m5b-gate] [--m5b2-gate] [--m5c-gate] [--m5p-gate] [--m6-usb-gate] [--serial-drop-test] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -135,6 +138,9 @@ while [[ $# -gt 0 ]]; do
         --m3d-gate) M3D_GATE=1 ;;
         --m3e-gate) M3E_GATE=1 ;;
         --desktop) DESKTOP=1 ;;
+        --desktop-1080p) DESKTOP_1080P=1 ;;
+        --desktop-1440p) DESKTOP_1440P=1 ;;
+        --m4v-enablers-gate) M4_ENABLERS_GATE=1 ;;
         --m4a-gate) M4A_GATE=1 ;;
         --m4a-crash) M4A_CRASH=1 ;;
         --m4b-gate) M4B_GATE=1 ;;
@@ -166,9 +172,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE + M4C_GATE + M4E_GATE + M4F_GATE + M4F_STRESS + M5A_GATE + M5B_GATE + M5B2_GATE + M5C_GATE + M5P_GATE + M6_USB_GATE + SERIAL_DROP))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + DESKTOP_1080P + DESKTOP_1440P + M4_ENABLERS_GATE + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE + M4C_GATE + M4E_GATE + M4F_GATE + M4F_STRESS + M5A_GATE + M5B_GATE + M5B2_GATE + M5C_GATE + M5P_GATE + M6_USB_GATE + SERIAL_DROP))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --m4a-gate, --m4a-crash, --m4b-gate, --m4d-gate, --m4c-gate, --m4e-gate, --m4f-gate, --m4f-stress, --serial-drop-test, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --desktop-1080p, --desktop-1440p, --m4v-enablers-gate, --m4a-gate, --m4a-crash, --m4b-gate, --m4d-gate, --m4c-gate, --m4e-gate, --m4f-gate, --m4f-stress, --serial-drop-test, --exception" >&2
     exit 2
 fi
 
@@ -279,6 +285,19 @@ elif [[ $DESKTOP -eq 1 ]]; then
     IMAGE="build/forgeframe-desktop.img"
     FEATURES=(--features m4a-desktop)
     CONFIG="boot/limine-desktop.conf"
+elif [[ $DESKTOP_1080P -eq 1 ]]; then
+    IMAGE="build/forgeframe-desktop-1080p.img"
+    FEATURES=(--features m4a-desktop)
+    CONFIG="boot/limine-1080p.conf"
+elif [[ $DESKTOP_1440P -eq 1 ]]; then
+    IMAGE="build/forgeframe-desktop-1440p.img"
+    FEATURES=(--features m4a-desktop)
+    CONFIG="boot/limine-1440p.conf"
+elif [[ $M4_ENABLERS_GATE -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-m4v-enablers.img"
+    FEATURES=(--features qemu-test-exit,framebuffer-console,m4-enablers-test)
+    CONFIG="boot/limine-m4f.conf"
 elif [[ $M4A_GATE -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-m4a-gate.img"
