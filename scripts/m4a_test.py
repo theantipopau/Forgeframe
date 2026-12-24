@@ -144,6 +144,7 @@ class Guest:
         rtc_base: str | None = qemu_mod.GATE_RTC_BASE,
         machine_options: str | None = None,
         usb_devices: list[str] | None = None,
+        network: dict | None = None,
     ) -> None:
         self.image = image
         self.memory = memory
@@ -184,6 +185,7 @@ class Guest:
                 rtc_base=rtc_base,
                 machine_options=machine_options,
                 usb_devices=usb_devices,
+                **(network or {}),
             ),
         ]
         self.process = subprocess.Popen(

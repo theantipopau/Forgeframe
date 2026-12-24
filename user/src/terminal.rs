@@ -7,6 +7,11 @@
 //! drag-selection over scrollback, Ctrl+Shift+C copy to an in-window clipboard
 //! and Ctrl+Shift+V paste into the prompt. The compositor close request
 //! (`MSG_WINDOW_CLOSE`) destroys the window and exits the app.
+//!
+//! M4L-3: disk programs run as direct children over two pipes. Terminal uses
+//! `wait_event` (message queue + stdout pipe + pending stdin pipe) so the
+//! window stays responsive while a child is quiet. Ctrl+C copies a selection
+//! or kills the direct child; closing the window kills a running child.
 
 #![no_std]
 #![no_main]
@@ -49,6 +54,45 @@ const MAX_LINES: usize = 512;
 const MAX_LINE: usize = 256;
 const CTX_W: i64 = 120;
 const HINT: &[u8] = b"Ctrl+Shift+C copy  Ctrl+Shift+V paste  wheel: scrollback";
+const PENDING_CAP: usize = 288;
+const JOB_LOG_LINES_MAX: u32 = 64;
+
+/// One running direct child and its two pipe ends. `in_fd` is Terminal's write
+/// end for child stdin; `out_fd` is Terminal's read end for child output.
+struct Job {
+    active: bool,
+    pid: u64,
+    in_fd: i64,
+    out_fd: i64,
+    total: u64,
+    eof_logged: bool,
+    log_lines: u32,
+    line: [u8; 160],
+    line_len: usize,
+    line_ok: bool,
+    line_has: bool,
+}
+
+impl Job {
+    const EMPTY: Self = Self {
+        active: false,
+        pid: 0,
+        in_fd: -1,
+        out_fd: -1,
+        total: 0,
+        eof_logged: false,
+        log_lines: 0,
+        line: [0; 160],
+        line_len: 0,
+        line_ok: true,
+        line_has: false,
+    };
+}
+
+static mut JOB: Job = Job::EMPTY;
+static mut IO_BUF: [u8; 4096] = [0; 4096];
+static mut PENDING_IN: [u8; PENDING_CAP] = [0; PENDING_CAP];
+static mut PENDING_LEN: usize = 0;
 
 #[derive(Clone, Copy)]
 struct Line {
@@ -203,6 +247,33 @@ fn paste_pending() -> &'static mut bool {
     unsafe { &mut *core::ptr::addr_of_mut!(PASTE_PENDING) }
 }
 
+fn job() -> &'static mut Job {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(JOB) }
+}
+
+fn pending_len() -> usize {
+    // SAFETY: single-threaded user process.
+    unsafe { *core::ptr::addr_of!(PENDING_LEN) }
+}
+
+fn pending_bytes() -> &'static mut [u8; PENDING_CAP] {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(PENDING_IN) }
+}
+
+fn io_buffer() -> &'static mut [u8; 4096] {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(IO_BUF) }
+}
+
+fn pending_clear() {
+    // SAFETY: single-threaded user process.
+    unsafe {
+        *core::ptr::addr_of_mut!(PENDING_LEN) = 0;
+    }
+}
+
 fn exit_pending() -> bool {
     // SAFETY: single-threaded user process.
     unsafe { *core::ptr::addr_of!(EXIT_REQUESTED) }
@@ -286,6 +357,222 @@ fn put_i64(value: i64) {
         put_u64(value.unsigned_abs());
     } else {
         put_u64(value as u64);
+    }
+}
+
+fn put_hex_u64(value: u64) {
+    put(b"0x");
+    let mut digits = [0u8; 16];
+    let mut count = 0usize;
+    let mut v = value;
+    loop {
+        let digit = (v & 0xF) as u8;
+        digits[count] = if digit < 10 { b'0' + digit } else { b'a' + digit - 10 };
+        count += 1;
+        v >>= 4;
+        if v == 0 || count >= 16 {
+            break;
+        }
+    }
+    while count != 0 {
+        count -= 1;
+        put_byte(digits[count]);
+    }
+}
+
+struct LogOut;
+
+impl shell_core::Out for LogOut {
+    fn write(&mut self, bytes: &[u8]) {
+        put(bytes);
+    }
+}
+
+fn term_out() -> &'static mut TermOut {
+    // SAFETY: single-threaded user process.
+    unsafe { &mut *core::ptr::addr_of_mut!(TERM_OUT) }
+}
+
+fn log_status_label(status: u64) {
+    put(b"FORGEFRAME: m4k terminal job-status ");
+    let mut out = LogOut;
+    shell_core::print_status_label(&mut out, status);
+    put(b"\r\n");
+}
+
+fn log_job_line_flush() {
+    let j = job();
+    if j.line_ok && j.line_has && j.log_lines < JOB_LOG_LINES_MAX {
+        let mut len = j.line_len;
+        if len > 0 && j.line[len - 1] == b'\r' {
+            len -= 1;
+        }
+        put(b"FORGEFRAME: m4k terminal job-line ");
+        put(&j.line[..len]);
+        put(b"\r\n");
+        j.log_lines += 1;
+    }
+    j.line_len = 0;
+    j.line_ok = true;
+    j.line_has = false;
+}
+
+fn job_log_byte(byte: u8) {
+    let j = job();
+    if byte == b'\n' {
+        log_job_line_flush();
+        return;
+    }
+    if byte != b'\r' && (byte < 0x20 || byte > 0x7e) {
+        j.line_ok = false;
+    }
+    if j.line_len < j.line.len() {
+        j.line[j.line_len] = byte;
+        j.line_len += 1;
+    } else {
+        j.line_ok = false;
+    }
+    if byte != b'\r' {
+        j.line_has = true;
+    }
+}
+
+fn close_out_fd() {
+    let j = job();
+    if j.out_fd >= 0 {
+        let _ = sys::close(j.out_fd as u64);
+        j.out_fd = -1;
+    }
+    if !j.eof_logged {
+        j.eof_logged = true;
+        log_job_line_flush();
+        put(b"FORGEFRAME: m4k terminal job-eof total=");
+        put_u64(j.total);
+        put(b" scrollback=");
+        put_u64(term().total_lines);
+        put(b" cap=");
+        put_u64(MAX_LINES as u64);
+        put(b"\r\n");
+    }
+}
+
+fn drain_output_ready() {
+    let mut rounds = 0usize;
+    while rounds < 4 {
+        let fd = job().out_fd;
+        if fd < 0 || !job().active {
+            break;
+        }
+        let ready = sys::wait_event(None, &[fd], 0);
+        if ready < 0 || (ready & 2) == 0 {
+            break;
+        }
+        let count = sys::read(fd as u64, io_buffer());
+        if count > 0 {
+            let bytes = io_buffer();
+            let n = count as usize;
+            term().out_bytes(&bytes[..n]);
+            let mut index = 0usize;
+            while index < n {
+                job_log_byte(bytes[index]);
+                index += 1;
+            }
+            let j = job();
+            j.total = j.total.saturating_add(count as u64);
+            let total = j.total;
+            put(b"FORGEFRAME: m4k terminal job-read bytes=");
+            put_u64(count as u64);
+            put(b" total=");
+            put_u64(total);
+            put(b"\r\n");
+        } else if count == 0 {
+            close_out_fd();
+            break;
+        } else {
+            close_out_fd();
+            break;
+        }
+        rounds += 1;
+    }
+}
+
+fn flush_pending_input() {
+    let mut rounds = 0usize;
+    while rounds < 4 {
+        let fd = job().in_fd;
+        let plen = pending_len();
+        if fd < 0 || plen == 0 {
+            break;
+        }
+        let ready = sys::wait_event(None, &[fd], 0);
+        if ready < 0 || (ready & 2) == 0 {
+            break;
+        }
+        let result = sys::write(fd as u64, &pending_bytes()[..plen]);
+        if result > 0 {
+            let written = result as usize;
+            put(b"FORGEFRAME: m4k terminal job-write bytes=");
+            put_u64(result as u64);
+            put(b"\r\n");
+            let buf = pending_bytes();
+            let left = plen - written;
+            let mut index = 0usize;
+            while index < left {
+                buf[index] = buf[index + written];
+                index += 1;
+            }
+            // SAFETY: single-threaded user process.
+            unsafe {
+                *core::ptr::addr_of_mut!(PENDING_LEN) = left;
+            }
+            rounds += 1;
+        } else {
+            // Broken pipe (child closed stdin) or error: discard input.
+            let _ = sys::close(fd as u64);
+            job().in_fd = -1;
+            pending_clear();
+            break;
+        }
+    }
+}
+
+fn finish_job(status: u64, print: bool) {
+    let pid = job().pid;
+    drain_output_ready();
+    close_out_fd();
+    let in_fd = job().in_fd;
+    if in_fd >= 0 {
+        let _ = sys::close(in_fd as u64);
+        job().in_fd = -1;
+    }
+    pending_clear();
+    put(b"FORGEFRAME: m4k terminal job-reap pid=");
+    put_u64(pid);
+    put(b" status=");
+    put_hex_u64(status);
+    put(b"\r\n");
+    log_status_label(status);
+    if print {
+        let t = term();
+        if t.col != 0 {
+            t.out_bytes(b"\r\n");
+        }
+        shell_core::print_status(term_out(), status);
+        t.out_bytes(shell_core::PROMPT);
+    }
+    put(b"FORGEFRAME: m4h terminal command-done\r\n");
+    *job() = Job::EMPTY;
+}
+
+fn try_reap() {
+    if !job().active {
+        return;
+    }
+    let pid = job().pid;
+    let mut status = 0u64;
+    let result = sys::wait_nohang(pid, &mut status as *mut u64 as u64);
+    if result == 0 {
+        finish_job(status, true);
     }
 }
 
@@ -419,6 +706,115 @@ fn backspace_echo() {
     }
 }
 
+fn submit_to_child(line: &[u8]) {
+    // While a child runs, a submitted line becomes child stdin. The line is
+    // queued with a trailing newline and written on a ready wakeup.
+    let mut add = 0usize;
+    let cap_ok = pending_len() + line.len() + 1 <= PENDING_CAP;
+    if !cap_ok {
+        return;
+    }
+    {
+        let buf = pending_bytes();
+        let mut start = pending_len();
+        while add < line.len() {
+            buf[start] = line[add];
+            start += 1;
+            add += 1;
+        }
+        buf[start] = b'\n';
+        start += 1;
+        // SAFETY: single-threaded user process.
+        unsafe {
+            *core::ptr::addr_of_mut!(PENDING_LEN) = start;
+        }
+    }
+    put(b"FORGEFRAME: m4k terminal job-stdin bytes=");
+    put_u64(add as u64 + 1);
+    put(b"\r\n");
+}
+
+fn log_spawn_fail(ret: i64) {
+    put(b"FORGEFRAME: m4k terminal job-spawn-fail path=");
+    put(shell_core::spawn_path());
+    put(b" ret=");
+    put_i64(ret);
+    put(b"\r\n");
+}
+
+fn log_spawn_error_line(ret: i64) {
+    // Mirror the scrollback error to the serial gate log like job-line.
+    put(b"FORGEFRAME: m4k terminal job-line error: spawn ");
+    put(shell_core::spawn_command());
+    put(b" (error ");
+    put_i64(ret);
+    put(b")\r\n");
+}
+
+fn start_program() {
+    let path = shell_core::spawn_path();
+    // Unknown commands report the existing error without creating pipes.
+    let probe = sys::open(path);
+    if probe < 0 {
+        shell_core::print_spawn_error(term_out(), probe);
+        log_spawn_fail(probe);
+        put(b"FORGEFRAME: m4h terminal command-done\r\n");
+        term().out_bytes(shell_core::PROMPT);
+        return;
+    }
+    let _ = sys::close(probe as u64);
+    let mut in_fds = [0u64; 2];
+    let mut out_fds = [0u64; 2];
+    if sys::pipe(&mut in_fds) != 0 {
+        shell_core::print_spawn_error(term_out(), sys::E_IO);
+        log_spawn_fail(sys::E_IO);
+        put(b"FORGEFRAME: m4h terminal command-done\r\n");
+        term().out_bytes(shell_core::PROMPT);
+        return;
+    }
+    if sys::pipe(&mut out_fds) != 0 {
+        let _ = sys::close(in_fds[0]);
+        let _ = sys::close(in_fds[1]);
+        shell_core::print_spawn_error(term_out(), sys::E_IO);
+        log_spawn_fail(sys::E_IO);
+        put(b"FORGEFRAME: m4h terminal command-done\r\n");
+        term().out_bytes(shell_core::PROMPT);
+        return;
+    }
+    let stdio = [in_fds[0] as i64, out_fds[1] as i64, out_fds[1] as i64];
+    let pid = sys::spawn_stdio(shell_core::spawn_path(), shell_core::spawn_argv(), &stdio);
+    if pid <= 0 {
+        let _ = sys::close(in_fds[0]);
+        let _ = sys::close(in_fds[1]);
+        let _ = sys::close(out_fds[0]);
+        let _ = sys::close(out_fds[1]);
+        shell_core::print_spawn_error(term_out(), pid);
+        log_spawn_fail(pid);
+        log_spawn_error_line(pid);
+        put(b"FORGEFRAME: m4h terminal command-done\r\n");
+        term().out_bytes(shell_core::PROMPT);
+        return;
+    }
+    // Close Terminal's copies of the child's ends right after spawn so EOF
+    // and broken-pipe are observable.
+    let _ = sys::close(in_fds[0]);
+    let _ = sys::close(out_fds[1]);
+    {
+        let j = job();
+        *j = Job::EMPTY;
+        j.active = true;
+        j.pid = pid as u64;
+        j.in_fd = in_fds[1] as i64;
+        j.out_fd = out_fds[0] as i64;
+    }
+    pending_clear();
+    put(b"FORGEFRAME: m4k terminal job-start pid=");
+    put_u64(pid as u64);
+    put(b" path=");
+    put(shell_core::spawn_path());
+    put(b"\r\n");
+}
+
 fn submit_line() {
     let mut line = [0u8; MAX_LINE];
     let len: usize;
@@ -441,17 +837,31 @@ fn submit_line() {
         term().out_bytes(shell_core::PROMPT);
         return;
     }
+    if job().active {
+        if len != 0 {
+            submit_to_child(&line[..len]);
+        }
+        return;
+    }
     if len != 0 {
         put(b"FORGEFRAME: m4h terminal command=");
         put(&line[..len]);
         put(b"\r\n");
-        let out = unsafe { &mut *core::ptr::addr_of_mut!(TERM_OUT) };
-        let outcome = shell_core::execute(out, &line[..len], true);
-        if outcome == shell_core::Outcome::Exit {
-            request_exit();
-            return;
+        match shell_core::host_execute(term_out(), &line[..len]) {
+            shell_core::HostResult::Done(shell_core::Outcome::Exit) => {
+                request_exit();
+                return;
+            }
+            shell_core::HostResult::Done(shell_core::Outcome::Continue) => {
+                put(b"FORGEFRAME: m4h terminal command-done\r\n");
+                term().out_bytes(shell_core::PROMPT);
+                return;
+            }
+            shell_core::HostResult::Spawn => {
+                start_program();
+                return;
+            }
         }
-        put(b"FORGEFRAME: m4h terminal command-done\r\n");
     }
     term().out_bytes(shell_core::PROMPT);
 }
@@ -468,6 +878,34 @@ fn cancel_line() {
         t.status_len = 0;
     }
     term().out_bytes(shell_core::PROMPT);
+}
+
+fn kill_job_from_ctrl_c() {
+    let pid = job().pid;
+    let ret = sys::kill(pid);
+    put(b"FORGEFRAME: m4k terminal job-kill pid=");
+    put_u64(pid);
+    put(b" ret=");
+    put_i64(ret);
+    put(b"\r\n");
+    put(b"FORGEFRAME: m4j terminal shortcut name=ctrl-c action=kill pid=");
+    put_u64(pid);
+    put(b"\r\n");
+    {
+        let t = term();
+        t.out_bytes(b"^C\r\n");
+        t.input_len = 0;
+        t.too_long = false;
+        t.reported = false;
+        t.scroll_back = 0;
+        t.status_len = 0;
+    }
+    pending_clear();
+    let in_fd = job().in_fd;
+    if in_fd >= 0 {
+        let _ = sys::close(in_fd as u64);
+        job().in_fd = -1;
+    }
 }
 
 fn feed_paste_byte(byte: u8) {
@@ -897,6 +1335,15 @@ fn handle_key(event: &sys::InputEvent) -> bool {
             }
         }
         if event.code == 0x2E {
+            if term().sel_active {
+                put(b"FORGEFRAME: m4j terminal shortcut name=ctrl-c action=copy\r\n");
+                copy_selection();
+                return true;
+            }
+            if job().active {
+                kill_job_from_ctrl_c();
+                return true;
+            }
             cancel_line();
             return true;
         }
@@ -1179,9 +1626,26 @@ fn run_terminal() -> ! {
     log_ready(&font);
 
     loop {
+        let mut dirty = false;
+        let mut close_requested = false;
+        let mut exit_now = false;
         let mut first = sys::Message::EMPTY;
-        let result = client.recv(&mut first);
-        if result != 0 {
+        let mut fds = [0i64; 2];
+        let mut nfds = 0usize;
+        {
+            let j = job();
+            if j.active && j.out_fd >= 0 {
+                fds[nfds] = j.out_fd;
+                nfds += 1;
+            }
+            if j.active && j.in_fd >= 0 && pending_len() > 0 {
+                fds[nfds] = j.in_fd;
+                nfds += 1;
+            }
+        }
+        let timeout = if job().active { 5 } else { u64::MAX };
+        let result = sys::wait_event(Some(&mut first), &fds[..nfds], timeout);
+        if result < 0 {
             put(b"FORGEFRAME: m4h terminal recv-error ret=");
             put_i64(result);
             put(b"\r\n");
@@ -1189,10 +1653,8 @@ fn run_terminal() -> ! {
         }
         // Drain every pending message first, then redraw once for the whole
         // burst and send a single merged damage rectangle.
-        let mut dirty = false;
-        let mut close_requested = false;
-        let mut exit_now = false;
-        client.drain_pending(Some(&first), &mut |message| {
+        let has_message = (result & 1) != 0;
+        client.drain_pending(if has_message { Some(&first) } else { None }, &mut |message| {
             if message.kind == sys::MSG_PEER_GONE {
                 put(b"FORGEFRAME: m4h terminal peer-gone\r\n");
                 sys::exit(5);
@@ -1241,6 +1703,47 @@ fn run_terminal() -> ! {
         if close_requested {
             let _ = close_context(b"close");
             put(b"FORGEFRAME: m4h terminal close-request window=1\r\n");
+            if job().active {
+                let pid = job().pid;
+                let kill_ret = sys::kill(pid);
+                put(b"FORGEFRAME: m4k terminal job-close pid=");
+                put_u64(pid);
+                put(b" kill=");
+                put_i64(kill_ret);
+                put(b"\r\n");
+                pending_clear();
+                let in_fd = job().in_fd;
+                if in_fd >= 0 {
+                    let _ = sys::close(in_fd as u64);
+                    job().in_fd = -1;
+                }
+                close_out_fd();
+                let mut status = 0u64;
+                let mut reaped = false;
+                let mut spins = 0usize;
+                while spins < 60 {
+                    let r = sys::wait_nohang(pid, &mut status as *mut u64 as u64);
+                    if r == 0 {
+                        reaped = true;
+                        break;
+                    }
+                    if r < 0 {
+                        break;
+                    }
+                    sys::sleep_ticks(1);
+                    spins += 1;
+                }
+                if reaped {
+                    put(b"FORGEFRAME: m4k terminal job-reap pid=");
+                    put_u64(pid);
+                    put(b" status=");
+                    put_hex_u64(status);
+                    put(b"\r\n");
+                    log_status_label(status);
+                    put(b"FORGEFRAME: m4h terminal command-done\r\n");
+                }
+                *job() = Job::EMPTY;
+            }
             let ret = client.destroy_and_release();
             put(b"FORGEFRAME: m4h terminal window-destroy ret=");
             put_i64(ret);
@@ -1254,6 +1757,18 @@ fn run_terminal() -> ! {
             put_i64(ret);
             put(b"\r\n");
             sys::exit(0);
+        }
+        if job().active {
+            let was_active = true;
+            if nfds > 0 && (result & 2) != 0 {
+                drain_output_ready();
+                dirty = true;
+            }
+            flush_pending_input();
+            try_reap();
+            if was_active && !job().active {
+                dirty = true;
+            }
         }
         if dirty {
             redraw(&mut client, &font, &theme);
