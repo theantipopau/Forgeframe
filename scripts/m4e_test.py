@@ -376,12 +376,12 @@ def check_log(
         "kernel IPC init logged max-windows=64 and compositor handle/mapping caps 72",
     )
     checks.ok(
-        "FORGEFRAME: m4e probe opened count=60 app-windows total-windows=64 cap=64" in log,
-        "cap probe opened 60 app windows to reach the 64-window cap",
+        "FORGEFRAME: m4e probe opened count=59 app-windows total-windows=64 cap=64" in log,
+        "cap probe opened 59 app windows to reach the 64-window cap",
     )
     refused_ok = all(
         f"FORGEFRAME: m4e probe window-refused id={wid} code=-11" in log
-        for wid in (61, 62, 63)
+        for wid in (60, 61, 62)
     )
     checks.ok(refused_ok, "cap probe saw three window refusals with code -11")
     checks.ok(
@@ -389,21 +389,21 @@ def check_log(
         "compositor refused over-cap windows with reason window-limit max=64 ret=-11",
     )
     checks.ok(
-        'FORGEFRAME: m4e probe window-recover id=64 code=0' in log,
+        'FORGEFRAME: m4e probe window-recover id=63 code=0' in log,
         "cap probe recovered one window after destroying one at the cap",
     )
     checks.ok(
-        "FORGEFRAME: m4e probe closed count=64 destroyed=61" in log
-        and "FORGEFRAME: m4e probe result=PASS created=60 refused=3 recovered=1 destroyed=61" in log,
-        "cap probe destroyed all 61 windows and reported PASS",
+        "FORGEFRAME: m4e probe closed count=60 destroyed=60" in log
+        and "FORGEFRAME: m4e probe result=PASS created=59 refused=3 recovered=1 destroyed=60" in log,
+        "cap probe destroyed all 60 windows and reported PASS",
     )
     checks.ok(
-        "FORGEFRAME: m4e gate cap cleanup shm-objects=4 compositor-handles=4 compositor-mappings=4"
+        "FORGEFRAME: m4e gate cap cleanup shm-objects=5 compositor-handles=5 compositor-mappings=5"
         in log,
         "cap refusal and teardown left no compositor handles, mappings or shared-memory objects",
     )
     checks.ok(
-        "FORGEFRAME: m4e gate cap result=PASS app-windows=60 refused=3 recovered=1 destroyed=61" in log,
+        "FORGEFRAME: m4e gate cap result=PASS app-windows=59 refused=3 recovered=1 destroyed=60" in log,
         "kernel gate recorded cap probe PASS",
     )
     checks.ok(

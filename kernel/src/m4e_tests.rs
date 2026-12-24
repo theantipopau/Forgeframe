@@ -223,7 +223,7 @@ pub fn run_gate() -> ! {
     );
     let (objects, comp_handles, comp_mappings) = ipc::usage_snapshot();
     require(
-        objects == 4 && comp_handles == 4 && comp_mappings == 4,
+        objects == 5 && comp_handles == 5 && comp_mappings == 5,
         "cap-refusal-cleanup",
         &mut passed,
         &mut total,
@@ -235,7 +235,7 @@ pub fn run_gate() -> ! {
         comp_mappings
     );
     kprintln!(
-        "FORGEFRAME: m4e gate cap result=PASS app-windows=60 refused=3 recovered=1 destroyed=61"
+        "FORGEFRAME: m4e gate cap result=PASS app-windows=59 refused=3 recovered=1 destroyed=60"
     );
 
     let rtc_fixtures_ok = crate::rtc::selfcheck();

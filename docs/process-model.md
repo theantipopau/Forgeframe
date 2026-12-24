@@ -590,12 +590,12 @@ the copy helpers before use.
   `MSG_WINDOW_CREATE` with ACK `-11`, logs `FORGEFRAME: m4a compositor
   window-refused owner=<pid> id=<id> reason=window-limit max=64 ret=-11`, and
   closes any passed handle (including handle 0) so the refusal leaves no
-  object, handle or mapping behind. The M4E probe reaches the cap (60 app
-  windows plus the four live shell surfaces and the probe's one buffer
-  object), proves three pipelined refusals, destroys one window and recovers
-  one, then destroys all probe windows; the kernel gate checks `(shm-objects,
-  compositor-handles, compositor-mappings) = (4, 4, 4)` after the probe exits,
-  which are the four remaining shell surface objects. The round trip is logged
+  object, handle or mapping behind. The M4E probe reaches the cap (59 app
+  windows plus the five live shell surfaces including the M4L-3 tooltip, and
+  the probe's one buffer object), proves three pipelined refusals, destroys one
+  window and recovers one, then destroys all probe windows; the kernel gate
+  checks `(shm-objects, compositor-handles, compositor-mappings) = (5, 5, 5)`
+  after the probe exits, which are the five remaining shell surface objects. The round trip is logged
   in the IPC init line as `max-windows=64 max-compositor-handles=72
   max-compositor-mappings=72`.
 - A shared-memory object is freed when its last handle and its last mapping

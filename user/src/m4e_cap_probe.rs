@@ -1,7 +1,8 @@
 //! Forgeframe M4E compositor window-cap probe.
 //!
-//! Runs next to the compositor and desktop shell (four shell windows already
-//! exist). Opens ordinary 64x64 windows until the documented 64-window cap is
+//! Runs next to the compositor and desktop shell (five shell windows already
+//! exist: taskbar, Start, Quick Settings, Notifications and the tooltip). Opens
+//! ordinary 64x64 windows until the documented 64-window cap is
 //! reached, pipelines three more create requests and proves each is refused
 //! with ACK -11, destroys one window, proves one create recovers, then destroys
 //! every window it owns and exits 0. Every create passes the same shared
@@ -33,7 +34,7 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 const WINDOW_W: u64 = 64;
 const WINDOW_H: u64 = 64;
 const BUFFER_BYTES: u64 = WINDOW_W * WINDOW_H * 4;
-const APP_WINDOWS: u64 = 60;
+const APP_WINDOWS: u64 = 59;
 
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
@@ -161,7 +162,7 @@ fn destroy_window(id: u64) -> i64 {
 fn finish(ok: bool) -> ! {
     put(b"FORGEFRAME: m4e probe result=");
     put(if ok { b"PASS" } else { b"FAIL" });
-    put(b" created=60 refused=3 recovered=1 destroyed=61\r\n");
+    put(b" created=59 refused=3 recovered=1 destroyed=60\r\n");
     sys::exit(if ok { 0 } else { 1 })
 }
 
@@ -271,7 +272,7 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     }
     destroyed_count += 1;
     let _ = sys::handle_close(handle);
-    put(b"FORGEFRAME: m4e probe closed count=64 destroyed=");
+    put(b"FORGEFRAME: m4e probe closed count=60 destroyed=");
     put_u64(destroyed_count);
     put(b"\r\n");
     finish(true);

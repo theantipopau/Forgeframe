@@ -263,7 +263,7 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   progress and cancel cleanup, disk-full refusal and cleanup,
   rename, new folder, FAT32 name validation, delete confirm/cancel, running
   `/disk/bin/files` in a second window and Alt+Tab focus. Host FAT32 and 7-Zip
-  checks confirm the volume stays consistent, and a 60-window cap probe proves
+  checks confirm the volume stays consistent, and a 59-window cap probe proves
   refused windows leave no handles, mappings or objects behind.
 - **Tickless idle and display scaling:** when no process is ready, the local
   APIC timer is armed for the next deadline only (one-shot, with periodic

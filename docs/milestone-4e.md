@@ -11,8 +11,8 @@ slice; tickless idle and display scaling are added separately by M4F (see
 ## Scope
 
 - **Compositor window cap (`user/src/compositor.rs`):** `MAX_WINDOWS = 64`.
-  The compositor tracks at most 64 windows (four shell surfaces plus 60 app
-  windows at the gate). At the cap it refuses another `MSG_WINDOW_CREATE` with
+  The compositor tracks at most 64 windows (five shell surfaces including the
+  M4L-3 tooltip, plus 59 app windows at the gate). At the cap it refuses another `MSG_WINDOW_CREATE` with
   ACK `-11`, logs
   `FORGEFRAME: m4a compositor window-refused owner=<pid> id=<id>
   reason=window-limit max=64 ret=-11`, and closes any passed buffer handle
@@ -28,13 +28,13 @@ slice; tickless idle and display scaling are added separately by M4F (see
   up to 4096 pages). Kernel IPC init logs `max-windows=64
   max-compositor-handles=72 max-compositor-mappings=72`.
 - **Cap probe (`user/src/m4e_cap_probe.rs`):** creates one shared-memory
-  buffer and 60 app windows (pushing the total to the 64-window cap), sends
-  creates 61, 62 and 63 before reading ACKs (pipelined refusals), verifies all
-  three ACKs are `-11`, destroys window 1, creates recovery window 64 and
+  buffer and 59 app windows (pushing the total to the 64-window cap), sends
+  creates 60, 61 and 62 before reading ACKs (pipelined refusals), verifies all
+  three ACKs are `-11`, destroys window 1, creates recovery window 63 and
   verifies ACK 0, destroys the rest, and exits 0. It logs
-  `FORGEFRAME: m4e probe result=PASS created=60 refused=3 recovered=1
-  destroyed=61`. The kernel gate records the post-probe usage
-  `shm-objects=4 compositor-handles=4 compositor-mappings=4` (compositor and
+  `FORGEFRAME: m4e probe result=PASS created=59 refused=3 recovered=1
+  destroyed=60`. The kernel gate records the post-probe usage
+  `shm-objects=5 compositor-handles=5 compositor-mappings=5` (compositor and
   shell surfaces), proving the refused windows and closed handles left no
   leaked objects, handles or mappings.
 - **Real Files app (`user/src/m4c_files.rs`):** replaces the M4C placeholder.
@@ -113,11 +113,11 @@ memory quota and the dynamic system-wide page limit (`min(free_frames_at_boot
 
 ## Gate and gap tests
 
-- **Window cap:** probe creates 60 app windows on top of the four live
-  compositor/shell windows, logs total 64, pipelines three refusals with ACK
-  `-11`, recovers after destroying one window, destroys all windows, and
-  leaves `(shm-objects, compositor-handles, compositor-mappings) = (4, 4, 4)`
-  for the four remaining shell surface objects.
+- **Window cap:** probe creates 59 app windows on top of the five live
+  compositor/shell windows (including the M4L-3 tooltip), logs total 64,
+  pipelines three refusals with ACK `-11`, recovers after destroying one
+  window, destroys all windows, and leaves `(shm-objects, compositor-handles,
+  compositor-mappings) = (5, 5, 5)` for the five remaining shell surface objects.
 - **Disk full:** the filled volume leaves 512 KiB free. Files copies the 2 MiB
   `/disk/docs/too-big.bin` to `/disk/docs/too-big copy.bin`; the copy writes a
   partial file (520,192 bytes in the recorded run), the kernel refuses the
@@ -159,9 +159,9 @@ needed a rerun.
 | 512 MiB 1280x800 | 242 passed, 0 failed | `M4E PASS checks=23/23` | `16/36`, `0/20` | `11918/11938`, `10000/10020` | `pushed=400 dropped=0 ring-pending=0 mouse-packets=280 sync-errors=0 overflow-errors=0 wheel=yes` | `free-frames=114608 frames-allocated=58 heap-in-use=0 live=0 zombies=0 table-occupied=0` |
 | 512 MiB 800x600 | 242 passed, 0 failed | `M4E PASS checks=23/23` | `13/33`, `0/20` | `11919/11939`, `9955/9975` | `pushed=375 dropped=0 ring-pending=0 mouse-packets=255 sync-errors=0 overflow-errors=0 wheel=yes` | `free-frames=114657 frames-allocated=57 heap-in-use=0 live=0 zombies=0 table-occupied=0` |
 
-All four runs log the probe PASS lines (`created=60 refused=3 recovered=1
-destroyed=61`, three `window-refused id=61/62/63 code=-11`,
-`window-recover id=64 code=0`), the cap cleanup `(4,4,4)`, disk-full
+All four runs log the probe PASS lines (`created=59 refused=3 recovered=1
+destroyed=60`, three `window-refused id=60/61/62 code=-11`,
+`window-recover id=63 code=0`), the cap cleanup `(5,5,5)`, disk-full
 `copy-error` and `copy-cleanup removed=yes code=0` (partial copy 520,192 bytes),
 non-ELF `no-app` with no spawn, host FAT32 `PASS` with 13 entries and
 `free=1022`, 7-Zip listing and extraction checks, clean unmount, no
