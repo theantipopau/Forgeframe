@@ -2369,7 +2369,7 @@ for mode in valid missing; do
     fi
 done
 echo ""
-echo "M4V1 GATE: PASS (FFFONT2 parser and 25 malformed fixtures; blob 2,486,577 bytes 28 atlases 192 glyphs; Files loads via map_anon and logs ui-font status=ok; missing font falls back to console-font with ui-font-missing; settled anti-aliased Files screenshot; Files /disk has bin, docs, system)"
+echo "M4V1 GATE: PASS (FFFONT2 parser and 25 malformed fixtures; blob 2,091,999 bytes 28 atlases 192 glyphs 51,192 kerning pairs; Files loads via map_anon (pages=511) and logs ui-font status=ok with load-us; missing font falls back to console-font with ui-font-missing; settled anti-aliased Files screenshot; Files /disk has bin, docs, system)"
 echo "M4V1: PASS (UI font FFFONT2 build, parser, fixtures, runtime load and fallback)"
 echo ""
 

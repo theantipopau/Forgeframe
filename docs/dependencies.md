@@ -99,11 +99,11 @@ These cost real debugging time, so they are recorded rather than hidden.
   and docs credits the Inter source. `scripts/ui_font_asset.py` (host-only
   Pillow and fonttools) rasterises Regular 400 and SemiBold 600 at 100/125/
   150/200 percent into FFFONT2 atlases: 192 codes (printable ASCII, Latin-1
-  and U+FFFD), 14 physical sizes, 28 atlases, 116,955 GPOS kerning pairs,
+  and U+FFFD), 14 physical sizes, 28 atlases, 51,192 GPOS kerning pairs (both glyphs in the 192-glyph set and at least 1 physical pixel of advance change at that size),
   stored in `/disk/system/fonts/forgeframe-sans.fffont`. The build output
   manifest (`build/generated/ui_font.txt`) records the current blob size
-  2,486,577 bytes and sha256
-  `7c88fba75232296892c54ca99ddf7da4c72abda1bee654e5cc75e6b8b94f04ba`.
+  2,091,999 bytes and sha256
+  `a009ef89ec5ad3848cfb93a10045448ed88ae88908d99dee3812327c5df8708a`.
   The format, strict untrusted parser (`user/src/ui/ui_font.rs`), 25 malformed
   fixtures (`fonts/ui/fixtures/`), load-at-startup path with `map_anon` and
   console fallback, gamma-corrected coverage blending and specimen

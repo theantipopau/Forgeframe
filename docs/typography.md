@@ -290,8 +290,8 @@ Sans and credits the Inter source.
 
 `scripts/ui_font_asset.py` uses host-only Pillow 12.3.0 and fonttools 4.66.0
 (approved build tools, nothing runs in Forgeframe) to rasterise Inter into one
-compact blob, `build/generated/ui_font.fffont` (2,486,577 bytes, sha256
-`7c88fba75232296892c54ca99ddf7da4c72abda1bee654e5cc75e6b8b94f04ba`), staged
+compact blob, `build/generated/ui_font.fffont` (2,091,999 bytes, sha256
+`a009ef89ec5ad3848cfb93a10045448ed88ae88908d99dee3812327c5df8708a`), staged
 at `/disk/system/fonts/forgeframe-sans.fffont`. All integers are
 little-endian:
 
@@ -299,7 +299,7 @@ little-endian:
   64, atlas count (28), glyph count (192), fallback index, style count (2),
   size count (14), total bytes, code/style/size/atlas table offsets and
   lengths.
-- Code table: 192 sorted u32 code points — printable ASCII `0x20..0x7E`,
+- Code table: 192 sorted u32 code points ï¿½ printable ASCII `0x20..0x7E`,
   Latin-1 `0xA0..0xFF` and `U+FFFD`. Inter 4.1 lacks `U+00AD` and `U+FFFD`;
   the generator emits `U+00AD` as a blank glyph with zero advance and aliases
   `U+FFFD` to `?`.
@@ -314,7 +314,7 @@ little-endian:
   advance in quarter-pixels, x/y offset from baseline, width, height, reserved)
   and tight 8-bit coverage pixels (row-major, one byte per pixel), followed by
   sorted 6-byte kerning entries (`<HHh`: left index, right index, delta in
-  quarter-pixels; 116,955 pairs from the Inter GPOS table).
+  quarter-pixels; 51,192 pairs from the Inter GPOS table, after keeping only pairs where both glyphs are in the shipped 192-glyph set and |delta| is at least 4 quarter-pixels (1 physical pixel) at that size).
 
 ### Untrusted parsing and fallback
 
@@ -337,8 +337,8 @@ empty or over-3 MiB files, reads it into anonymous pages from `sys::map_anon` in
 user image limit), parses, and unmaps on failure. If `map_anon` is unavailable it falls back to the
 console font with reason `ui-font-map-failed`. It
 logs `FORGEFRAME: m4e files ui-font path=... status=ok reason=ok
-source=map-anon bytes=2486577 atlases=28 glyphs=192`; on a missing or invalid
-file it records `status=fallback reason=<reason> source=console-font` and all
+source=map-anon bytes=2091999 atlases=28 glyphs=192 pages=511 load-us=...`; on a missing or invalid
+file it records `status=fallback reason=<reason> source=console-font pages=0 load-us=...` and all
 text draws through `ui::text` use Forgeframe Console. Other apps still draw
 with the console font through `ui::text` fallback paths and will adopt the UI
 font when they load it in Part C. Terminal deliberately never loads it.

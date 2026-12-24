@@ -6190,9 +6190,11 @@ fn log_ui_font() {
     put_u64(info.atlases as u64);
     put(b" glyphs=");
     put_u64(info.glyphs as u64);
-    put(b"
-
-");
+    put(b" pages=");
+    put_u64(info.pages as u64);
+    put(b" load-us=");
+    put_u64(info.load_us);
+    put(&[13u8, 10u8]);
 }
 
 fn run_files() -> ! {

@@ -35,8 +35,20 @@ import m4i_test as m4i  # noqa: E402
 
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
 STAGE_DIR = os.path.join(ROOT, "build", "user", "desktop-disk")
-FONT_SIZE = 2486577
 SCRATCH_BYTES = 64 * 1024 * 1024
+MANIFEST = os.path.join(ROOT, "build", "generated", "ui_font.txt")
+
+
+def font_manifest() -> tuple[int, int, int]:
+    data: dict[str, str] = {}
+    with open(MANIFEST, encoding="utf-8") as handle:
+        for line in handle:
+            if "=" in line:
+                key, value = line.strip().split("=", 1)
+                data[key] = value
+    size = int(data["bytes"])
+    pages = (size + 4095) // 4096
+    return size, int(data["kerning_pairs"]), pages
 
 
 def build_scratch(path: str, mode: str) -> None:
@@ -149,18 +161,23 @@ def main() -> int:
         m4i.click_c(driver, *pin_files)
         must_wait(driver, "FORGEFRAME: m4c shell app-launch name=Files result=ok", 20.0)
         must_wait(driver, "FORGEFRAME: m4e files ui-font path=/disk/system/fonts/forgeframe-sans.fffont", 30.0)
+        font_size, kerning_pairs, font_pages = font_manifest()
         if args.mode == "valid":
             wait_regex(
                 driver,
                 r"FORGEFRAME: m4e files ui-font path=/disk/system/fonts/forgeframe-sans\.fffont "
-                rf"status=ok reason=ok source=map-anon bytes={FONT_SIZE} atlases=28 glyphs=192",
+                rf"status=ok reason=ok source=map-anon bytes={font_size} atlases=28 glyphs=192 "
+                rf"pages={font_pages} load-us=[0-9]+",
                 30.0,
             )
+            if f"kerning_pairs={kerning_pairs}" not in open(MANIFEST, encoding="utf-8").read():
+                raise RuntimeError("kerning pair manifest mismatch")
         else:
             wait_regex(
                 driver,
                 r"FORGEFRAME: m4e files ui-font path=/disk/system/fonts/forgeframe-sans\.fffont "
-                r"status=fallback reason=ui-font-missing source=console-font bytes=0 atlases=0 glyphs=0",
+                r"status=fallback reason=ui-font-missing source=console-font bytes=0 atlases=0 glyphs=0 "
+                r"pages=0 load-us=[0-9]+",
                 30.0,
             )
         must_wait(driver, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 30.0)

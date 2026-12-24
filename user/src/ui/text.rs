@@ -56,6 +56,8 @@ pub struct LoadInfo {
     pub bytes: usize,
     pub atlases: usize,
     pub glyphs: usize,
+    pub pages: usize,
+    pub load_us: u64,
 }
 
 const NO_INFO: LoadInfo = LoadInfo {
@@ -65,6 +67,8 @@ const NO_INFO: LoadInfo = LoadInfo {
     bytes: 0,
     atlases: 0,
     glyphs: 0,
+    pages: 0,
+    load_us: 0,
 };
 
 static mut UI_FONT: UiFont<'static> = UiFont::fallback("ui-font-not-loaded");
@@ -84,6 +88,8 @@ pub fn install(font: UiFont<'static>, source: &'static str, mapped: bool) -> Loa
             bytes: font.byte_len(),
             atlases: font.atlas_count(),
             glyphs: font.glyph_count(),
+            pages: 0,
+            load_us: 0,
         }
     } else {
         LoadInfo {
@@ -93,12 +99,26 @@ pub fn install(font: UiFont<'static>, source: &'static str, mapped: bool) -> Loa
             bytes: font.byte_len(),
             atlases: 0,
             glyphs: 0,
+            pages: 0,
+            load_us: 0,
         }
     };
     // SAFETY: single-threaded user process; written before text is drawn.
     unsafe {
         core::ptr::write(addr_of_mut!(UI_FONT), font);
         core::ptr::write(addr_of_mut!(UI_VALID), font.is_valid());
+        core::ptr::write(addr_of_mut!(UI_INFO), info);
+    }
+    info
+}
+
+/// Attach loader metrics (mapped pages and elapsed microseconds) and keep them
+/// in the process-wide load info for later inspection.
+pub fn record_metrics(mut info: LoadInfo, pages: usize, load_us: u64) -> LoadInfo {
+    info.pages = pages;
+    info.load_us = load_us;
+    // SAFETY: single-threaded user process; written once at startup.
+    unsafe {
         core::ptr::write(addr_of_mut!(UI_INFO), info);
     }
     info
@@ -113,6 +133,8 @@ pub fn record_fallback(reason: &'static str, source: &'static str, bytes: usize)
         bytes,
         atlases: 0,
         glyphs: 0,
+        pages: 0,
+        load_us: 0,
     };
     // SAFETY: single-threaded user process; written once at startup.
     unsafe {

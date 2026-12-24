@@ -45,7 +45,9 @@ FFFONT2 layout (all integers little-endian; offsets are bytes):
     and data_offset=0.
   Pixel data: 8-bit coverage, tight glyph boxes, row-major.
   Kerning entries (6 bytes each): left_index u16, right_index u16,
-    delta_q i16 (1/4 px), sorted by left_index*glyph_count+right_index.
+    delta_q i16 (1/4 px), sorted by left_index*glyph_count+right_index. Only
+    pairs with both glyphs in the shipped 192-glyph set and |delta_q| >= 4
+    (at least 1 physical pixel at that size) are stored.
 """
 
 from __future__ import annotations
@@ -237,8 +239,10 @@ def build_atlas(ttf_path: str, px: int, weight: int) -> Atlas:
                 names.append(cmap.get(code))
         index_of = {g.code: i for i, g in enumerate(glyphs)}
         kerning: list[tuple[int, int, int]] = []
-        # Smallest visible quarter-pixel kerning adjustment; zero entries are
-        # omitted to keep the table compact.
+        # Keep only pairs where both glyphs are in the shipped 192-glyph set
+        # (the loop is restricted to REQUIRED_CODEPOINTS) and where the pair
+        # changes the advance by at least 1 physical pixel (4 quarter-px) at
+        # this size. Sub-pixel kerning is dropped to keep the table compact.
         for li, left_code in enumerate(REQUIRED_CODEPOINTS):
             left_name = names[li]
             if left_name is None:
@@ -251,7 +255,7 @@ def build_atlas(ttf_path: str, px: int, weight: int) -> Atlas:
                 if units_value == 0:
                     continue
                 delta_q = int(round(units_value * px / units * 4))
-                if delta_q == 0:
+                if abs(delta_q) < 4:
                     continue
                 kerning.append((li, ri, delta_q))
         kerning.sort(key=lambda row: row[0] * len(glyphs) + row[1])
