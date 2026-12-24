@@ -24,7 +24,9 @@ use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::icons;
 use ui::scale;
+use ui::text;
 use ui::theme::{self, Theme};
+use ui::ui_font_loader;
 
 global_asm!(
     r#"
@@ -425,6 +427,46 @@ fn put_i64(value: i64) {
 
 fn log_begin() {
     put(b"FORGEFRAME: m4c shell ");
+}
+
+fn log_shell_ui_font(info: text::LoadInfo) {
+    let mut path_buf = [0u8; 64];
+    let path_len = ui_font_loader::path_for_scale(info.scale, &mut path_buf);
+    log_begin();
+    put(b"ui-font path=");
+    put(&path_buf[..path_len]);
+    put(b" scale=");
+    put_i64(info.scale);
+    put(b" status=");
+    put(info.status.as_bytes());
+    put(b" reason=");
+    put(info.reason.as_bytes());
+    put(b" source=");
+    put(info.source.as_bytes());
+    put(b" bytes=");
+    put_u64(info.bytes as u64);
+    put(b" atlases=");
+    put_u64(info.atlases as u64);
+    put(b" glyphs=");
+    put_u64(info.glyphs as u64);
+    put(b" pages=");
+    put_u64(info.pages as u64);
+    put(b" load-us=");
+    put_u64(info.load_us);
+    put(b"\r\n");
+}
+
+fn redraw_all_surfaces() {
+    let mut i = 0usize;
+    while i < SURF_COUNT {
+        let id = (i + 1) as u8;
+        redraw_surface(id);
+        let surface = st().surfaces[i];
+        if surface.w > 0 && surface.h > 0 {
+            let _ = send_update_rect(id, Rect::new(0, 0, surface.w, surface.h));
+        }
+        i += 1;
+    }
 }
 
 fn log_ready(pid: u64) {
@@ -4371,6 +4413,12 @@ fn handle_message(message: &sys::Message) {
             }
         }
         sys::MSG_SHELL_COMMAND => handle_shell_command(message.arg0),
+        sys::MSG_FONT => {
+            if let Some(info) = ui_font_loader::on_message(message) {
+                log_shell_ui_font(info);
+                redraw_all_surfaces();
+            }
+        }
         sys::MSG_THEME => apply_theme(
             message.arg0,
             message.arg1 as usize,

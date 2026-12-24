@@ -122,6 +122,10 @@ name = "forgeframe-m4h-silent"
 path = "src/m4h_silent.rs"
 
 [[bin]]
+name = "forgeframe-m4v1-probe"
+path = "src/m4v1_probe.rs"
+
+[[bin]]
 name = "forgeframe-m4l2-hung"
 path = "src/m4l2_hung.rs"
 

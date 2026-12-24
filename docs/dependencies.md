@@ -99,14 +99,21 @@ These cost real debugging time, so they are recorded rather than hidden.
   and docs credits the Inter source. `scripts/ui_font_asset.py` (host-only
   Pillow and fonttools) rasterises Regular 400 and SemiBold 600 at 100/125/
   150/200 percent into FFFONT2 atlases: 192 codes (printable ASCII, Latin-1
-  and U+FFFD), 14 physical sizes, 28 atlases, 51,192 GPOS kerning pairs (both glyphs in the 192-glyph set and at least 1 physical pixel of advance change at that size),
-  stored in `/disk/system/fonts/forgeframe-sans.fffont`. The build output
-  manifest (`build/generated/ui_font.txt`) records the current blob size
+  and U+FFFD), 14 physical sizes, 28 atlases, 51,192 GPOS kerning pairs (both glyphs in the 192-glyph set and at least 1 physical pixel of advance change at that size).
+  The build also emits four per-scale FFFONT2 files with 8 atlases each
+  (100% 307,975 bytes/76 pages, 125% 432,608/106, 150% 591,259/145,
+  200% 976,408/239) and stages them as
+  `/disk/system/fonts/forgeframe-sans-{100,125,150,200}.fffont`. The build
+  manifest (`build/generated/ui_font.txt`) records the full blob size
   2,091,999 bytes and sha256
-  `a009ef89ec5ad3848cfb93a10045448ed88ae88908d99dee3812327c5df8708a`.
-  The format, strict untrusted parser (`user/src/ui/ui_font.rs`), 25 malformed
-  fixtures (`fonts/ui/fixtures/`), load-at-startup path with `map_anon` and
-  console fallback, gamma-corrected coverage blending and specimen
+  `a009ef89ec5ad3848cfb93a10045448ed88ae88908d99dee3812327c5df8708a`;
+  `build/generated/ui_font-scales.txt` records each scale's size, pages and
+  sha256. The compositor loads the active scale's file into one shared-memory
+  object and passes it read-only to shell, Files, Editor and Settings; if the
+  handle is missing or invalid they fall back to the console font. Terminal
+  keeps Forgeframe Console. The format, strict untrusted parser
+  (`user/src/ui/ui_font.rs`), 25 malformed fixtures (`fonts/ui/fixtures/`),
+  shared read-only mapping, gamma-corrected coverage blending and specimen
   (`fonts/ui/specimen.png`) are described in [`typography.md`](typography.md).
 - No Microsoft font (Segoe UI, Cascadia or any other) is shipped, embedded or
   copied, and no outline is traced from another font. Cascadia is excluded

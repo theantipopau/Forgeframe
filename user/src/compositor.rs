@@ -663,6 +663,7 @@ fn apply_settings_state(next: settings_core::Settings, owner: u64) {
     unsafe {
         *core::ptr::addr_of_mut!(SETTINGS) = next;
     }
+    refresh_shared_font();
     wallpaper_prepare(next.theme);
     let mut owners = [0u64; MAX_WINDOWS];
     let mut owner_count = 0usize;
@@ -1951,6 +1952,365 @@ fn refuse_create(
     send_ack(owner, id, code);
 }
 
+
+// ---------------------------------------------------------------------------
+// M4V-1 shared read-only UI font
+// ---------------------------------------------------------------------------
+
+const FONT_PATH_PREFIX: &[u8] = b"/disk/system/fonts/forgeframe-sans-";
+const FONT_PATH_SUFFIX: &[u8] = b".fffont";
+const FONT_MAX_BYTES: usize = 3 * 1024 * 1024;
+const FONT_READ_CHUNK: usize = 4096;
+const FONT_PAGE_BYTES: u64 = 4096;
+
+#[derive(Clone, Copy)]
+struct SharedFont {
+    valid: bool,
+    handle: u64,
+    pages: u64,
+    bytes: u64,
+    atlases: u64,
+    glyphs: u64,
+    scale: i64,
+    generation: u64,
+    reason_code: u64,
+}
+
+const NO_SHARED_FONT: SharedFont = SharedFont {
+    valid: false,
+    handle: 0,
+    pages: 0,
+    bytes: 0,
+    atlases: 0,
+    glyphs: 0,
+    scale: 0,
+    generation: 0,
+    reason_code: 0,
+};
+
+static mut SHARED_FONT: SharedFont = NO_SHARED_FONT;
+
+fn shared_font() -> SharedFont {
+    // SAFETY: single-threaded compositor process; SharedFont is Copy.
+    unsafe { *core::ptr::addr_of!(SHARED_FONT) }
+}
+
+fn shared_font_mut() -> &'static mut SharedFont {
+    // SAFETY: single-threaded compositor process.
+    unsafe { &mut *core::ptr::addr_of_mut!(SHARED_FONT) }
+}
+
+fn font_path(scale: i64, buf: &mut [u8; 64]) -> usize {
+    let mut len = 0usize;
+    let mut i = 0usize;
+    while i < FONT_PATH_PREFIX.len() {
+        buf[len] = FONT_PATH_PREFIX[i];
+        len += 1;
+        i += 1;
+    }
+    let value = if scale > 0 { scale as u64 } else { 0 };
+    let mut digits = [0u8; 8];
+    let mut count = 0usize;
+    let mut v = value;
+    loop {
+        digits[count] = b'0' + (v % 10) as u8;
+        count += 1;
+        v /= 10;
+        if v == 0 || count >= digits.len() {
+            break;
+        }
+    }
+    while count != 0 {
+        count -= 1;
+        buf[len] = digits[count];
+        len += 1;
+    }
+    i = 0;
+    while i < FONT_PATH_SUFFIX.len() {
+        buf[len] = FONT_PATH_SUFFIX[i];
+        len += 1;
+        i += 1;
+    }
+    len
+}
+
+fn font_elapsed_us(start_ns: u64) -> u64 {
+    sys::clock_ns().saturating_sub(start_ns) / 1000
+}
+
+fn font_fail(
+    path: &[u8],
+    scale: i64,
+    generation: u64,
+    reason: &'static str,
+    code: u64,
+    bytes: usize,
+    start_ns: u64,
+) -> bool {
+    *shared_font_mut() = SharedFont {
+        valid: false,
+        handle: 0,
+        pages: 0,
+        bytes: 0,
+        atlases: 0,
+        glyphs: 0,
+        scale,
+        generation,
+        reason_code: code,
+    };
+    put(b"FORGEFRAME: m4v1 compositor ui-font path=");
+    put(path);
+    put(b" scale=");
+    put_i64(scale);
+    put(b" status=fallback reason=");
+    put(reason.as_bytes());
+    put(b" source=console-font bytes=");
+    put_u64(bytes as u64);
+    put(b" atlases=0 glyphs=0 pages=0 seal=none load-us=");
+    put_u64(font_elapsed_us(start_ns));
+    put(b"\r\n");
+    false
+}
+
+/// Load the current scale's FFFONT2 file into one shared-memory object, fill
+/// it through the writable mapping, validate it with the untrusted parser and
+/// unmap the writable mapping. The handle stays in the compositor's handle
+/// table for passing to window owners.
+#[inline(never)]
+fn shared_font_load(scale: i64) -> bool {
+    let start_ns = sys::clock_ns();
+    let generation = shared_font().generation.wrapping_add(1);
+    let mut path_buf = [0u8; 64];
+    let path_len = font_path(scale, &mut path_buf);
+    let path = &path_buf[..path_len];
+
+    let mut stat = sys::VfsStat::ZERO;
+    if sys::stat(path, &mut stat) != 0 {
+        return font_fail(path, scale, generation, "ui-font-missing", 1, 0, start_ns);
+    }
+    if stat.size == 0 || stat.size > FONT_MAX_BYTES as u64 {
+        return font_fail(
+            path,
+            scale,
+            generation,
+            "ui-font-bad-size",
+            2,
+            stat.size as usize,
+            start_ns,
+        );
+    }
+    let size = stat.size as usize;
+    let fd = sys::open_flags(path, sys::O_READ);
+    if fd < 0 {
+        return font_fail(
+            path,
+            scale,
+            generation,
+            "ui-font-open-failed",
+            3,
+            size,
+            start_ns,
+        );
+    }
+    let pages = (stat.size + FONT_PAGE_BYTES - 1) / FONT_PAGE_BYTES;
+    let handle = sys::shm_create(pages * FONT_PAGE_BYTES);
+    if handle < 0 {
+        let _ = sys::close(fd as u64);
+        return font_fail(
+            path,
+            scale,
+            generation,
+            "ui-font-create-failed",
+            4,
+            size,
+            start_ns,
+        );
+    }
+    let handle = handle as u64;
+    let mapped = sys::shm_map(handle);
+    if mapped <= 0 {
+        let _ = sys::close(fd as u64);
+        let _ = sys::handle_close(handle);
+        return font_fail(
+            path,
+            scale,
+            generation,
+            "ui-font-map-failed",
+            5,
+            size,
+            start_ns,
+        );
+    }
+    let ptr = mapped as *mut u8;
+    let mut total = 0usize;
+    let mut read_failed = false;
+    while total < size {
+        let want = (size - total).min(FONT_READ_CHUNK);
+        // SAFETY: `ptr` is a live writable shared mapping of `pages * 4096`
+        // bytes and `want` stays within the file size.
+        let slice = unsafe { core::slice::from_raw_parts_mut(ptr.add(total), want) };
+        let n = sys::read(fd as u64, slice);
+        if n < 0 {
+            read_failed = true;
+            break;
+        }
+        if n == 0 {
+            break;
+        }
+        total += n as usize;
+    }
+    let _ = sys::close(fd as u64);
+    if read_failed || total != size {
+        let _ = sys::shm_unmap(mapped as u64);
+        let _ = sys::handle_close(handle);
+        return font_fail(
+            path,
+            scale,
+            generation,
+            "ui-font-read-failed",
+            6,
+            size,
+            start_ns,
+        );
+    }
+    // SAFETY: the mapping is live for `size` bytes; the parser treats it as
+    // untrusted input and only reads it.
+    let data: &[u8] = unsafe { core::slice::from_raw_parts(ptr, size) };
+    let (atlases, glyphs) = match ui::ui_font::UiFont::parse(data) {
+        Ok(font) => (font.atlas_count() as u64, font.glyph_count() as u64),
+        Err(reason) => {
+            let _ = sys::shm_unmap(mapped as u64);
+            let _ = sys::handle_close(handle);
+            return font_fail(path, scale, generation, reason, 7, size, start_ns);
+        }
+    };
+    if sys::shm_unmap(mapped as u64) != 0 {
+        let _ = sys::handle_close(handle);
+        return font_fail(
+            path,
+            scale,
+            generation,
+            "ui-font-unmap-failed",
+            8,
+            size,
+            start_ns,
+        );
+    }
+    *shared_font_mut() = SharedFont {
+        valid: true,
+        handle,
+        pages,
+        bytes: size as u64,
+        atlases,
+        glyphs,
+        scale,
+        generation,
+        reason_code: 0,
+    };
+    // Seal hooks: Agent 1's shm_seal_ro (syscall 47) is not in the kernel yet,
+    // so the object stays unsealed and the log says seal=pending. When the
+    // syscall lands, call it on `handle` here before any pass and log seal=ok.
+    put(b"FORGEFRAME: m4v1 compositor ui-font path=");
+    put(path);
+    put(b" scale=");
+    put_i64(scale);
+    put(b" status=ok reason=ok source=shm bytes=");
+    put_u64(size as u64);
+    let recorded = shared_font();
+    put(b" atlases=");
+    put_u64(recorded.atlases);
+    put(b" glyphs=");
+    put_u64(recorded.glyphs);
+    put(b" pages=");
+    put_u64(pages);
+    put(b" shm-handle=");
+    put_u64(handle);
+    put(b" seal=pending writable-map=unmapped load-us=");
+    put_u64(font_elapsed_us(start_ns));
+    put(b"\r\n");
+    true
+}
+
+fn send_font_message(owner: u64) {
+    let f = shared_font();
+    let (flags, handle) = if f.valid {
+        (sys::MSG_FLAG_PASS_HANDLE, f.handle)
+    } else {
+        (0u32, 0u64)
+    };
+    let message = sys::Message {
+        kind: sys::MSG_FONT,
+        flags,
+        sender_pid: 0,
+        arg0: f.scale as u64,
+        arg1: f.generation,
+        arg2: f.reason_code,
+        arg3: f.bytes,
+        arg4: f.pages,
+        handle,
+    };
+    let _ = sys::channel_send(owner, &message);
+}
+
+fn broadcast_shared_font() {
+    let mut owners = [0u64; MAX_WINDOWS];
+    let mut owner_count = 0usize;
+    let count = *window_count();
+    let mut i = 0usize;
+    while i < count {
+        let window = windows()[i];
+        if window.used && window.owner != 0 {
+            let mut seen = false;
+            let mut j = 0usize;
+            while j < owner_count {
+                if owners[j] == window.owner {
+                    seen = true;
+                    break;
+                }
+                j += 1;
+            }
+            if !seen {
+                owners[owner_count] = window.owner;
+                owner_count += 1;
+                send_font_message(window.owner);
+            }
+        }
+        i += 1;
+    }
+}
+
+/// On a settings/theme change: reuse the object when the scale (and so the
+/// atlas set) is unchanged. If the scale needs other atlases, build a new
+/// object, pass it to every live client and then release the old handle.
+fn refresh_shared_font() {
+    let scale = ui::scale::percent();
+    let old = shared_font();
+    if old.generation != 0 && old.scale == scale {
+        put(b"FORGEFRAME: m4v1 compositor ui-font reuse scale=");
+        put_i64(scale);
+        put(b" generation=");
+        put_u64(old.generation);
+        put(b" reason=atlases-unchanged\r\n");
+        return;
+    }
+    let had_old = old.valid;
+    let old_handle = old.handle;
+    let old_generation = old.generation;
+    let _ = shared_font_load(scale);
+    let now = shared_font();
+    broadcast_shared_font();
+    if had_old {
+        let _ = sys::handle_close(old_handle);
+        put(b"FORGEFRAME: m4v1 compositor ui-font release handle=");
+        put_u64(old_handle);
+        put(b" generation=");
+        put_u64(old_generation);
+        put(b" replaced-by=");
+        put_u64(now.generation);
+        put(b"\r\n");
+    }
+}
+
 fn handle_create(message: &sys::Message) {
     let owner = message.sender_pid;
     let id = message.arg0;
@@ -2075,6 +2435,7 @@ fn handle_create(message: &sys::Message) {
     put_u64(index as u64);
     put(b"\r\n");
     send_ack(owner, id, 0);
+    send_font_message(owner);
     // Keep the M4A/M4B demo protocol intact at defaults: a client that expects
     // one ACK per update must not receive an unsolicited MSG_THEME. Default
     // clients already use the default dark/blue/default wallpaper tokens;
@@ -5145,6 +5506,7 @@ pub extern "C" fn user_main(case: u64) -> ! {
         *core::ptr::addr_of_mut!(SETTINGS_FROM_FILE) = from_file;
     }
     wallpaper_build(if loaded.theme == 1 { 1 } else { 0 });
+    shared_font_load(ui::scale::percent());
     add_damage(0, 0, info.width as i64, info.height as i64);
     present();
 

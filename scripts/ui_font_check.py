@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BLOB = os.path.join(ROOT, "build/generated/ui_font.fffont")
 MANIFEST = os.path.join(ROOT, "build/generated/ui_font.txt")
+SCALES_MANIFEST = os.path.join(ROOT, "build/generated/ui_font-scales.txt")
 FIXTURES = os.path.join(ROOT, "fonts/ui/fixtures")
 SPECIMEN = os.path.join(ROOT, "fonts/ui/specimen.png")
 HARNESS = os.path.join(HERE, "ui_font_parser_harness.rs")
@@ -37,7 +38,7 @@ def need(condition: bool, message: str) -> None:
         raise Fail(message)
 
 
-def decode_blob(data: bytes) -> dict:
+def decode_blob(data: bytes, expected_sizes: list[int] | None = None) -> dict:
     need(len(data) >= 64, "blob shorter than header")
     need(data[:8] == b"FFFONT2\x00", "bad magic")
     need(data[8] == 2, "bad version")
@@ -92,7 +93,8 @@ def decode_blob(data: bytes) -> dict:
         for i in range(size_count)
     ]
     need(sizes == sorted(set(sizes)), "sizes not strictly increasing")
-    need(sizes == [12, 14, 15, 18, 20, 21, 24, 25, 28, 30, 35, 40, 42, 56], f"sizes {sizes}")
+    expected = expected_sizes if expected_sizes is not None else [12, 14, 15, 18, 20, 21, 24, 25, 28, 30, 35, 40, 42, 56]
+    need(sizes == expected, f"sizes {sizes}")
     ranges: list[tuple[int, int]] = []
     atlas_info = []
     total_kerning = 0
@@ -166,6 +168,33 @@ def main() -> int:
         need(int(manifest.get("glyph_count", -1)) == info["glyph_count"], "manifest glyph_count")
         need(int(manifest.get("kerning_pairs", -1)) == info["kerning_pairs"], "manifest kerning_pairs")
         need(int(manifest.get("fixtures", 0)) >= 20, "manifest fixture count")
+        need(os.path.isfile(SCALES_MANIFEST), "missing ui_font-scales.txt")
+        scale_data: dict[str, str] = {}
+        for line in open(SCALES_MANIFEST, encoding="utf-8"):
+            if "=" in line:
+                key, value = line.strip().split("=", 1)
+                scale_data[key] = value
+        scale_sizes = {
+            100: [12, 14, 20, 28],
+            125: [15, 18, 25, 35],
+            150: [18, 21, 30, 42],
+            200: [24, 28, 40, 56],
+        }
+        scale_summary = []
+        for percent, expected_sizes in scale_sizes.items():
+            scale_blob_path = os.path.join(ROOT, "build/generated", f"ui_font-{percent}.fffont")
+            need(os.path.isfile(scale_blob_path), f"missing ui_font-{percent}.fffont")
+            scale_blob = open(scale_blob_path, "rb").read()
+            scale_info = decode_blob(scale_blob, expected_sizes)
+            prefix = f"scale.{percent}."
+            need(int(scale_data.get(prefix + "bytes", -1)) == len(scale_blob), f"{percent}% manifest bytes")
+            need(int(scale_data.get(prefix + "pages", -1)) == (len(scale_blob) + 4095) // 4096, f"{percent}% manifest pages")
+            need(int(scale_data.get(prefix + "atlases", -1)) == scale_info["atlas_count"], f"{percent}% manifest atlases")
+            need(int(scale_data.get(prefix + "glyphs", -1)) == scale_info["glyph_count"], f"{percent}% manifest glyphs")
+            need(scale_data.get(prefix + "sizes") == ",".join(str(x) for x in expected_sizes), f"{percent}% manifest sizes")
+            need(scale_data.get(prefix + "sha256") == hashlib.sha256(scale_blob).hexdigest(), f"{percent}% manifest sha256")
+            need(scale_info["atlas_count"] == 8 and scale_info["size_count"] == 4, f"{percent}% atlas layout")
+            scale_summary.append(f"{percent}%={len(scale_blob)}B/{(len(scale_blob) + 4095) // 4096}p")
         need(os.path.isfile(SPECIMEN), "missing specimen.png")
         sys.path.insert(0, HERE)
         from PIL import Image
@@ -197,7 +226,7 @@ def main() -> int:
         print(
             f"UI FONT HOST CHECK: PASS blob={len(blob)} bytes atlases={info['atlas_count']} "
             f"glyphs={info['glyph_count']} kerning={info['kerning_pairs']} fixtures={fixture_count} "
-            f"specimen={image.width}x{image.height}"
+            f"specimen={image.width}x{image.height} scales={','.join(scale_summary)}"
         )
         return 0
     except Fail as error:

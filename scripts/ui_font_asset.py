@@ -312,17 +312,9 @@ def pack_atlas(atlas: Atlas) -> bytes:
     return atlas.data
 
 
-def build_blob(
-    regular_path: str, semibold_path: str
-) -> tuple[bytes, list[int], list[Atlas], dict[str, int]]:
-    sizes = sorted(
-        {scale_px(logical, percent) for logical in RAMPS for percent in DISPLAY_SCALES}
-    )
-    paths = {400: regular_path, 600: semibold_path}
-    atlases: list[Atlas] = []
-    for px in sizes:
-        for weight, _ in STYLES:
-            atlases.append(build_atlas(paths[weight], px, weight))
+def pack_fffont(sizes: list[int], atlases: list[Atlas]) -> tuple[bytes, dict[str, int]]:
+    if len(atlases) != len(sizes) * len(STYLES):
+        raise FontBuildError("atlas count does not match sizes * styles")
     code_table = b"".join(struct.pack("<I", code) for code in REQUIRED_CODEPOINTS)
     style_table = b"".join(
         struct.pack("<HHI", weight, 0, 0) for weight, _ in STYLES
@@ -331,25 +323,6 @@ def build_blob(
     atlas_table_len = len(atlases) * 12
     fixed_end = HEADER_LEN + len(code_table) + len(style_table) + len(size_table) + atlas_table_len
     atlas_offsets: list[tuple[int, int]] = []
-    cursor = fixed_end
-    # Align atlas blocks to 4 bytes for predictable offsets.
-    while cursor % 4:
-        cursor += 1
-    blocks = bytearray()
-    for atlas in atlases:
-        data = pack_atlas(atlas)
-        atlas_offsets.append((cursor, len(data)))
-        blocks += data
-        cursor += len(data)
-        while cursor % 4:
-            blocks += b"\x00"
-            cursor += 1
-    total_bytes = fixed_end + len(blocks)
-    # The alignment padding between atlas blocks is outside atlas_bytes; the
-    # parser allows non-overlapping blocks with gaps but requires total_bytes
-    # to match the blob exactly. Simpler: omit padding so blocks are contiguous.
-    # Rebuild without padding (headers and descriptors keep natural alignment).
-    atlas_offsets = []
     blocks = bytearray()
     cursor = fixed_end
     for atlas in atlases:
@@ -399,7 +372,35 @@ def build_blob(
         "kerning_pairs": sum(len(a.kerning) for a in atlases),
         "pixel_bytes": sum(sum(g.width * g.height for g in a.glyphs) for a in atlases),
     }
+    return blob, stats
+
+
+def build_blob(
+    regular_path: str, semibold_path: str
+) -> tuple[bytes, list[int], list[Atlas], dict[str, int]]:
+    sizes = sorted(
+        {scale_px(logical, percent) for logical in RAMPS for percent in DISPLAY_SCALES}
+    )
+    paths = {400: regular_path, 600: semibold_path}
+    atlases: list[Atlas] = []
+    for px in sizes:
+        for weight, _ in STYLES:
+            atlases.append(build_atlas(paths[weight], px, weight))
+    blob, stats = pack_fffont(sizes, atlases)
     return blob, sizes, atlases, stats
+
+
+def build_scale_blobs(
+    atlases: list[Atlas],
+) -> list[tuple[int, list[int], bytes, dict[str, int]]]:
+    """Pack one FFFONT2 blob per display scale from the built atlases."""
+    out: list[tuple[int, list[int], bytes, dict[str, int]]] = []
+    for percent in DISPLAY_SCALES:
+        sizes = sorted({scale_px(logical, percent) for logical in RAMPS})
+        scale_atlases = [a for a in atlases if a.pixel_size in sizes]
+        blob, stats = pack_fffont(sizes, scale_atlases)
+        out.append((percent, sizes, blob, stats))
+    return out
 
 
 def header_fields(blob: bytes) -> dict[str, int]:
@@ -843,6 +844,11 @@ def main() -> int:
     parser.add_argument("--manifest", default=os.path.join(ROOT, "build/generated/ui_font.txt"))
     parser.add_argument("--fixtures-dir", default=os.path.join(ROOT, "fonts/ui/fixtures"))
     parser.add_argument("--specimen", default=os.path.join(ROOT, "fonts/ui/specimen.png"))
+    parser.add_argument(
+        "--scales-dir",
+        default=None,
+        help="output directory for per-scale FFFONT2 blobs (default: next to --out)",
+    )
     parser.add_argument("--no-fixtures", action="store_true")
     parser.add_argument("--no-specimen", action="store_true")
     args = parser.parse_args()
@@ -856,6 +862,26 @@ def main() -> int:
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "wb") as handle:
         handle.write(blob)
+    scales_dir = args.scales_dir or os.path.dirname(os.path.abspath(args.out))
+    os.makedirs(scales_dir, exist_ok=True)
+    scale_blobs = build_scale_blobs(atlases)
+    scale_lines = ["format=FFFONT2", "version=2"]
+    for percent, scale_sizes, scale_blob, scale_stats in scale_blobs:
+        path = os.path.join(scales_dir, f"ui_font-{percent}.fffont")
+        with open(path, "wb") as handle:
+            handle.write(scale_blob)
+        pages = (len(scale_blob) + 4095) // 4096
+        scale_lines += [
+            f"scale.{percent}.bytes={len(scale_blob)}",
+            f"scale.{percent}.pages={pages}",
+            f"scale.{percent}.atlases={scale_stats['atlas_count']}",
+            f"scale.{percent}.glyphs={scale_stats['glyph_count']}",
+            f"scale.{percent}.sizes={','.join(str(s) for s in scale_sizes)}",
+            f"scale.{percent}.sha256={hashlib.sha256(scale_blob).hexdigest()}",
+        ]
+    scales_manifest = os.path.join(scales_dir, "ui_font-scales.txt")
+    with open(scales_manifest, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(scale_lines) + "\n")
     fixtures: list[tuple[str, str, str]] = []
     if not args.no_fixtures:
         fixtures = make_fixtures(blob, args.fixtures_dir)
@@ -889,6 +915,13 @@ def main() -> int:
         f"{stats['glyph_count']} glyphs, {stats['kerning_pairs']} kerning pairs, "
         f"{len(fixtures)} fixtures"
         + (f", specimen {specimen_size[0]}x{specimen_size[1]}" if specimen_size else "")
+    )
+    print(
+        "ui font scales: "
+        + ", ".join(
+            f"{percent}%={len(scale_blob)}B/{(len(scale_blob) + 4095) // 4096}p"
+            for percent, _sizes, scale_blob, _stats in scale_blobs
+        )
     )
     return 0
 

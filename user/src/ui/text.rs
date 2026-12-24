@@ -1,11 +1,11 @@
 //! Toolkit text facade: FFFONT2 UI text when loaded, console fallback otherwise.
 //!
-//! Each process starts with no UI font. `ui_font_loader::init` loads the
-//! FFFONT2 atlas set from `/disk/system/fonts/forgeframe-sans.fffont` (using
-//! `map_anon` with a static-buffer fallback). When the font is missing or
-//! invalid, every call here falls back to the embedded Forgeframe Console
-//! font with the same layout rules as M4D. Terminal never loads the UI font
-//! and keeps Forgeframe Console.
+//! Each process starts with no UI font. The compositor passes a shared
+//! read-only shared-memory handle in `MSG_FONT`; `ui_font_loader::on_message`
+//! maps it read-only and parses the current scale's FFFONT2 atlases. When
+//! the handle is missing or invalid, every call here falls back to the
+//! embedded Forgeframe Console font with the same layout rules as M4D.
+//! Terminal never loads the UI font and keeps Forgeframe Console.
 
 use core::ptr::addr_of_mut;
 
@@ -58,6 +58,7 @@ pub struct LoadInfo {
     pub glyphs: usize,
     pub pages: usize,
     pub load_us: u64,
+    pub scale: i64,
 }
 
 const NO_INFO: LoadInfo = LoadInfo {
@@ -69,6 +70,7 @@ const NO_INFO: LoadInfo = LoadInfo {
     glyphs: 0,
     pages: 0,
     load_us: 0,
+    scale: 0,
 };
 
 static mut UI_FONT: UiFont<'static> = UiFont::fallback("ui-font-not-loaded");
@@ -76,11 +78,8 @@ static mut UI_VALID: bool = false;
 static mut UI_INFO: LoadInfo = NO_INFO;
 
 /// Install a parsed UI font for this process. Called once by the loader.
-pub fn install(font: UiFont<'static>, source: &'static str, mapped: bool) -> LoadInfo {
+pub fn install(font: UiFont<'static>, source: &'static str, _mapped: bool, scale: i64) -> LoadInfo {
     let info = if font.is_valid() {
-        if mapped {
-            // Keep the anonymous mapping alive for the process lifetime.
-        }
         LoadInfo {
             status: "ok",
             reason: "ok",
@@ -90,6 +89,7 @@ pub fn install(font: UiFont<'static>, source: &'static str, mapped: bool) -> Loa
             glyphs: font.glyph_count(),
             pages: 0,
             load_us: 0,
+            scale,
         }
     } else {
         LoadInfo {
@@ -101,6 +101,7 @@ pub fn install(font: UiFont<'static>, source: &'static str, mapped: bool) -> Loa
             glyphs: 0,
             pages: 0,
             load_us: 0,
+            scale,
         }
     };
     // SAFETY: single-threaded user process; written before text is drawn.
@@ -125,7 +126,12 @@ pub fn record_metrics(mut info: LoadInfo, pages: usize, load_us: u64) -> LoadInf
 }
 
 /// Record a fallback or missing font without any mapped data.
-pub fn record_fallback(reason: &'static str, source: &'static str, bytes: usize) -> LoadInfo {
+pub fn record_fallback(
+    reason: &'static str,
+    source: &'static str,
+    bytes: usize,
+    scale: i64,
+) -> LoadInfo {
     let info = LoadInfo {
         status: "fallback",
         reason,
@@ -135,6 +141,7 @@ pub fn record_fallback(reason: &'static str, source: &'static str, bytes: usize)
         glyphs: 0,
         pages: 0,
         load_us: 0,
+        scale,
     };
     // SAFETY: single-threaded user process; written once at startup.
     unsafe {

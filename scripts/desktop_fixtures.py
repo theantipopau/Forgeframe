@@ -8,7 +8,8 @@ The directory is mirrored into a 64 MiB FAT32 scratch image by
   bin/terminal    built M4H Terminal ELF
   bin/editor      built M4I Editor ELF
   bin/silent      built M4H silent close probe (ignores MSG_WINDOW_CLOSE)
-  system/fonts/forgeframe-sans.fffont  built FFFONT2 UI font
+  bin/m4v1-probe  built M4V-1 read-only font write probe
+  system/fonts/forgeframe-sans-{100,125,150,200}.fffont  per-scale FFFONT2 UI fonts
   docs/sample.txt small text file
   docs/large.bin  1 MiB file for the Files close-during-copy checks
   docs/large2.bin second 1 MiB file with different content
@@ -32,6 +33,8 @@ def main() -> int:
     parser.add_argument("--editor", required=True, help="built Editor ELF")
     parser.add_argument("--silent", required=True, help="built silent close probe ELF")
     parser.add_argument("--settings", required=True, help="built Settings ELF")
+    parser.add_argument("--probe", required=True, help="built M4V-1 font write probe ELF")
+    parser.add_argument("--scales-dir", default=None, help="directory with ui_font-<scale>.fffont (default: next to --font)")
     parser.add_argument("--out-dir", required=True, help="output staging directory")
     args = parser.parse_args()
     sources = (
@@ -40,6 +43,7 @@ def main() -> int:
         ("Editor", args.editor, "editor"),
         ("silent probe", args.silent, "silent"),
         ("Settings", args.settings, "settings"),
+        ("M4V-1 probe", args.probe, "m4v1-probe"),
     )
     for label, path, _ in sources:
         if not os.path.isfile(path):
@@ -55,7 +59,12 @@ def main() -> int:
     os.makedirs(os.path.join(out, "system", "fonts"), exist_ok=False)
     for _, path, name in sources:
         shutil.copyfile(path, os.path.join(out, "bin", name))
-    shutil.copyfile(args.font, os.path.join(out, "system", "fonts", "forgeframe-sans.fffont"))
+    scales_dir = args.scales_dir or os.path.dirname(os.path.abspath(args.font))
+    for percent in (100, 125, 150, 200):
+        src = os.path.join(scales_dir, f"ui_font-{percent}.fffont")
+        if not os.path.isfile(src):
+            raise SystemExit(f"missing per-scale UI font: {src}")
+        shutil.copyfile(src, os.path.join(out, "system", "fonts", f"forgeframe-sans-{percent}.fffont"))
     docs = os.path.join(out, "docs")
     with open(os.path.join(docs, "sample.txt"), "wb") as handle:
         handle.write(b"alpha\nbeta\ngamma\n")

@@ -168,7 +168,7 @@ Gate names in run order:
   M4F         tickless idle and display scaling
   M4F-STRESS  tickless idle and input/wake stress
   ENABLERS    M4V visual enablers: PAT WC, clock/pacing, anon memory, resolution profiles
-  M4V1        UI font FFFONT2 parser, fixtures, runtime load and console fallback
+  M4V1        Shared read-only UI font, write probe and console fallback
   M4I         Editor app
   M4J         desktop usability
   M4K         Settings app
@@ -2340,8 +2340,8 @@ echo ""
 echo "M4L2: PASS (input coalescing and Files parity fixes)"
 
 # @@GATE: M4V1
-# M4V-1 UI font: FFFONT2 host parser/fixtures, build wiring, runtime
-# map_anon load and missing-font console fallback in Files.
+# M4V-1 UI font: FFFONT2 host parser/fixtures/scales, shared read-only
+# compositor font, write probe and missing/invalid font fallback.
 echo ""
 echo "== M4V-1 UI font gate: host parser, malformed fixtures and specimen =="
 if ! python scripts/ui_font_check.py; then
@@ -2358,7 +2358,7 @@ if ! ./scripts/build.sh --desktop; then
     echo "M4V1 GATE: FAIL (desktop image build)"
     exit 1
 fi
-for mode in valid missing; do
+for mode in valid missing invalid; do
     echo ""
     echo "== M4V-1 UI font gate: runtime mode=$mode =="
     python -u scripts/m4v1_test.py         --mode "$mode"         --image build/forgeframe-desktop.img         --memory 256M         --resolution 1280x800         --log-prefix "$RUN_DIR/m4v1-gate"         --png-prefix "$RUN_DIR/screenshots/m4v1-gate"         --scratch "$RUN_DIR/m4v1-gate-$mode.img"         --capture "$RUN_DIR/screenshots/m4v1-gate/files-$mode.png"         --timeout 300
@@ -2369,8 +2369,8 @@ for mode in valid missing; do
     fi
 done
 echo ""
-echo "M4V1 GATE: PASS (FFFONT2 parser and 25 malformed fixtures; blob 2,091,999 bytes 28 atlases 192 glyphs 51,192 kerning pairs; Files loads via map_anon (pages=511) and logs ui-font status=ok with load-us; missing font falls back to console-font with ui-font-missing; settled anti-aliased Files screenshot; Files /disk has bin, docs, system)"
-echo "M4V1: PASS (UI font FFFONT2 build, parser, fixtures, runtime load and fallback)"
+echo "M4V1 GATE: PASS (FFFONT2 parser, 25 malformed fixtures and four per-scale blobs; compositor builds one shared read-only object for the active scale (100%=307,975 bytes/76 pages, seal=pending) and unmaps its writable map; shell, Files, Editor and Settings map it read-only and log source=shm-ro; Files and m4v1-probe render the same text (bin docs system) from the same object with anti-aliased pixels; system-wide font memory 311,296 bytes shared vs 2,093,056 bytes per app before; /disk/bin/m4v1-probe write to the read-only mapping faults with user-write-denied and kills only the probe while Terminal keeps running commands; missing font logs ui-font-missing and invalid font logs font2-bad-magic/ui-font-invalid, both fall back to console-font; Files /disk has bin, docs, system)"
+echo "M4V1: PASS (shared read-only UI font build, parser, scales, probe and fallback)"
 echo ""
 
 # @@GATE: M4H

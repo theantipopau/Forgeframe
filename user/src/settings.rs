@@ -26,7 +26,9 @@ use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::scale;
+use ui::text;
 use ui::theme::{self, AccentToken, Theme, ACCENT_COUNT, SOLID_PALETTE};
+use ui::ui_font_loader;
 use ui::widgets::{Button, ButtonState};
 
 global_asm!(
@@ -113,6 +115,32 @@ fn put_i64(value: i64) {
     } else {
         put_u64(value as u64);
     }
+}
+
+fn log_ui_font(info: text::LoadInfo) {
+    let mut path_buf = [0u8; 64];
+    let path_len = ui_font_loader::path_for_scale(info.scale, &mut path_buf);
+    put(b"FORGEFRAME: m4k settings ui-font path=");
+    put(&path_buf[..path_len]);
+    put(b" scale=");
+    put_i64(info.scale);
+    put(b" status=");
+    put(info.status.as_bytes());
+    put(b" reason=");
+    put(info.reason.as_bytes());
+    put(b" source=");
+    put(info.source.as_bytes());
+    put(b" bytes=");
+    put_u64(info.bytes as u64);
+    put(b" atlases=");
+    put_u64(info.atlases as u64);
+    put(b" glyphs=");
+    put_u64(info.glyphs as u64);
+    put(b" pages=");
+    put_u64(info.pages as u64);
+    put(b" load-us=");
+    put_u64(info.load_us);
+    put(b"\r\n");
 }
 
 fn log_settings(prefix: &[u8], s: &Settings) {
@@ -836,6 +864,11 @@ pub extern "C" fn user_main() -> ! {
             if message.kind == sys::MSG_INPUT {
                 let (redraw_needed, _requested) = app.handle_input(message);
                 if redraw_needed {
+                    dirty = true;
+                }
+            } else if message.kind == sys::MSG_FONT {
+                if let Some(info) = ui_font_loader::on_message(message) {
+                    log_ui_font(info);
                     dirty = true;
                 }
             } else if message.kind == sys::MSG_THEME {

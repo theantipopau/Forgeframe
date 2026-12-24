@@ -6112,6 +6112,13 @@ fn dispatch_message(client: &WindowClient, theme: &mut Theme, message: &sys::Mes
     if message.kind == sys::MSG_ACK {
         return D_ACK;
     }
+    if message.kind == sys::MSG_FONT {
+        if let Some(info) = ui_font_loader::on_message(message) {
+            log_ui_font(info);
+            return D_FULL;
+        }
+        return 0;
+    }
     if message.kind == sys::MSG_THEME {
         *theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
         let token = theme::accent_token(message.arg1 as usize);
@@ -6173,11 +6180,14 @@ fn close_now(client: &mut WindowClient) -> ! {
     sys::exit(0);
 }
 
-fn log_ui_font() {
-    let info = ui_font_loader::init();
+fn log_ui_font(info: text::LoadInfo) {
+    let mut path_buf = [0u8; 64];
+    let path_len = ui_font_loader::path_for_scale(info.scale, &mut path_buf);
     log_begin();
     put(b"ui-font path=");
-    put(ui_font_loader::PATH);
+    put(&path_buf[..path_len]);
+    put(b" scale=");
+    put_i64(info.scale);
     put(b" status=");
     put(info.status.as_bytes());
     put(b" reason=");
@@ -6199,7 +6209,6 @@ fn log_ui_font() {
 
 fn run_files() -> ! {
     scale::set_percent(scale::from_sysinfo());
-    log_ui_font();
     let mut client = match WindowClient::create(
         WINDOW_ID,
         p(WIN_X),

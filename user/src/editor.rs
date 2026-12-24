@@ -31,7 +31,9 @@ use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::scale;
+use ui::text;
 use ui::theme::{self, Theme};
+use ui::ui_font_loader;
 use ui::widgets::{ContextMenu, TextField, MENU_KEY_ACTIVATE, MENU_KEY_CONSUMED};
 
 global_asm!(
@@ -380,6 +382,33 @@ fn put_ending(crlf: bool) {
 
 fn log_begin() {
     put(b"FORGEFRAME: m4i editor ");
+}
+
+fn log_ui_font(info: text::LoadInfo) {
+    let mut path_buf = [0u8; 64];
+    let path_len = ui_font_loader::path_for_scale(info.scale, &mut path_buf);
+    log_begin();
+    put(b"ui-font path=");
+    put(&path_buf[..path_len]);
+    put(b" scale=");
+    put_i64(info.scale);
+    put(b" status=");
+    put(info.status.as_bytes());
+    put(b" reason=");
+    put(info.reason.as_bytes());
+    put(b" source=");
+    put(info.source.as_bytes());
+    put(b" bytes=");
+    put_u64(info.bytes as u64);
+    put(b" atlases=");
+    put_u64(info.atlases as u64);
+    put(b" glyphs=");
+    put_u64(info.glyphs as u64);
+    put(b" pages=");
+    put_u64(info.pages as u64);
+    put(b" load-us=");
+    put_u64(info.load_us);
+    put(b"\n");
 }
 
 fn log_title(s: &State) {
@@ -3400,6 +3429,11 @@ fn run_editor(arg_path: &[u8]) -> ! {
                 }
             } else if message.kind == sys::MSG_CLIPBOARD_DATA {
                 if apply_clipboard_data(st(), message) {
+                    dirty = true;
+                }
+            } else if message.kind == sys::MSG_FONT {
+                if let Some(info) = ui_font_loader::on_message(message) {
+                    log_ui_font(info);
                     dirty = true;
                 }
             } else if message.kind == sys::MSG_THEME {

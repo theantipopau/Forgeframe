@@ -162,8 +162,11 @@ is defined in `ui::theme` as `Theme::type_ramp` (`TypeRamp`):
   25 and 35 px for the four sizes).
   Glyph atlases are pre-rasterised at 12, 15, 18, 24, 14, 18, 21, 28, 20, 25,
   30, 40, 28, 35, 42 and 56 px for 100/125/150/200 percent.
-- The UI font is Forgeframe's FFFONT2 atlas set, loaded from
-  `/disk/system/fonts/forgeframe-sans.fffont`. When it is missing or invalid,
+- The UI font is Forgeframe's FFFONT2 atlas set for the active display scale,
+  loaded once by the compositor from
+  `/disk/system/fonts/forgeframe-sans-<scale>.fffont` into one shared-memory
+  object. Shell, Files, Editor and Settings map that object read-only and
+  parse it with the untrusted parser. When the handle is missing or invalid,
   the toolkit falls back to Forgeframe Console for Terminal and UI text and
   logs the reason.
 - The console face (`font_scale_body = 1`, `font_scale_heading = 2`) remains

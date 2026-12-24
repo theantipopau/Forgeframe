@@ -2,7 +2,8 @@
 """Capture the M4V-1 before/after Files screenshots.
 
 Creates a clean scratch disk matching imgs/files-disk.png (docs notes/readme/
-settings/program, bin apps, pictures) plus system/fonts/forgeframe-sans.fffont,
+settings/program, bin apps, pictures) plus the per-scale files
+system/fonts/forgeframe-sans-{100,125,150,200}.fffont,
 boots the desktop image at 1280x800, opens Files, navigates to /disk/docs and
 captures a settled screenshot. Combines the existing console-font
 imgs/files-disk.png (before) with the new FFFONT2 screenshot (after) into
@@ -64,10 +65,11 @@ def stage_public_disk() -> None:
     with open(os.path.join(docs, "program"), "wb") as handle:
         handle.write(program)
         handle.write(b"\x00" * (PROGRAM_BYTES - len(program)))
-    shutil.copyfile(
-        os.path.join(ROOT, "build", "generated", "ui_font.fffont"),
-        os.path.join(STAGE_DIR, "system", "fonts", "forgeframe-sans.fffont"),
-    )
+    for percent in (100, 125, 150, 200):
+        shutil.copyfile(
+            os.path.join(ROOT, "build", "generated", f"ui_font-{percent}.fffont"),
+            os.path.join(STAGE_DIR, "system", "fonts", f"forgeframe-sans-{percent}.fffont"),
+        )
 
 
 def build_scratch(path: str) -> None:
@@ -136,8 +138,8 @@ def capture_after(image: str, scratch: str, log_prefix: str, png_prefix: str) ->
         m4v1.must_wait(driver, "FORGEFRAME: m4c shell app-launch name=Files result=ok", 20.0)
         m4v1.must_wait(
             driver,
-            "FORGEFRAME: m4e files ui-font path=/disk/system/fonts/forgeframe-sans.fffont "
-            "status=ok reason=ok source=map-anon",
+            "FORGEFRAME: m4e files ui-font path=/disk/system/fonts/forgeframe-sans-100.fffont "
+            "scale=100 status=ok reason=ok source=shm-ro",
             30.0,
         )
         m4v1.must_wait(driver, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 30.0)

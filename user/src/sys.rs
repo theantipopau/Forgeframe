@@ -173,6 +173,11 @@ pub const MSG_POPUP_DISMISS: u32 = 0x800F;
 /// (0 = dark, 1 = light, 2 = high-contrast), arg1 = accent index,
 /// arg2 = wallpaper mode (0 default, 1 solid), arg3 = solid colour 0xRRGGBB.
 pub const MSG_THEME: u32 = 0x8010;
+/// Compositor -> client: shared read-only UI font. flags has
+/// MSG_FLAG_PASS_HANDLE when handle is a valid FFFONT2 shared object
+/// (map it with SHM_MAP_FLAG_READ_ONLY). arg0 = display scale percent,
+/// arg1 = font generation, arg2 = fallback reason code (0 = ok).
+pub const MSG_FONT: u32 = 0x8011;
 /// M4J desktop clipboard service messages (client -> compositor).
 /// SET: arg0 = length, passed handle = shared buffer with the text.
 /// GET: arg0 = maximum length, passed handle = shared buffer to fill.
