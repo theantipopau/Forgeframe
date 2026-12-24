@@ -54,6 +54,17 @@ const SURF_TASKBAR: u8 = 1;
 const SURF_START: u8 = 2;
 const SURF_QS: u8 = 3;
 const SURF_NOTIF: u8 = 4;
+const SURF_TOOLTIP: u8 = 5;
+const SURF_COUNT: usize = 5;
+
+// M4L-3 network display states (display-only, no Wi-Fi).
+const NET_UNKNOWN: u8 = 0;
+const NET_CONNECTED: u8 = 1;
+const NET_NOLINK: u8 = 2;
+const NET_NOIP: u8 = 3;
+const NET_NAME: &[u8] = b"Ethernet";
+const NET_RETRY_LIMIT: u8 = 20;
+const NET_RETRY_TICKS: u64 = 25;
 
 const OPEN_CLOSED: u8 = 0;
 const OPEN_START: u8 = 1;
@@ -207,7 +218,7 @@ struct Clock {
 }
 
 struct State {
-    surfaces: [Surface; 4],
+    surfaces: [Surface; SURF_COUNT],
     open: u8,
     query: [u8; 32],
     query_len: u8,
@@ -240,11 +251,22 @@ struct State {
     child_count: u8,
     idle_logged: bool,
     clock_key: u64,
+    net_state: u8,
+    net_link: u64,
+    net_config: u64,
+    net_ipv4: u64,
+    net_netmask: u64,
+    net_gateway: u64,
+    net_dns: u64,
+    net_known: bool,
+    net_watch: bool,
+    net_retry_left: u8,
+    tooltip_visible: bool,
 }
 
 impl State {
     const EMPTY: Self = Self {
-        surfaces: [Surface::EMPTY; 4],
+        surfaces: [Surface::EMPTY; SURF_COUNT],
         open: OPEN_CLOSED,
         query: [0; 32],
         query_len: 0,
@@ -277,6 +299,17 @@ impl State {
         child_count: 0,
         idle_logged: false,
         clock_key: 0,
+        net_state: NET_UNKNOWN,
+        net_link: 0,
+        net_config: 0,
+        net_ipv4: 0,
+        net_netmask: 0,
+        net_gateway: 0,
+        net_dns: 0,
+        net_known: false,
+        net_watch: false,
+        net_retry_left: 0,
+        tooltip_visible: false,
     };
 }
 
@@ -415,8 +448,16 @@ fn log_layout(screen_w: i64, screen_h: i64) {
     let start = start_surface();
     let qs = qs_surface();
     let notif = notif_surface();
+    let tooltip = tooltip_surface();
     let s = st();
     let mut clipped = false;
+    if tooltip.x < 0
+        || tooltip.y < 0
+        || tooltip.x + tooltip.w > screen_w
+        || tooltip.y + tooltip.h > screen_h
+    {
+        clipped = true;
+    }
     if start.x < 0
         || start.y < 0
         || start.x + start.w > screen_w
@@ -558,6 +599,303 @@ fn log_icons() {
 fn log_idle() {
     log_begin();
     put(b"idle action=input-read\r\n");
+}
+
+// ---------------------------------------------------------------------------
+// Network state, tray tooltip and Quick Settings tile (M4L-3)
+// ---------------------------------------------------------------------------
+
+static mut NET_TEXT: [u8; 16] = [0; 16];
+
+fn push_dec(out: &mut [u8], len: &mut usize, mut value: u64) {
+    let mut digits = [0u8; 20];
+    let mut count = 0usize;
+    if value == 0 {
+        digits[0] = b'0';
+        count = 1;
+    } else {
+        while value != 0 && count < 20 {
+            digits[count] = b'0' + (value % 10) as u8;
+            value /= 10;
+            count += 1;
+        }
+    }
+    while count != 0 {
+        count -= 1;
+        if *len < out.len() {
+            out[*len] = digits[count];
+            *len += 1;
+        }
+    }
+}
+
+fn format_ip(packed: u64) -> &'static [u8] {
+    // SAFETY: single-threaded shell process; the text is consumed at once.
+    unsafe {
+        let buf = &mut *core::ptr::addr_of_mut!(NET_TEXT);
+        let mut len = 0usize;
+        push_dec(buf, &mut len, (packed >> 24) & 0xff);
+        buf[len] = b'.';
+        len += 1;
+        push_dec(buf, &mut len, (packed >> 16) & 0xff);
+        buf[len] = b'.';
+        len += 1;
+        push_dec(buf, &mut len, (packed >> 8) & 0xff);
+        buf[len] = b'.';
+        len += 1;
+        push_dec(buf, &mut len, packed & 0xff);
+        core::slice::from_raw_parts(buf.as_ptr(), len)
+    }
+}
+
+fn net_state_name(state: u8) -> &'static [u8] {
+    match state {
+        NET_CONNECTED => b"connected",
+        NET_NOLINK => b"no-link",
+        NET_NOIP => b"no-ip",
+        _ => b"unknown",
+    }
+}
+
+fn net_config_name(config: u64) -> &'static [u8] {
+    match config {
+        0 => b"unconfigured",
+        1 => b"discovering",
+        2 => b"requesting",
+        3 => b"bound",
+        4 => b"renewing",
+        5 => b"rebinding",
+        6 => b"fallback",
+        _ => b"unknown",
+    }
+}
+
+fn network_icon_kind() -> u8 {
+    match st().net_state {
+        NET_CONNECTED => 9,
+        NET_NOIP => 15,
+        _ => 14,
+    }
+}
+
+fn network_status_text() -> &'static [u8] {
+    let s = st();
+    match s.net_state {
+        NET_CONNECTED => format_ip(s.net_ipv4),
+        NET_NOIP => b"No IP",
+        _ => b"No link",
+    }
+}
+
+fn log_network(sysinfo_ret: i64, net_ret: i64) {
+    let s = st();
+    log_begin();
+    put(b"network state=");
+    put(net_state_name(s.net_state));
+    put(b" link=");
+    put_u64(s.net_link);
+    put(b" config=");
+    put(net_config_name(s.net_config));
+    put(b" ip=");
+    if s.net_ipv4 != 0 {
+        put(format_ip(s.net_ipv4));
+    } else {
+        put(b"none");
+    }
+    put(b" netmask=");
+    put(format_ip(s.net_netmask));
+    put(b" gateway=");
+    put(format_ip(s.net_gateway));
+    put(b" dns=");
+    put(format_ip(s.net_dns));
+    put(b" name=");
+    put(NET_NAME);
+    put(b" sysinfo=");
+    put_i64(sysinfo_ret);
+    put(b" net-info=");
+    put_i64(net_ret);
+    put(b"\r\n");
+}
+
+fn log_network_tile() {
+    let s = st();
+    log_begin();
+    put(b"network-tile name=");
+    put(NET_NAME);
+    put(b" state=");
+    put(net_state_name(s.net_state));
+    put(b" address=");
+    if s.net_state == NET_CONNECTED && s.net_ipv4 != 0 {
+        put(format_ip(s.net_ipv4));
+    } else {
+        put(b"none");
+    }
+    put(b"\r\n");
+}
+
+fn log_network_tooltip(show: bool, reason: &[u8]) {
+    let s = st();
+    log_begin();
+    put(b"network-tooltip ");
+    if show {
+        put(b"show state=");
+        put(net_state_name(s.net_state));
+        put(b" name=");
+        put(NET_NAME);
+        put(b" address=");
+        if s.net_state == NET_CONNECTED && s.net_ipv4 != 0 {
+            put(format_ip(s.net_ipv4));
+        } else {
+            put(b"none");
+        }
+    } else {
+        put(b"hide reason=");
+        put(reason);
+    }
+    put(b"\r\n");
+}
+
+fn refresh_network(force_log: bool, redraw: bool) {
+    let mut info = sys::SysInfo::ZERO;
+    let sysinfo_ret = sys::sysinfo_raw(&mut info, core::mem::size_of::<sys::SysInfo>() as u64);
+    let mut net = sys::NetInfo::ZERO;
+    let net_ret = sys::net_info(&mut net);
+    let mut link = 0u64;
+    let mut config = 0u64;
+    let mut ip = 0u64;
+    let mut mask = 0u64;
+    let mut gateway = 0u64;
+    let mut dns = 0u64;
+    if sysinfo_ret > 0 {
+        // Sysinfo fields 30..39 carry the network configuration snapshot.
+        link = info.net_link_up;
+        config = info.net_config_state;
+        ip = info.net_ipv4;
+        mask = info.net_netmask;
+        gateway = info.net_gateway;
+        dns = info.net_dns;
+    }
+    if net_ret == 0 && (net.link != 0 || net.ipv4 != 0) {
+        link = net.link;
+        config = net.state;
+        ip = net.ipv4;
+        mask = net.netmask;
+        gateway = net.gateway;
+        dns = net.dns;
+    }
+    let state = if link == 0 {
+        NET_NOLINK
+    } else if ip == 0 {
+        NET_NOIP
+    } else {
+        NET_CONNECTED
+    };
+    let s = st();
+    let changed = !s.net_known
+        || s.net_state != state
+        || s.net_ipv4 != ip
+        || s.net_link != link
+        || s.net_config != config;
+    s.net_known = true;
+    s.net_state = state;
+    s.net_link = link;
+    s.net_config = config;
+    s.net_ipv4 = ip;
+    s.net_netmask = mask;
+    s.net_gateway = gateway;
+    s.net_dns = dns;
+    if state == NET_NOIP {
+        if changed {
+            s.net_retry_left = NET_RETRY_LIMIT;
+            s.net_watch = true;
+        }
+    } else {
+        s.net_watch = false;
+        s.net_retry_left = 0;
+    }
+    if changed || force_log {
+        log_network(sysinfo_ret, net_ret);
+    }
+    if redraw && (changed || force_log) {
+        let taskbar = taskbar_surface();
+        if taskbar.ptr != 0 {
+            let rect = taskbar_qs_rect();
+            with_canvas(SURF_TASKBAR, |canvas| {
+                canvas.set_clip(rect);
+                draw_taskbar(canvas);
+            });
+            let _ = send_update_rect(SURF_TASKBAR, rect);
+        }
+        if st().open == OPEN_QS {
+            redraw_surface(SURF_QS);
+            let surf = qs_surface();
+            let _ = send_update_rect(SURF_QS, Rect::new(0, 0, surf.w, surf.h));
+        }
+        if st().tooltip_visible {
+            redraw_surface(SURF_TOOLTIP);
+            let surf = tooltip_surface();
+            let _ = send_update_rect(SURF_TOOLTIP, Rect::new(0, 0, surf.w, surf.h));
+        }
+    }
+}
+
+fn tooltip_surface() -> Surface {
+    st().surfaces[(SURF_TOOLTIP - 1) as usize]
+}
+
+fn draw_tooltip(canvas: &mut Canvas) {
+    let surf = tooltip_surface();
+    canvas.fill_rounded_rect(0, 0, surf.w, surf.h, th().radius_md, th().color_surface);
+    canvas.stroke_rounded_rect(0, 0, surf.w, surf.h, th().radius_md, th().color_border);
+    draw_text_at(canvas, p(10), p(7), NET_NAME, th().font_scale_body, th().color_text);
+    draw_text_at(
+        canvas,
+        p(10),
+        p(24),
+        network_status_text(),
+        th().font_scale_body,
+        th().color_text_muted,
+    );
+}
+
+fn show_tooltip() {
+    if st().tooltip_visible || st().open != OPEN_CLOSED {
+        return;
+    }
+    let surf = tooltip_surface();
+    if surf.handle == 0 {
+        return;
+    }
+    redraw_surface(SURF_TOOLTIP);
+    let _ = send_show(SURF_TOOLTIP, true);
+    let _ = send_update_rect(SURF_TOOLTIP, Rect::new(0, 0, surf.w, surf.h));
+    st().tooltip_visible = true;
+    log_network_tooltip(true, b"hover");
+}
+
+fn hide_tooltip(reason: &[u8]) {
+    if !st().tooltip_visible {
+        return;
+    }
+    st().tooltip_visible = false;
+    let _ = send_show(SURF_TOOLTIP, false);
+    log_network_tooltip(false, reason);
+}
+
+fn draw_qs_network(canvas: &mut Canvas) {
+    let rect = qs_tile_rect(0);
+    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_list_bg);
+    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+    draw_icon(canvas, network_icon_kind(), rect.x + p(12), rect.y + p(12), 24, th().color_button_text, false);
+    draw_text_at(canvas, rect.x + p(44), rect.y + p(12), NET_NAME, th().font_scale_body, th().color_button_text);
+    draw_text_at(
+        canvas,
+        rect.x + p(44),
+        rect.y + p(32),
+        network_status_text(),
+        th().font_scale_body,
+        th().color_text_muted,
+    );
 }
 
 fn log_taskbar_run(state: &[u8], name: &[u8]) {
@@ -1054,7 +1392,7 @@ fn send_show(surface_id: u8, visible: bool) -> i64 {
 }
 
 fn with_canvas<F: FnOnce(&mut Canvas)>(surface_id: u8, func: F) {
-    if surface_id < 1 || surface_id > 4 {
+    if surface_id < 1 || surface_id > SURF_COUNT as u8 {
         return;
     }
     let s = st().surfaces[(surface_id - 1) as usize];
@@ -1190,12 +1528,17 @@ fn draw_placeholder(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, co
             icon_rect(canvas, x, y, unit, off, 11, 11, 2, 1, color);
             icon_rect(canvas, x, y, unit, off, 12, 12, 1, 2, color);
         }
-        9 | 10 | 11 => {
+        9 | 10 | 11 | 14 | 15 => {
             // Network, sound, power placeholder glyphs.
-            if kind == 9 {
+            if kind == 9 || kind == 14 || kind == 15 {
                 canvas.fill_rounded_rect(x + off + 2 * unit, y + off + 10 * unit, 3 * unit, 4 * unit, unit, color);
                 canvas.fill_rounded_rect(x + off + 6 * unit, y + off + 6 * unit, 3 * unit, 8 * unit, unit, color);
                 canvas.fill_rounded_rect(x + off + 10 * unit, y + off + 2 * unit, 3 * unit, 12 * unit, unit, color);
+                if kind == 14 {
+                    icon_rect(canvas, x, y, unit, off, 2, 8, 12, 2, color);
+                } else if kind == 15 {
+                    icon_rect(canvas, x, y, unit, off, 7, 11, 2, 4, color);
+                }
             } else if kind == 10 {
                 icon_rect(canvas, x, y, unit, off, 2, 6, 3, 4, color);
                 icon_rect(canvas, x, y, unit, off, 5, 4, 2, 8, color);
@@ -1240,6 +1583,8 @@ fn shell_icon_id(kind: u8) -> usize {
         11 => 15, // Battery
         12 => 16, // Notifications
         13 => 17, // Do Not Disturb
+        14 => 27, // Network no link
+        15 => 28, // Network no IP
         _ => 9,  // Unknown fallback
     }
 }
@@ -1685,7 +2030,7 @@ fn draw_taskbar(canvas: &mut Canvas) {
             button_fill(qs_hover, qs_pressed, qs_open),
         );
     }
-    draw_icon(canvas, 9, qs.x + p(4), qs.y + p(12), 16, th().color_text, true);
+    draw_icon(canvas, network_icon_kind(), qs.x + p(4), qs.y + p(12), 16, th().color_text, false);
     draw_icon(canvas, 10, qs.x + p(24), qs.y + p(12), 16, th().color_text, true);
     draw_icon(canvas, 11, qs.x + p(44), qs.y + p(12), 16, th().color_text, true);
     if qs_open {
@@ -2131,8 +2476,8 @@ fn draw_qs(canvas: &mut Canvas) {
         }
     }
 
-    // Network (disabled).
-    draw_qs_tile(canvas, 0, b"Network", b"Unavailable", false, false, true, 9);
+    // Network status tile (display-only: connection name and IPv4 address).
+    draw_qs_network(canvas);
     // Sound (disabled).
     draw_qs_tile(canvas, 1, b"Sound", b"Unavailable", false, false, true, 10);
     // Power (status tile).
@@ -2378,6 +2723,7 @@ fn redraw_surface(surface_id: u8) {
         SURF_START => with_canvas(SURF_START, draw_start),
         SURF_QS => with_canvas(SURF_QS, draw_qs),
         SURF_NOTIF => with_canvas(SURF_NOTIF, draw_notif),
+        SURF_TOOLTIP => with_canvas(SURF_TOOLTIP, draw_tooltip),
         _ => {}
     }
 }
@@ -2576,8 +2922,17 @@ fn change_hover(surface_id: u8, ctrl: i32) {
 }
 
 fn on_pointer_move(surface_id: u8, lx: i64, ly: i64) {
+    if surface_id == SURF_TOOLTIP {
+        hide_tooltip(b"leave");
+        return;
+    }
     let ctrl = hit_control(surface_id, lx, ly);
     change_hover(surface_id, ctrl);
+    if surface_id == SURF_TASKBAR && ctrl == CTRL_TASKBAR_QS {
+        show_tooltip();
+    } else {
+        hide_tooltip(b"leave");
+    }
 }
 
 fn on_pointer_down(surface_id: u8, lx: i64, ly: i64) {
@@ -3036,6 +3391,7 @@ fn toggle_group(owner: u64) {
 // ---------------------------------------------------------------------------
 
 fn close_current(reason: &[u8]) {
+    hide_tooltip(b"panel");
     let open = st().open;
     if open == OPEN_CLOSED {
         return;
@@ -3071,6 +3427,7 @@ fn close_current(reason: &[u8]) {
 }
 
 fn open_start(trigger: &[u8]) {
+    hide_tooltip(b"panel");
     let open = st().open;
     if open == OPEN_QS {
         close_current(b"switch");
@@ -3098,6 +3455,7 @@ fn open_start(trigger: &[u8]) {
 }
 
 fn open_panel(which: u8, trigger: &[u8]) {
+    hide_tooltip(b"panel");
     let open = st().open;
     if open == OPEN_START || (open != OPEN_CLOSED && open != which) {
         close_current(b"switch");
@@ -3117,6 +3475,7 @@ fn open_panel(which: u8, trigger: &[u8]) {
         redraw_surface(SURF_TASKBAR);
         let _ = send_update_rect(SURF_TASKBAR, taskbar_control_rect(CTRL_TASKBAR_QS));
         log_panel_open(b"quick-settings", trigger);
+        log_network_tile();
     } else {
         s.notif_scroll = 0;
         s.notif_focus = if s.notif_count > 0 { CTRL_NOTIF_ROW_BASE } else { -1 };
@@ -3213,6 +3572,7 @@ fn activate_control(surface_id: u8, ctrl: i32) {
                 toggle_group(owner);
             }
         } else if ctrl == CTRL_TASKBAR_QS {
+            hide_tooltip(b"button");
             if st().open == OPEN_QS {
                 close_current(b"button");
             } else {
@@ -3627,6 +3987,7 @@ fn notif_key(code: u32, mods: u32) {
 
 fn handle_key(code: u32, mods: u32) {
     if code == 0x01 {
+        hide_tooltip(b"escape");
         if st().open != OPEN_CLOSED {
             close_current(b"escape");
         }
@@ -3651,8 +4012,10 @@ fn handle_input(message: &sys::Message) {
     let ly = (message.arg2 >> 32) as u32 as i32 as i64;
     match kind {
         sys::INPUT_MOUSE_MOVE => {
-            if surf >= 1 && surf <= 4 {
+            if surf >= 1 && surf <= SURF_COUNT as u8 && surf != SURF_TOOLTIP {
                 on_pointer_move(surf, lx, ly);
+            } else if surf == SURF_TOOLTIP {
+                hide_tooltip(b"leave");
             }
         }
         sys::INPUT_MOUSE_DOWN => {
@@ -4015,7 +4378,7 @@ fn handle_message(message: &sys::Message) {
 // ---------------------------------------------------------------------------
 
 fn create_surface(surface_id: u8, x: i64, y: i64, w: i64, h: i64, flags: u32) -> bool {
-    if w <= 0 || h <= 0 || surface_id < 1 || surface_id > 4 {
+    if w <= 0 || h <= 0 || surface_id < 1 || surface_id > SURF_COUNT as u8 {
         return false;
     }
     let raw = (w as u64).saturating_mul(h as u64).saturating_mul(4);
@@ -4111,6 +4474,9 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     }
     st().meta_count = 0;
     st().meta_received = 0;
+    // M4L-3: read the network state before the taskbar is first drawn so the
+    // tray icon and Quick Settings tile show the right state immediately.
+    refresh_network(true, false);
 
     // Taskbar: visible frameless shell surface.
     let taskbar_w = screen_w;
@@ -4169,6 +4535,21 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     ) {
         sys::exit(2);
     }
+    // Network tray tooltip: hidden frameless shell surface above the tray.
+    let tip_w = p(160);
+    let tip_h = p(44);
+    let tip_x = screen_w - p(8) - tip_w;
+    let tip_y = screen_h - taskbar_h - p(8) - tip_h;
+    if !create_surface(
+        SURF_TOOLTIP,
+        tip_x,
+        tip_y,
+        tip_w,
+        tip_h,
+        sys::MSG_FLAG_SHELL | sys::MSG_FLAG_INITIAL_HIDDEN,
+    ) {
+        sys::exit(2);
+    }
     // The taskbar was drawn before creation; push its full surface once.
     let taskbar = taskbar_surface();
     let _ = send_update_rect(SURF_TASKBAR, Rect::new(0, 0, taskbar.w, taskbar.h));
@@ -4188,11 +4569,17 @@ pub extern "C" fn user_main(_case: u64) -> ! {
             continue;
         }
         update_clock_if_needed();
+        if st().net_watch {
+            refresh_network(false, true);
+        }
         if !st().idle_logged {
             st().idle_logged = true;
             log_idle();
         }
-        let wait = ticks_until_next_minute();
+        let mut wait = ticks_until_next_minute();
+        if st().net_watch && (wait == 0 || wait > NET_RETRY_TICKS) {
+            wait = NET_RETRY_TICKS;
+        }
         if wait == 0 {
             match recv_one() {
                 Ok(message) => handle_message(&message),
@@ -4205,6 +4592,14 @@ pub extern "C" fn user_main(_case: u64) -> ! {
             match recv_one() {
                 Ok(message) => handle_message(&message),
                 Err(_) => sys::exit(4),
+            }
+        } else if woke == 0 {
+            // Bounded network retry while link is up without an address.
+            if st().net_watch && st().net_retry_left > 0 {
+                st().net_retry_left -= 1;
+                if st().net_retry_left == 0 {
+                    st().net_watch = false;
+                }
             }
         } else if woke < 0 {
             sys::exit(4);

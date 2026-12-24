@@ -126,9 +126,14 @@ Settings screenshots use a clean sample disk with the host RTC:
 [`imgs/settings-dark.png`](imgs/settings-dark.png),
 [`imgs/settings-light.png`](imgs/settings-light.png),
 [`imgs/settings-high-contrast.png`](imgs/settings-high-contrast.png) and
-[`imgs/desktop-accent.png`](imgs/desktop-accent.png). The Terminal program pipe
-design and kernel `wait_event` request are in
-[`docs/specs/terminal-programs.md`](docs/specs/terminal-programs.md).
+[`imgs/desktop-accent.png`](imgs/desktop-accent.png). M4L-3 adds Terminal
+programs over pipes (two pipes per program, `spawn_stdio`, `wait_event` on the
+compositor channel and output pipe, typed stdin, `killed: <reason>` and Ctrl+C
+copy-or-kill) and the display-only network UI (tray icon states, address
+tooltip and Quick Settings network tile from sysinfo fields 30..39 and
+`net_info`). The implementation is in
+[`docs/specs/terminal-programs.md`](docs/specs/terminal-programs.md) and
+[`docs/specs/quick-settings.md`](docs/specs/quick-settings.md).
 See [`docs/milestone-3b.md`](docs/milestone-3b.md),
 [`docs/milestone-3c.md`](docs/milestone-3c.md),
 [`docs/milestone-3d.md`](docs/milestone-3d.md),
@@ -293,13 +298,22 @@ program, with no test fixtures. The same script writes the lossless
 | --- | --- |
 | ![Forgeframe desktop with taskbar](imgs/desktop.png)<br>*Default desktop at 1280x800: the original dark Forgeframe wallpaper, with the centred taskbar (Start, Search, pinned apps, tray, clock) and no auto-launched demo window.* | ![Forgeframe Start menu open](imgs/desktop-start.png)<br>*Start menu opened from the taskbar Start button: search field, six pinned apps and the Recommended area.* |
 | Quick Settings | Notifications |
-| ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*Quick Settings: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from an earlier failed Browser launch on the clean sample disk, where Browser is not installed.* |
+| ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*M4C Quick Settings before M4L-3: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle. The M4L-3 network tile screenshots are below.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from an earlier failed Browser launch on the clean sample disk, where Browser is not installed.* |
 | Files showing /disk | Files copy in progress |
 | ![Forgeframe Files app showing /disk/docs](imgs/files-disk.png)<br>*Files at `/disk/docs` on a clean sample disk: Name, Type and human-readable Size (B, KB, MB, GB). `program` (3.9 MB) is shown as Program (valid ELF), the `.txt` files as Text and `settings.cfg` as File; the left-aligned title has the Files icon and minimise, maximise and close buttons, with `/disk` and read-only `/ram` places.* | ![Forgeframe Files copy in progress](imgs/files-copy.png)<br>*Files copy in progress: `program` copying to `program copy` in `/disk/docs` in 4 KiB chunks with a human-readable progress line (3.9 MB total), progress bar and Cancel.* |
 
 ![Forgeframe Terminal running dir and args](imgs/terminal-dir-args.png)
 
-*Terminal pinned in Start and the taskbar: a toolkit window that runs the shell's built-in commands with Forgeframe Console and scrollback, after `dir /disk` and `args alpha beta`. It is not a full terminal yet: output from programs launched from `/disk/bin` still goes to the kernel console until stdout routing exists.*
+*Terminal pinned in Start and the taskbar: a toolkit window that runs the shell's built-in commands with Forgeframe Console and scrollback, after `dir /disk` and `args alpha beta`. M4L-3 also runs `/disk/bin` programs over pipes in Terminal; see the screenshots below.*
+
+M4L-3 Terminal programs and network UI screenshots come from `scripts/m4l3_screenshots.py` on a clean sample disk with the host RTC and QEMU user-mode networking (Ethernet 10.0.2.15), captured at 1280x800 with the default dark theme and the light theme.
+
+| Terminal: `ping -t` stopped with Ctrl+C, then `ipconfig` (dark) | Light theme |
+| --- | --- |
+| ![Terminal running ping and ipconfig](imgs/terminal-ping-ipconfig.png)<br>*Terminal running `/disk/bin/ping -t 10.0.2.2`, stopped with Ctrl+C (`killed: killed-by-parent`), then `ipconfig` over pipes. The tray network icon shows connected.* | ![Terminal running ping and ipconfig in light theme](imgs/terminal-ping-ipconfig-light.png)<br>*The same Terminal scrollback in the light theme.* |
+| Network tray tooltip | Quick Settings network tile |
+| ![Network tooltip above the tray](imgs/network-tray-tooltip.png)<br>*Hovering the tray Quick Settings button shows the Ethernet tooltip with the IPv4 address 10.0.2.15 (connected network glyph, no generic slash).* | ![Quick Settings network tile](imgs/quick-settings-network.png)<br>*Quick Settings network tile: display-only Ethernet status with the connected glyph and 10.0.2.15; Do Not Disturb remains the interactive toggle.* |
+| ![Network tooltip in light theme](imgs/network-tray-tooltip-light.png)<br>*Network tooltip in the light theme.* | ![Quick Settings network tile in light theme](imgs/quick-settings-network-light.png)<br>*Quick Settings network tile in the light theme.* |
 
 | Editor with a file open | Editor unsaved-changes prompt |
 | --- | --- |

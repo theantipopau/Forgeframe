@@ -1,11 +1,20 @@
 # Terminal app specification
 
-Status: **Specification** for M4H. Terminal is a toolkit window that runs the
-built-in shell commands. It is not a full terminal yet: output from programs
-launched from `/disk/bin` still goes to the kernel console until stdout
-routing exists. Terminal is staged as `/disk/bin/terminal` and pinned in the
-Start menu and taskbar. It replaces the "Not installed yet" failure for the
-pinned Terminal shortcut on desktop disks that include the binary.
+Status: **Implemented** (M4H built-ins, M4J selection/clipboard, M4L-3 pipe
+programs). Terminal is a toolkit window that runs the built-in shell commands
+and `/disk/bin` programs over pipes. Terminal is staged as `/disk/bin/terminal`
+and pinned in the Start menu and taskbar. It replaces the "Not installed yet"
+failure for the pinned Terminal shortcut on desktop disks that include the
+binary.
+
+## Windows 11 reference behaviour
+
+Windows 11 Terminal shows program output in the same scrollback as typed
+commands, keeps the window responsive while a program runs, and passes typed
+keys to the running program. Ctrl+C copies when text is selected, otherwise
+it interrupts the running program. Forgeframe follows those expectations with
+one direct child, bounded 512-line scrollback and `killed: <reason>` status
+text.
 
 ## Window and typography
 
@@ -49,10 +58,11 @@ pinned Terminal shortcut on desktop disks that include the binary.
   bottom. An empty clipboard does not change the line and shows
   `Clipboard is empty`. When Terminal exits its clipboard ownership is
   cleared by the compositor.
-- `Ctrl+C` keeps command semantics today: it cancels the current input line and
-  does not interrupt a process. Ctrl+A/X/S/Z/Y stay inactive in Terminal. When
-  disk programs run through pipes (see [`terminal-programs.md`](terminal-programs.md))
-  Ctrl+C also kills the direct child and shows `killed: killed-by-parent`.
+- `Ctrl+C` with an active selection copies it (same as Ctrl+Shift+C); with a
+  running program and no selection it kills the direct child, closes stdin and
+  drains output until `killed: killed-by-parent`; with no program and no
+  selection it cancels the current input line. Ctrl+A/X/S/Z/Y stay inactive in
+  Terminal. See [`terminal-programs.md`](terminal-programs.md).
 - **Context menu:** right-click in the Terminal client opens a three-item
   menu (Copy, Paste, Clear) drawn with the shared toolkit `ContextMenu`
   component and theme tokens. Up/Down moves the highlight, Enter activates,
@@ -69,13 +79,13 @@ pinned Terminal shortcut on desktop disks that include the binary.
   `uptime`, and `exit`. `exit` closes the Terminal window and exits the app.
 - Without kernel stdin/stdout routing, the hosted shell evaluates `args` in
   process and prints the same `FORGEFRAME: m3e user args argc=<n> argv=<...>`
-  line as `/disk/bin/args` (and `exit status <n>` for `exit=<n>`). Other disk
-  programs still run through `SYS_SPAWN`/`SYS_WAIT`; their child output goes to
-  the kernel console.
-- The design for running `/disk/bin` programs with pipes, stdio redirection,
-  non-blocking window service, bounded output, Ctrl+C direct-child kill and
-  crash status decoding is in [`terminal-programs.md`](terminal-programs.md)
-  (document only, with the kernel request for `wait_event` at syscall 34).
+  line as `/disk/bin/args` (and `exit status <n>` for `exit=<n>`).
+- Other `/disk/bin` programs (`hostname`, `ping`, `ipconfig`, `nslookup` and
+  test fixtures) run as one direct child over stdin/stdout pipes with
+  `spawn_stdio`, `wait_event` on the compositor channel and output pipe, typed
+  input forwarded to stdin, bounded 512-line scrollback, and crash/kill status
+  lines. The implementation notes and gate are in
+  [`terminal-programs.md`](terminal-programs.md).
 
 ## Close protocol
 
@@ -96,3 +106,4 @@ pinned Terminal shortcut on desktop disks that include the binary.
 - `FORGEFRAME: m4j terminal menu open kind=context x=<x> y=<y> items=3`,
   `menu close reason=<reason>`, `menu action=copy|paste|clear`
 - `FORGEFRAME: m4j terminal cleared`
+- `FORGEFRAME: m4k terminal job-start pid=<p> path=<path>`, `job-read bytes=<n> total=<n>`, `job-write bytes=<n>`, `job-eof total=<t> scrollback=<lines> cap=512`, `job-reap pid=<p> status=0x<hex>`, `job-status <label>`, `job-kill pid=<p> ret=<n>`, `job-stdin bytes=<n>`, `job-close pid=<p> kill=<n>`, `job-spawn-fail path=<path> ret=<n>` and `job-line <text>`

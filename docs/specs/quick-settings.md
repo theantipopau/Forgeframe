@@ -1,9 +1,17 @@
 # M4C Quick Settings specification
 
-Status: **Specification** for M4C. Shared rules, metrics, open and close
-reasons and log formats are in [`shell.md`](shell.md); tokens are in
-[`tokens.md`](tokens.md). Dimensions are logical pixels at 100% display scale.
-`W` and `H` are the screen size.
+Status: **Specification** for M4C; network tile updated in M4L-3. Shared rules,
+metrics, open and close reasons and log formats are in [`shell.md`](shell.md);
+tokens are in [`tokens.md`](tokens.md). Dimensions are logical pixels at 100%
+display scale. `W` and `H` are the screen size.
+
+## Windows 11 reference behaviour
+
+Windows 11 Quick Settings has a network tile that names the current Ethernet
+or Wi-Fi connection and shows its address, with a state icon when there is no
+link or no address. On a wired PC it is display-only (no Wi-Fi list).
+Forgeframe follows that with an Ethernet-only status tile and no toggling,
+matching its display-only network scope.
 
 ## Surface and layout
 
@@ -30,7 +38,7 @@ reasons and log formats are in [`shell.md`](shell.md); tokens are in
 
 | Position | Label | Kind | Behaviour |
 | --- | --- | --- | --- |
-| Row 0, col 0 | `Network` | Toggle | Off/On when a network capability exists; disabled `Unavailable` otherwise |
+| Row 0, col 0 | `Ethernet` | Status | Display-only (M4L-3): state icon, connection name `Ethernet` and IPv4 address; `No link` or `No IP` text when unavailable |
 | Row 0, col 1 | `Sound` | Toggle | On/Muted when an audio capability exists; disabled `Unavailable` otherwise |
 | Row 1, col 0 | `Power` | Status | Shows `AC power` or `Battery <n>%` when power information exists; `Unavailable` otherwise |
 | Row 1, col 1 | `Do Not Disturb` | Toggle | Functional Off/On toggle, initial Off |
@@ -47,10 +55,12 @@ reasons and log formats are in [`shell.md`](shell.md); tokens are in
   - **Disabled / unavailable:** fill `color_disabled`; glyph, label and
     status (`Unavailable`) in `color_text_muted`. The tile ignores hover,
     press and activation and is skipped by keyboard focus.
-- Status tile (`Power`): fill `color_list_bg`, 1 px `color_border`. With
-  information, label and status are `color_button_text`; without information
-  the status is `Unavailable` in `color_text_muted`. The status tile is not
-  focusable and does nothing on click.
+- Status tiles (`Ethernet` and `Power`): fill `color_list_bg`, 1 px
+  `color_border`. With information, label and status are
+  `color_button_text`; without information the status is `Unavailable` in
+  `color_text_muted` (network uses `No link` or `No IP`). Status tiles are not
+  focusable and do nothing on click. The network glyph reflects the state:
+  `network` connected, `network-off` no link, `network-no-ip` no IP address.
 - Enabled toggle feedback: hover draws a 2 px inset border in `color_text`
   (fill unchanged); pressed fills `color_pressed` and draws glyph, label and
   status in `color_button_text`; focus draws the 2 px `color_focus` ring
@@ -58,11 +68,12 @@ reasons and log formats are in [`shell.md`](shell.md); tokens are in
 - Toggling changes state immediately, damages only the tile rectangle and
   logs `quick-toggle name=<dnd|network|sound> on=<0|1>`. There is no
   animation.
-- M4C desktop images have no network stack, audio device or battery driver,
-  so Network, Sound and Power render `Unavailable` and cannot be toggled. Do
-  Not Disturb is always enabled and is the control the gate toggles. The
-  capability hooks stay in place for later milestones; a missing capability
-  never pretends to work.
+- Network is a read-only status tile in M4L-3: it reads sysinfo fields 30..39
+  and `net_info` (syscall 38) when the shell starts and on Quick Settings open,
+  and refreshes while the link is up without an address (bounded retry, 25
+  ticks apart). No Wi-Fi or network toggle exists. Sound and Power render
+  `Unavailable` and cannot be toggled because no audio device or battery driver
+  exists. Do Not Disturb is always enabled and is the control the gate toggles.
 
 ## Input and focus
 
@@ -84,4 +95,10 @@ reasons and log formats are in [`shell.md`](shell.md); tokens are in
 ## Logs
 
 Quick Settings uses the shared lines in [`shell.md`](shell.md): `panel-open name=quick-settings`,
-`panel-close name=quick-settings` and `quick-toggle`.
+`panel-close name=quick-settings` and `quick-toggle`. Opening Quick Settings
+also logs `network-tile name=Ethernet state=<connected|no-link|no-ip>
+address=<ip|none>`. State changes log `network state=<state> link=<0|1>
+config=<name> ip=<ip|none> netmask=<ip> gateway=<ip> dns=<ip> name=Ethernet
+sysinfo=<bytes> net-info=<ret>`; the tooltip logs `network-tooltip show
+state=<state> name=Ethernet address=<ip|none>` and `network-tooltip hide
+reason=<button|leave|panel|escape>`.

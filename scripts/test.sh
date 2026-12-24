@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS M4I M4J M4K M4L M4L2 M4H M5A M5B M5B2 M5C M5P M6 DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P M6 DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -172,6 +172,7 @@ Gate names in run order:
   M4K         Settings app
   M4L         Files Windows 11 parity
   M4L2        input coalescing and Files parity fixes
+  M4L3        Terminal programs and network UI
   M4H         close protocol, Terminal and Files close confirmation
   M5A         FAT32 unlink, pipes and stdio redirection
   M5B         virtio-net ARP, IPv4 and ICMP
@@ -2257,6 +2258,40 @@ if [[ $? -ne 0 ]]; then
 fi
 echo ""
 echo "M4L2 GATE: PASS (Files, Editor and Terminal accept 200 unpaced characters with exact text and no key drops; folder copy recurses with progress; normal Delete needs no confirm; Shift+Delete still confirms; Ctrl+Z restores the last Recycle Bin delete; host FAT32 check)"
+echo ""
+# ---------------------------------------------------------------------------
+# @@GATE: M4L3
+# M4L3: Terminal runs /disk/bin programs over pipes (bigout, stdin, crashout,
+# ping -t Ctrl+C, close during run, failing spawn, no leaks) and the network
+# tray icon, tooltip and Quick Settings tile show the connection state.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== M4L3 gate: build user programs and desktop image =="
+if ! ./scripts/build-user.sh; then
+    echo "M4L3 GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4L3 GATE: FAIL (desktop image build)"
+    exit 1
+fi
+echo ""
+echo "== M4L3 gate: Terminal programs over pipes, network tray icon, tooltip and Quick Settings tile =="
+python -u scripts/m4l3_test.py \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --resolution 1280x800 \
+    --log-prefix "$RUN_DIR/m4l3-gate" \
+    --png-prefix "$RUN_DIR/screenshots/m4l3-gate" \
+    --scratch "$RUN_DIR/m4l3-scratch.img" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4L3 GATE: FAIL (see $RUN_DIR/m4l3-gate.log)"
+    exit 1
+fi
+echo ""
+echo "M4L3 GATE: PASS (Terminal runs /disk/bin programs over pipes, Ctrl+C kills ping -t, close kills and reaps the child with no leaks, failing spawn closes four pipe ends, and the network tray icon, tooltip and Quick Settings tile show connected/no-link/no-IP states)"
 echo ""
 echo "M4L2: PASS (input coalescing and Files parity fixes)"
 

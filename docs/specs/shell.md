@@ -1,9 +1,17 @@
 # M4C shell specification
 
 Status: **Specification** for M4C (taskbar, Start menu, Quick Settings and
-notification flyout). It follows [`design-language.md`](../design-language.md),
+notification flyout); M4L-3 adds the network tooltip surface. It follows
+[`design-language.md`](../design-language.md),
 [`adr-0003-compositor-and-toolkit.md`](../adr-0003-compositor-and-toolkit.md)
-and [`tokens.md`](tokens.md). It adds no code.
+and [`tokens.md`](tokens.md).
+
+## Windows 11 reference behaviour
+
+Windows 11 shell flies out panels from the taskbar and shows small hover
+tooltips above the tray for network status. Forgeframe keeps those behaviours
+for its Start, Quick Settings, Notifications and network tooltip surfaces
+with its own geometry, colours and logs.
 
 Surface details are in [`taskbar.md`](taskbar.md),
 [`start-menu.md`](start-menu.md),
@@ -90,8 +98,10 @@ implementation may pick names, but the gate must prove the behaviour.
    snapping, no drag-to-move, and not listed in Alt+Tab. Shell surfaces sit
    above every app window; among themselves, flyouts sit above the taskbar.
    The taskbar stays visible when Win+D shows the desktop; Win+D only hides
-   app windows. M4F raises the shell surface limits so 200 percent scaling fits:
-   a taskbar up to screen width x 128 px and flyouts up to 1280x1024 px, inside
+   app windows. The shell surface cap is five: taskbar, Start, Quick Settings,
+   Notifications and the M4L-3 network tooltip. M4F raises the shell surface
+   limits so 200 percent scaling fits: a taskbar up to screen width x 128 px
+   and flyouts up to 1280x1024 px, inside
    the existing shared-memory per-object limit. The shell uses at most 4 windows
    and 4 shared-memory mappings.
 2. **Rounded flyout clip.** Shell flyouts are clipped to a 12 px corner

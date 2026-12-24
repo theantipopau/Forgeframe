@@ -120,6 +120,8 @@ ICONS = (
     ("view", "List rows for the Files command bar"),
     ("properties", "Details page for Properties"),
     ("recycle", "Circular arrows for the Recycle Bin"),
+    ("network-off", "Signal arcs with diagonal slash"),
+    ("network-no-ip", "Outer signal arc and exclamation mark"),
 )
 
 # Start options: option C is the approved default in src/start.svg.

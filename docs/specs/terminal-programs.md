@@ -1,14 +1,22 @@
 # Terminal programs: pipes, event waiting and child lifecycle
 
-Status: **Design and kernel surface (M5P, syscall 37 implemented)**. The
-kernel syscall `wait_event` is assigned number **37** in M5P; syscalls 34, 35
-and 36 are `stat`, `shutdown` and `process_list`. The M5A kernel surface it
+Status: **Implemented in M4L-3** (Terminal side) on the M5P kernel surface.
+The kernel syscall `wait_event` is assigned number **37** in M5P; syscalls 34,
+35 and 36 are `stat`, `shutdown` and `process_list`. The M5A kernel surface it
 uses is `pipe` (31), `spawn_stdio` (32), `kill` (33), `read`, `write`,
-`close`, `wait_nohang` (30) and `channel_recv` (24). The Terminal window itself
-is still Agent 2's M4K work. Syscall numbers, error codes, pipe limits and
-status encoding refer to [`docs/process-model.md`](../process-model.md); the
-Terminal window, scrollback and existing hosted commands are in
-[`terminal.md`](terminal.md).
+`close`, `wait_nohang` (30) and `channel_recv` (24). Syscall numbers, error
+codes, pipe limits and status encoding refer to
+[`docs/process-model.md`](../process-model.md); the Terminal window, scrollback
+and existing hosted commands are in [`terminal.md`](terminal.md).
+
+## Windows 11 reference behaviour
+
+Windows 11 Terminal runs command-line programs in the same window, streams
+their output into a bounded scrollback, and sends typed keys to the running
+program's input. Ctrl+C copies when text is selected; otherwise it interrupts
+the running program without closing the window. Forgeframe follows those
+expectations for one direct child at a time, using its own scrollback and
+status text (`killed: <reason>`) instead of Windows error codes.
 
 ## Problem
 
@@ -336,6 +344,36 @@ and broken-pipe paths are exercised; a failing spawn closes all four pipe
 ends; `getpid`/process table, fd table, pipe ends, pipe objects, frames and
 heap return to baseline (no leaks); idle Terminal copies 0 pixels; and no
 window ever freezes while a child runs.
+
+## Implementation note (M4L-3, Agent 2)
+
+- `shell_core` separates path lookup from execution: `host_execute` returns
+  either a hosted result or a `Spawn` request with path, argv and argument
+  strings. The serial shell still runs built-ins synchronously; Terminal uses
+  the spawn request for `/disk/bin/<name>` and prints the same errors for
+  missing files and failing spawns.
+- Terminal creates the stdin and stdout pipes, calls `spawn_stdio` with
+  `[in_read, out_write, out_write]`, then closes its copies of the child ends
+  immediately. If spawn fails it closes all four ends before returning to the
+  prompt; no pipes are created for unknown commands.
+- The running job waits in `wait_event` with the compositor message and the
+  output read end, uses a 4096-byte stack buffer per read, and drains up to
+  four ready reads per wakeup. Input is queued in a 288-byte pending buffer
+  and written to the stdin pipe on its ready bit; `-13` closes stdin. A short
+  poll after each wakeup drains output without blocking, and `wait_nohang`
+  notices a silent child exit.
+- Ctrl+C with a selection copies as in M4J; with a running job and no
+  selection it logs `job-kill`, calls `SYS_KILL` on the direct child, closes
+  stdin and keeps draining output until `killed: killed-by-parent`. With no
+  job it keeps the cancel-line behaviour. Closing the window kills the child,
+  closes both remaining pipe ends, waits up to 60 one-tick `wait_nohang`
+  rounds for the reap, logs the status, then destroys the window and exits.
+- Logs added for the gate: `m4k terminal job-start pid=<p> path=<path>`,
+  `job-read bytes=<n> total=<n>`, `job-write bytes=<n>`, `job-eof total=<t>
+  scrollback=<lines> cap=512`, `job-reap pid=<p> status=0x<hex>`,
+  `job-status <label>`, `job-kill pid=<p> ret=<n>`, `job-stdin bytes=<n>`,
+  `job-close pid=<p> kill=<n>`, `job-spawn-fail path=<path> ret=<n>` and
+  `job-line <text>` for the first 64 printable lines per job.
 
 ## Kernel implementation note (M5P, Agent 1)
 

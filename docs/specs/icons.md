@@ -78,6 +78,8 @@ new icons after the last ID. The source file is
 | 24 | `view` | `view.svg` | List rows for the Files command bar | Files command bar View and empty-area menu View |
 | 25 | `properties` | `properties.svg` | Details page for Properties | Files Properties dialog and item menu |
 | 26 | `recycle` | `recycle.svg` | Circular arrows for the Recycle Bin | Files Recycle Bin view and sidebar |
+| 27 | `network-off` | `network-off.svg` | Signal arcs with diagonal slash | Tray and Quick Settings network icon, no link (M4L-3) |
+| 28 | `network-no-ip` | `network-no-ip.svg` | Outer signal arc and exclamation mark | Tray and Quick Settings network icon, no IP address (M4L-3) |
 
 ## Start mark options
 
@@ -246,10 +248,19 @@ and draw the nearest stored size centred in the scaled logical box. The M4F
 gate boots at 100, 125, 150 and 200 percent and checks the resulting layout
 and screenshots.
 
+## Windows 11 reference behaviour
+
+Windows 11 shows one tray network glyph for each state: Wi-Fi or Ethernet
+arcs with a slash when disconnected, a warning mark when connected without
+Internet, and plain arcs with a working address. The quick settings network
+tile names the connection and shows its address. Forgeframe keeps those
+state shapes in its own geometric icon style and uses Ethernet plus IPv4
+only (no Wi-Fi), matching the display-only scope.
+
 ## 16 px nearest-match check
 
 Every icon must stay distinct from every other icon at 16 px. The check
-compares each icon's 16 px mask with all 17 other icons' 16 px masks:
+compares each icon's 16 px mask with all 28 other icons' 16 px masks:
 
 - **High-contrast mask (binary, alpha 0 or 15):** Hamming distance over all
   256 pixels (the count of pixels where one icon has ink and the other does
@@ -262,12 +273,13 @@ The margin is the distance to the nearest other icon minus the distance to
 itself (0), so each icon must be closer to itself than to any other icon by
 at least those margins. A duplicate icon (distance 0) fails; a tie between
 two other icons only changes which look-alike is named. The current set has a
-minimum high-contrast margin of 20 px and a minimum normal margin of 250
-alpha units, both between Editor (03) and Document (10). The closest pairs
-by high-contrast distance are:
+minimum high-contrast margin of 18 px between Network (13) and Network-off
+(27), and a minimum normal margin of 250 alpha units between Editor (03) and
+Document (10). The closest pairs by high-contrast distance are:
 
 | Pair | High-contrast distance | Normal distance |
 | --- | --- | --- |
+| Network (13) vs Network-off (27) | 18 px | 355 |
 | Editor (03) vs Document (10) | 20 px | 250 |
 | Files (01) vs Shell (08) | 28 px | 479 |
 | Terminal (02) vs Task Manager (07) | 29 px | 354 |
@@ -324,14 +336,14 @@ python scripts/icon_nearest_match.py # 16 px nearest-match check against the blo
 
 Outputs:
 
-- `assets/icons/src/*.svg`: 27 original sources.
+- `assets/icons/src/*.svg`: 29 original sources.
 - `assets/icons/start-options/option-{a,b,c}.svg`: three Start mark options
   (`option-c.svg` is the current default and equals `src/start.svg`).
-- `assets/icons/forgeframe-icons.bin`: 45,992-byte embedded blob (216 glyphs).
+- `assets/icons/forgeframe-icons.bin`: 49,224-byte embedded blob (232 glyphs).
 - `assets/icons/icons.txt`: build manifest (key=value).
 - `assets/icons/fixtures/*.bin` and `fixtures/manifest.txt`: 33 malformed
   fixtures and their expected reasons.
-- `assets/icons/sheet.png`: 1920x1364 review sheet, every icon at every size
+- `assets/icons/sheet.png`: 1920x1958 review sheet, every icon at every size
   and theme, drawn from the compiled blob with Forgeframe Console labels.
 - `assets/icons/start_options.png`: 1920x722 Start options sheet, three
   options side by side at every size and theme with a taskbar preview and a
@@ -346,7 +358,7 @@ options sheet with fresh renders pixel for pixel, and
 ## FFICON1 embedded format
 
 All integers are little-endian. The blob is a header, three tables and
-contiguous glyph streams. Version 1 has 27 icons, 4 sizes, 3 themes and 2
+contiguous glyph streams. Version 1 has 29 icons, 4 sizes, 3 themes and 2
 variants.
 
 ### Header (20 bytes)
@@ -355,13 +367,13 @@ variants.
 | --- | --- | --- | --- |
 | 0 | 8 | magic | `FFICON1\0` (`46 46 49 43 4f 4e 31 00`) |
 | 8 | 1 | version | `1` |
-| 9 | 1 | icon_count | `1..64`; this build `27` |
+| 9 | 1 | icon_count | `1..64`; this build `29` |
 | 10 | 1 | size_count | must be `4` |
 | 11 | 1 | theme_count | must be `3` |
 | 12 | 1 | variant_count | must be `2` |
 | 13 | 1 | reserved | must be `0` |
-| 14 | 2 | glyph_count | must equal `icon_count * size_count * variant_count` (`216`) |
-| 16 | 4 | total_bytes | must equal the blob length (`45,992`) |
+| 14 | 2 | glyph_count | must equal `icon_count * size_count * variant_count` (`232`) |
+| 16 | 4 | total_bytes | must equal the blob length (`49,224`) |
 
 ### Theme records (3 x 8 bytes, offset 20)
 
@@ -384,7 +396,7 @@ Theme order is dark, light, high contrast. Theme 0 and 1 use variant 0; theme
 
 The four records must be exactly `16, 24, 32, 48` in that order.
 
-### Glyph table (216 x 12 bytes, offset 60)
+### Glyph table (232 x 12 bytes, offset 60)
 
 Entries are sorted by `(icon_id, size_index, variant)` in canonical order:
 entry `i` has `icon_id = i / (size_count * variant_count)`,
@@ -400,7 +412,7 @@ entry `i` has `icon_id = i / (size_count * variant_count)`,
 | +4 | 4 | stream_offset | byte offset from blob start |
 | +8 | 4 | stream_bytes | stream length in bytes, at least `2` |
 
-Streams start immediately after the table (offset `60 + 216 * 12 = 2652`),
+Streams start immediately after the table (offset `60 + 232 * 12 = 2844`),
 are contiguous in table order, and the last stream ends exactly at
 `total_bytes`. There is no padding and no trailing data.
 
@@ -546,7 +558,7 @@ metadata, and runs seven negative controls against the SVG source validator.
 - Embed the committed blob with
   `include_bytes!("../../../assets/icons/forgeframe-icons.bin")` from
   `user/src/ui/icons.rs` (or copy it to `build/generated/` in `build.sh` and
-  include from there). The blob is 45,992 bytes.
+  include from there). The blob is 49,224 bytes.
 - Suggested API in `ui::icons`: `IconSet::parse(&'static [u8])` (validates all
   rules above and stores the slice plus `valid`), `is_valid()`,
   `glyph(icon_id, size_index, variant) -> Option<Glyph>`, and
@@ -555,8 +567,8 @@ metadata, and runs seven negative controls against the SVG source validator.
 - Map the shell's boxes to size indices: 16 px -> 0, 24 px -> 1, 32 px -> 2,
   48 px -> 3. Map themes: dark -> 0, light -> 1, high contrast -> 2. Use the
   theme's variant for the mask and the caller's token colour as the tint.
-- Suggested startup log line: `FORGEFRAME: icons result=ok icons=27
-  glyphs=216 bytes=45992` or `FORGEFRAME: icons result=invalid
+- Suggested startup log line: `FORGEFRAME: icons result=ok icons=29
+  glyphs=232 bytes=49224` or `FORGEFRAME: icons result=invalid
   reason=<code>`; on failure draw no icon and keep the shell running.
 - The M4C shell specs' placeholder rectangle glyphs are replaced by these
   assets. Use the mapping table below; do not pass the shell's existing
@@ -579,16 +591,19 @@ Replace `draw_icon` with a call to `ui::icons` using this table:
 | Pinned Settings | `AppDef.icon` 5, kind 5 | 6 | `settings` |
 | Running app button | kind 6 | 9 | `app` |
 | Search button (16 px) | kind 8 | 12 | `search` |
-| Tray network | kind 9 | 13 | `network` |
+| Tray network (connected) | kind 9 | 13 | `network` |
+| Tray network (no link) | kind 14 | 27 | `network-off` |
+| Tray network (no IP) | kind 15 | 28 | `network-no-ip` |
 | Tray sound | kind 10 | 14 | `volume` |
 | Tray power | kind 11 | 15 | `battery` |
 | Tray notifications (16 px) | kind 12 | 16 | `notifications` |
 | Quick Settings Do Not Disturb | kind 13 | 17 | `do-not-disturb` |
 | Unknown or fallback | default branch | 9 | `app` |
 
-- The shell's `disabled` slash overlay for network, sound and power (kinds 9,
-  10 and 11) is a state cue, not part of the icon. Keep drawing the slash (or
-  another non-colour cue) over the new glyph when the device is unavailable.
+- Network states use distinct glyphs (M4L-3): kind 9 draws `network` with no
+  slash when connected, kind 14 draws `network-off` for no link and kind 15
+  draws `network-no-ip` when the link is up without an address. Sound and
+  power (kinds 10 and 11) still draw the `disabled` slash while unavailable.
 - The shell's kind 0 folder is the Files app icon (blob ID 1). Use blob ID 11
   (`folder`) for a generic folder in lists and dialogs.
 - The shell's kind 13 circle-with-minus is replaced by the crescent moon
