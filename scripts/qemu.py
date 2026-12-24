@@ -130,7 +130,7 @@ def guest_arguments(
             "-drive", f"file={virtio_blk_disk},format=raw,if=none,id=m3cscratch",
             "-device", "virtio-blk-pci,drive=m3cscratch,disable-legacy=on",
         ]
-    if net_socket_port is not None or net_pcap is not None:
+    if net_socket_port is not None or net_pcap is not None or net_socket is not None:
         # M5B/M5B-2: optional user-mode slirp (10.0.2.15, gateway 10.0.2.2)
         # and/or a localhost socket peer share a hub with the modern virtio-net
         # device. The pcap filter-dump sits on the device port so it records

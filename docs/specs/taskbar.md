@@ -1,9 +1,17 @@
 # M4C taskbar specification
 
-Status: **Specification** for M4C. Shared rules, metrics, close reasons and
-log formats are in [`shell.md`](shell.md); tokens are in
-[`tokens.md`](tokens.md). Dimensions are logical pixels at 100%. `W` and `H`
-are the screen size.
+Status: **Specification** for M4C; network tray icon and tooltip updated in
+M4L-3. Shared rules, metrics, close reasons and log formats are in
+[`shell.md`](shell.md); tokens are in [`tokens.md`](tokens.md). Dimensions are
+logical pixels at 100%. `W` and `H` are the screen size.
+
+## Windows 11 reference behaviour
+
+Windows 11 shows a network icon in the tray that changes shape for connected,
+disconnected (slash) and connected-without-address states, and hovering the
+Quick Settings area shows the network name and address in a tooltip.
+Forgeframe follows those state shapes in its own geometric icon style, for
+Ethernet only, and uses the tooltip above the tray Quick Settings button.
 
 ## Surface and layout
 
@@ -87,6 +95,15 @@ every theme).
 - Three 16x16 original glyphs at `(x + 4, y + 12)`, `(x + 24, y + 12)` and
   `(x + 44, y + 12)`: network, sound and power/battery, all `color_text`.
   Glyph shapes differ by availability so state is not colour-only.
+- Network glyph (M4L-3) uses the state: `network` when connected,
+  `network-off` (slash) when there is no link, `network-no-ip` (warning mark)
+  when the link is up without an IPv4 address. The network glyph never draws
+  the generic disabled slash; sound and power still do.
+- Hovering the tray Quick Settings button for any pointer move shows a hidden
+  frameless tooltip surface above the tray (160x44 at 100%, bottom-right at
+  `(W - 8, H - 56)`), with `Ethernet` on the first line and the IPv4 address,
+  `No link` or `No IP` on the second. It hides on pointer leave, button press,
+  flyout open or Escape. It is a shell surface, outside Alt+Tab and focus.
 - Opens or closes Quick Settings. While Quick Settings is open:
   `color_hover` fill plus the 12x2 accent bar.
 

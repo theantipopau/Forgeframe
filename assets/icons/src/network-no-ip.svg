@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" color="#1b2430">
+  <title>Network no address: outer signal arc and exclamation mark</title>
+  <desc>Forgeframe no-IP network tray glyph: outer signal arc above a bold exclamation mark.</desc>
+  <path fill="currentColor" d="M4.08,9.48 A11.2,11.2 0 0 1 19.92,9.48 A1.2,1.2 0 0 1 18.22,11.18 A8.8,8.8 0 0 0 5.78,11.18 A1.2,1.2 0 0 1 4.08,9.48 Z"/>
+  <rect x="9.8" y="13.0" width="4.4" height="4.0" rx="2.0" fill="currentColor"/>
+  <circle cx="12" cy="21.0" r="1.8" fill="currentColor"/>
+</svg>

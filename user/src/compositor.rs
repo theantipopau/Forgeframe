@@ -1994,9 +1994,11 @@ fn handle_create(message: &sys::Message) {
             index += 1;
         }
         // M4F: scaled flyouts grow to 1280x1024 and the 200 percent taskbar
-        // reaches 96 px; the shell surface cap still bounds all four surfaces.
-        if shell_count >= 4 || (flyout && (w > 1280 || h > 1024)) || (!flyout && h > 128) {
-            refuse_create(owner, id, handle, -11, b"shell-limit", 4, true);
+        // reaches 96 px. M4L-3 adds the network tooltip, so the shell surface
+        // cap bounds the taskbar, Start, Quick Settings, Notifications and
+        // tooltip surfaces.
+        if shell_count >= 5 || (flyout && (w > 1280 || h > 1024)) || (!flyout && h > 128) {
+            refuse_create(owner, id, handle, -11, b"shell-limit", 5, true);
             return;
         }
     }

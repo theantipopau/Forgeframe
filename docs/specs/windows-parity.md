@@ -12,6 +12,14 @@ written reason (unsafe, impossible, or a deliberate improvement) in this file.
 Status values: **Done** (implemented and gated), **Planned** (accepted gap
 with an owner), **Deviation** (deliberately different; reason required).
 
+## Windows 11 reference behaviour (M4L-3)
+
+Windows 11 Terminal runs command-line programs in the window, streams their
+output, forwards typed input, and uses Ctrl+C to copy a selection or interrupt
+the running program. Its taskbar tray shows connected, no-link and no-IP
+network glyphs with a hover tooltip, and Quick Settings shows the connection
+name and address. Forgeframe follows these behaviours for Ethernet only.
+
 ## Shell
 
 | Windows 11 behaviour | Forgeframe status | Reason | Owner |
@@ -56,9 +64,10 @@ with an owner), **Deviation** (deliberately different; reason required).
 
 | Windows 11 behaviour | Forgeframe status | Reason | Owner |
 | --- | --- | --- | --- |
-| Ctrl+C copies selected text, otherwise interrupts the running command | Planned | M4H preserves command cancel-line; M4L-2 wires programs and pipes, then selection-copy semantics follow | Agent 2 |
+| Ctrl+C copies selected text, otherwise interrupts the running command | Done | M4L-3: selection copies, running program gets `SYS_KILL` and `killed: killed-by-parent`; no selection or program keeps cancel-line | Agent 2 |
 | Ctrl+V pastes clipboard text | Done | M4J shared desktop clipboard paste | Agent 2 |
-| Terminal runs shell built-ins with scrollback | Done | M4H; program output over pipes is M4L-2 | Agent 2 |
+| Terminal runs shell built-ins with scrollback | Done | M4H; M4L-3 runs `/disk/bin` programs over pipes with bounded 512-line scrollback and `killed: <reason>` | Agent 2 |
+| Terminal runs commands with redirected stdin/stdout and event-driven output | Done | M4L-3: two pipes, `spawn_stdio`, `wait_event` with compositor channel and output pipe; one direct child | Agent 2 |
 
 ## Settings
 
@@ -85,7 +94,8 @@ with an owner), **Deviation** (deliberately different; reason required).
 | Centred pinned and running app buttons with focus indicators | Done | M4C shell, checked by M4C/M4J | Agent 2 |
 | Clock shows time and date | Planned | Date arrives with taskbar polish | Agent 2 |
 | Show desktop corner at the far right | Planned | Not built yet | Agent 2 |
-| Quick Settings with Wi-Fi, volume, power/battery and Do Not Disturb | Done | M4C; network and power tiles show `Unavailable` until M4L-2 network state | Agent 2 |
+| Quick Settings with Wi-Fi, volume, power/battery and Do Not Disturb | Done | M4C; M4L-3 network tile is display-only Ethernet name and IPv4 (no Wi-Fi); Sound and Power still `Unavailable` | Agent 2 |
+| Tray network icon states (connected, no link, no IP) and hover tooltip with address | Done | M4L-3: distinct geometric glyphs, tooltip above the tray Quick Settings button; wired only | Agent 2 |
 | Notification centre with dismiss | Done | M4C notifications | Agent 2 |
 
 ## Desktop
@@ -121,4 +131,4 @@ with an owner), **Deviation** (deliberately different; reason required).
 | Ctrl+Alt+Delete security options | Deviation | Not safe or useful without a login/security subsystem; reserved and not offered | Agent 1 |
 | Files shortcuts (Ctrl+C/X/V/A, F2, Delete, Shift+Delete, Alt+Left/Right/Up, F5, Ctrl+Shift+N, Ctrl+L) | Done | M4L Files; see the Files table | Agent 2 |
 | Editor Ctrl+A/C/X/V/Z/Y/S and Ctrl+Shift+S | Done | M4J | Agent 2 |
-| Terminal Ctrl+V paste and Ctrl+C cancel-line | Done | M4J; selection-aware Ctrl+C is Planned above | Agent 2 |
+| Terminal Ctrl+V paste and Ctrl+C copy-or-interrupt | Done | M4J paste; M4L-3 selection-aware Ctrl+C and direct-child kill | Agent 2 |

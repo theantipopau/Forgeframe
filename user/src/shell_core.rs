@@ -27,6 +27,47 @@ const CRASH_REASON_MASK: u64 = 0x3f;
 
 static mut INFO: SysInfo = SysInfo::ZERO;
 
+/// M4L-3 host-mode spawn request. The Terminal creates pipes and calls
+/// SYS_SPAWN_STDIO itself; this static holds the path and NUL-terminated argv
+/// strings so they stay valid (and off the 4 KiB user stack) until the call.
+pub struct SpawnRequest {
+    command: [u8; 128],
+    command_len: usize,
+    path: [u8; 128],
+    path_len: usize,
+    strings: [u8; 80],
+    argv: [u64; 8],
+    argc: usize,
+}
+
+impl SpawnRequest {
+    const EMPTY: Self = Self {
+        command: [0; 128],
+        command_len: 0,
+        path: [0; 128],
+        path_len: 0,
+        strings: [0; 80],
+        argv: [0; 8],
+        argc: 0,
+    };
+}
+
+static mut SPAWN_REQ: SpawnRequest = SpawnRequest::EMPTY;
+
+fn spawn_req() -> &'static mut SpawnRequest {
+    // SAFETY: single-threaded host; the request is consumed before the next
+    // host_execute call.
+    unsafe { &mut *core::ptr::addr_of_mut!(SPAWN_REQ) }
+}
+
+/// Result of a hosted command line. Built-ins finish in-process; a disk
+/// program is left prepared for the host to start with `spawn_stdio`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HostResult {
+    Done(Outcome),
+    Spawn,
+}
+
 /// Output sink supplied by the shell host.
 pub trait Out {
     fn write(&mut self, bytes: &[u8]);
@@ -519,41 +560,50 @@ fn command_has_parent_component(command: &[u8]) -> bool {
     false
 }
 
-fn run_disk_program(
+/// Build the `/disk/bin/<command>` path and NUL-terminated argv strings in the
+/// static request slot. Returns false after printing the same validation error
+/// the serial shell prints.
+fn prepare_disk_program(
     w: &mut Writer,
     line: &[u8],
     start: usize,
     end: usize,
     command: &[u8],
-) {
+) -> bool {
     if command_has_parent_component(command) {
         w.put(b"error: invalid command name: ");
         w.put(command);
         w.put(b" (parent-directory component not allowed)\r\n");
-        return;
+        return false;
     }
-    let mut path_buf = [0u8; 128];
     let prefix: &[u8] = b"/disk/bin/";
-    if prefix.len() + command.len() > path_buf.len() {
+    if prefix.len() + command.len() > 128 || command.len() > 128 {
         w.put(b"error: command name too long\r\n");
-        return;
+        return false;
+    }
+    let req = spawn_req();
+    *req = SpawnRequest::EMPTY;
+    req.command_len = command.len();
+    let mut index = 0usize;
+    while index < command.len() {
+        req.command[index] = command[index];
+        index += 1;
     }
     let mut path_len = 0usize;
-    let mut index = 0usize;
+    index = 0;
     while index < prefix.len() {
-        path_buf[path_len] = prefix[index];
+        req.path[path_len] = prefix[index];
         path_len += 1;
         index += 1;
     }
     index = 0;
     while index < command.len() {
-        path_buf[path_len] = command[index];
+        req.path[path_len] = command[index];
         path_len += 1;
         index += 1;
     }
-    let mut strings = [0u8; 80];
-    let mut argv = [0u64; 8];
-    let strings_base = strings.as_mut_ptr() as u64;
+    req.path_len = path_len;
+    let strings_base = req.strings.as_mut_ptr() as u64;
     let mut argc = 0usize;
     let mut store = 0usize;
     let mut cursor = start;
@@ -566,45 +616,141 @@ fn run_disk_program(
         }
         if argc >= 8 {
             w.put(b"error: too many arguments (max 8 tokens)\r\n");
-            return;
+            return false;
         }
         let token_start = cursor;
         while cursor < end && line[cursor] != b' ' {
             cursor += 1;
         }
         let token = &line[token_start..cursor];
-        if store + token.len() + 1 > strings.len() {
+        if store + token.len() + 1 > req.strings.len() {
             w.put(b"error: arguments too long\r\n");
-            return;
+            return false;
         }
-        argv[argc] = strings_base + store as u64;
+        req.argv[argc] = strings_base + store as u64;
         let mut token_index = 0usize;
         while token_index < token.len() {
-            strings[store] = token[token_index];
+            req.strings[store] = token[token_index];
             store += 1;
             token_index += 1;
         }
-        strings[store] = 0;
+        req.strings[store] = 0;
         store += 1;
         argc += 1;
     }
-    if argc == 0 {
+    req.argc = argc;
+    true
+}
+
+/// Path of the prepared spawn request (valid until the next host_execute).
+pub fn spawn_path() -> &'static [u8] {
+    let req = spawn_req();
+    // SAFETY: the path bytes live in the static request slot.
+    unsafe { core::slice::from_raw_parts(req.path.as_ptr(), req.path_len) }
+}
+
+/// argv of the prepared spawn request (pointers into its static strings).
+pub fn spawn_argv() -> &'static [u64] {
+    let req = spawn_req();
+    // SAFETY: the argv array lives in the static request slot.
+    unsafe { core::slice::from_raw_parts(req.argv.as_ptr(), req.argc) }
+}
+
+/// Command token of the prepared spawn request.
+pub fn spawn_command() -> &'static [u8] {
+    let req = spawn_req();
+    // SAFETY: the command bytes live in the static request slot.
+    unsafe { core::slice::from_raw_parts(req.command.as_ptr(), req.command_len) }
+}
+
+/// Print the serial shell's spawn-failure message for `code` after a failed
+/// `SYS_SPAWN_STDIO` (or a missing `/disk/bin/<command>`).
+pub fn print_spawn_error(out: &mut dyn Out, code: i64) {
+    let mut w = Writer::new(out);
+    let command = spawn_command();
+    if code == sys::E_NOT_FOUND {
+        w.put(b"error: unknown command: ");
+        w.put(command);
+        w.put(b" (error -5)\r\n");
+        w.put(b"type 'help' for built-in commands\r\n");
+    } else {
+        w.put(b"error: spawn ");
+        w.put(command);
+        w.put(b" (error ");
+        w.put_i64(code);
+        w.put(b")\r\n");
+    }
+}
+
+/// Reason name for a killed status (crash bits 5:0), shared with the shell.
+pub fn kill_reason(status: u64) -> &'static [u8] {
+    match status & CRASH_REASON_MASK {
+        1 => b"user-stack-guard",
+        2 => b"kernel-address",
+        3 => b"unmapped-write",
+        4 => b"unmapped-access",
+        5 => b"user-fetch-denied",
+        6 => b"user-write-denied",
+        7 => b"divide-error",
+        8 => b"noncanonical-return",
+        9 => b"kernel-return",
+        10 => b"page-fault",
+        11 => b"invalid-opcode",
+        12 => b"general-protection",
+        13 => b"killed-by-parent",
+        _ => b"unknown",
+    }
+}
+
+/// Print a child status exactly like the serial shell: zero prints nothing, a
+/// non-zero exit prints `exit status <n>`, and a killed status prints
+/// `killed: <reason>`.
+pub fn print_status(out: &mut dyn Out, status: u64) {
+    let mut w = Writer::new(out);
+    if status & CRASH_STATUS_BASE != 0 {
+        w.put(b"killed: ");
+        put_kill_reason(&mut w, status & CRASH_REASON_MASK);
+        w.crlf();
+    } else if status != 0 {
+        w.put(b"exit status ");
+        w.put_u64(status);
+        w.crlf();
+    }
+}
+
+/// Single-line status label for Terminal logs (no trailing CRLF).
+pub fn print_status_label(out: &mut dyn Out, status: u64) {
+    let mut w = Writer::new(out);
+    if status & CRASH_STATUS_BASE != 0 {
+        w.put(b"killed: ");
+        put_kill_reason(&mut w, status & CRASH_REASON_MASK);
+    } else if status != 0 {
+        w.put(b"exit status ");
+        w.put_u64(status);
+    } else {
+        w.put(b"exit 0");
+    }
+}
+
+fn run_disk_program(
+    w: &mut Writer,
+    line: &[u8],
+    start: usize,
+    end: usize,
+    command: &[u8],
+) {
+    if !prepare_disk_program(w, line, start, end, command) {
         return;
     }
-    let pid = sys::spawn(&path_buf[..path_len], &argv[..argc]);
+    let req = spawn_req();
+    if req.argc == 0 {
+        return;
+    }
+    let path = spawn_path();
+    let argv = spawn_argv();
+    let pid = sys::spawn(path, argv);
     if pid < 0 {
-        if pid == sys::E_NOT_FOUND {
-            w.put(b"error: unknown command: ");
-            w.put(command);
-            w.put(b" (error -5)\r\n");
-            w.put(b"type 'help' for built-in commands\r\n");
-        } else {
-            w.put(b"error: spawn ");
-            w.put(command);
-            w.put(b" (error ");
-            w.put_i64(pid);
-            w.put(b")\r\n");
-        }
+        print_spawn_error(&mut *w.out, pid);
         return;
     }
     let mut status = 0u64;
@@ -613,15 +759,7 @@ fn run_disk_program(
         print_error(w, b"wait", waited);
         return;
     }
-    if status & CRASH_STATUS_BASE != 0 {
-        w.put(b"killed: ");
-        put_kill_reason(w, status & CRASH_REASON_MASK);
-        w.crlf();
-    } else if status != 0 {
-        w.put(b"exit status ");
-        w.put_u64(status);
-        w.crlf();
-    }
+    print_status(&mut *w.out, status);
 }
 
 fn parse_decimal(bytes: &[u8]) -> Option<u64> {
@@ -703,7 +841,7 @@ fn cmd_args(w: &mut Writer, argument: &[u8]) {
     }
 }
 
-pub fn execute(out: &mut dyn Out, line: &[u8], host_args: bool) -> Outcome {
+fn dispatch(out: &mut dyn Out, line: &[u8], host_args: bool, host: bool) -> HostResult {
     let mut w = Writer::new(out);
     let mut start = 0usize;
     while start < line.len() && line[start] == b' ' {
@@ -714,7 +852,7 @@ pub fn execute(out: &mut dyn Out, line: &[u8], host_args: bool) -> Outcome {
         end -= 1;
     }
     if start == end {
-        return Outcome::Continue;
+        return HostResult::Done(Outcome::Continue);
     }
     let mut command_end = start;
     while command_end < end && line[command_end] != b' ' {
@@ -763,7 +901,7 @@ pub fn execute(out: &mut dyn Out, line: &[u8], host_args: bool) -> Outcome {
     } else if bytes_equal(command, b"uptime") {
         cmd_uptime(&mut w);
     } else if bytes_equal(command, b"exit") {
-        return Outcome::Exit;
+        return HostResult::Done(Outcome::Exit);
     } else if bytes_equal(command, b"syscheck") {
         // Gate-only syscall error-contract hook. Not listed in help.
         cmd_syscheck(&mut w);
@@ -784,8 +922,29 @@ pub fn execute(out: &mut dyn Out, line: &[u8], host_args: bool) -> Outcome {
         }
     } else if host_args && bytes_equal(command, b"args") {
         cmd_args(&mut w, argument);
+    } else if host {
+        if !prepare_disk_program(&mut w, line, start, end, command) {
+            return HostResult::Done(Outcome::Continue);
+        }
+        if spawn_req().argc == 0 {
+            return HostResult::Done(Outcome::Continue);
+        }
+        return HostResult::Spawn;
     } else {
         run_disk_program(&mut w, line, start, end, command);
     }
-    Outcome::Continue
+    HostResult::Done(Outcome::Continue)
+}
+
+pub fn execute(out: &mut dyn Out, line: &[u8], host_args: bool) -> Outcome {
+    match dispatch(out, line, host_args, false) {
+        HostResult::Done(outcome) => outcome,
+        HostResult::Spawn => Outcome::Continue,
+    }
+}
+
+/// M4L-3 host entry point: built-ins run in-process; a disk program returns
+/// `HostResult::Spawn` with the request available from `spawn_path`/`spawn_argv`.
+pub fn host_execute(out: &mut dyn Out, line: &[u8]) -> HostResult {
+    dispatch(out, line, true, true)
 }

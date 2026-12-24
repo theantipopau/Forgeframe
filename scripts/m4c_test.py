@@ -481,14 +481,18 @@ def check_qs(checks: m4a.Checks, w: int, h: int, px: bytes, qx: int, qy: int, dn
 
     expect("Quick Settings panel fill color_surface", 280, 36, SURFACE)
     expect("Quick Settings panel 1 px border top", 190, 0, THEME_BORDER)
-    expect("Network disabled tile fill color_disabled", 166, 100, DISABLED)
+    expect("Network status tile fill color_list_bg", 166, 100, LIST_BG)
     expect("Sound disabled tile fill color_disabled", 346, 100, DISABLED)
     expect("Power status tile fill color_list_bg", 166, 172, LIST_BG)
     expect("gap between tiles shows panel surface", 190, 70, SURFACE)
     expect("gap between tile rows shows panel surface", 100, 112, SURFACE)
     checks.ok(
+        count_region(px, w, (qx + 16, qy + 44, 172, 64), TEXT) > 20,
+        "Network status tile shows the Ethernet connection name",
+    )
+    checks.ok(
         count_region(px, w, (qx + 16, qy + 44, 172, 64), MUTED) > 20,
-        "Network tile shows muted Unavailable text",
+        "Network status tile shows muted No link text without a network device",
     )
     checks.ok(
         count_region(px, w, (qx + 196, qy + 44, 172, 64), MUTED) > 20,
@@ -732,7 +736,7 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         "missing pinned app fails to launch with -5",
     )
     checks.ok(
-        "FORGEFRAME: icons result=ok icons=27 glyphs=216 bytes=45992" in log,
+        "FORGEFRAME: icons result=ok icons=29 glyphs=232 bytes=49224" in log,
         "shell and Files logged the validated FFICON1 icon set",
     )
     checks.ok(

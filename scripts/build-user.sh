@@ -162,6 +162,20 @@ python scripts/m4l2_fixtures.py \
     --settings build/user/settings.elf \
     --hung build/user/m4l2-hung.elf \
     --out-dir "$STAGE_ROOT/m4l2-disk"
+rm -rf "$STAGE_ROOT/m4l3-disk"
+python scripts/m4l3_fixtures.py \
+    --files build/user/m4c-files.elf \
+    --editor build/user/editor.elf \
+    --terminal build/user/terminal.elf \
+    --settings build/user/settings.elf \
+    --stdin build/user/m5a-cat.elf \
+    --bigout build/user/m5a-bigout.elf \
+    --crashout build/user/m5a-crashout.elf \
+    --ping build/user/ping.elf \
+    --ipconfig build/user/ipconfig.elf \
+    --nslookup build/user/nslookup.elf \
+    --hostname build/user/hostname.elf \
+    --out-dir "$STAGE_ROOT/m4l3-disk"
 rm -rf "$STAGE_ROOT/m5b2-disk"
 mkdir -p "$STAGE_ROOT/m5b2-disk/bin"
 cp build/user/ping.elf "$STAGE_ROOT/m5b2-disk/bin/ping"
