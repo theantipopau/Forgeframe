@@ -7,6 +7,84 @@
 use super::draw::Color;
 use super::scale;
 
+/// Forgeframe ember, used sparingly for small brand and active marks.
+pub const COLOR_EMBER: Color = 0x00FF_8A3D;
+/// Spacing grid in logical pixels (every spacing token is a multiple of 4).
+pub const SPACE_GRID: i64 = 4;
+/// Control radius in logical pixels.
+pub const RADIUS_CONTROL: i64 = 4;
+/// Card radius in logical pixels.
+pub const RADIUS_CARD: i64 = 8;
+/// Window and title-bar radius in logical pixels.
+pub const RADIUS_WINDOW: i64 = 8;
+/// Flyout, menu and dialog radius in logical pixels.
+pub const RADIUS_FLYOUT: i64 = 8;
+/// Regular UI face weight (Inter Regular).
+pub const WEIGHT_REGULAR: u16 = 400;
+/// Semibold UI face weight (Inter SemiBold).
+pub const WEIGHT_SEMIBOLD: u16 = 600;
+
+/// A 1 px hairline stroke: tinted neutral RGB plus 8-bit alpha.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Stroke {
+    pub rgb: Color,
+    pub alpha: u8,
+}
+
+/// A soft neutral-black shadow token. `dy` is downward, `blur` is the falloff.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Shadow {
+    pub dx: i64,
+    pub dy: i64,
+    pub blur: i64,
+    pub alpha: u8,
+}
+
+/// A cubic-Bezier motion curve stored as fixed 0..1000 control points.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct MotionCurve {
+    pub x1: u16,
+    pub y1: u16,
+    pub x2: u16,
+    pub y2: u16,
+}
+
+/// Entering curve: cubic-bezier(0.1, 0.9, 0.2, 1.0), decelerate.
+pub const MOTION_ENTER: MotionCurve = MotionCurve { x1: 100, y1: 900, x2: 200, y2: 1000 };
+/// Leaving curve: cubic-bezier(0.7, 0.0, 1.0, 0.5), accelerate.
+pub const MOTION_LEAVE: MotionCurve = MotionCurve { x1: 700, y1: 0, x2: 1000, y2: 500 };
+
+/// One step in the UI type ramp, in logical pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TypeToken {
+    pub size_px: i64,
+    pub line_height_px: i64,
+    pub weight: u16,
+}
+
+/// The five-step UI type ramp (docs/specs/visual-system.md).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TypeRamp {
+    pub caption: TypeToken,
+    pub body: TypeToken,
+    pub body_strong: TypeToken,
+    pub subtitle: TypeToken,
+    pub title: TypeToken,
+}
+
+pub const TYPE_RAMP: TypeRamp = TypeRamp {
+    caption: TypeToken { size_px: 12, line_height_px: 16, weight: WEIGHT_REGULAR },
+    body: TypeToken { size_px: 14, line_height_px: 20, weight: WEIGHT_REGULAR },
+    body_strong: TypeToken { size_px: 14, line_height_px: 20, weight: WEIGHT_SEMIBOLD },
+    subtitle: TypeToken { size_px: 20, line_height_px: 28, weight: WEIGHT_SEMIBOLD },
+    title: TypeToken { size_px: 28, line_height_px: 36, weight: WEIGHT_SEMIBOLD },
+};
+
+pub const ELEVATION_FLAT: Shadow = Shadow { dx: 0, dy: 0, blur: 0, alpha: 0 };
+pub const ELEVATION_RAISED: Shadow = Shadow { dx: 0, dy: 1, blur: 4, alpha: 28 };
+pub const ELEVATION_FLYOUT: Shadow = Shadow { dx: 0, dy: 4, blur: 12, alpha: 44 };
+pub const ELEVATION_DIALOG: Shadow = Shadow { dx: 0, dy: 8, blur: 24, alpha: 64 };
+
 /// Default accent colour shared by all themes.
 pub const ACCENT: Color = 0x004C_9AFF;
 
@@ -83,11 +161,29 @@ pub struct Theme {
     pub color_title_bg: Color,
     pub color_title_text: Color,
     pub color_cursor: Color,
+    /// M4V-1 layered surfaces and ember accent.
+    pub surface_base: Color,
+    pub surface_layer: Color,
+    pub surface_card: Color,
+    pub surface_flyout: Color,
+    pub color_ember: Color,
+    /// M4V-1 low-alpha 1 px stroke tokens.
+    pub stroke_subtle: Stroke,
+    pub stroke_strong: Stroke,
+    pub stroke_width: i64,
+    /// M4V-1 four soft-shadow elevation levels.
+    pub elevations: [Shadow; 4],
+    /// M4V-1 UI type ramp and motion curves.
+    pub type_ramp: TypeRamp,
+    pub motion_enter: MotionCurve,
+    pub motion_leave: MotionCurve,
+    pub reduced_motion: bool,
     pub space_xs: i64,
     pub space_sm: i64,
     pub space_md: i64,
     pub space_lg: i64,
     pub space_xl: i64,
+    pub space_2xl: i64,
     pub radius_sm: i64,
     pub radius_md: i64,
     pub radius_lg: i64,
@@ -104,6 +200,17 @@ impl Theme {
     /// scaled for `percent` display scaling. Colours are unchanged.
     pub fn scaled(&self, percent: i64) -> Theme {
         let px = |value: i64| scale::px_at(value, percent);
+        let token = |t: TypeToken| TypeToken {
+            size_px: px(t.size_px),
+            line_height_px: px(t.line_height_px),
+            weight: t.weight,
+        };
+        let shadow = |s: Shadow| Shadow {
+            dx: px(s.dx),
+            dy: px(s.dy),
+            blur: px(s.blur),
+            alpha: s.alpha,
+        };
         Theme {
             name: self.name,
             color_bg: self.color_bg,
@@ -127,11 +234,36 @@ impl Theme {
             color_title_bg: self.color_title_bg,
             color_title_text: self.color_title_text,
             color_cursor: self.color_cursor,
+            surface_base: self.surface_base,
+            surface_layer: self.surface_layer,
+            surface_card: self.surface_card,
+            surface_flyout: self.surface_flyout,
+            color_ember: self.color_ember,
+            stroke_subtle: self.stroke_subtle,
+            stroke_strong: self.stroke_strong,
+            stroke_width: px(self.stroke_width),
+            elevations: [
+                shadow(self.elevations[0]),
+                shadow(self.elevations[1]),
+                shadow(self.elevations[2]),
+                shadow(self.elevations[3]),
+            ],
+            type_ramp: TypeRamp {
+                caption: token(self.type_ramp.caption),
+                body: token(self.type_ramp.body),
+                body_strong: token(self.type_ramp.body_strong),
+                subtitle: token(self.type_ramp.subtitle),
+                title: token(self.type_ramp.title),
+            },
+            motion_enter: self.motion_enter,
+            motion_leave: self.motion_leave,
+            reduced_motion: self.reduced_motion,
             space_xs: px(self.space_xs),
             space_sm: px(self.space_sm),
             space_md: px(self.space_md),
             space_lg: px(self.space_lg),
             space_xl: px(self.space_xl),
+            space_2xl: px(self.space_2xl),
             radius_sm: px(self.radius_sm),
             radius_md: px(self.radius_md),
             radius_lg: px(self.radius_lg),
@@ -142,6 +274,18 @@ impl Theme {
             motion_normal_ms: self.motion_normal_ms,
             motion_slow_ms: self.motion_slow_ms,
         }
+    }
+
+    /// Return a copy with reduced-motion mode set or cleared.
+    pub fn with_reduced_motion(&self, enabled: bool) -> Theme {
+        let mut copy = *self;
+        copy.reduced_motion = enabled;
+        copy
+    }
+
+    /// Effective duration for a motion token: 0 ms in reduced-motion mode.
+    pub fn motion_ms(&self, duration_ms: u64) -> u64 {
+        if self.reduced_motion { 0 } else { duration_ms }
     }
 }
 
@@ -190,20 +334,34 @@ pub const DARK: Theme = Theme {
     color_title_bg: 0x002B_3A4D,
     color_title_text: 0x00E8_EBF1,
     color_cursor: 0x00E8_EBF1,
+    surface_base: 0x0014_1C27,
+    surface_layer: 0x001B_2430,
+    surface_card: 0x0024_303F,
+    surface_flyout: 0x002B_3A4D,
+    color_ember: COLOR_EMBER,
+    stroke_width: 1,
+    type_ramp: TYPE_RAMP,
+    motion_enter: MOTION_ENTER,
+    motion_leave: MOTION_LEAVE,
+    reduced_motion: false,
+    stroke_subtle: Stroke { rgb: 0x00B8_C7D9, alpha: 32 },
+    stroke_strong: Stroke { rgb: 0x00B8_C7D9, alpha: 56 },
+    elevations: [ELEVATION_FLAT, ELEVATION_RAISED, ELEVATION_FLYOUT, ELEVATION_DIALOG],
     space_xs: 4,
     space_sm: 8,
     space_md: 12,
     space_lg: 16,
     space_xl: 24,
+    space_2xl: 32,
     radius_sm: 4,
     radius_md: 8,
-    radius_lg: 12,
+    radius_lg: 8,
     font_scale_body: 1,
     font_scale_heading: 2,
     focus_width: 2,
-    motion_fast_ms: 90,
-    motion_normal_ms: 160,
-    motion_slow_ms: 220,
+    motion_fast_ms: 83,
+    motion_normal_ms: 167,
+    motion_slow_ms: 250,
 };
 
 pub const LIGHT: Theme = Theme {
@@ -229,20 +387,34 @@ pub const LIGHT: Theme = Theme {
     color_title_bg: 0x00E6_EBF2,
     color_title_text: 0x001B_2430,
     color_cursor: 0x001B_2430,
+    surface_base: 0x00E9_EDF3,
+    surface_layer: 0x00F3_F5F8,
+    surface_card: 0x00FF_FFFF,
+    surface_flyout: 0x00FB_FCFE,
+    color_ember: COLOR_EMBER,
+    stroke_width: 1,
+    type_ramp: TYPE_RAMP,
+    motion_enter: MOTION_ENTER,
+    motion_leave: MOTION_LEAVE,
+    reduced_motion: false,
+    stroke_subtle: Stroke { rgb: 0x001B_2430, alpha: 28 },
+    stroke_strong: Stroke { rgb: 0x001B_2430, alpha: 48 },
+    elevations: [ELEVATION_FLAT, ELEVATION_RAISED, ELEVATION_FLYOUT, ELEVATION_DIALOG],
     space_xs: 4,
     space_sm: 8,
     space_md: 12,
     space_lg: 16,
     space_xl: 24,
+    space_2xl: 32,
     radius_sm: 4,
     radius_md: 8,
-    radius_lg: 12,
+    radius_lg: 8,
     font_scale_body: 1,
     font_scale_heading: 2,
     focus_width: 2,
-    motion_fast_ms: 90,
-    motion_normal_ms: 160,
-    motion_slow_ms: 220,
+    motion_fast_ms: 83,
+    motion_normal_ms: 167,
+    motion_slow_ms: 250,
 };
 
 pub const HIGH_CONTRAST: Theme = Theme {
@@ -268,20 +440,34 @@ pub const HIGH_CONTRAST: Theme = Theme {
     color_title_bg: 0x0016_1616,
     color_title_text: 0x00FF_FFFF,
     color_cursor: 0x00FF_FFFF,
+    surface_base: 0x0000_0000,
+    surface_layer: 0x0000_0000,
+    surface_card: 0x0000_0000,
+    surface_flyout: 0x0000_0000,
+    color_ember: COLOR_EMBER,
+    stroke_width: 1,
+    type_ramp: TYPE_RAMP,
+    motion_enter: MOTION_ENTER,
+    motion_leave: MOTION_LEAVE,
+    reduced_motion: false,
+    stroke_subtle: Stroke { rgb: 0x00FF_FFFF, alpha: 255 },
+    stroke_strong: Stroke { rgb: 0x00FF_FFFF, alpha: 255 },
+    elevations: [ELEVATION_FLAT, ELEVATION_FLAT, ELEVATION_FLAT, ELEVATION_FLAT],
     space_xs: 4,
     space_sm: 8,
     space_md: 12,
     space_lg: 16,
     space_xl: 24,
+    space_2xl: 32,
     radius_sm: 4,
     radius_md: 8,
-    radius_lg: 12,
+    radius_lg: 8,
     font_scale_body: 1,
     font_scale_heading: 2,
     focus_width: 3,
-    motion_fast_ms: 90,
-    motion_normal_ms: 160,
-    motion_slow_ms: 220,
+    motion_fast_ms: 83,
+    motion_normal_ms: 167,
+    motion_slow_ms: 250,
 };
 
 /// Map a desktop theme index to the toolkit theme with the default accent:
