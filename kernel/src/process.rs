@@ -160,6 +160,14 @@ pub const SYS_FB_MAP: u64 = 25;
 pub const SYS_SHM_SIZE: u64 = 26;
 /// M4A blocking sleep syscall: sleep(ticks).
 pub const SYS_SLEEP: u64 = 27;
+/// M4V sleep argument flags: bit 63 wakes on channel work, bit 62 makes the
+/// low 62 bits an absolute monotonic-nanosecond deadline from SYS_CLOCK_NS.
+pub const SLEEP_WAKE_CHANNEL: u64 = 1 << 63;
+pub const SLEEP_DEADLINE_NS: u64 = 1 << 62;
+/// M4V wait_event r9 flag: r8 is an absolute monotonic-ns deadline.
+pub const WAIT_EVENT_FLAG_DEADLINE_NS: u64 = 1;
+/// M4V monotonic nanosecond clock: clock_ns() -> nanoseconds.
+pub const SYS_CLOCK_NS: u64 = 43;
 /// M4B compositor batching helper: input_read_batch(events_ptr, max_events).
 pub const SYS_INPUT_READ_BATCH: u64 = 42;
 
@@ -300,9 +308,13 @@ pub struct SysInfo {
     pub net_lease_seconds: u64,
     pub net_lease_remaining_ticks: u64,
     pub net_dhcp_enabled: u64,
+    /// M4V high-resolution clock: source (1 = invariant TSC, 2 = ticks) and
+    /// rate in hertz (calibrated TSC rate or 100 for the tick-derived clock).
+    pub clock_source: u64,
+    pub clock_hz: u64,
 }
 
-const _: () = assert!(core::mem::size_of::<SysInfo>() == 320);
+const _: () = assert!(core::mem::size_of::<SysInfo>() == 336);
 
 /// First released `SysInfo` size (M3B's 13 fields, 104 bytes). `SYS_SYSINFO`
 /// accepts any buffer length from this minimum upward, copies
@@ -1350,6 +1362,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
         SYS_GETPID => {
             if scheduled {
                 crate::sched::syscall_getpid_current()
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
+        SYS_CLOCK_NS => {
+            if scheduled {
+                crate::timer::clock_ns()
             } else {
                 E_NOT_PERMITTED
             }

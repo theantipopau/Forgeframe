@@ -189,6 +189,7 @@ struct Pcb {
     wait_pending: bool,
     wait_msg_ptr: u64,
     wait_deadline: u64,
+    wait_deadline_ns: u64,
     wait_fd_count: u8,
     wait_pipe_ids: [u16; 4],
     wait_pipe_write: [bool; 4],
@@ -197,6 +198,7 @@ struct Pcb {
     channel_pending: bool,
     channel_ptr: u64,
     sleep_deadline: u64,
+    sleep_deadline_ns: u64,
     sleep_slices: u64,
     sleep_run_ticks: u64,
     sleep_wake_channel: bool,
@@ -277,6 +279,7 @@ impl Pcb {
         wait_pending: false,
         wait_msg_ptr: 0,
         wait_deadline: 0,
+        wait_deadline_ns: 0,
         wait_fd_count: 0,
         wait_pipe_ids: [0; 4],
         wait_pipe_write: [false; 4],
@@ -285,6 +288,7 @@ impl Pcb {
         channel_pending: false,
         channel_ptr: 0,
         sleep_deadline: 0,
+        sleep_deadline_ns: 0,
         sleep_slices: 0,
         sleep_run_ticks: 0,
         sleep_wake_channel: false,
@@ -1735,9 +1739,17 @@ fn check_livelock() {
 }
 
 fn sleepers_expired(now: u64) -> bool {
+    let now_ns = crate::timer::clock_ns();
     for slot in 0..MAX_PROCESSES {
         let pcb = pcb_ref(slot);
-        if pcb.state == ProcessState::BlockedSleep && now >= pcb.sleep_deadline {
+        if pcb.state != ProcessState::BlockedSleep {
+            continue;
+        }
+        if pcb.sleep_deadline_ns != 0 {
+            if now_ns >= pcb.sleep_deadline_ns {
+                return true;
+            }
+        } else if now >= pcb.sleep_deadline {
             return true;
         }
     }
@@ -1748,12 +1760,23 @@ fn sleepers_expired(now: u64) -> bool {
 /// context in the scheduler loop, so logging is safe here.
 fn complete_sleeps() {
     let now = crate::timer::ticks();
+    let now_ns = crate::timer::clock_ns();
     for slot in 0..MAX_PROCESSES {
-        let (blocked, deadline) = {
+        let (blocked, deadline, deadline_ns) = {
             let pcb = pcb_ref(slot);
-            (pcb.state == ProcessState::BlockedSleep, pcb.sleep_deadline)
+            (
+                pcb.state == ProcessState::BlockedSleep,
+                pcb.sleep_deadline,
+                pcb.sleep_deadline_ns,
+            )
         };
-        if !blocked || now < deadline {
+        let expired = blocked
+            && if deadline_ns != 0 {
+                now_ns >= deadline_ns
+            } else {
+                now >= deadline
+            };
+        if !expired {
             continue;
         }
         let (pid, slices_asleep, run_asleep) = {
@@ -1761,6 +1784,7 @@ fn complete_sleeps() {
             let slices_asleep = pcb.slices.saturating_sub(pcb.sleep_slices);
             let run_asleep = pcb.run_ticks.saturating_sub(pcb.sleep_run_ticks);
             pcb.sleep_deadline = 0;
+            pcb.sleep_deadline_ns = 0;
             pcb.sleep_slices = 0;
             pcb.sleep_run_ticks = 0;
             pcb.sleep_wake_channel = false;
@@ -1774,7 +1798,11 @@ fn complete_sleeps() {
         #[cfg(feature = "m4f-stress-test")]
         {
             let _ = pid;
-            let late = now.saturating_sub(deadline);
+            let late = if deadline_ns != 0 {
+                0
+            } else {
+                now.saturating_sub(deadline)
+            };
             STRESS_SLEEP_WAKES.fetch_add(1, Ordering::Relaxed);
             let mut current = STRESS_SLEEP_MAX_LATE.load(Ordering::Relaxed);
             while late > current {
@@ -1790,14 +1818,16 @@ fn complete_sleeps() {
             }
         }
         #[cfg(not(feature = "m4f-stress-test"))]
-        kprintln!(
-            "FORGEFRAME: m4a sleep done pid={} deadline={} now={} slices-while-asleep={} run-ticks-while-asleep={}",
-            pid,
-            deadline,
-            now,
-            slices_asleep,
-            run_asleep
-        );
+        if deadline_ns == 0 {
+            kprintln!(
+                "FORGEFRAME: m4a sleep done pid={} deadline={} now={} slices-while-asleep={} run-ticks-while-asleep={}",
+                pid,
+                deadline,
+                now,
+                slices_asleep,
+                run_asleep
+            );
+        }
     }
 }
 
@@ -1867,16 +1897,19 @@ pub fn syscall_yield_current(frame: &SyscallFrame) -> ! {
     enter_scheduler()
 }
 
-/// Block the current process until `ticks` timer ticks have elapsed. The
-/// process uses no time slices while it is in `BlockedSleep`.
+/// Block the current process until `ticks` timer ticks have elapsed, or until
+/// an absolute monotonic-nanosecond deadline when bit 62 is set. Bit 63 keeps
+/// the wake-on-channel behaviour. The process uses no time slices while it is
+/// in `BlockedSleep`.
 pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
     let slot = current_slot();
     if slot >= MAX_PROCESSES {
         fatal("sleep without a running process");
     }
-    let wakeable = ticks & (1u64 << 63) != 0;
-    let ticks = ticks & !(1u64 << 63);
-    if ticks == 0 {
+    let wakeable = ticks & process::SLEEP_WAKE_CHANNEL != 0;
+    let ns_deadline = ticks & process::SLEEP_DEADLINE_NS != 0;
+    let value = ticks & !(process::SLEEP_WAKE_CHANNEL | process::SLEEP_DEADLINE_NS);
+    if value == 0 {
         return 0;
     }
     if wakeable && crate::ipc::client_has_pending(slot) {
@@ -1884,10 +1917,19 @@ pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
     }
     let pid = pcb_ref(slot).pid;
     let now = crate::timer::ticks();
-    let deadline = now.saturating_add(ticks);
+    let now_ns = crate::timer::clock_ns();
+    let (deadline, deadline_ns) = if ns_deadline {
+        if value <= now_ns {
+            return 0;
+        }
+        (0, value)
+    } else {
+        (now.saturating_add(value), 0)
+    };
     save_current_syscall_context(frame, 0);
     let pcb = pcb_mut(slot);
     pcb.sleep_deadline = deadline;
+    pcb.sleep_deadline_ns = deadline_ns;
     pcb.sleep_slices = pcb.slices;
     pcb.sleep_run_ticks = pcb.run_ticks;
     pcb.sleep_wake_channel = wakeable;
@@ -1897,13 +1939,15 @@ pub fn syscall_sleep_current(frame: &SyscallFrame, ticks: u64) -> u64 {
     #[cfg(feature = "m4f-stress-test")]
     let _ = pid;
     #[cfg(not(feature = "m4f-stress-test"))]
-    kprintln!(
-        "FORGEFRAME: m4a sleep block pid={} ticks={} now={} deadline={} state=blocked-sleep",
-        pid,
-        ticks,
-        now,
-        deadline
-    );
+    if !ns_deadline {
+        kprintln!(
+            "FORGEFRAME: m4a sleep block pid={} ticks={} now={} deadline={} state=blocked-sleep",
+            pid,
+            value,
+            now,
+            deadline
+        );
+    }
     enter_scheduler()
 }
 
@@ -2152,6 +2196,7 @@ pub fn wake_client_for_channel(slot: usize) {
     let pcb = pcb_mut(slot);
     if pcb.state == ProcessState::BlockedSleep && pcb.sleep_wake_channel {
         pcb.sleep_deadline = 0;
+        pcb.sleep_deadline_ns = 0;
         pcb.sleep_slices = 0;
         pcb.sleep_run_ticks = 0;
         pcb.sleep_wake_channel = false;
@@ -2733,8 +2778,10 @@ pub fn syscall_sysinfo_current(frame: &SyscallFrame) -> u64 {
         net_lease_seconds: net_config.lease_seconds,
         net_lease_remaining_ticks: net_config.lease_remaining_ticks,
         net_dhcp_enabled: net_config.dhcp_enabled,
+        clock_source: crate::timer::clock_source(),
+        clock_hz: crate::timer::clock_hz(),
     };
-    // SAFETY: SysInfo is repr(C) with 40 plain 8-byte fields (320 bytes) and
+    // SAFETY: SysInfo is repr(C) with 42 plain 8-byte fields (336 bytes) and
     // no padding; the pointer is valid for the duration of this copy.
     let bytes = unsafe {
         core::slice::from_raw_parts(
@@ -2999,6 +3046,7 @@ fn finish_wait_event(slot: usize, result: u64, log_wake: bool) {
         pcb.wait_pending = false;
         pcb.wait_msg_ptr = 0;
         pcb.wait_deadline = 0;
+        pcb.wait_deadline_ns = 0;
         pcb.wait_fd_count = 0;
         pcb.wait_pipe_ids = [0; 4];
         pcb.wait_pipe_write = [false; 4];
@@ -3021,10 +3069,16 @@ fn finish_wait_event(slot: usize, result: u64, log_wake: bool) {
 /// Complete woken or timed-out wait_event calls in scheduler context.
 fn complete_wait_events() {
     let now = crate::timer::ticks();
+    let now_ns = crate::timer::clock_ns();
     for slot in 0..MAX_PROCESSES {
-        let (pending, state, deadline) = {
+        let (pending, state, deadline, deadline_ns) = {
             let pcb = pcb_ref(slot);
-            (pcb.wait_pending, pcb.state, pcb.wait_deadline)
+            (
+                pcb.wait_pending,
+                pcb.state,
+                pcb.wait_deadline,
+                pcb.wait_deadline_ns,
+            )
         };
         if !pending {
             continue;
@@ -3034,7 +3088,12 @@ fn complete_wait_events() {
         if !woke && !blocked {
             continue;
         }
-        let expired = blocked && deadline != 0 && now >= deadline;
+        let timed_out = if deadline_ns != 0 {
+            now_ns >= deadline_ns
+        } else {
+            deadline != 0 && now >= deadline
+        };
+        let expired = blocked && timed_out;
         if blocked && !expired {
             continue;
         }
@@ -3042,7 +3101,7 @@ fn complete_wait_events() {
             Ok(mask) if mask != 0 => finish_wait_event(slot, mask, true),
             Err(code) => finish_wait_event(slot, code, true),
             Ok(_) => {
-                if deadline != 0 && now >= deadline {
+                if timed_out {
                     finish_wait_event(slot, 0, true);
                 } else {
                     pcb_mut(slot).state = ProcessState::BlockedWaitEvent;
@@ -3070,6 +3129,8 @@ pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
     let fds_ptr = frame.rdx;
     let fd_count = frame.r10;
     let timeout = frame.r8;
+    let flags = frame.r9;
+    let ns_deadline = flags & process::WAIT_EVENT_FLAG_DEADLINE_NS != 0;
     let invalid = |reason: &'static str| -> u64 {
         kprintln!(
             "FORGEFRAME: m5p wait_event refused pid={} reason={} ret=-1",
@@ -3077,6 +3138,9 @@ pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
         );
         E_INVALID_ARGUMENT
     };
+    if flags & !process::WAIT_EVENT_FLAG_DEADLINE_NS != 0 {
+        return invalid("flags");
+    }
     if fd_count > 4 {
         return invalid("fd-count");
     }
@@ -3167,10 +3231,20 @@ pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
     if timeout == 0 {
         return 0;
     }
-    let deadline = if timeout == u64::MAX {
-        0
+    let (deadline, deadline_ns) = if ns_deadline {
+        if timeout == u64::MAX {
+            (0, 0)
+        } else {
+            let now_ns = crate::timer::clock_ns();
+            if timeout <= now_ns {
+                return 0;
+            }
+            (0, timeout)
+        }
+    } else if timeout == u64::MAX {
+        (0, 0)
     } else {
-        crate::timer::ticks().saturating_add(timeout)
+        (crate::timer::ticks().saturating_add(timeout), 0)
     };
     save_current_syscall_context(frame, 0);
     {
@@ -3178,6 +3252,7 @@ pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
         pcb.wait_pending = true;
         pcb.wait_msg_ptr = msg_ptr;
         pcb.wait_deadline = deadline;
+        pcb.wait_deadline_ns = deadline_ns;
         pcb.wait_fd_count = fd_count as u8;
         pcb.wait_pipe_ids = ids;
         pcb.wait_pipe_write = writes;
@@ -3192,7 +3267,7 @@ pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
             fd_count,
             yes_no(msg_ptr != 0),
             if timeout == u64::MAX { -1i64 } else { timeout as i64 },
-            deadline,
+            if deadline_ns != 0 { deadline_ns } else { deadline },
             blocks
         );
     }
@@ -4172,6 +4247,7 @@ fn mark_zombie(slot: usize, status: u64, killed: bool, reason: &'static str) {
         pcb.channel_pending = false;
         pcb.channel_ptr = 0;
         pcb.sleep_deadline = 0;
+        pcb.sleep_deadline_ns = 0;
         pcb.sleep_slices = 0;
         pcb.sleep_run_ticks = 0;
         pcb.sleep_wake_channel = false;
@@ -4590,6 +4666,29 @@ fn next_input_deadline() -> Option<u64> {
     earliest
 }
 
+/// Earliest absolute nanosecond deadline among sleeps and wait_event waits.
+/// Returns `None` when no blocked process uses a nanosecond deadline.
+fn next_ns_deadline() -> Option<u64> {
+    let mut earliest: Option<u64> = None;
+    for slot in 0..MAX_PROCESSES {
+        let pcb = pcb_ref(slot);
+        let candidate = if pcb.state == ProcessState::BlockedSleep && pcb.sleep_deadline_ns != 0 {
+            Some(pcb.sleep_deadline_ns)
+        } else if pcb.state == ProcessState::BlockedWaitEvent && pcb.wait_deadline_ns != 0 {
+            Some(pcb.wait_deadline_ns)
+        } else {
+            None
+        };
+        if let Some(value) = candidate {
+            earliest = Some(match earliest {
+                Some(current) => current.min(value),
+                None => value,
+            });
+        }
+    }
+    earliest
+}
+
 /// Earliest bounded wait_event timeout among waiting processes.
 fn next_wait_event_deadline() -> Option<u64> {
     let mut earliest: Option<u64> = None;
@@ -4630,7 +4729,8 @@ fn idle_wait(loop_deadline: Option<u64>) {
         ),
         combine_deadline(crate::net::next_deadline(), crate::usb::next_deadline()),
     );
-    if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
+    let deadline_ns = next_ns_deadline();
+    if crate::timer::arm_idle_until_ns(deadline, deadline_ns) == crate::timer::IdleArm::Expired {
         // The earliest deadline is already due: re-run completions instead of
         // halting with an expired deadline.
         return;
@@ -4947,7 +5047,7 @@ pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
                 combine_deadline(crate::net::next_deadline(), crate::usb::next_deadline()),
             ),
         );
-        if crate::timer::arm_idle_until(deadline) == crate::timer::IdleArm::Expired {
+        if crate::timer::arm_idle_until_ns(deadline, next_ns_deadline()) == crate::timer::IdleArm::Expired {
             continue;
         }
         idle_halt_once();

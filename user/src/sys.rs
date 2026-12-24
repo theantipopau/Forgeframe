@@ -39,6 +39,17 @@ pub const SYS_ICMP_ECHO: u64 = 39;
 pub const SYS_DNS_RESOLVE: u64 = 40;
 /// M6 set_attr: set FAT32 attributes on a `/disk` file or folder.
 pub const SYS_SET_ATTR: u64 = 41;
+/// M4V monotonic nanosecond clock: clock_ns() -> nanoseconds.
+pub const SYS_CLOCK_NS: u64 = 43;
+/// Clock source identifiers reported in SysInfo.clock_source.
+pub const CLOCK_SOURCE_TSC: u64 = 1;
+pub const CLOCK_SOURCE_TICKS: u64 = 2;
+/// sleep() flags: bit 63 wakes on channel work, bit 62 makes the low 62 bits
+/// an absolute monotonic-nanosecond deadline from clock_ns().
+pub const SLEEP_WAKE_CHANNEL: u64 = 1 << 63;
+pub const SLEEP_DEADLINE_NS: u64 = 1 << 62;
+/// wait_event flags passed in r9: r8 is an absolute monotonic-ns deadline.
+pub const WAIT_EVENT_FLAG_DEADLINE_NS: u64 = 1;
 /// FAT32 attribute bits accepted by `set_attr` (other bits are refused).
 pub const ATTR_READ_ONLY: u64 = 0x01;
 pub const ATTR_HIDDEN: u64 = 0x02;
@@ -249,6 +260,9 @@ pub struct SysInfo {
     pub net_lease_seconds: u64,
     pub net_lease_remaining_ticks: u64,
     pub net_dhcp_enabled: u64,
+    /// M4V high-resolution clock source and rate in hertz.
+    pub clock_source: u64,
+    pub clock_hz: u64,
 }
 
 /// M5B-2 read-only network snapshot copied out by `SYS_NET_INFO` (536 bytes).
@@ -477,6 +491,8 @@ impl SysInfo {
         net_lease_seconds: 0,
         net_lease_remaining_ticks: 0,
         net_dhcp_enabled: 0,
+        clock_source: 0,
+        clock_hz: 0,
     };
 }
 
@@ -831,6 +847,36 @@ pub fn dns_resolve(name: &[u8], out: &mut [u8; 16], timeout_ticks: u64) -> i64 {
 }
 
 #[inline(always)]
+pub unsafe fn syscall6(
+    number: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+) -> u64 {
+    let result: u64;
+    // SAFETY: the caller owns the syscall contract.
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            in("rdi") a0,
+            in("rsi") a1,
+            in("rdx") a2,
+            in("r10") a3,
+            in("r8") a4,
+            in("r9") a5,
+            lateout("rcx") _,
+            lateout("r11") _,
+            options(nostack)
+        );
+    }
+    result
+}
+
+#[inline(always)]
 pub unsafe fn syscall5(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
     let result: u64;
     // SAFETY: the caller owns the syscall contract.
@@ -951,13 +997,15 @@ pub fn wait_event_raw(
 ) -> i64 {
     // SAFETY: the kernel validates every pointer, descriptor and argument.
     unsafe {
-        syscall5(
+        // r9 carries wait_event flags (0 = tick timeout in r8).
+        syscall6(
             SYS_WAIT_EVENT,
             msg_ptr,
             msg_len,
             fds_ptr,
             fd_count,
             timeout_ticks,
+            0,
         ) as i64
     }
 }
@@ -1010,6 +1058,52 @@ pub fn sleep_ticks(ticks: u64) {
 pub fn sleep_wakeable(ticks: u64) -> i64 {
     // SAFETY: the kernel masks the wake flag and validates the remaining ticks.
     unsafe { syscall3(SYS_SLEEP, ticks | (1u64 << 63), 0, 0) as i64 }
+}
+
+/// Monotonic nanoseconds from the kernel clock (calibrated invariant TSC, or
+/// the 100 Hz tick count when the TSC is not invariant).
+pub fn clock_ns() -> u64 {
+    // SAFETY: no arguments; returns the monotonic nanosecond count.
+    unsafe { syscall3(SYS_CLOCK_NS, 0, 0, 0) }
+}
+
+/// Absolute monotonic-nanosecond deadline for wait_event's r8 argument.
+pub const WAIT_DEADLINE_NONE: u64 = u64::MAX;
+
+/// Raw wait_event with a nanosecond deadline: `r9` flag bit 0 tells the kernel
+/// that `deadline_ns` is an absolute monotonic-ns deadline (`0` polls,
+/// `WAIT_DEADLINE_NONE` waits without a timeout).
+pub fn wait_event_ns_raw(
+    msg_ptr: u64,
+    msg_len: u64,
+    fds_ptr: u64,
+    fd_count: u64,
+    deadline_ns: u64,
+) -> i64 {
+    // SAFETY: the kernel validates every pointer, descriptor and argument.
+    unsafe {
+        syscall6(
+            SYS_WAIT_EVENT,
+            msg_ptr,
+            msg_len,
+            fds_ptr,
+            fd_count,
+            deadline_ns,
+            WAIT_EVENT_FLAG_DEADLINE_NS,
+        ) as i64
+    }
+}
+
+/// Sleep until the absolute monotonic-nanosecond deadline from clock_ns().
+pub fn sleep_until_ns(deadline_ns: u64) -> i64 {
+    // SAFETY: the kernel validates the deadline and blocks until it passes.
+    unsafe { syscall3(SYS_SLEEP, deadline_ns | SLEEP_DEADLINE_NS, 0, 0) as i64 }
+}
+
+/// Sleep until `nanoseconds` have elapsed, using the monotonic clock.
+pub fn sleep_ns(nanoseconds: u64) -> i64 {
+    let deadline = clock_ns().saturating_add(nanoseconds);
+    sleep_until_ns(deadline)
 }
 
 /// Compositor-only input read. Returns 0 when one 32-byte event was copied,

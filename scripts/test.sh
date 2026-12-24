@@ -1632,7 +1632,7 @@ if ! python scripts/screenshot.py \
     echo "M3C NORMAL SYSCALL CHECK: FAIL (normal image shell probe failed)"
     NORMAL_SYSCALL_FAIL=1
 fi
-if ! grep -q "valid=320 block9=-1 block7f00=-1 pass=yes" $RUN_DIR/m3c-normal-syscall9.log 2>/dev/null; then
+if ! grep -q "valid=336 block9=-1 block7f00=-1 pass=yes" $RUN_DIR/m3c-normal-syscall9.log 2>/dev/null; then
     echo "M3C NORMAL SYSCALL CHECK: FAIL (syscalls 9 and 0x7F00 were not both rejected with invalid argument)"
     NORMAL_SYSCALL_FAIL=1
 fi

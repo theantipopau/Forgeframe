@@ -39,6 +39,8 @@ use core::sync::atomic::AtomicU32;
 use crate::arch::x86_64::{cpu, idt, pic};
 #[cfg(not(feature = "legacy-pic-timer"))]
 use crate::arch::x86_64::lapic;
+#[cfg(not(feature = "legacy-pic-timer"))]
+use crate::arch::x86_64::pit;
 #[cfg(feature = "legacy-pic-timer")]
 use crate::arch::x86_64::pit;
 use crate::kprintln;
@@ -88,6 +90,13 @@ static IDLE_PROGRAMS: AtomicU64 = AtomicU64::new(0);
 /// Set once the timer init has enabled interrupts and proved IF=1. Only after
 /// this point may the bounded serial transmit wait open an interrupt window.
 static INTERRUPT_WINDOW_READY: AtomicBool = AtomicBool::new(false);
+/// Clock source identifiers reported through SYSINFO and the boot log.
+pub const CLOCK_SOURCE_TSC: u64 = 1;
+pub const CLOCK_SOURCE_TICKS: u64 = 2;
+static CLOCK_SOURCE: AtomicU64 = AtomicU64::new(0);
+static CLOCK_TSC_HZ: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(feature = "legacy-pic-timer"))]
+static CLOCK_TSC_BASE: AtomicU64 = AtomicU64::new(0);
 
 /// True when interrupts are initialised and safe to enable for a bounded wait.
 pub fn interrupt_window_ready() -> bool {
@@ -117,6 +126,125 @@ pub fn ticks() -> u64 {
 #[allow(dead_code)]
 pub fn timer_interrupt_count() -> u64 {
     TIMER_INTERRUPTS.load(Ordering::Relaxed)
+}
+
+/// Nanoseconds in one 100 Hz tick when the clock is derived from ticks.
+pub const TICK_NS: u64 = 1_000_000_000 / TICK_HZ;
+/// Clock source currently in use (0 before init, 1 TSC, 2 ticks).
+pub fn clock_source() -> u64 {
+    CLOCK_SOURCE.load(Ordering::Relaxed)
+}
+
+/// Clock rate in hertz: the calibrated invariant TSC rate when that source is
+/// in use, or the tick rate (100) when the clock is derived from ticks.
+pub fn clock_hz() -> u64 {
+    if clock_source() == CLOCK_SOURCE_TSC {
+        CLOCK_TSC_HZ.load(Ordering::Relaxed)
+    } else {
+        TICK_HZ
+    }
+}
+
+/// Monotonic nanoseconds for SYS_CLOCK_NS and sub-tick deadlines. With an
+/// invariant TSC the value comes from calibrated RDTSC; otherwise it is
+/// derived from the 100 Hz tick count (10 ms resolution).
+pub fn clock_ns() -> u64 {
+    #[cfg(not(feature = "legacy-pic-timer"))]
+    {
+        if clock_source() == CLOCK_SOURCE_TSC {
+            let hz = CLOCK_TSC_HZ.load(Ordering::Relaxed);
+            if hz != 0 {
+                let now = rdtsc();
+                let delta = now.wrapping_sub(CLOCK_TSC_BASE.load(Ordering::Relaxed));
+                return ((delta as u128 * 1_000_000_000u128) / hz as u128) as u64;
+            }
+        }
+    }
+    ticks().saturating_mul(TICK_NS)
+}
+
+#[cfg(not(feature = "legacy-pic-timer"))]
+#[inline]
+fn rdtsc() -> u64 {
+    // SAFETY: reads the TSC; it changes no state.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// CPUID evidence for an invariant (nonstop) TSC: leaf 1 EDX bit 4 (TSC),
+/// maximum extended leaf >= 0x80000007, and leaf 0x80000007 EDX bit 8.
+/// Returns `(invariant, leaf1_edx, max_extended, leaf80000007_edx)`.
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn tsc_invariant() -> (bool, u32, u32, u32) {
+    let leaf1_edx = core::arch::x86_64::__cpuid(1).edx;
+    let max_extended = core::arch::x86_64::__cpuid(0x8000_0000).eax;
+    let ext7_edx = if max_extended >= 0x8000_0007 {
+        core::arch::x86_64::__cpuid(0x8000_0007).edx
+    } else {
+        0
+    };
+    let invariant = leaf1_edx & (1 << 4) != 0
+        && max_extended >= 0x8000_0007
+        && ext7_edx & (1 << 8) != 0;
+    (invariant, leaf1_edx, max_extended, ext7_edx)
+}
+
+/// Calibrate the TSC against the 10 ms PIT channel-2 window. Uses the
+/// invariant TSC only when CPUID reports it; otherwise the clock derives from
+/// ticks. Interrupts are still disabled at this boot point.
+#[cfg(not(feature = "legacy-pic-timer"))]
+fn init_clock() {
+    const WINDOW_NS: u64 = 1_000_000_000 / TICK_HZ;
+    const SPINS: u64 = 200_000_000;
+    let (invariant, leaf1_edx, max_extended, ext7_edx) = tsc_invariant();
+    if !invariant {
+        CLOCK_SOURCE.store(CLOCK_SOURCE_TICKS, Ordering::Relaxed);
+        CLOCK_TSC_HZ.store(0, Ordering::Relaxed);
+        kprintln!(
+            "FORGEFRAME: m4v clock source=ticks tick-hz={} invariant-tsc=no resolution-ns={} cpuid-leaf1-edx=0x{:x} cpuid-max-ext=0x{:x} cpuid-ext7-edx=0x{:x} note=derived-from-ticks",
+            TICK_HZ,
+            TICK_NS,
+            leaf1_edx,
+            max_extended,
+            ext7_edx
+        );
+        return;
+    }
+    let start = rdtsc();
+    // SAFETY: boot, interrupts disabled, PIT channel 2 is owned by the
+    // calibration path that already used it for the APIC timer.
+    unsafe { pit::start_calibration_window() };
+    let ended = pit::wait_for_calibration_window(SPINS);
+    let end = rdtsc();
+    // SAFETY: closes the channel-2 gate so the speaker stays silent.
+    unsafe { pit::stop_calibration_window() };
+    let delta = end.wrapping_sub(start);
+    let hz = if ended && delta != 0 {
+        ((delta as u128 * 1_000_000_000u128) / WINDOW_NS as u128) as u64
+    } else {
+        0
+    };
+    if !(10_000_000..=100_000_000_000).contains(&hz) {
+        CLOCK_SOURCE.store(CLOCK_SOURCE_TICKS, Ordering::Relaxed);
+        CLOCK_TSC_HZ.store(0, Ordering::Relaxed);
+        kprintln!(
+            "FORGEFRAME: m4v clock source=ticks tick-hz={} invariant-tsc=yes calibration=rejected tsc-delta={} ended={} action=derive-from-ticks",
+            TICK_HZ,
+            delta,
+            yes_no(ended)
+        );
+        return;
+    }
+    CLOCK_TSC_BASE.store(rdtsc(), Ordering::Relaxed);
+    CLOCK_TSC_HZ.store(hz, Ordering::Relaxed);
+    CLOCK_SOURCE.store(CLOCK_SOURCE_TSC, Ordering::Relaxed);
+    kprintln!(
+        "FORGEFRAME: m4v clock source=tsc-invariant tsc-hz={} calibrated-against=pit-channel-2 window-us={} invariant-tsc=yes cpuid-leaf1-edx=0x{:x} cpuid-max-ext=0x{:x} cpuid-ext7-edx=0x{:x} note=qemu-tcg-approximate",
+        hz,
+        WINDOW_NS / 1000,
+        leaf1_edx,
+        max_extended,
+        ext7_edx
+    );
 }
 
 /// True when the APIC one-shot mode passed its read-back probe.
@@ -308,6 +436,16 @@ pub enum IdleArm {
 /// of halting on an already expired deadline.
 #[cfg(not(feature = "legacy-pic-timer"))]
 pub fn arm_idle_until(deadline: Option<u64>) -> IdleArm {
+    arm_idle_until_ns(deadline, None)
+}
+
+/// Scheduler idle with both a tick deadline and an absolute monotonic-ns
+/// deadline. The earlier of the two is programmed into the one-shot APIC
+/// timer; a nanosecond deadline is converted to APIC counts through the PIT
+/// calibration (counts per 10 ms tick period), so a sub-tick deadline wakes
+/// the CPU before the next 100 Hz tick.
+#[cfg(not(feature = "legacy-pic-timer"))]
+pub fn arm_idle_until_ns(deadline: Option<u64>, deadline_ns: Option<u64>) -> IdleArm {
     if !ONE_SHOT_OK.load(Ordering::Relaxed) {
         return IdleArm::Unsupported;
     }
@@ -316,19 +454,53 @@ pub fn arm_idle_until(deadline: Option<u64>) -> IdleArm {
     let now = ticks();
     let cpt = counts_per_tick() as u64;
     let residual = RESIDUAL_COUNTS.load(Ordering::Relaxed) as u64;
-    let (counts, expired) = match deadline {
-        None => (u32::MAX, false),
-        Some(target) if target <= now => (1, true),
+    let max_counts = u32::MAX as u64;
+    let mut wanted: Option<u64> = None;
+    let mut expired = false;
+    match deadline {
+        None => {}
+        Some(target) if target <= now => {
+            expired = true;
+            wanted = Some(1);
+        }
         Some(target) => {
             let remaining_ticks = target - now;
             // A one-shot count is 32 bits. Longer deadlines are reached in
             // chained periods; each expiry adds the elapsed ticks and rearms.
-            let max_ticks = ((u32::MAX as u64 - residual) / cpt).max(1);
+            let max_ticks = ((max_counts - residual) / cpt).max(1);
             let ticks_this_shot = remaining_ticks.min(max_ticks);
-            let wanted = ticks_this_shot * cpt - residual;
-            (wanted.clamp(1, u32::MAX as u64) as u32, false)
+            let counts = ticks_this_shot * cpt - residual;
+            wanted = Some(counts.clamp(1, max_counts));
         }
-    };
+    }
+    if let Some(ns) = deadline_ns {
+        let now_ns = clock_ns();
+        if ns <= now_ns {
+            expired = true;
+            wanted = Some(wanted.map(|current| current.min(1)).unwrap_or(1));
+        } else {
+            let counts = if clock_source() == CLOCK_SOURCE_TSC {
+                // TSC clock: wake just after the true nanosecond deadline. Round
+                // the APIC counts up so the one-shot never fires early.
+                let delta = ns - now_ns;
+                let counts = ((delta as u128 * cpt as u128 + TICK_NS as u128 - 1)
+                    / TICK_NS as u128) as u64;
+                counts.clamp(1, max_counts)
+            } else {
+                // Tick-derived clock: the clock only changes at a tick boundary,
+                // so round the deadline up to the tick that will satisfy it and
+                // program that boundary. A sub-tick count here would spin in
+                // 1-count one-shot interrupts without the clock advancing.
+                let target_tick = (ns - 1) / TICK_NS + 1;
+                let remaining_ticks = target_tick.saturating_sub(now).max(1);
+                let max_ticks = ((max_counts - residual) / cpt).max(1);
+                let ticks_this_shot = remaining_ticks.min(max_ticks);
+                (ticks_this_shot * cpt - residual).clamp(1, max_counts)
+            };
+            wanted = Some(wanted.map(|current| current.min(counts)).unwrap_or(counts));
+        }
+    }
+    let counts = wanted.unwrap_or(max_counts) as u32;
     ARMED_COUNTS.store(counts, Ordering::Relaxed);
     lapic::start_one_shot(counts);
     IDLE_PROGRAMS.fetch_add(1, Ordering::Relaxed);
@@ -341,6 +513,11 @@ pub fn arm_running_tick() {}
 
 #[cfg(feature = "legacy-pic-timer")]
 pub fn arm_idle_until(_deadline: Option<u64>) -> IdleArm {
+    IdleArm::Unsupported
+}
+
+#[cfg(feature = "legacy-pic-timer")]
+pub fn arm_idle_until_ns(_deadline: Option<u64>, _deadline_ns: Option<u64>) -> IdleArm {
     IdleArm::Unsupported
 }
 
@@ -719,6 +896,7 @@ pub unsafe fn init_apic() -> bool {
         return false;
     };
     PERIODIC_RELOAD.store(initial, Ordering::Relaxed);
+    init_clock();
 
     // 5. Probe one-shot support for the M4F tickless idle path. The negative
     //    control keeps its LVT masked and never enables the one-shot path.
@@ -788,6 +966,13 @@ pub unsafe fn init_pic(primary_mask: u8) -> bool {
     // SAFETY: as above; the first tick is one period away and `IF` is clear.
     unsafe { pit::start() };
     ONE_SHOT_OK.store(false, Ordering::Relaxed);
+    CLOCK_SOURCE.store(CLOCK_SOURCE_TICKS, Ordering::Relaxed);
+    CLOCK_TSC_HZ.store(0, Ordering::Relaxed);
+    kprintln!(
+        "FORGEFRAME: m4v clock source=ticks tick-hz={} invariant-tsc=no resolution-ns={} note=derived-from-ticks reason=legacy-pic-timer",
+        TICK_HZ,
+        TICK_NS
+    );
     kprintln!(
         "FORGEFRAME: m4f timer one-shot available=no mode=periodic fallback=periodic source=legacy-pic-timer"
     );

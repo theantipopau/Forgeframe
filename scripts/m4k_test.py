@@ -448,7 +448,7 @@ def main_flow(
             driver,
             offset,
             "FORGEFRAME: m4k sysinfo-compat len104=104 len152=152 len240=240 "
-            "len_current=320 len512=320 short8=-1 short103=-1 content=yes tail=yes pass=yes",
+            "len_current=336 len512=336 short8=-1 short103=-1 content=yes tail=yes pass=yes",
             10.0,
         )
         checks.ok(
