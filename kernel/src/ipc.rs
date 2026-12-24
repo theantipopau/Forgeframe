@@ -236,6 +236,7 @@ struct Mapping {
     object: u8,
     pages: u16,
     base: u64,
+    read_only: bool,
 }
 
 impl Mapping {
@@ -244,12 +245,14 @@ impl Mapping {
         object: 0,
         pages: 0,
         base: 0,
+        read_only: false,
     };
 }
 
 #[derive(Clone, Copy)]
 struct ShmObject {
     used: bool,
+    sealed: bool,
     pages: u16,
     refs: u32,
     frames: [u64; MAX_SHM_OBJECT_PAGES],
@@ -258,6 +261,7 @@ struct ShmObject {
 impl ShmObject {
     const EMPTY: Self = Self {
         used: false,
+        sealed: false,
         pages: 0,
         refs: 0,
         frames: [0; MAX_SHM_OBJECT_PAGES],
@@ -693,6 +697,7 @@ fn alloc_shm_object(pages: usize) -> Option<usize> {
         page += 1;
     }
     objects[index].used = true;
+    objects[index].sealed = false;
     objects[index].pages = pages as u16;
     objects[index].refs = 1;
     *total += pages;
@@ -877,6 +882,16 @@ fn shm_map(
         );
         return E_INVALID_ARGUMENT;
     };
+    let read_only = flags == SHM_MAP_FLAG_READ_ONLY;
+    if !read_only && shm_objects()[object].sealed {
+        kprintln!(
+            "FORGEFRAME: m4a shm map refused pid={} handle={} object={} reason=sealed ret=-3",
+            pid,
+            handle,
+            object
+        );
+        return E_NOT_PERMITTED;
+    }
     let mapping_limit = effective_mapping_limit(slot);
     let mut mapping_slot = mapping_limit;
     for candidate in 0..mapping_limit {
@@ -899,7 +914,6 @@ fn shm_map(
     };
     let base = SHM_MAP_BASE + (mapping_slot as u64) * SHM_MAP_STRIDE;
     let pages = shm_objects()[object].pages as usize;
-    let read_only = flags == SHM_MAP_FLAG_READ_ONLY;
     for page in 0..pages {
         let phys = shm_objects()[object].frames[page];
         let virt = base + (page as u64) * 4096;
@@ -936,6 +950,7 @@ fn shm_map(
         object: object as u8,
         pages: pages as u16,
         base,
+        read_only,
     };
     kprintln!(
         "FORGEFRAME: m4a shm map pid={} handle={} base=0x{:x} pages={} object={} perm={}",
@@ -947,6 +962,57 @@ fn shm_map(
         if read_only { "ro" } else { "rw" }
     );
     base
+}
+
+fn shm_seal_ro(slot: usize, pid: u64, handle: u64) -> u64 {
+    let Some(object) = lookup_handle(slot, handle) else {
+        kprintln!(
+            "FORGEFRAME: m4a shm seal refused pid={} handle={} reason=bad-handle ret=-1",
+            pid,
+            handle
+        );
+        return E_INVALID_ARGUMENT;
+    };
+    if shm_objects()[object].sealed {
+        kprintln!(
+            "FORGEFRAME: m4a shm seal pid={} handle={} object={} already=yes ret=0",
+            pid,
+            handle,
+            object
+        );
+        return 0;
+    }
+    let mut writable = 0u32;
+    let mut writable_holder = 0usize;
+    for (holder, table) in mappings().iter().enumerate() {
+        for mapping in table.iter() {
+            if mapping.used && mapping.object as usize == object && !mapping.read_only {
+                if writable == 0 {
+                    writable_holder = holder;
+                }
+                writable += 1;
+            }
+        }
+    }
+    if writable > 0 {
+        kprintln!(
+            "FORGEFRAME: m4a shm seal refused pid={} handle={} object={} reason=writable-mapping count={} holder-slot={} ret=-3",
+            pid,
+            handle,
+            object,
+            writable,
+            writable_holder
+        );
+        return E_NOT_PERMITTED;
+    }
+    shm_objects()[object].sealed = true;
+    kprintln!(
+        "FORGEFRAME: m4a shm seal pid={} handle={} object={} ret=0",
+        pid,
+        handle,
+        object
+    );
+    0
 }
 
 fn shm_unmap(slot: usize, pid: u64, root: u64, address: u64) -> u64 {
@@ -1752,6 +1818,7 @@ pub fn dispatch(
             fb_map(slot, pid, root, resources, is_compositor, frame.rdi, frame.rsi)
         }
         process::SYS_SHM_SIZE => shm_size(slot, pid, frame.rdi),
+        process::SYS_SHM_SEAL_RO => shm_seal_ro(slot, pid, frame.rdi),
         _ => E_INVALID_ARGUMENT,
     };
     IpcOutcome::Done(value)

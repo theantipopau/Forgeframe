@@ -50,6 +50,8 @@ pub const SYS_CLOCK_NS: u64 = 43;
 /// unmap_anon(addr) -> 0 or negative error.
 pub const SYS_MAP_ANON: u64 = 44;
 pub const SYS_UNMAP_ANON: u64 = 45;
+/// M4V read-only seal: shm_seal_ro(handle) -> 0, -1 bad handle, -3 writable mapping live.
+pub const SYS_SHM_SEAL_RO: u64 = 47;
 /// Clock source identifiers reported in SysInfo.clock_source.
 pub const CLOCK_SOURCE_TSC: u64 = 1;
 pub const CLOCK_SOURCE_TICKS: u64 = 2;
@@ -958,6 +960,9 @@ pub fn shm_create(size: u64) -> i64 {
 /// process faults and kills only this process.
 pub const SHM_MAP_FLAG_READ_ONLY: u64 = 1;
 
+/// Default `shm_map` wrapper: passes flags 0 (read/write). Every existing
+/// caller uses this wrapper or `shm_map_read_only`, so the default stays
+/// explicit in the ABI; new arguments belong in new syscalls from now on.
 pub fn shm_map(handle: u64) -> i64 {
     shm_map_flags(handle, 0)
 }
@@ -971,6 +976,15 @@ pub fn shm_map_flags(handle: u64, flags: u64) -> i64 {
 
 pub fn shm_map_read_only(handle: u64) -> i64 {
     shm_map_flags(handle, SHM_MAP_FLAG_READ_ONLY)
+}
+
+/// Seal a shared-memory object read-only (syscall 47). Refused with `-3`
+/// while any writable mapping of the object is live; after sealing every
+/// writable `shm_map` of the object returns `-3`, read-only maps still work,
+/// handle passing and `shm_unmap` are unchanged, and the seal is permanent.
+pub fn shm_seal_ro(handle: u64) -> i64 {
+    // SAFETY: the kernel validates the handle before sealing.
+    unsafe { syscall3(SYS_SHM_SEAL_RO, handle, 0, 0) as i64 }
 }
 
 pub fn shm_unmap(address: u64) -> i64 {

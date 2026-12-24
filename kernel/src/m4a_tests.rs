@@ -184,6 +184,7 @@ pub fn run_gate() -> ! {
     kprintln!("FORGEFRAME: m4a gate screenshot-done");
 
     // Isolation and limit probe runs as an ordinary client process.
+    let (objects_before_probe, _, _) = ipc::usage_snapshot();
     let probe_pid = spawn_or_fail(
         "m4a-probe",
         process::M4A_PROBE_ELF,
@@ -192,6 +193,19 @@ pub fn run_gate() -> ! {
         false,
     );
     sched::run_until_pid_gone(probe_pid);
+    let (objects_after_probe, _, _) = ipc::usage_snapshot();
+    require(
+        objects_before_probe == objects_after_probe,
+        "probe-objects-freed",
+        &mut passed,
+        &mut total,
+    );
+    kprintln!(
+        "FORGEFRAME: m4a gate probe-objects before={} after={} pass={}",
+        objects_before_probe,
+        objects_after_probe,
+        yes_no(objects_before_probe == objects_after_probe)
+    );
     let record = sched::history_for(probe_pid).unwrap_or_else(|| fail("probe-history"));
     require(
         !record.killed && record.status == 0,

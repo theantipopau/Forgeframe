@@ -51,6 +51,10 @@ M4C raised the handle, mapping and object counts. The current values are:
   write to a read-only mapping faults with `user-write-denied` and kills only
   the process that wrote. The writable+executable combination is refused.
   Objects are freed when the last handle and the last mapping are gone.
+  M4V adds `shm_seal_ro(handle)` at syscall 47: it returns `-3` while any
+  writable mapping is live, then permanently refuses writable `shm_map` calls
+  with `-3` for the owner and for a receiver; read-only maps, handle passing
+  and `shm_unmap` still work.
 - **Handles**: a per-process table of 20 entries. A handle is meaningful only
   in its owning process. Handles are translated only when a message carries
   `MSG_FLAG_PASS_HANDLE` through the compositor channel; a forged or closed

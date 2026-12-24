@@ -390,7 +390,7 @@ the test range. All other numbers are reserved and return `-1`
 | 16 | assigned (M3D) | `readdir_fd(fd, index, buf, len)` | `rdi` directory fd, `rsi` index, `rdx` buffer, `r10` length; list a VFS directory (length-prefixed name; EOF `0`, small buffer `-1`) |
 | 17 | assigned (M3E) | `spawn(path, len, argv_ptr, argc)` | `rdi` path pointer, `rsi` length, `rdx` argv pointer (`u64` array), `r10` argc; reads an ELF64 from `/disk` through the M2B loader, copies the argument page through validated helpers, returns child pid or a negative error |
 | 18 | assigned (M4A, limits M4B) | `shm_create(size)` | `rdi` size in bytes; must be non-zero and a multiple of 4096; returns a per-process handle or `-1` bad size, `-12` larger than 2025 pages (8,294,400 bytes; 1920x1080x4 fits one object), `-11` handle table full, per-process quota (4096 pages / 16 MiB) or system-wide page limit reached (`min(free_frames/8, 16384)` pages at boot, documented cap 64 MiB) |
-| 19 | assigned (M4A, limits M4B) | `shm_map(handle, flags)` | `rdi` handle; `rsi` flags: `0` maps read/write, `1` (`SHM_MAP_FLAG_READ_ONLY`) maps read-only, other values return `-1`. Maps the object at `0x40000000 + slot*8294400`, NX and user; a read-only mapping has no writable bit, so a receiver write faults with `user-write-denied` and kills only that process. The handle and each mapping hold object references; frames are freed when the last handle and mapping are gone. Returns the base address or `-1` bad handle/flags, `-11` mapping cap (20) or table/frame limit |
+| 19 | assigned (M4A, limits M4B, M4V flags) | `shm_map(handle, flags)` | `rdi` handle; `rsi` flags: `0` maps read/write, `1` (`SHM_MAP_FLAG_READ_ONLY`) maps read-only, other values return `-1`. `rsi` was previously unused and every old user wrapper passed `0`; the M4V read-only flag reuses it as flags. This in-place change is safe here only because all user code is built in-tree from this repository and rebuilt with the kernel. New arguments go in new syscalls from now on. Maps the object at `0x40000000 + slot*8294400`, NX and user; a read-only mapping has no writable bit, so a receiver write faults with `user-write-denied` and kills only that process. A writable map of a sealed object returns `-3`. The handle and each mapping hold object references; frames are freed when the last handle and mapping are gone. Returns the base address or `-1` bad handle/flags, `-3` sealed object mapped writable, `-11` mapping cap (20) or table/frame limit |
 | 20 | assigned (M4A) | `shm_unmap(addr)` | `rdi` mapping base; unmaps every page of that mapping and drops its object reference; returns `0` or `-1` not mapped |
 | 21 | assigned (M4A) | `handle_close(handle)` | `rdi` handle; closes the handle and drops its object reference; returns `0` or `-1` bad handle |
 | 22 | assigned (M4A) | `channel_open()` | no arguments; opens the calling client's bounded channel to the compositor; returns `0`, `-3` compositor role, `-5` no compositor, `-7` already open, `-11` channel table full (8) |
@@ -418,7 +418,8 @@ the test range. All other numbers are reserved and return `-1`
 | 44 | assigned (M4V) | `map_anon(pages)` | `rdi` page count 1..=1024; allocates zeroed, read/write, NX, user pages in the caller's private `0x5000_0000..0x5200_0000` window (8192 pages, 32 MiB) backed by managed frames and returns the page-aligned base address. Allocations are first-fit, contiguous and page aligned; each process may hold at most 1024 live pages across 32 mappings. Errors: `-1` zero/invalid pages, `-12` per-process page or mapping cap, `-11` system cap (`min(free_frames/8, 4096)` pages), window exhaustion or frame shortage. Every mapping is verified through the page walker and logged; frames are freed by `unmap_anon`, exit and fault teardown |
 | 45 | assigned (M4V) | `unmap_anon(addr)` | `rdi` page-aligned mapping base returned by `map_anon`; unmaps every page of that mapping, frees its frames and returns `0`. `-1` for an unaligned, unmapped or non-anon address; unmapping twice returns `-1` |
 | 46 | assigned (M4V) | `wait_event_ns(msg_ptr, msg_len, fds_ptr, fd_count, deadline_ns)` | `rdi` 0 or writable 64-byte message buffer, `rsi` 0 or 64, `rdx` pointer to 1..4 little-endian i64 pipe fds, `r10` fd count 0..=4, `r8` absolute monotonic-nanosecond deadline from `clock_ns` (`0` poll, `u64::MAX` no timeout). Reads no other register; r9 is not read. Same readiness, return bitmask, `msg_ptr = 0` peek/consume rules, blocking state and errors (`-1`, `-2`, `-3`) as syscall 37. The nanosecond deadline participates in tickless idle: it is programmed into the one-shot APIC timer (sub-tick with the invariant TSC source, or rounded up to the next tick boundary with the tick-derived source) |
-| 47..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 47 | assigned (M4V) | `shm_seal_ro(handle)` | `rdi` handle. Seals the shared-memory object read-only and permanently. Returns `0` on success (also when the object is already sealed), `-1` bad handle, `-3` while any writable mapping of that object is live in any process (owner or receiver). After sealing, any writable `shm_map` (flags `0`) of that object by any process returns `-3`, read-only maps (flags `1`) still work, handle passing is unchanged and `shm_unmap` is unchanged. The seal lives on the object and is never cleared |
+| 48..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -429,6 +430,12 @@ kept for `map`, and all test-only syscalls now live in `0x7F00..=0x7FFF`. A
 normal build was checked by calling both 9 and 0x7F00 from the shell and
 requires `-1` for each. M3D dispatches numbers 10..16 and M3E dispatches number 17 from this table;
 normal builds never dispatch the test range `0x7F00..=0x7FFF`.
+
+Syscall 19 ABI note: `shm_map` previously read only `rdi`; `rsi` was unused
+and every old user wrapper passed `0`. The M4V read-only flag reuses `rsi` as
+flags. This in-place change is safe here only because all user code is built
+in-tree from this repository and rebuilt with the kernel. New arguments go in
+new syscalls from now on.
 
 The shell, file manager and compositor use this same surface; none gets a
 privileged shortcut.
@@ -467,6 +474,14 @@ privileged shortcut.
   tick-derived clock a nanosecond deadline rounds up to the next tick boundary
   because the clock only advances there. The `m4v-pace` probe sleeps 120 frames
   at 16,666,667 ns intervals and reports mean and maximum frame-interval error.
+- **Read-only shared mappings and seal.** `shm_map` flag `1`
+  (`SHM_MAP_FLAG_READ_ONLY`) maps shared pages read-only (R, NX, user); a
+  write faults with `user-write-denied` and kills only the writing process.
+  `shm_seal_ro` (syscall 47) sets a permanent read-only seal on the object:
+  it returns `-3` while any writable mapping is live, and after sealing every
+  writable `shm_map` of the object returns `-3` for the owner and for a
+  receiver. Read-only maps, handle passing and `shm_unmap` keep working, and
+  frames are freed when the last handle and mapping close.
 - **Anonymous memory.** Syscalls 44 `map_anon(pages)` and 45 `unmap_anon(addr)`
   give each process a private window at `0x5000_0000..0x5200_0000` (8192
   pages, 32 MiB). Pages are zeroed before mapping, read/write, NX and user;
@@ -600,7 +615,20 @@ the copy helpers before use.
   max-compositor-mappings=72`.
 - A shared-memory object is freed when its last handle and its last mapping
   are gone. Mappings are read/write, NX and user; the writable+executable
-  combination is refused.
+  combination is refused. `shm_map(handle, 1)` (`SHM_MAP_FLAG_READ_ONLY`)
+  maps read-only pages (R, NX, user); a write to that mapping faults with
+  `user-write-denied` and kills only the writing process.
+- **Sealing (M4V syscall 47).** `shm_seal_ro(handle)` seals an object
+  read-only. It returns `-3` while any writable mapping of the object is live
+  in any process (owner or receiver), and `-1` for a bad handle. On success it
+  returns `0` and sets a permanent seal on the shared-memory object. After
+  sealing, `shm_map` with flags `0` (writable) on that object returns `-3` for
+  every process, including the owner and a receiver that got the handle
+  through `MSG_FLAG_PASS_HANDLE`; read-only maps (`flags = 1`) still work,
+  handle passing is unchanged and `shm_unmap` is unchanged. Sealing an already
+  sealed object returns `0`. The seal lives on the object, not on a handle or
+  mapping, so every holder sees it, and it is never cleared by close or
+  unmap.
 - **Per-process quota:** a process may reference at most 4096 shared-memory
   pages (16 MiB) through its handles and mappings. `shm_create` and handle
   passing (`MSG_FLAG_PASS_HANDLE`) check the quota before allocating an

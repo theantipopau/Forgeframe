@@ -475,6 +475,107 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     }
     expect(b"window-handle-close", sys::handle_close(0), 0);
 
+    // Seal: refused while a writable mapping is live (owner and a receiver),
+    // permanent after sealing, writable maps refused for the owner and for a
+    // receiver, read-only maps still work, and the object is freed after the
+    // last handle and mapping close.
+    let seal_handle = sys::shm_create(96 * 64 * 4);
+    check(b"shm-seal-create", seal_handle == 0, seal_handle);
+    expect(b"shm-seal-bad-handle", sys::shm_seal_ro(999), -1);
+    let seal_rw = sys::shm_map(seal_handle as u64);
+    check(b"shm-seal-rw-map", seal_rw > 0, seal_rw);
+    if seal_rw > 0 {
+        unsafe {
+            core::ptr::write_volatile(seal_rw as *mut u32, 0x5ea1_0001);
+        }
+    }
+    expect(
+        b"shm-seal-refused-owner-writable",
+        sys::shm_seal_ro(seal_handle as u64),
+        -3,
+    );
+    expect(b"shm-seal-owner-unmap", sys::shm_unmap(seal_rw as u64), 0);
+
+    // Pass the handle to the compositor (receiver). The compositor maps the
+    // buffer writable for the window; seal must be refused while that mapping
+    // is live.
+    let seal_create = sys::Message {
+        kind: sys::MSG_WINDOW_CREATE,
+        flags: sys::MSG_FLAG_PASS_HANDLE,
+        sender_pid: 0,
+        arg0: 9,
+        arg1: 1000,
+        arg2: 100,
+        arg3: 64,
+        arg4: 48,
+        handle: seal_handle as u64,
+    };
+    send_and_ack(b"shm-seal-window-create", &seal_create);
+    expect(
+        b"shm-seal-refused-receiver-writable",
+        sys::shm_seal_ro(seal_handle as u64),
+        -3,
+    );
+    let seal_destroy = sys::Message {
+        kind: sys::MSG_WINDOW_DESTROY,
+        flags: 0,
+        sender_pid: 0,
+        arg0: 9,
+        arg1: 0,
+        arg2: 0,
+        arg3: 0,
+        arg4: 0,
+        handle: 0,
+    };
+    send_and_ack(b"shm-seal-window-destroy", &seal_destroy);
+
+    expect(b"shm-seal", sys::shm_seal_ro(seal_handle as u64), 0);
+    expect(b"shm-seal-again", sys::shm_seal_ro(seal_handle as u64), 0);
+    expect(
+        b"shm-map-after-seal-owner-writable-denied",
+        sys::shm_map(seal_handle as u64),
+        -3,
+    );
+    let seal_ro = sys::shm_map_read_only(seal_handle as u64);
+    check(b"shm-map-after-seal-readonly", seal_ro > 0, seal_ro);
+    if seal_ro > 0 {
+        let value = unsafe { core::ptr::read_volatile(seal_ro as *const u32) };
+        check(b"shm-map-after-seal-content", value == 0x5ea1_0001, value as i64);
+    }
+    // Pass the sealed handle to the compositor again. Its writable map must
+    // be refused with -3, so the create fails.
+    let sealed_create = sys::Message {
+        kind: sys::MSG_WINDOW_CREATE,
+        flags: sys::MSG_FLAG_PASS_HANDLE,
+        sender_pid: 0,
+        arg0: 10,
+        arg1: 1000,
+        arg2: 100,
+        arg3: 64,
+        arg4: 48,
+        handle: seal_handle as u64,
+    };
+    let sealed_sent = sys::channel_send(0, &sealed_create);
+    let mut sealed_ack = sys::Message::EMPTY;
+    let sealed_recv = sys::channel_recv(&mut sealed_ack);
+    check(
+        b"shm-map-after-seal-receiver-writable-denied",
+        sealed_sent == 0
+            && sealed_recv == 0
+            && sealed_ack.kind == sys::MSG_ACK
+            && sealed_ack.arg1 as i64 != 0,
+        sealed_ack.arg1 as i64,
+    );
+    // The handle still works after the receiver's refused request: close the
+    // handle so the read-only mapping is the last reference, read the content,
+    // then unmap and release the object.
+    expect(b"shm-seal-handle-close", sys::handle_close(seal_handle as u64), 0);
+    if seal_ro > 0 {
+        let value = unsafe { core::ptr::read_volatile(seal_ro as *const u32) };
+        check(b"shm-seal-after-handle-close", value == 0x5ea1_0001, value as i64);
+        expect(b"shm-seal-unmap", sys::shm_unmap(seal_ro as u64), 0);
+    }
+
     // Queue-full error: eight invalid window requests make the compositor
     // send eight ACKs without this process receiving them; the ninth ACK
     // must fail with -4 in the compositor. Then drain the eight ACKs.

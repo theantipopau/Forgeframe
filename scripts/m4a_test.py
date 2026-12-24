@@ -400,6 +400,38 @@ def check_gate_log(checks: Checks, log: str) -> None:
     checks.ok("FORGEFRAME: m4a gate screenshot-ready" in log, "gate requested screenshot")
     checks.ok("FORGEFRAME: m4a gate screenshot-done" in log, "gate continued after screenshot")
     checks.ok("FORGEFRAME: m4a probe PASS failures=0" in log, "isolation/limit probe passed")
+    spawn = re.search(
+        r"FORGEFRAME: m4a gate spawn compositor-pid=(\d+) demo-a-pid=(\d+) demo-b-pid=(\d+)",
+        log,
+    )
+    compositor_pid = spawn.group(1) if spawn else None
+    probe_objects = re.search(
+        r"FORGEFRAME: m4a gate probe-objects before=(\d+) after=(\d+) pass=yes",
+        log,
+    )
+    checks.ok(
+        probe_objects is not None and probe_objects.group(1) == probe_objects.group(2),
+        "probe shared-memory objects (including the sealed object) freed after close and unmap",
+    )
+    seal_refused = re.findall(
+        r"FORGEFRAME: m4a shm seal refused pid=\d+ handle=0 object=\d+ "
+        r"reason=writable-mapping count=1 holder-slot=\d+ ret=-3",
+        log,
+    )
+    checks.ok(
+        len(seal_refused) >= 2,
+        "shm_seal_ro refused with -3 while an owner or receiver writable mapping was live",
+    )
+    sealed_map_refusals = re.findall(
+        r"FORGEFRAME: m4a shm map refused pid=(\d+) handle=\d+ object=\d+ reason=sealed ret=-3",
+        log,
+    )
+    checks.ok(
+        compositor_pid is not None
+        and len(sealed_map_refusals) >= 2
+        and compositor_pid in sealed_map_refusals,
+        "writable map refused with -3 after seal for the owner and the compositor receiver",
+    )
     checks.ok(
         re.search(
             r"FORGEFRAME: m4a shm map refused pid=\d+ handle=0 flags=2 reason=bad-flags ret=-1",
@@ -473,6 +505,23 @@ def check_gate_log(checks: Checks, log: str) -> None:
         "shm-map-ro-handle-close result=PASS value=0",
         "shm-map-ro-after-handle-close result=PASS value=305419896",
         "shm-map-ro-unmap result=PASS value=0",
+        "shm-seal-create result=PASS value=0",
+        "shm-seal-bad-handle result=PASS value=-1",
+        "shm-seal-rw-map result=PASS",
+        "shm-seal-refused-owner-writable result=PASS value=-3",
+        "shm-seal-owner-unmap result=PASS value=0",
+        "shm-seal-window-create result=PASS value=0",
+        "shm-seal-refused-receiver-writable result=PASS value=-3",
+        "shm-seal-window-destroy result=PASS value=0",
+        "shm-seal result=PASS value=0",
+        "shm-seal-again result=PASS value=0",
+        "shm-map-after-seal-owner-writable-denied result=PASS value=-3",
+        "shm-map-after-seal-readonly result=PASS",
+        "shm-map-after-seal-content result=PASS value=1587609601",
+        "shm-map-after-seal-receiver-writable-denied result=PASS",
+        "shm-seal-handle-close result=PASS value=0",
+        "shm-seal-after-handle-close result=PASS value=1587609601",
+        "shm-seal-unmap result=PASS value=0",
         "shm-map-twenty result=PASS value=20",
         "shm-map-twenty-first-denied result=PASS value=-11",
         "handle-table-twenty result=PASS value=20",

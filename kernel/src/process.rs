@@ -206,6 +206,8 @@ pub const SYS_WAIT_EVENT: u64 = 37;
 /// (`0` polls, `u64::MAX` waits without timeout). syscall 37 reads no register
 /// beyond rdi, rsi, rdx, r10 and r8; this new syscall keeps its ABI unchanged.
 pub const SYS_WAIT_EVENT_NS: u64 = 46;
+/// M4V read-only seal: shm_seal_ro(handle) -> 0, -1 bad handle, -3 writable mapping live.
+pub const SYS_SHM_SEAL_RO: u64 = 47;
 /// M5B-2 network syscalls. net_info(ptr, len) -> 0;
 /// icmp_echo(addr, payload_len, timeout_ticks) -> round-trip ticks or error;
 /// dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks) -> address count or error.
@@ -1360,7 +1362,7 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
             }
         }
         SYS_SHM_CREATE | SYS_SHM_MAP | SYS_SHM_UNMAP | SYS_HANDLE_CLOSE | SYS_CHANNEL_OPEN
-        | SYS_CHANNEL_SEND | SYS_CHANNEL_RECV | SYS_FB_MAP | SYS_SHM_SIZE => {
+        | SYS_CHANNEL_SEND | SYS_CHANNEL_RECV | SYS_FB_MAP | SYS_SHM_SIZE | SYS_SHM_SEAL_RO => {
             if scheduled {
                 crate::sched::syscall_ipc_current(frame, number)
             } else {
