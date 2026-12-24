@@ -1447,9 +1447,10 @@ pub fn install_kernel_tables(hhdm: u64) -> bool {
 pub const PROCESS_STACK_PML4_INDEX: u64 = 510;
 /// Upper bound on page-table frames a process may allocate. An image maps
 /// at most 128 ELF pages (M4G raise, see `elf::MAX_LOAD_PAGES`), plus the
-/// user stack, argument page and guarded kernel stack; even if every leaf
-/// needed its own PDPT, PD and PT, 391 table frames is the worst case. 400
-/// leaves room and keeps the per-process table list bounded.
+/// 64 KiB user stack (16 contiguous pages), the optional argument page and
+/// the guarded kernel stack. 400 leaves room and keeps the per-process table
+/// list bounded even if every one of the eight ELF segments needs its own
+/// page-table path.
 pub const MAX_PROCESS_TABLES: usize = 400;
 
 /// One process address space.

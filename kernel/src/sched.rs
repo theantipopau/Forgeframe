@@ -3135,7 +3135,20 @@ fn complete_wait_events() {
 /// Validates every argument and descriptor before any event is consumed; the
 /// final readiness check runs with interrupts disabled immediately before the
 /// process enters BlockedWaitEvent, so a concurrent wake-up cannot be lost.
+/// This syscall reads only rdi, rsi, rdx, r10 and r8; it never reads r9.
 pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
+    syscall_wait_event_impl(frame, false)
+}
+
+/// M4V wait_event_ns(msg_ptr, msg_len, fds_ptr, fd_count, deadline_ns).
+/// Same ABI and blocking rules as syscall 37, but r8 is an absolute
+/// monotonic-nanosecond deadline from clock_ns() (`0` polls, `u64::MAX` waits
+/// without timeout). It also reads only rdi, rsi, rdx, r10 and r8.
+pub fn syscall_wait_event_ns_current(frame: &SyscallFrame) -> u64 {
+    syscall_wait_event_impl(frame, true)
+}
+
+fn syscall_wait_event_impl(frame: &SyscallFrame, ns_deadline: bool) -> u64 {
     let slot = current_slot();
     if slot >= MAX_PROCESSES {
         fatal("wait_event without a running process");
@@ -3149,8 +3162,6 @@ pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
     let fds_ptr = frame.rdx;
     let fd_count = frame.r10;
     let timeout = frame.r8;
-    let flags = frame.r9;
-    let ns_deadline = flags & process::WAIT_EVENT_FLAG_DEADLINE_NS != 0;
     let invalid = |reason: &'static str| -> u64 {
         kprintln!(
             "FORGEFRAME: m5p wait_event refused pid={} reason={} ret=-1",
@@ -3158,9 +3169,6 @@ pub fn syscall_wait_event_current(frame: &SyscallFrame) -> u64 {
         );
         E_INVALID_ARGUMENT
     };
-    if flags & !process::WAIT_EVENT_FLAG_DEADLINE_NS != 0 {
-        return invalid("flags");
-    }
     if fd_count > 4 {
         return invalid("fd-count");
     }

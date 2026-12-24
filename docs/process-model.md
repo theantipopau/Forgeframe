@@ -27,9 +27,9 @@ in `docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md`,
   bounded static caches (wallpaper run-length cache and window title/icon
   masks) put its image at 63 pages, one page below the old cap. The larger
   cap leaves 65 pages (260 KiB) of headroom for the desktop UI; per-process
-  frames and page tables stay bounded (`MAX_USER_FRAMES = 130`,
-  `MAX_PROCESS_TABLES = 400`), and the 256 KiB spawn-from-disk file-size cap
-  is unchanged. The user linker
+  frames and page tables stay bounded (`MAX_USER_FRAMES = 145`: 128 ELF pages
+  + 16 user stack pages + 1 argument page; `MAX_PROCESS_TABLES = 400`), and
+  the 256 KiB spawn-from-disk file-size cap is unchanged. The user linker
   keeps the compiler-builtin `.got` in the read-only `PT_LOAD` segment so calls
   to linked helpers such as `memcpy`, `memset` and `memcmp` resolve; there are
   no runtime relocations.
@@ -40,9 +40,11 @@ in `docs/milestone-2a.md`, `docs/milestone-2b.md`, `docs/milestone-2c.md`,
   cannot leak across processes. The M2B zeroing gate proves the fill and scan
   processes reused the same six physical user frames; M2C's no-leak waves reuse
   frame sets across 31 scheduled processes without leaks.
-- A guard page sits below each user stack so overflow faults instead of
+- The user stack is 64 KiB (16 RW NX user pages, `0x7f0000..0x800000`), and
+  every stack page counts against the per-process frame budget. A 4 KiB guard
+  page sits below the stack (`0x7ef000..0x7f0000`) so overflow faults instead of
   corrupting adjacent memory. M3E places the read-only, non-executable user
-  argument page directly below that guard (`0x7fd000..0x7fe000`); the M2B ELF
+  argument page directly below that guard (`0x7ee000..0x7ef000`); the M2B ELF
   reserved window is `USER_ARG_BASE..USER_STACK_TOP`, so ELF segments that would
   overlap the argument page are refused with `overlaps-user-stack`.
 - Each process has a guarded 16 KiB supervisor kernel stack in PML4 index 510.
@@ -266,9 +268,9 @@ code, a full process table or out-of-frames condition `-11`, and an I/O error
 The child is a normal child of the caller (`wait` works); there is no `fork`.
 
 The argument page is one read-only, NX, user page at
-`0x7fd000..0x7fe000`, directly below the unmapped stack guard
-`0x7fe000..0x7ff000` and user stack `0x7ff000..0x800000`. The child enters with
-`RDI = 0x7fd000` and `RSI = argc`. Layout: offset 0 magic `FFARGV1\0`, offset 8
+`0x7ee000..0x7ef000`, directly below the unmapped stack guard
+`0x7ef000..0x7f0000` and the 64 KiB user stack `0x7f0000..0x800000`. The child
+enters with `RDI = 0x7ee000` and `RSI = argc`. Layout: offset 0 magic `FFARGV1\0`, offset 8
 argc `u64` LE, offset 16 entries offset (`24`), offset 24 `argc` entries of
 `{ ptr: u64 LE, len: u64 LE }`, then packed NUL-terminated string bytes; `ptr`
 is absolute user address and `len` excludes the NUL. Limits are
@@ -406,7 +408,7 @@ the test range. All other numbers are reserved and return `-1`
 | 34 | assigned (M5P) | `stat(path_ptr, path_len, stat_ptr)` | `rdi` path, `rsi` length, `rdx` 64-byte writable buffer. Writes `VfsStat` (below); returns `0`, `-1` bad path, `-2` bad pointer, `-5` not found |
 | 35 | assigned (M5P) | `shutdown(mode)` | `rdi` mode: `1` power off, `2` restart. Allowed only for the shell role; every other caller gets `-3`. Any other mode returns `-1`. Before power-off/restart: flush FAT32, clear the dirty bit with clean unmount, stop the compositor (`shutdown-stop`, status reason 15), log, then use ACPI |
 | 36 | assigned (M5P) | `process_list(entries_ptr, max_entries)` | `rdi` buffer, `rsi` maximum entries (clamped to 8); writes up to `max_entries` 64-byte `ProcessEntry` records (below) and returns the count, or `-1` zero entries / `-2` bad pointer. Read-only |
-| 37 | assigned (M5P, M4V ns deadline) | `wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout)` | `rdi` 0 or writable 64-byte message buffer, `rsi` 0 or 64, `rdx` pointer to 1..4 little-endian i64 pipe fds, `r10` fd count 0..=4, `r8` timeout (`0` poll, `u64::MAX` no timeout, otherwise 100 Hz ticks), `r9` flags (M4V: bit 0 means `r8` is an absolute monotonic-nanosecond deadline from `clock_ns`; other bits return `-1`). Returns bitmask: bit 0 message, bit (1 + i) fd i ready (read end: bytes/EOF; write end: space/broken pipe), `0` timeout/poll. `msg_ptr = 0` reports a queued message without consuming it; with a pointer the message is copied and consumed. Errors: `-1` invalid argument/fd/flags (validate all fds before blocking), `-2` bad pointer, `-3` no compositor channel when `msg_ptr != 0`. Blocks in `BlockedWaitEvent` after a final readiness check with interrupts disabled; re-checks after every wake; wakes on channel send, pipe write/close/exit/fault/kill and deadline included in tickless idle. With the flag, a nanosecond deadline is programmed into the one-shot APIC timer through tickless idle: sub-tick with the invariant TSC source, or rounded up to the next tick boundary with the tick-derived source |
+| 37 | assigned (M5P) | `wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout)` | `rdi` 0 or writable 64-byte message buffer, `rsi` 0 or 64, `rdx` pointer to 1..4 little-endian i64 pipe fds, `r10` fd count 0..=4, `r8` timeout (`0` poll, `u64::MAX` no timeout, otherwise 100 Hz ticks). Reads no other register; r9 is not read. Returns bitmask: bit 0 message, bit (1 + i) fd i ready (read end: bytes/EOF; write end: space/broken pipe), `0` timeout/poll. `msg_ptr = 0` reports a queued message without consuming it; with a pointer the message is copied and consumed. Errors: `-1` invalid argument/fd (validate all fds before blocking), `-2` bad pointer, `-3` no compositor channel when `msg_ptr != 0`. Blocks in `BlockedWaitEvent` after a final readiness check with interrupts disabled; re-checks after every wake; wakes on channel send, pipe write/close/exit/fault/kill and deadline included in tickless idle |
 | 38 | assigned (M5B-2) | `net_info(ptr, len)` | `rdi` writable buffer, `rsi` length; copies the read-only 536-byte `NetInfo` snapshot (67 u64 fields, below); returns `0`, `-1` length below 536, `-2` bad pointer. No network I/O or blocking |
 | 39 | assigned (M5B-2) | `icmp_echo(addr, payload_len, timeout_ticks)` | `rdi` packed IPv4 address (first octet in bits 31..24; must fit in 32 bits), `rsi` payload 0..=1400 bytes, `rdx` timeout 1..=3000 ticks. Returns round-trip ticks `>= 0`, `-1` invalid argument (payload/address/range/timeout), `-20` no link, `-23` unconfigured, `-21` timeout. Synchronous: retries the echo request every 25 ticks (10 while ARP resolves) until the reply or deadline and blocks in tickless idle |
 | 40 | assigned (M5B-2) | `dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks)` | `rdi` name bytes, `rsi` name length 1..=253, `rdx` writable output pointer (16 bytes are validated; up to 4 packed IPv4 addresses written in order as `count * 4` bytes), `r10` overall timeout 1..=3000 ticks. Returns address count 1..=4 or an error (below). Blocks in tickless idle until a response or deadline |
@@ -415,7 +417,8 @@ the test range. All other numbers are reserved and return `-1`
 | 43 | assigned (M4V) | `clock_ns()` | no arguments; returns monotonic nanoseconds from the kernel clock. Source is the TSC calibrated against PIT channel 2 at boot only when CPUID reports an invariant TSC (leaf 1 EDX bit 4 and leaf `0x80000007` EDX bit 8); otherwise the value derives from the 100 Hz tick count (10 ms resolution). `SysInfo.clock_source` reports 1 for invariant TSC and 2 for ticks, and `SysInfo.clock_hz` reports the calibrated TSC rate or 100 |
 | 44 | assigned (M4V) | `map_anon(pages)` | `rdi` page count 1..=1024; allocates zeroed, read/write, NX, user pages in the caller's private `0x5000_0000..0x5200_0000` window (8192 pages, 32 MiB) backed by managed frames and returns the page-aligned base address. Allocations are first-fit, contiguous and page aligned; each process may hold at most 1024 live pages across 32 mappings. Errors: `-1` zero/invalid pages, `-12` per-process page or mapping cap, `-11` system cap (`min(free_frames/8, 4096)` pages), window exhaustion or frame shortage. Every mapping is verified through the page walker and logged; frames are freed by `unmap_anon`, exit and fault teardown |
 | 45 | assigned (M4V) | `unmap_anon(addr)` | `rdi` page-aligned mapping base returned by `map_anon`; unmaps every page of that mapping, frees its frames and returns `0`. `-1` for an unaligned, unmapped or non-anon address; unmapping twice returns `-1` |
-| 46..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
+| 46 | assigned (M4V) | `wait_event_ns(msg_ptr, msg_len, fds_ptr, fd_count, deadline_ns)` | `rdi` 0 or writable 64-byte message buffer, `rsi` 0 or 64, `rdx` pointer to 1..4 little-endian i64 pipe fds, `r10` fd count 0..=4, `r8` absolute monotonic-nanosecond deadline from `clock_ns` (`0` poll, `u64::MAX` no timeout). Reads no other register; r9 is not read. Same readiness, return bitmask, `msg_ptr = 0` peek/consume rules, blocking state and errors (`-1`, `-2`, `-3`) as syscall 37. The nanosecond deadline participates in tickless idle: it is programmed into the one-shot APIC timer (sub-tick with the invariant TSC source, or rounded up to the next tick boundary with the tick-derived source) |
+| 47..0x7EFF | reserved | future assigned calls | not dispatched; return `-1` |
 | 0x7F00 | test-only | `SYS_BLOCK` raw sector read/write | compiled only with feature `m3c-gate-test`; normal builds return `-1` |
 | 0x7F01..0x7F7F | test-only reserved | future gate-only calls | not dispatched unless a gate feature compiles one; normal builds return `-1` |
 | 0x7F80..0x7FFF | reserved (test range, never assigned) | none | not dispatched; return `-1` |
@@ -455,8 +458,9 @@ privileged shortcut.
   `m4v clock source=ticks tick-hz=100 invariant-tsc=no resolution-ns=10000000`
   and derives nanoseconds from the tick count. `SysInfo` (336 bytes) appends
   `clock_source` (1 TSC, 2 ticks) and `clock_hz` at bytes 320 and 328.
-  `sleep` (27) bit 62 and `wait_event` (37) flag bit 0 take an absolute
-  monotonic-nanosecond deadline. Tickless idle programs the earliest tick or
+  `sleep` (27) bit 62 and the new `wait_event_ns` (46) `r8` argument take an
+  absolute monotonic-nanosecond deadline; syscall 37 keeps its original
+  tick-only ABI and does not read `r9`. Tickless idle programs the earliest tick or
   nanosecond deadline into the one-shot APIC timer; the tickless idle path is
   otherwise unchanged and the idle desktop still uses one timer IRQ over 10 s.
   With an invariant TSC the APIC count rounds up for a sub-tick wake; with the
@@ -868,8 +872,9 @@ and system over-limit refusals and no leaks.
 - **Idle:** when no process is ready, `idle_wait()` computes the earliest
   pending deadline across sleeping processes (`BlockedSleep.sleep_deadline`,
   which includes the shell's wake-on-channel clock minute sleep), blocked
-  `wait_event` calls (`BlockedWaitEvent.wait_deadline`, which is zero for no
-  timeout) and any scheduler stop deadline, then calls
+  `wait_event` calls (`BlockedWaitEvent.wait_deadline` for tick timeouts and
+  `BlockedWaitEvent.wait_deadline_ns` for nanosecond deadlines, which are zero
+  for no timeout) and any scheduler stop deadline, then calls
   `arm_idle_until(deadline)`. One one-shot
   count covers the deadline (deadlines longer than the 32-bit counter are
   chained), so the CPU executes `hlt` once per gap instead of waking every 10 ms.
@@ -1443,6 +1448,18 @@ sleep. The M5P gate verifies poll/peek, both-ready, blocked message and pipe
 wakes, timeout, EOF, broken pipe, kill while blocked (state 13), 12,288 bytes
 of child output with 30 messages, 10,000 wait/wake cycles and a tickless
 timeout at 256M and 512M, with no frame, heap, fd or pipe leaks.
+
+**`wait_event_ns` (SYS_WAIT_EVENT_NS = 46).** M4V adds a new syscall instead
+of extending syscall 37's register use. It takes the same five arguments as
+`wait_event`, with `r8` an absolute monotonic-nanosecond deadline from
+`clock_ns()` (`0` polls, `u64::MAX` waits without a timeout), and reads no
+`r9`. Readiness, message peek/consume, pipe validation, errors and blocking
+are the same as syscall 37. The deadline participates in tickless idle through
+the same nanosecond deadline path as `sleep` bit 62, so a blocked wait wakes
+at the sub-tick deadline with the invariant TSC source or at the next tick
+boundary with the tick-derived source. The `m4v-pace` probe checks that
+syscall 37 ignores garbage in `r9` and that syscall 46 wakes at a 20 ms
+deadline.
 
 **`ProcessEntry` (64 bytes, SYS_PROCESS_LIST).**
 

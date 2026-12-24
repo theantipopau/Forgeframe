@@ -1,8 +1,8 @@
 //! Forgeframe Milestone 2B hello program.
 //!
 //! A small static ELF64 ET_EXEC linked at 0x400000. The kernel loads it from
-//! the image on every boot, enters `_start` with RSP at the top of the mapped
-//! stack page and the case argument in RDI.
+//! the image on every boot, enters `_start` with RSP at the top of the 64 KiB
+//! mapped user stack and the case argument in RDI.
 
 #![no_std]
 #![no_main]

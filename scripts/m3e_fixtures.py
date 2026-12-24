@@ -70,10 +70,10 @@ def segment_overlaps_arg_fixture(base: bytes) -> bytes:
         raise SystemExit("error: valid base ELF has no executable PT_LOAD segment")
     buffer = bytearray(base)
     m2b_fixtures._set_ph_field(
-        buffer, elf.e_phoff, elf.e_phentsize, target, "vaddr", 0x7FD000
+        buffer, elf.e_phoff, elf.e_phentsize, target, "vaddr", 0x7EE000
     )
-    if m2b_fixtures._u64(buffer, elf.phdrs[target]["offset_in_file"] + 16) != 0x7FD000:
-        raise SystemExit("error: could not move fixture segment to 0x7FD000")
+    if m2b_fixtures._u64(buffer, elf.phdrs[target]["offset_in_file"] + 16) != 0x7EE000:
+        raise SystemExit("error: could not move fixture segment to 0x7EE000")
     return bytes(buffer)
 
 

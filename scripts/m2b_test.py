@@ -410,7 +410,7 @@ def check_gate(text: str, args: argparse.Namespace, checks: Checks) -> None:
             )
         elif name == "stack-guard-overflow":
             checks.ok(
-                0x7F_E000 <= address_value < 0x7F_F000,
+                0x7E_F000 <= address_value < 0x7F_0000,
                 "stack overflow faults inside the user stack guard page",
             )
     checks.ok(len(isolation_pids) == 4, "isolation cases ran as four separate pids")
@@ -594,8 +594,8 @@ def check_gate(text: str, args: argparse.Namespace, checks: Checks) -> None:
         checks.ok(
             scan.group(3) == "yes"
             and scan.group(4) == scan.group(5)
-            and scan.group(4) == "6",
-            "zero-scan reused the same 6 physical user frames that zero-fill used",
+            and scan.group(4) == "21",
+            "zero-scan reused the same 21 physical user frames that zero-fill used",
         )
         checks.ok(
             "FORGEFRAME: m2b user zero-scan matches=0" in text

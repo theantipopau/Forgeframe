@@ -1,6 +1,6 @@
 //! Shared M3E argument-page parser for disk user programs.
 //!
-//! Layout (docs/process-model.md): one read-only user page at 0x7fd000.
+//! Layout (docs/process-model.md): one read-only user page at 0x7ee000.
 //!   offset 0   magic "FFARGV1\0"
 //!   offset 8   argc u64 LE
 //!   offset 16  entries_off u64 LE (24)
@@ -13,7 +13,7 @@
 
 #![allow(dead_code)]
 
-pub const USER_ARG_BASE: u64 = 0x7f_d000;
+pub const USER_ARG_BASE: u64 = 0x7e_e000;
 pub const USER_ARG_PAGE_SIZE: usize = 4096;
 pub const MAX_ARGC: usize = 8;
 pub const MAX_ARG_BYTES: usize = 2048;

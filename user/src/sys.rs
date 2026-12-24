@@ -31,6 +31,11 @@ pub const SYS_SHUTDOWN: u64 = 35;
 pub const SYS_PROCESS_LIST: u64 = 36;
 /// M5P event wait: wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout).
 pub const SYS_WAIT_EVENT: u64 = 37;
+/// M4V event wait with a nanosecond deadline: same arguments as SYS_WAIT_EVENT,
+/// but r8 is an absolute monotonic-nanosecond deadline (0 polls, u64::MAX no
+/// timeout). syscall 37 is unchanged and reads no register beyond its five
+/// documented arguments.
+pub const SYS_WAIT_EVENT_NS: u64 = 46;
 /// M5B-2 network syscalls. net_info(ptr, len) -> 0;
 /// icmp_echo(addr, payload_len, timeout_ticks) -> round-trip ticks or error;
 /// dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks) -> address count or error.
@@ -52,8 +57,6 @@ pub const CLOCK_SOURCE_TICKS: u64 = 2;
 /// an absolute monotonic-nanosecond deadline from clock_ns().
 pub const SLEEP_WAKE_CHANNEL: u64 = 1 << 63;
 pub const SLEEP_DEADLINE_NS: u64 = 1 << 62;
-/// wait_event flags passed in r9: r8 is an absolute monotonic-ns deadline.
-pub const WAIT_EVENT_FLAG_DEADLINE_NS: u64 = 1;
 /// FAT32 attribute bits accepted by `set_attr` (other bits are refused).
 pub const ATTR_READ_ONLY: u64 = 0x01;
 pub const ATTR_HIDDEN: u64 = 0x02;
@@ -1001,15 +1004,13 @@ pub fn wait_event_raw(
 ) -> i64 {
     // SAFETY: the kernel validates every pointer, descriptor and argument.
     unsafe {
-        // r9 carries wait_event flags (0 = tick timeout in r8).
-        syscall6(
+        syscall5(
             SYS_WAIT_EVENT,
             msg_ptr,
             msg_len,
             fds_ptr,
             fd_count,
             timeout_ticks,
-            0,
         ) as i64
     }
 }
@@ -1071,12 +1072,12 @@ pub fn clock_ns() -> u64 {
     unsafe { syscall3(SYS_CLOCK_NS, 0, 0, 0) }
 }
 
-/// Absolute monotonic-nanosecond deadline for wait_event's r8 argument.
+/// Absolute monotonic-nanosecond deadline for `wait_event_ns`.
 pub const WAIT_DEADLINE_NONE: u64 = u64::MAX;
 
-/// Raw wait_event with a nanosecond deadline: `r9` flag bit 0 tells the kernel
-/// that `deadline_ns` is an absolute monotonic-ns deadline (`0` polls,
-/// `WAIT_DEADLINE_NONE` waits without a timeout).
+/// Raw wait_event_ns (syscall 46): `deadline_ns` is an absolute monotonic-ns
+/// deadline from `clock_ns()` (`0` polls, `WAIT_DEADLINE_NONE` waits without a
+/// timeout). Reads no register beyond the five documented arguments.
 pub fn wait_event_ns_raw(
     msg_ptr: u64,
     msg_len: u64,
@@ -1086,16 +1087,34 @@ pub fn wait_event_ns_raw(
 ) -> i64 {
     // SAFETY: the kernel validates every pointer, descriptor and argument.
     unsafe {
-        syscall6(
-            SYS_WAIT_EVENT,
+        syscall5(
+            SYS_WAIT_EVENT_NS,
             msg_ptr,
             msg_len,
             fds_ptr,
             fd_count,
             deadline_ns,
-            WAIT_EVENT_FLAG_DEADLINE_NS,
         ) as i64
     }
+}
+
+/// Wait on an optional 64-byte compositor message destination and up to four
+/// pipe descriptors with an absolute monotonic-nanosecond deadline.
+pub fn wait_event_ns(
+    msg: Option<&mut Message>,
+    fds: &[i64],
+    deadline_ns: u64,
+) -> i64 {
+    let (msg_ptr, msg_len) = match msg {
+        Some(message) => (message as *mut Message as u64, 64u64),
+        None => (0u64, 0u64),
+    };
+    let (fds_ptr, fd_count) = if fds.is_empty() {
+        (0u64, 0u64)
+    } else {
+        (fds.as_ptr() as u64, fds.len() as u64)
+    };
+    wait_event_ns_raw(msg_ptr, msg_len, fds_ptr, fd_count, deadline_ns)
 }
 
 /// Sleep until the absolute monotonic-nanosecond deadline from clock_ns().

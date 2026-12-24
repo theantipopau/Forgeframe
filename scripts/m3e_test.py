@@ -218,10 +218,10 @@ def run_gate_boot(args, checks: Checks) -> None:
     checks.ok(
         len(arg_pages) >= 1
         and all(
-            int(m.group(2), 16) == 0x7FD000
-            and int(m.group(3), 16) == 0x7FE000
-            and int(m.group(4), 16) == 0x7FE000
-            and int(m.group(5), 16) == 0x7FF000
+            int(m.group(2), 16) == 0x7EE000
+            and int(m.group(3), 16) == 0x7EF000
+            and int(m.group(4), 16) == 0x7EF000
+            and int(m.group(5), 16) == 0x7F0000
             and m.group(6) == "yes"
             for m in arg_pages
         ),
@@ -436,7 +436,7 @@ def run_gate_boot(args, checks: Checks) -> None:
     )
     checks.ok(final_leak is not None, "gate: final frames/heap/table back to baseline")
     summary = re.search(
-        r"FORGEFRAME: M3E PASS checks=(\d+)/(\d+) waves=(\d+) arg-page=0x0*7fd000\.\.0x0*7fe000 "
+        r"FORGEFRAME: M3E PASS checks=(\d+)/(\d+) waves=(\d+) arg-page=0x0*7ee000\.\.0x0*7ef000 "
         r"max-argc=8 max-arg-bytes=2048 max-file-bytes=262144 .*no-leaks=yes",
         text,
     )

@@ -257,12 +257,12 @@ def build_fixtures(base: bytes) -> list[tuple[str, str, bytes]]:
     add("segment-overlap", "segment-overlap", b)
 
     b = empty()
-    set_ph(b, first, "vaddr", 0x007F_F000)
+    set_ph(b, first, "vaddr", 0x007F_0000)
     set_ph(b, first, "align", 0x1000)
     add("segment-overlaps-stack", "overlaps-user-stack", b)
 
     b = empty()
-    set_ph(b, first, "vaddr", 0x007F_D000)
+    set_ph(b, first, "vaddr", 0x007E_E000)
     set_ph(b, first, "align", 0x1000)
     add("segment-overlaps-arg", "overlaps-user-stack", b)
 

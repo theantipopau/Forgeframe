@@ -12,8 +12,8 @@
 //! | virtual range | bytes | mapping |
 //! | --- | --- | --- |
 //! | ELF `PT_LOAD` pages | <= 512 KiB | per segment: R, RX, or RW; user |
-//! | `0x0000_0000_007f_f000..0x0000_0000_0080_0000` | 4 KiB user stack | RW NX, user |
-//! | `0x0000_0000_007f_e000..0x0000_0000_007f_f000` | 4 KiB user stack guard | never mapped |
+//! | `0x0000_0000_007f_0000..0x0000_0000_0080_0000` | 64 KiB user stack | RW NX, user |
+//! | `0x0000_0000_007e_f000..0x0000_0000_007f_0000` | 4 KiB user stack guard | never mapped |
 //! | `0xffff_ff00_0000_0000..0xffff_ff00_0000_1000` | 4 KiB process stack guard | never mapped |
 //! | `0xffff_ff00_0000_1000..0xffff_ff00_0000_5000` | 16 KiB process kernel stack | RW NX, supervisor |
 //!
@@ -81,17 +81,19 @@ use crate::limine;
 use crate::memory::frames;
 use crate::serial;
 
-/// User stack page: one writable, non-executable page.
-pub const USER_STACK_BASE: u64 = 0x7f_f000;
+/// User stack: sixteen writable, non-executable pages (64 KiB).
+pub const USER_STACK_PAGES: u64 = 16;
+pub const USER_STACK_BYTES: u64 = USER_STACK_PAGES * 4096;
 /// One past the last byte of the user stack.
 pub const USER_STACK_TOP: u64 = 0x80_0000;
+pub const USER_STACK_BASE: u64 = USER_STACK_TOP - USER_STACK_BYTES;
 /// Unmapped user stack guard page, directly below the stack.
 pub const USER_STACK_GUARD_START: u64 = USER_STACK_BASE - 4096;
 /// One past the last byte of the user stack guard.
 pub const USER_STACK_GUARD_END: u64 = USER_STACK_BASE;
 /// M3E argument page: read-only, user-visible, non-executable, directly below
 /// the user stack guard page. Guard remains unmapped between arg and stack.
-pub const USER_ARG_BASE: u64 = 0x7f_d000;
+pub const USER_ARG_BASE: u64 = USER_STACK_GUARD_START - 4096;
 /// One past the last byte of the argument page.
 pub const USER_ARG_PAGE_SIZE: usize = 4096;
 pub const USER_ARG_END: u64 = USER_ARG_BASE + USER_ARG_PAGE_SIZE as u64;
@@ -164,8 +166,6 @@ pub const SYS_SLEEP: u64 = 27;
 /// low 62 bits an absolute monotonic-nanosecond deadline from SYS_CLOCK_NS.
 pub const SLEEP_WAKE_CHANNEL: u64 = 1 << 63;
 pub const SLEEP_DEADLINE_NS: u64 = 1 << 62;
-/// M4V wait_event r9 flag: r8 is an absolute monotonic-ns deadline.
-pub const WAIT_EVENT_FLAG_DEADLINE_NS: u64 = 1;
 /// M4V monotonic nanosecond clock: clock_ns() -> nanoseconds.
 pub const SYS_CLOCK_NS: u64 = 43;
 /// M4V anonymous memory: map_anon(pages) -> base or error; unmap_anon(addr).
@@ -201,6 +201,11 @@ pub const SYS_SHUTDOWN: u64 = 35;
 pub const SYS_PROCESS_LIST: u64 = 36;
 /// M5P wait_event(msg_ptr, msg_len, fds_ptr, fd_count, timeout_ticks) -> mask.
 pub const SYS_WAIT_EVENT: u64 = 37;
+/// M4V wait_event_ns(msg_ptr, msg_len, fds_ptr, fd_count, deadline_ns) -> mask.
+/// Same as syscall 37, but r8 is an absolute monotonic-nanosecond deadline
+/// (`0` polls, `u64::MAX` waits without timeout). syscall 37 reads no register
+/// beyond rdi, rsi, rdx, r10 and r8; this new syscall keeps its ABI unchanged.
+pub const SYS_WAIT_EVENT_NS: u64 = 46;
 /// M5B-2 network syscalls. net_info(ptr, len) -> 0;
 /// icmp_echo(addr, payload_len, timeout_ticks) -> round-trip ticks or error;
 /// dns_resolve(name_ptr, name_len, out_ptr, timeout_ticks) -> address count or error.
@@ -471,7 +476,7 @@ pub const FMASK_VALUE: u64 = (1 << 8) | (1 << 9) | (1 << 10) | (1 << 18);
 /// Test-only non-canonical return address forced into saved RCX.
 pub const NONCANONICAL_RETURN: u64 = 0x0000_8000_0000_0000;
 
-pub const MAX_USER_FRAMES: usize = elf::MAX_LOAD_PAGES + 2;
+pub const MAX_USER_FRAMES: usize = elf::MAX_LOAD_PAGES + USER_STACK_PAGES as usize + 1;
 
 /// The embedded static ELF64 programs built by `scripts/build-user.sh`.
 static HELLO_ELF: &[u8] = include_bytes!("../../build/user/hello.elf");
@@ -572,10 +577,14 @@ pub static M4A_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4a-probe.elf
 pub static M4B_PROBE_ELF: &[u8] = include_bytes!("../../build/user/m4b-probe.elf");
 
 const _: () = {
-    assert!(USER_STACK_BASE == 0x7ff000);
+    assert!(USER_STACK_PAGES == 16);
+    assert!(USER_STACK_BYTES == 64 * 1024);
     assert!(USER_STACK_TOP == 0x800000);
+    assert!(USER_STACK_BASE == 0x7f0000);
+    assert!(USER_STACK_GUARD_START == 0x7ef000);
     assert!(USER_STACK_GUARD_START + 4096 == USER_STACK_BASE);
-    assert!(USER_ARG_BASE == 0x7fd000);
+    assert!(USER_STACK_GUARD_END == USER_STACK_BASE);
+    assert!(USER_ARG_BASE == 0x7ee000);
     assert!(USER_ARG_END == USER_STACK_GUARD_START);
     assert!(USER_ARG_BASE % 4096 == 0);
     assert!(PROCESS_KERNEL_STACK_GUARD_START + 4096 == PROCESS_KERNEL_STACK_BASE);
@@ -585,7 +594,8 @@ const _: () = {
     assert!(((STAR_VALUE >> 48) & 0xffff) + 8 == gdt::USER_DATA_SELECTOR as u64);
     assert!(((STAR_VALUE >> 32) & 0xffff) == gdt::KERNEL_CODE_SELECTOR as u64);
     assert!(FMASK_VALUE == 0x0004_0700);
-    assert!(MAX_USER_FRAMES <= 130);
+    assert!(MAX_USER_FRAMES == 145);
+    assert!(MAX_USER_FRAMES <= 160);
 };
 
 /// Per-process syscall state addressed through GS after `swapgs` on SYSCALL.
@@ -1317,6 +1327,13 @@ pub extern "C" fn forgeframe_syscall_dispatch(frame: *mut SyscallFrame) -> u64 {
                 E_NOT_PERMITTED
             }
         }
+        SYS_WAIT_EVENT_NS => {
+            if scheduled {
+                crate::sched::syscall_wait_event_ns_current(frame)
+            } else {
+                E_NOT_PERMITTED
+            }
+        }
         SYS_NET_INFO | SYS_ICMP_ECHO | SYS_DNS_RESOLVE => {
             if scheduled {
                 crate::sched::syscall_net_current(frame, number)
@@ -1735,19 +1752,32 @@ pub fn create_process_image(
     };
     out.resources = ProcessResources::empty();
 
-    // One writable, non-executable user stack page (allocated zeroed).
-    let Some(stack_frame) = alloc_zeroed_frame_checked(hhdm) else {
-        cleanup_partial(&mut out.resources, &tables);
-        return Err(CreateError::OutOfFrames);
-    };
-    if !tables.map_4k(USER_STACK_BASE, stack_frame, true, true, true) {
-        out.resources.user_frames[0] = stack_frame;
-        out.resources.user_frame_count = 1;
-        cleanup_partial(&mut out.resources, &tables);
-        return Err(CreateError::MapFailed(USER_STACK_BASE));
+    // 64 KiB user stack: sixteen writable, non-executable pages (zeroed).
+    let mut stack_frames = [0u64; USER_STACK_PAGES as usize];
+    let mut stack_count = 0usize;
+    for index in 0..USER_STACK_PAGES as usize {
+        let Some(frame) = alloc_zeroed_frame_checked(hhdm) else {
+            for (slot, allocated) in stack_frames[..stack_count].iter().enumerate() {
+                out.resources.user_frames[slot] = *allocated;
+            }
+            out.resources.user_frame_count = stack_count;
+            cleanup_partial(&mut out.resources, &tables);
+            return Err(CreateError::OutOfFrames);
+        };
+        let virt = USER_STACK_BASE + index as u64 * 4096;
+        if !tables.map_4k(virt, frame, true, true, true) {
+            stack_frames[stack_count] = frame;
+            stack_count += 1;
+            for (slot, allocated) in stack_frames[..stack_count].iter().enumerate() {
+                out.resources.user_frames[slot] = *allocated;
+            }
+            out.resources.user_frame_count = stack_count;
+            cleanup_partial(&mut out.resources, &tables);
+            return Err(CreateError::MapFailed(virt));
+        }
+        stack_frames[stack_count] = frame;
+        stack_count += 1;
     }
-    out.resources.user_frames[0] = stack_frame;
-    out.resources.user_frame_count = 1;
 
     // Guarded per-process kernel stack in this slot's private window.
     for index in 0..PROCESS_KERNEL_STACK_PAGES as usize {
@@ -1789,8 +1819,10 @@ pub fn create_process_image(
         out.resources.user_frames[user_frame_count] = loaded.frames[index];
         user_frame_count += 1;
     }
-    out.resources.user_frames[user_frame_count] = stack_frame;
-    user_frame_count += 1;
+    for (index, frame) in stack_frames.iter().enumerate() {
+        out.resources.user_frames[user_frame_count + index] = *frame;
+    }
+    user_frame_count += USER_STACK_PAGES as usize;
     out.resources.user_frame_count = user_frame_count;
 
     if let Some(args) = args_page {
@@ -1855,14 +1887,17 @@ pub fn create_process_image(
             halt_forever();
         }
     };
-    let expected_lower_pages = loaded.page_count + 1 + if args_page.is_some() { 1 } else { 0 };
+    let expected_lower_pages = loaded.page_count
+        + USER_STACK_PAGES as u32
+        + if args_page.is_some() { 1 } else { 0 };
     if lower_pages != expected_lower_pages {
         cleanup_partial(&mut out.resources, &tables);
         kprintln!(
-            "FORGEFRAME: FATAL: m2b process has {} lower-half pages, expected {} (elf {} + stack 1 + args {})",
+            "FORGEFRAME: FATAL: m2b process has {} lower-half pages, expected {} (elf {} + stack {} + args {})",
             lower_pages,
             expected_lower_pages,
             loaded.page_count,
+            USER_STACK_PAGES,
             if args_page.is_some() { 1 } else { 0 }
         );
         halt_forever();
@@ -1894,13 +1929,20 @@ pub fn create_process_image(
             break;
         }
     }
-    let stack_map = paging::probe_from(tables.root(), USER_STACK_BASE, Some(hhdm));
+    let mut stack_ok = true;
+    for page in (USER_STACK_BASE..USER_STACK_TOP).step_by(4096) {
+        let stack_map = paging::probe_from(tables.root(), page, Some(hhdm));
+        if !(stack_map.walked
+            && stack_map.mapped
+            && stack_map.user
+            && stack_map.writable
+            && stack_map.no_execute)
+        {
+            stack_ok = false;
+            break;
+        }
+    }
     let kernel_stack_map = paging::probe_from(tables.root(), kstack_base, Some(hhdm));
-    let stack_ok = stack_map.walked
-        && stack_map.mapped
-        && stack_map.user
-        && stack_map.writable
-        && stack_map.no_execute;
     let kernel_stack_ok = kernel_stack_map.walked
         && kernel_stack_map.mapped
         && !kernel_stack_map.user

@@ -3,9 +3,9 @@
 //! A static, non-PIE ELF64 ET_EXEC linked at the fixed lower-half address
 //! 0x400000. It has separate `.text` (RX), `.rodata` (R), `.data` (RW) and
 //! `.bss` (RW, zero) regions. The kernel passes the test case number in RDI
-//! and enters `_start` with RSP at the top of the one-page user stack.
+//! and enters `_start` with RSP at the top of the 64 KiB user stack.
 //!
-//! `_start` scans the whole stack page before touching the stack. The scan
+//! `_start` scans the whole stack before touching the stack. The scan
 //! result is passed to `user_main`: bit 0 says any byte was nonzero, and bits
 //! 1.. count bytes equal to the zeroing marker 0xA5. The data/bss/stack case
 //! requires a completely zero stack; the zero-scan case requires zero marker
@@ -76,10 +76,10 @@ global_asm!(
     .section .text._start, "ax"
     .global _start
 _start:
-    /* Scan the whole stack page before any push or call touches it. */
+    /* Scan the whole 64 KiB stack before any push or call touches it. */
     xor r8d, r8d
     xor r9d, r9d
-    mov rax, 0x7ff000
+    mov rax, 0x7f0000
     mov rdx, 0x800000
 1:
     cmp rax, rdx
@@ -100,11 +100,11 @@ _start:
     or rsi, r8
     jmp user_main
 
-    /* Fill the full user stack page with the marker and exit without ever
+    /* Fill the full 64 KiB user stack with the marker and exit without ever
      * returning through the overwritten stack. */
     .global forgeframe_fill_stack_and_exit
 forgeframe_fill_stack_and_exit:
-    mov rdi, 0x7ff000
+    mov rdi, 0x7f0000
     mov rcx, 0x800000
     mov al, 0xa5
 1:
@@ -189,7 +189,7 @@ fn fill_writable_pages() -> ! {
         }
         address += 1;
     }
-    // The assembly helper fills every byte of the stack page, including the
+    // The assembly helper fills every byte of the 64 KiB stack, including the
     // active frame, and leaves through SYS_EXIT without using the stack.
     unsafe { forgeframe_fill_stack_and_exit() }
 }
@@ -269,7 +269,7 @@ pub extern "C" fn user_main(case: u64, stack_scan: u64) -> ! {
             }
         }
         CASE_STACK_OVERFLOW => {
-            // Recurse down the single mapped stack page into its unmapped guard.
+            // Recurse down the 64 KiB mapped stack into its unmapped guard.
             let _ = core::hint::black_box(stack_overflow(0));
             sys::exit(11)
         }

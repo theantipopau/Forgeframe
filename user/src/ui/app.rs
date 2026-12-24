@@ -328,7 +328,7 @@ impl WindowClient {
     /// early, for example after a close or exit request.
     ///
     /// The receive buffer is a static so this helper adds no 64-byte message
-    /// frame to a caller that is already deep in a 4 KiB user stack.
+    /// frame to a caller that is already deep in a 64 KiB user stack.
     #[inline(never)]
     pub fn drain_pending<F: FnMut(&sys::Message) -> bool>(
         &self,

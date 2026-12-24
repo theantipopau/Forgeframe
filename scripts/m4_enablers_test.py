@@ -138,7 +138,8 @@ def check_clock_and_pace(checks: m4a_test.Checks, log: str) -> dict:
     pace = re.search(
         r"FORGEFRAME: m4v pace frames=(\d+) interval-ns=(\d+) mean-err-ns=(-?\d+) "
         r"max-err-ns=(\d+) final-drift-ns=(-?\d+) clock-source=(\d+) clock-hz=(\d+) "
-        r"sysinfo-bytes=(\d+) pass=(yes|no)",
+        r"sysinfo-bytes=(\d+) wait-poll=(-?\d+) wait-r9=(-?\d+) wait-ns-ret=(-?\d+) "
+        r"wait-ns-elapsed=(\d+) pass=(yes|no)",
         log,
     )
     checks.ok(pace is not None, "120-frame pacing probe reports mean and max frame-interval error")
@@ -151,9 +152,18 @@ def check_clock_and_pace(checks: m4a_test.Checks, log: str) -> dict:
         pace_source = int(pace.group(6))
         pace_hz = int(pace.group(7))
         sysinfo_bytes = int(pace.group(8))
+        wait_poll = int(pace.group(9))
+        wait_r9 = int(pace.group(10))
+        wait_ns_ret = int(pace.group(11))
+        wait_ns_elapsed = int(pace.group(12))
         checks.ok(
-            frames == 120 and interval == 16_666_667 and pace.group(9) == "yes",
+            frames == 120 and interval == 16_666_667 and pace.group(13) == "yes",
             f"pacing probe ran {frames} frames at {interval} ns and passed",
+        )
+        checks.ok(
+            wait_poll == 0 and wait_r9 == 0 and wait_ns_ret == 0
+            and 10_000_000 <= wait_ns_elapsed <= 80_000_000,
+            f"wait_event ignores r9 and wait_event_ns (syscall 46) timed out after {wait_ns_elapsed} ns",
         )
         checks.ok(
             pace_source == source_id and pace_hz == clock_hz and sysinfo_bytes == 336,
@@ -170,6 +180,7 @@ def check_clock_and_pace(checks: m4a_test.Checks, log: str) -> dict:
             pace_max_err_ns=max_err,
             pace_final_drift_ns=drift,
             sysinfo_bytes=sysinfo_bytes,
+            wait_ns_elapsed=wait_ns_elapsed,
         )
     pace_gate = re.search(
         r"FORGEFRAME: m4v gate pace exit-status=(\d+) killed=(yes|no) clock-source=(\d+) pass=yes",

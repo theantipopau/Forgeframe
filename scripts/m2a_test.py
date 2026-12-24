@@ -204,7 +204,7 @@ def check_gate(text: str, checks: Checks) -> None:
             )
         elif name == "stack-guard-overflow":
             checks.ok(
-                0x7f_e000 <= address_value < 0x7f_f000,
+                0x7e_f000 <= address_value < 0x7f_0000,
                 "stack overflow faults inside the user stack guard page",
             )
         checks.ok(

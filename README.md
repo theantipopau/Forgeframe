@@ -402,7 +402,7 @@ M4L-3 Terminal programs and network UI screenshots come from `scripts/m4l3_scree
 - **Exec from disk (M3E):** syscall 17
   `spawn(path, len, argv_ptr, argc)` reads an ELF64 from `/disk` into a bounded
   `262144`-byte kernel buffer and reuses the M2B validator and loader. The
-  argument page is mapped read-only/NX/user at `0x7fd000..0x7fe000` below the
+  argument page is mapped read-only/NX/user at `0x7ee000..0x7ef000` below the
   stack guard with limits of 8 arguments and 2048 bytes including terminators;
   over-limit returns `-12`. Missing files (`-5`), directories (`-9`),
   non-`/disk` paths including `/ram` (`-3`), bad paths/pointers (`-1`/`-2`),

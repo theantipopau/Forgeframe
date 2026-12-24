@@ -68,7 +68,7 @@ sections. Its last RW segment has 32 file bytes and 8224 memory bytes across
 three pages, so the BSS tail and the partial final page are zero-filled by the
 loader. `.bss` is 8192 bytes; the user checks every BSS byte, every data and
 rodata value, every byte of the RW page past `p_memsz`, and every byte of the
-whole stack page at entry.
+whole 64 KiB stack at entry.
 
 ## Validation: every ELF is untrusted input
 
@@ -116,7 +116,8 @@ is refused with one of these stable reason codes:
 `p_align` 0 or 1 is accepted as no alignment constraint; any larger value must
 be a power of two and satisfy the ELF congruence rule. Overlap is checked at
 page granularity including partial pages. The user stack guard and stack
-(`0x7fe000..0x800000`) are reserved; an ELF segment may not map that window.
+(`0x7ef000..0x800000`, with the argument page below from `0x7ee000`) are
+reserved; an ELF segment may not map that window.
 
 Documented limits:
 
@@ -125,7 +126,7 @@ Documented limits:
 | program headers per image | 32 (`MAX_PROGRAM_HEADERS`) |
 | `PT_LOAD` segments per image | 8 (`MAX_LOAD_SEGMENTS`) |
 | mapped ELF pages per image | 128 = 512 KiB (`MAX_LOAD_PAGES`, `MAX_LOAD_BYTES`; raised from 64 pages in M4G for the compositor's static caches, see `docs/process-model.md`) |
-| user frames per process | 130 (`MAX_USER_FRAMES` = 128 ELF pages + 1 stack page + 1 argument page) |
+| user frames per process | 145 (`MAX_USER_FRAMES` = 128 ELF pages + 16 stack pages + 1 argument page) |
 | process page-table frames tracked | 400 (`MAX_PROCESS_TABLES`, worst-case bound with headroom) |
 
 ## Mapping and zeroing policy
@@ -136,8 +137,8 @@ existing M2A layout:
 | range | mapping |
 | --- | --- |
 | ELF `PT_LOAD` page ranges (`<= 512 KiB`) | per segment R, R+X or R+W; user |
-| `0x00000000007ff000..0x0000000000800000` | 1-page user stack, RW NX, user |
-| `0x00000000007fe000..0x00000000007ff000` | user stack guard, unmapped |
+| `0x00000000007f0000..0x0000000000800000` | 16-page (64 KiB) user stack, RW NX, user |
+| `0x00000000007ef000..0x00000000007f0000` | user stack guard, unmapped |
 | `0xffffff0000000000..0xffffff0000001000` | process kernel stack guard, unmapped |
 | `0xffffff0000001000..0xffffff0000005000` | 4-page process kernel stack, RW NX, supervisor |
 
@@ -333,11 +334,11 @@ result with `116656 -> 116656` and `0 -> 0`.
 | 256 MiB | 51124 | 51124 | 0 | 0 | 44 | 56446 |
 | 512 MiB | 116656 | 116656 | 0 | 0 | 44 | 121982 |
 
-Per process: `hello.elf` (pid 1) allocates 3 ELF pages + 1 stack page = 4 user
-frames, 4 kernel-stack frames and 8 page-table frames, freeing 16 frames total.
-Every `user.elf` process (pids 2..13) allocates 5 ELF pages + 1 stack page = 6
-user frames, 4 kernel-stack frames and 8 page-table frames, freeing 18 frames
-total. Every teardown logged `failed=0`; 16 + 12 * 18 = 232 frame frees across
+Per process: `hello.elf` (pid 1) allocates 3 ELF pages + 16 stack pages = 19
+user frames, 4 kernel-stack frames and 8 page-table frames, freeing 31 frames
+total. Every `user.elf` process (pids 2..13) allocates 5 ELF pages + 16 stack
+pages = 21 user frames, 4 kernel-stack frames and 8 page-table frames, freeing
+33 frames total. Every teardown logged `failed=0`; 16 + 12 * 18 = 232 frame frees across
 the gate left the free count exactly at baseline. The zero-fill and zero-scan
 processes each held 6 physical user frames and the gate proved the two lists
 are the same frames.

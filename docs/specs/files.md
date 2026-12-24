@@ -93,7 +93,9 @@ Escape clears search or closes a menu/prompt.
 
 ## Memory budgets
 
-Files has one 4 KiB user stack page. The earlier stack overflow came from
+Files originally had a 4 KiB user stack page; the kernel now maps a 64 KiB
+user stack (16 pages, still with one guard page below it). The earlier stack
+overflow came from
 large temporary buffers in `confirm_prompt`, `load_recycle_records` and the
 recycle index writer. Those buffers now live in `static mut` storage:
 `STATE` (entries, recycle records and history), `IO_BUF` (4 KiB copy chunk),

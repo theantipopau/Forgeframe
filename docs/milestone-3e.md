@@ -33,10 +33,10 @@ bounded kernel buffer of `262144` bytes. The bytes go directly to the
   reason code (`bad-magic`, `bad-class`, `bad-machine`, `bad-type`,
   `file-too-small`, `segment-wx`, `pt-dynamic`, `overlaps-user-stack`, and so
   on), leave frames and heap unchanged, and never fault the kernel.
-- The reserved ELF window now starts at `USER_ARG_BASE` (`0x7fd000`) instead of
-  the old stack guard, so a segment that would overlap the argument page is
-  refused with the existing `overlaps-user-stack` reason. The user stack and
-  guard are unchanged.
+- The reserved ELF window starts at `USER_ARG_BASE` (`0x7ee000`), covering
+  the argument page, the 4 KiB stack guard and the 64 KiB user stack, so a
+  segment that would overlap any of them is refused with the existing
+  `overlaps-user-stack` reason.
 - A full process table (`MAX_PROCESSES = 8`) is refused with `-11`
   (`table-full`) after the read but before any frame allocation, with no frame
   or heap leak. An allocation failure during loading also returns `-11` after
@@ -74,9 +74,9 @@ user-accessible at:
 
 | Range | Mapping |
 | --- | --- |
-| `0x00000000007fd000..0x00000000007fe000` | argument page: R, NX, user |
-| `0x00000000007fe000..0x00000000007ff000` | user stack guard: never mapped |
-| `0x00000000007ff000..0x0000000000800000` | user stack: RW, NX, user |
+| `0x00000000007ee000..0x00000000007ef000` | argument page: R, NX, user |
+| `0x00000000007ef000..0x00000000007f0000` | user stack guard: never mapped |
+| `0x00000000007f0000..0x0000000000800000` | 64 KiB user stack: 16 pages, RW, NX, user |
 
 The page layout is little-endian:
 
@@ -105,7 +105,7 @@ one NUL after each string. The whole page is zeroed before use.
   page-table root; no raw user pointer is dereferenced.
 - The page is mapped into the child address space only after it has been
   filled, is never writable by the child, and is freed with the child on
-  reaping. The child sees `RDI = 0x7fd000` and `RSI = argc`.
+  reaping. The child sees `RDI = 0x7ee000` and `RSI = argc`.
 
 ## Host-staged disk programs
 
@@ -125,7 +125,7 @@ one NUL after each string. The whole page is zeroed before use.
   (`segment-wx`), `pt-dynamic.elf` (`pt-dynamic`),
   `segment-overlaps-stack.elf` (`overlaps-user-stack`) and
   `segment-overlaps-arg.elf` (`overlaps-user-stack`; its first executable
-  `PT_LOAD` segment is placed at `0x7fd000`, on the argument page).
+  `PT_LOAD` segment is placed at `0x7ee000`, on the argument page).
 - `oversize.elf`: 262145 bytes, one byte above the spawn limit.
 
 `scripts/fat32_image.py --add-dir build/user/m3e-disk` merges that directory

@@ -29,8 +29,9 @@ pub const MAX_LOAD_SEGMENTS: usize = 8;
 /// Raised from 64 to 128 pages for M4G: the desktop compositor's bounded
 /// static caches (wallpaper run-length cache, window title/icon masks) place
 /// its image at 63 of 64 pages. 128 pages leave 65 pages (260 KiB) headroom
-/// while MAX_USER_FRAMES (130) and MAX_PROCESS_TABLES (400) keep per-process
-/// frames and page tables bounded. The spawn-from-disk file-size cap
+/// while MAX_USER_FRAMES (145 = 128 ELF pages + 16 user stack pages + 1 argument
+/// page) and MAX_PROCESS_TABLES (400) keep per-process frames and page tables
+/// bounded. The spawn-from-disk file-size cap
 /// (`MAX_SPAWN_FILE_BYTES`, 256 KiB) is separate and unchanged.
 pub const MAX_LOAD_PAGES: usize = 128;
 /// Maximum bytes of mapped user pages (128 * 4 KiB).

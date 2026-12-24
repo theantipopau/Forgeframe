@@ -29,7 +29,7 @@ static mut INFO: SysInfo = SysInfo::ZERO;
 
 /// M4L-3 host-mode spawn request. The Terminal creates pipes and calls
 /// SYS_SPAWN_STDIO itself; this static holds the path and NUL-terminated argv
-/// strings so they stay valid (and off the 4 KiB user stack) until the call.
+/// strings so they stay valid (and off the 64 KiB user stack) until the call.
 pub struct SpawnRequest {
     command: [u8; 128],
     command_len: usize,
