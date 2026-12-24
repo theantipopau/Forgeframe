@@ -608,7 +608,7 @@ def run_config(
             f"{name} Quick Settings disabled tile",
             px,
             w,
-            qx + p(16, scale) + p(160, scale),
+            qx + p(196, scale) + p(160, scale),
             qy + p(44, scale) + p(54, scale),
             DISABLED,
         )
