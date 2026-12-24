@@ -360,6 +360,99 @@ directory entries instead of using stack arrays, and the loader and parser are
 kept out of app main stack frames (`#[inline(never)]`). The loader reads the
 file in 4 KiB chunks, matching the kernel VFS read limit.
 
+### Shared font memory (proposed; not in M4V-1)
+
+The current loader maps a private anonymous copy of the font in each app that
+loads it (`map_anon`, 511 pages for the 2,091,999-byte blob). With more apps
+drawing UI text, that becomes one copy of the same 2 MiB per app. The
+recommended plan is one compositor-owned shared-memory object, mapped
+read-only by each app:
+
+1. The compositor loads the selected FFFONT2 file once at startup into one
+   shared-memory object (511 pages for the full blob, or 76-239 pages with the
+   per-scale assets below). It fills the object through the existing writable
+   `shm_map`, calls `shm_unmap` to drop its writable mapping, then seals the
+   object read-only. It keeps the handle for the process lifetime. If the file
+   is missing, invalid, or sealing fails, the compositor records the fallback
+   and serves no font handle.
+2. A client app creates its compositor channel/window and asks for the font
+   (`MSG_FONT_REQUEST`, the next free client-to-compositor ID; currently 18).
+   The compositor replies with the read-only handle through the existing
+   channel handle-pass path (`MSG_FLAG_PASS_HANDLE`, new
+   `MSG_FONT_REPLY`; currently next free ID 0x8011). A reply without a handle
+   means fallback. The kernel translates the handle into the app's handle
+   table; no font bytes are copied.
+3. The app maps the handle with the new read-only map call, parses the mapped
+   bytes with the same untrusted FFFONT2 parser, and keeps the mapping for its
+   lifetime (it may close the handle after mapping; the mapping holds its own
+   object reference). On any error it falls back to the console font. Terminal
+   never requests the font. All apps share the same physical frames, and no
+   client has a writable mapping.
+
+This reuses the existing shared-memory window, handle table, handle pass and
+process-exit cleanup. Only the first compositor mapping is writable; after it
+is unmapped and the object is sealed, even the compositor cannot write it.
+
+**Exact request for Agent 1 (kernel):** add two syscalls and update
+`docs/process-model.md` and the syscall ABI:
+
+- **46 `shm_map_ro(handle)`**: same handle lookup, mapping-slot limit,
+  `SHM_MAP_BASE + slot * SHM_MAP_STRIDE` placement, object `refs` increment,
+  `Mapping` record, `shm_unmap` and `release_process` cleanup as `shm_map`.
+  Map every object frame through `paging::map_user_page_runtime` with
+  `writable=false`, `no_execute=true`, user page and `CacheMode::WriteBack`.
+  It must not allocate or copy frames. Return `-1` for a bad handle and `-11`
+  for the mapping/table limit, with the same precedence as `shm_map`. Log
+  `FORGEFRAME: m4a shm map-ro pid=... handle=... base=... pages=... object=...`.
+- **47 `shm_seal_ro(handle)`**: valid handle required. Succeed (`0`) only when
+  the object has no live mapping in any process; otherwise return `-1`
+  without changing state. Set a permanent read-only flag on the `ShmObject`
+  (no unseal). After sealing, `shm_map(handle)` must return `-3`
+  (`E_NOT_PERMITTED`) before mapping any page, while `shm_map_ro`, handle pass
+  (`MSG_FLAG_PASS_HANDLE`), `shm_size` and `handle_close` stay unchanged.
+  Object frames remain shared and are freed only when `refs == 0`.
+- **Checks for the kernel gate:** page-walk confirms the read-only mapping has
+  user=yes, write=no, nx=yes; a user write to it faults; `shm_map` on a sealed
+  object fails; sealing while mapped fails; ordinary unsealed client buffers
+  stay writable; `shm_unmap`, process exit and kill drop the mapping reference
+  and free the frames when the last handle closes; read-only maps add no
+  physical frames.
+
+A read-only file mapping was also considered (each app maps the font file
+read-only and the kernel shares the pages). That needs a new file-backed
+page-cache design for `/disk` FAT32 files, keyed by file identity, with
+invalidation on writes or deletes and its own syscall. The shared-memory route
+is smaller because Forgeframe already has shared-memory objects, handle pass
+and bounded cleanup, and every UI app already has a compositor channel.
+
+#### Per-scale font assets
+
+The generator currently packs all 14 physical sizes and both styles (28
+atlases) into one blob. A display scale uses only four logical sizes, so a
+per-scale FFFONT2 file needs only 8 atlases (2 styles x 4 physical sizes).
+These are measured from the current atlas blocks, using the same FFFONT2
+format with `size_count=4`, `atlas_count=8` and 960 bytes of header/tables:
+
+| Display scale | Physical sizes (px) | FFFONT2 bytes | Pages |
+| --- | --- | ---: | ---: |
+| 100% | 12, 14, 20, 28 | 307,975 | 76 |
+| 125% | 15, 18, 25, 35 | 432,608 | 106 |
+| 150% | 18, 21, 30, 42 | 591,259 | 145 |
+| 200% | 24, 28, 40, 56 | 976,408 | 239 |
+
+The full blob is 2,091,999 bytes (511 pages). The per-scale choice cuts the
+single shared object to 76-239 pages (301-954 KiB), and `UiFont::parse` already
+accepts any `size_count` up to 32. The build can emit four scale files (or one
+indexed file with atlas byte ranges) and stage the current boot scale; the
+compositor selects it from the display scale. If a scale could change at
+runtime, the compositor reloads and re-shares on a font request, or falls back
+to the full blob for an unknown scale. For reference, one physical size with
+both styles plus the full blob's 1,240-byte common tables measures 36,941
+bytes at 12 px, 47,877 at 14 px, 50,223 at 15 px, 68,096 at 18 px, 79,122 at
+20 px, 87,219 at 21 px, 106,484 at 24 px, 115,326 at 25 px, 148,035 at 28 px,
+163,204 at 30 px, 202,963 at 35 px, 255,930 at 40 px, 276,740 at 42 px and
+469,959 at 56 px.
+
 ## Forgeframe Mono vector plan (M4D)
 
 Base: **Iosevka** by Renzhi Li (Belleve Invis), <https://github.com/be5invis/Iosevka>.
