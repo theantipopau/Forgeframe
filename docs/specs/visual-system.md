@@ -67,9 +67,26 @@ Windows 11 reference behaviour (3 to 5 lines):
 - Shadows do not glow or use colour; they are neutral black with low alpha.
 
 Strokes are 1 logical px (`stroke_width = 1`). Each stroke token is an RGB
-neutral plus an 8-bit alpha; the renderer blends it in Part C. Until the
-premultiplied renderer lands, `color_border` keeps the opaque compatibility
-fill used by existing widgets.
+neutral plus an 8-bit alpha; the premultiplied renderer blends it in Part C
+(`ui::draw::blend_over`, `fill_rounded_rect_aa`, `stroke_rounded_rect_alpha`
+and `fill_gradient_v`). `color_border` remains the opaque compatibility token
+for legacy widget paths.
+
+Part C Stage 1 implements the renderer and layer compositing in a
+font-independent way. `ui::surface` precomputes the four elevation levels as
+9-slice corner tiles and samples/draws them with bounds-checked writes; high
+contrast builds zero-alpha tiles. The compositor caches a blurred wallpaper
+per pattern theme (RGB565 cells, 20 px blocks, bilinear sampling; 10,368 bytes
+used per 1920x1080 theme, 24,576 bytes reserved for both themes). Window title
+bars use mica (blurred wallpaper plus layer tint); Start, Quick Settings,
+notifications, the network tooltip and context menus use acrylic (cached blur,
+flyout tint and deterministic fine noise). No live blur of other windows is
+performed, idle still copies 0 pixels, and high contrast uses no blur, tint or
+shadow. Focused windows get the accent 1 px stroke and elevation 3 shadow;
+inactive windows get elevation 1, the subtle stroke and a slight dim. The
+precomputed shadow cache uses 2,450 bytes at 125% (25,600 bytes reserved).
+Part C Stage 2 will switch shell, Editor and Settings to the approved UI font;
+Stage 1 keeps the current font paths unchanged.
 
 | Token | Dark | Light | High contrast | Use |
 | --- | --- | --- | --- | --- |

@@ -74,6 +74,14 @@ const TITLE_SCRATCH_H: usize = 32;
 const ICON_MASK_WORDS: usize = 16;
 const WALLPAPER_MAX_RUNS: usize = 10240;
 const WALLPAPER_ROW_W: usize = 1600;
+// Blur cache: one RGB565 cell per 20 px block of the wallpaper for each
+// pattern theme, built once per theme/wallpaper and sampled with bilinear
+// filtering for mica and acrylic. No live blur of other windows.
+const BLUR_STEP: i64 = 20;
+const BLUR_MAX_W: usize = 96;
+const BLUR_MAX_H: usize = 64;
+const BLUR_SEED: u32 = 0x4D34_5631;
+const ACTIVE_BLUR_RESERVED: usize = 2 * BLUR_MAX_W * BLUR_MAX_H * 2;
 
 #[path = "wallpaper_data.rs"]
 mod wallpaper_data;
@@ -188,6 +196,26 @@ impl Display {
         channel(r, self.r_size, self.r_shift)
             | channel(g, self.g_size, self.g_shift)
             | channel(b, self.b_size, self.b_shift)
+    }
+
+    fn unpack(&self, color: u32) -> u32 {
+        let channel = |size: u64, shift: u64| -> u32 {
+            if size == 0 {
+                return 0;
+            }
+            let bits = size.min(8);
+            let mask = (1u32 << bits) - 1;
+            let value = (color >> shift) & mask;
+            if bits < 8 {
+                (value * 255) / mask
+            } else {
+                value
+            }
+        };
+        let r = channel(self.r_size, self.r_shift);
+        let g = channel(self.g_size, self.g_shift);
+        let b = channel(self.b_size, self.b_shift);
+        (r << 16) | (g << 8) | b
     }
 
     fn write_pixel(&self, x: i64, y: i64, color: u32) {
@@ -570,6 +598,43 @@ fn current_theme() -> theme::Theme {
     settings().resolved_theme()
 }
 
+static mut ACTIVE_THEME: theme::Theme = theme::DARK;
+
+fn active_theme() -> &'static theme::Theme {
+    // SAFETY: single-threaded user process; refreshed on scale/settings change.
+    unsafe { &*core::ptr::addr_of!(ACTIVE_THEME) }
+}
+
+/// Recompute the scaled active theme once for settings/scale changes so the
+/// per-pixel compositor paths do not rebuild the token struct every pixel.
+fn refresh_active_theme() {
+    let scaled = settings().resolved_theme().scaled(scale::percent());
+    // SAFETY: single-threaded user process.
+    unsafe {
+        *core::ptr::addr_of_mut!(ACTIVE_THEME) = scaled;
+    }
+}
+
+/// Report and initialise the blur and 9-slice shadow caches for the active
+/// theme. High contrast logs a disabled blur cache and builds zero-alpha tiles.
+fn log_render_caches() {
+    let theme = active_theme();
+    let shadow_bytes = ui::surface::prepare_shadows(theme, radius_px());
+    put(b"FORGEFRAME: m4v1c compositor shadow-cache levels=4 bytes=");
+    put_u64(shadow_bytes as u64);
+    put(b" reserved=");
+    put_u64(ui::surface::shadow_cache_reserved() as u64);
+    put(b"\r\n");
+    let index = settings().theme;
+    if index == 2 || theme.name == "high-contrast" {
+        put(b"FORGEFRAME: m4v1c compositor blur-cache theme=high-contrast enabled=no bytes=0 reserved=");
+        put_u64(ACTIVE_BLUR_RESERVED as u64);
+        put(b"\r\n");
+    } else {
+        ensure_blur(if index == 1 { 1 } else { 0 }, display());
+    }
+}
+
 fn test_notify_enabled() -> bool {
     // SAFETY: single-threaded user process; set once from the spawn case.
     unsafe { *core::ptr::addr_of!(TEST_NOTIFY_ENABLED) }
@@ -663,8 +728,10 @@ fn apply_settings_state(next: settings_core::Settings, owner: u64) {
     unsafe {
         *core::ptr::addr_of_mut!(SETTINGS) = next;
     }
+    refresh_active_theme();
     refresh_shared_font();
     wallpaper_prepare(next.theme);
+    log_render_caches();
     let mut owners = [0u64; MAX_WINDOWS];
     let mut owner_count = 0usize;
     let count = *window_count();
@@ -1164,6 +1231,31 @@ fn add_damage(x: i64, y: i64, w: i64, h: i64) {
     *damage_count() = count;
 }
 
+/// Extra damage margin for the widest elevation shadow (offset + blur) plus
+/// anti-aliased corner pixels. Zero-alpha high contrast uses only the 3 px AA
+/// margin, so no shadow pixels are dirtied there.
+fn shadow_margin() -> i64 {
+    let theme = active_theme();
+    let mut margin = 3i64;
+    let mut index = 0usize;
+    while index < 4 {
+        let shadow = theme.elevations[index];
+        let extent = shadow.dy as i64 + shadow.blur as i64;
+        if extent + 3 > margin {
+            margin = extent + 3;
+        }
+        index += 1;
+    }
+    margin
+}
+
+/// Dirty a window rectangle including the shadow area outside it so window
+/// creation, moves, focus changes and flyout show/hide repaint shadows.
+fn add_window_damage(x: i64, y: i64, w: i64, h: i64) {
+    let margin = shadow_margin();
+    add_damage(x - margin, y - margin, w + 2 * margin, h + 2 * margin);
+}
+
 fn in_rounded(lx: i64, ly: i64, w: i64, h: i64) -> bool {
     in_rounded_r(lx, ly, w, h, radius_px())
 }
@@ -1249,6 +1341,181 @@ fn wallpaper_prepare(index: u64) {
     } else if index != 2 {
         wallpaper_build(0);
     }
+}
+
+#[derive(Clone, Copy)]
+struct BlurCache {
+    ready: bool,
+    theme_index: u64,
+    wallpaper: u32,
+    w: i64,
+    h: i64,
+    pixels: [u16; BLUR_MAX_W * BLUR_MAX_H],
+}
+
+impl BlurCache {
+    const EMPTY: Self = Self {
+        ready: false,
+        theme_index: 0,
+        wallpaper: 0,
+        w: 0,
+        h: 0,
+        pixels: [0; BLUR_MAX_W * BLUR_MAX_H],
+    };
+}
+
+/// Blur cache per pattern theme: 0 dark, 1 light. High contrast has none.
+static mut BLUR_CACHES: [BlurCache; 2] = [BlurCache::EMPTY, BlurCache::EMPTY];
+
+fn blur_cache(index: usize) -> &'static mut BlurCache {
+    // SAFETY: single-threaded user process; the cache is rebuilt only when the
+    // theme or wallpaper key changes and is read-only between builds.
+    unsafe { &mut *core::ptr::addr_of_mut!(BLUR_CACHES[index.min(1)]) }
+}
+
+fn pack_rgb565(r: u32, g: u32, b: u32) -> u16 {
+    (((r >> 3) & 0x1f) << 11 | ((g >> 2) & 0x3f) << 5 | ((b >> 3) & 0x1f)) as u16
+}
+
+fn unpack_rgb565(value: u16) -> u32 {
+    let r = ((value >> 11) & 0x1f) as u32;
+    let g = ((value >> 5) & 0x3f) as u32;
+    let b = (value & 0x1f) as u32;
+    let r = (r << 3) | (r >> 2);
+    let g = (g << 2) | (g >> 4);
+    let b = (b << 3) | (b >> 2);
+    (r << 16) | (g << 8) | b
+}
+
+/// Build the blurred wallpaper cache for `index` once per theme and wallpaper
+/// selection. Every cell averages a 3x3 sample grid of the rendered wallpaper.
+fn ensure_blur(index: usize, screen: &Display) {
+    let current = settings();
+    let cache = blur_cache(index);
+    if cache.ready
+        && cache.theme_index == index as u64
+        && cache.wallpaper == current.wallpaper
+    {
+        return;
+    }
+    let cw = ((screen.width + BLUR_STEP - 1) / BLUR_STEP).clamp(1, BLUR_MAX_W as i64);
+    let ch = ((screen.height + BLUR_STEP - 1) / BLUR_STEP).clamp(1, BLUR_MAX_H as i64);
+    cache.w = cw;
+    cache.h = ch;
+    let mut cy = 0i64;
+    while cy < ch {
+        let sample_y = (cy * BLUR_STEP + BLUR_STEP / 2).min(screen.height - 1);
+        let mut cx = 0i64;
+        while cx < cw {
+            let sample_x = (cx * BLUR_STEP + BLUR_STEP / 2).min(screen.width - 1);
+            let mut sr = 0u32;
+            let mut sg = 0u32;
+            let mut sb = 0u32;
+            let mut sy = -1i64;
+            while sy <= 1 {
+                let py = (sample_y + sy * 8).clamp(0, screen.height - 1);
+                let mut sx = -1i64;
+                while sx <= 1 {
+                    let px = (sample_x + sx * 8).clamp(0, screen.width - 1);
+                    let rgb = screen.unpack(wallpaper_pixel(screen, px, py));
+                    sr += (rgb >> 16) & 0xff;
+                    sg += (rgb >> 8) & 0xff;
+                    sb += rgb & 0xff;
+                    sx += 1;
+                }
+                sy += 1;
+            }
+            cache.pixels[cy as usize * BLUR_MAX_W + cx as usize] =
+                pack_rgb565(sr / 9, sg / 9, sb / 9);
+            cx += 1;
+        }
+        cy += 1;
+    }
+    cache.theme_index = index as u64;
+    cache.wallpaper = current.wallpaper;
+    cache.ready = true;
+    let theme_name: &[u8] = if index == 1 { b"light" } else { b"dark" };
+    put(b"FORGEFRAME: m4v1c compositor blur-cache theme=");
+    put(theme_name);
+    put(b" cells=");
+    put_i64(cw);
+    put(b"x");
+    put_i64(ch);
+    put(b" bytes=");
+    put_u64((cw * ch * 2) as u64);
+    put(b" reserved=");
+    put_u64(ACTIVE_BLUR_RESERVED as u64);
+    put(b" builds=1\r\n");
+}
+
+/// Bilinear sample of the cached blurred wallpaper in RGB, with no tint.
+fn blur_sample(index: usize, screen: &Display, px: i64, py: i64) -> u32 {
+    ensure_blur(index, screen);
+    let cache = blur_cache(index);
+    if cache.w <= 0 || cache.h <= 0 {
+        return DESKTOP_COLOR;
+    }
+    let cw = cache.w;
+    let ch = cache.h;
+    let max_x = (screen.width - 1).max(1);
+    let max_y = (screen.height - 1).max(1);
+    let fx = (px.clamp(0, screen.width - 1) * (cw - 1) * 256) / max_x;
+    let fy = (py.clamp(0, screen.height - 1) * (ch - 1) * 256) / max_y;
+    let gx = (fx >> 8).clamp(0, cw - 1);
+    let gy = (fy >> 8).clamp(0, ch - 1);
+    let gx1 = (gx + 1).min(cw - 1);
+    let gy1 = (gy + 1).min(ch - 1);
+    let tx = fx & 255;
+    let ty = fy & 255;
+    let at = |ix: i64, iy: i64| -> u32 {
+        unpack_rgb565(cache.pixels[iy as usize * BLUR_MAX_W + ix as usize])
+    };
+    let c00 = at(gx, gy);
+    let c10 = at(gx1, gy);
+    let c01 = at(gx, gy1);
+    let c11 = at(gx1, gy1);
+    let mix = |a: u32, b: u32, c: u32, d: u32, ch: u32| -> u32 {
+        let top = (a >> ch) & 0xff;
+        let bot = (c >> ch) & 0xff;
+        let t = (top * (256 - tx as u32) + ((b >> ch) & 0xff) * tx as u32) >> 8;
+        let u = (bot * (256 - tx as u32) + ((d >> ch) & 0xff) * tx as u32) >> 8;
+        (t * (256 - ty as u32) + u * ty as u32) >> 8
+    };
+    let r = mix(c00, c10, c01, c11, 16);
+    let g = mix(c00, c10, c01, c11, 8);
+    let b = mix(c00, c10, c01, c11, 0);
+    (r << 16) | (g << 8) | b
+}
+
+fn perturb_rgb(color: u32, delta: i32) -> u32 {
+    let clamp = |v: u32| -> u32 { ((v as i32 + delta).clamp(0, 255)) as u32 };
+    let r = clamp((color >> 16) & 0xff);
+    let g = clamp((color >> 8) & 0xff);
+    let b = clamp(color & 0xff);
+    (r << 16) | (g << 8) | b
+}
+
+/// Mica window surface: cached blurred wallpaper tinted once with the theme
+/// layer colour. High contrast returns the opaque flat layer with no blur.
+fn mica_pixel(screen: &Display, theme: &theme::Theme, px: i64, py: i64) -> u32 {
+    let index = settings().theme;
+    if index == 2 || theme.name == "high-contrast" {
+        return theme.surface_layer;
+    }
+    let blurred = blur_sample(if index == 1 { 1 } else { 0 }, screen, px, py);
+    blend_rgb(theme.surface_layer, blurred, 196)
+}
+
+/// Acrylic flyout surface: cached blurred wallpaper plus flyout tint and a
+/// deterministic fine noise texture. High contrast returns flat black.
+fn acrylic_pixel(screen: &Display, theme: &theme::Theme, px: i64, py: i64) -> u32 {
+    let index = settings().theme;
+    if index == 2 || theme.name == "high-contrast" {
+        return theme.surface_flyout;
+    }
+    let blurred = blur_sample(if index == 1 { 1 } else { 0 }, screen, px, py);
+    let tinted = blend_rgb(theme.surface_flyout, blurred, 168);
+    perturb_rgb(tinted, ui::draw::noise(px, py, BLUR_SEED))
 }
 
 fn wallpaper_build(cache_index: usize) {
@@ -1546,6 +1813,21 @@ fn button_glyph(btn: u8, ux: i64, uy: i64) -> bool {
     }
 }
 
+/// Read one raw value from a shell shared buffer. Alpha 0xFF marks a
+/// transparent flyout pixel that the compositor fills with acrylic.
+fn shell_buffer_pixel(window: &Window, lx: i64, ly: i64) -> Option<u32> {
+    if lx < 0 || ly < 0 || lx >= window.w || ly >= window.h {
+        return None;
+    }
+    let offset = ((ly as u64) * (window.w as u64) + lx as u64) * 4;
+    if offset + 4 > window.buffer_size {
+        return None;
+    }
+    // SAFETY: the shell buffer is mapped for the whole window and the offset
+    // was checked against the validated size.
+    Some(unsafe { core::ptr::read_volatile((window.buffer_ptr + offset) as *const u32) })
+}
+
 fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
     let screen = display();
     let lx = px - window.x;
@@ -1559,38 +1841,31 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
         if window.flyout && !in_rounded_r(lx, ly, window.w, window.h, FLYOUT_RADIUS) {
             return wallpaper_pixel(screen, px, py);
         }
-        let offset = ((ly as u64) * (window.w as u64) + lx as u64) * 4;
-        if offset + 4 <= window.buffer_size {
-            // SAFETY: the shell buffer is mapped for the whole window and the
-            // offset was checked against the validated size.
-            let value = unsafe {
-                core::ptr::read_volatile((window.buffer_ptr + offset) as *const u32)
-            };
-            let r = ((value >> 16) & 0xff) as u8;
-            let g = ((value >> 8) & 0xff) as u8;
-            let b = (value & 0xff) as u8;
-            return screen.pack(r, g, b);
+        if let Some(value) = shell_buffer_pixel(window, lx, ly) {
+            return screen.pack(
+                ((value >> 16) & 0xff) as u8,
+                ((value >> 8) & 0xff) as u8,
+                (value & 0xff) as u8,
+            );
         }
         return wallpaper_pixel(screen, px, py);
     }
-    let radius = radius_px();
-    if !in_rounded_r(lx, ly, outer_w, outer_h, radius) {
-        return wallpaper_pixel(screen, px, py);
-    }
+    let theme = active_theme();
     let b = border_px();
     let th = title_h_px();
     let focused = is_focused(window);
-    let border_color = if focused {
-        current_theme().color_accent
-    } else {
-        current_theme().color_border
-    };
+    // The 1 px stroke and rounded anti-aliasing are composited over this
+    // surface in compose_base_pixel; the border band holds the flat layer.
     if lx < b || lx >= outer_w - b || ly < b || ly >= outer_h - b {
-        return pack_color(screen, border_color);
+        return pack_color(screen, theme.surface_layer);
     }
     if ly < b + th {
         let bw = button_w_px();
         let buttons_start = outer_w - b - 3 * bw;
+        let mut base = mica_pixel(screen, theme, px, py);
+        if ly == b + th - 1 {
+            base = blend_rgb(theme.stroke_subtle.rgb, base, theme.stroke_subtle.alpha);
+        }
         if lx >= buttons_start {
             let slot = ((lx - buttons_start) / bw).clamp(0, 2);
             let btn = match slot {
@@ -1601,11 +1876,11 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
             let (bx, by, bw, bh) = button_rect_local(window, btn);
             let (hovered, pressed) = button_state(window, btn);
             let fill = if pressed {
-                current_theme().color_pressed
+                theme.color_pressed
             } else if hovered {
-                current_theme().color_hover
+                theme.color_hover
             } else {
-                current_theme().color_title_bg
+                0
             };
             let ux = lx - bx;
             let uy = ly - by;
@@ -1614,18 +1889,21 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
             let gy = (bh - g) / 2;
             if ux >= gx && ux < gx + g && uy >= gy && uy < gy + g && button_glyph(btn, ux - gx, uy - gy) {
                 let ink = if focused || hovered || pressed {
-                    current_theme().color_title_text
+                    theme.color_title_text
                 } else {
-                    current_theme().color_text_muted
+                    theme.color_text_muted
                 };
                 return pack_color(screen, ink);
             }
-            return pack_color(screen, fill);
+            if fill != 0 {
+                return pack_color(screen, fill);
+            }
+            return pack_color(screen, base);
         }
         let ink = if focused {
-            current_theme().color_title_text
+            theme.color_title_text
         } else {
-            current_theme().color_text_muted
+            theme.color_text_muted
         };
         let icon_box = icon_size_px();
         let ix = b + scale::px(8);
@@ -1669,7 +1947,7 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
                 }
             }
         }
-        return pack_color(screen, current_theme().color_title_bg);
+        return pack_color(screen, base);
     }
     let cx = lx - b;
     let cy = ly - b - th;
@@ -1687,10 +1965,7 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
             return screen.pack(r, g, b);
         }
     }
-    if window.maximized {
-        return pack_color(screen, current_theme().color_surface);
-    }
-    pack_color(screen, border_color)
+    pack_color(screen, theme.surface_layer)
 }
 
 fn cursor_shape(lx: i64, ly: i64) -> bool {
@@ -1716,61 +1991,150 @@ fn cursor_pixel_at(lx: i64, ly: i64) -> Option<u32> {
 fn compose_base_pixel(px: i64, py: i64) -> u32 {
     let screen = display();
     let count = *window_count();
-    // Base layer: topmost app window, or the cached wallpaper when Win+D is active.
-    let mut base = wallpaper_pixel(screen, px, py);
+    let theme = active_theme();
+    let high_contrast = theme.name == "high-contrast";
+    // Internal colour is 0x00RRGGBB; pack once at the end.
+    let mut color = screen.unpack(wallpaper_pixel(screen, px, py));
     if !ui().desktop_shown {
-        let mut index = count;
-        while index != 0 {
-            index -= 1;
+        let radius = radius_px();
+        let stroke_w = theme.stroke_width.max(1);
+        let mut index = 0usize;
+        while index < count {
             let window = windows()[index];
             if !window.used || !window.visible || window.shell {
+                index += 1;
                 continue;
             }
-            if px >= window.x
-                && py >= window.y
-                && px < window.x + window.outer_w()
-                && py < window.y + window.outer_h()
-            {
-                let lx = px - window.x;
-                let ly = py - window.y;
-                if !in_rounded_r(lx, ly, window.outer_w(), window.outer_h(), radius_px()) {
-                    // Rounded-corner clip is transparent: keep looking at the
-                    // windows behind so their pixels are untouched.
-                    continue;
-                }
-                base = window_pixel(index, &window, px, py);
-                break;
-            }
-        }
-    }
-    // Shell taskbar stays above app windows; flyouts stay above the taskbar.
-    let mut pass = 0usize;
-    while pass < 2 {
-        let mut index = count;
-        while index != 0 {
-            index -= 1;
-            let window = windows()[index];
-            if !window.used || !window.visible || !window.shell {
-                continue;
-            }
-            if pass == 0 && window.flyout {
-                continue;
-            }
-            if pass == 1 && !window.flyout {
-                continue;
+            let outer_w = window.outer_w();
+            let outer_h = window.outer_h();
+            let focused = is_focused(&window);
+            // Focused windows use the dialog shadow; inactive windows the
+            // lighter raised shadow. High contrast tokens are zero alpha.
+            let elevation = if focused { 3 } else { 1 };
+            let shadow = ui::surface::shadow_alpha_at(
+                theme,
+                elevation,
+                px,
+                py,
+                window.x,
+                window.y,
+                outer_w,
+                outer_h,
+                radius,
+            );
+            if shadow != 0 {
+                color = blend_rgb(0x000000, color, shadow);
             }
             let lx = px - window.x;
             let ly = py - window.y;
-            if lx >= 0 && ly >= 0 && lx < window.w && ly < window.h {
-                if window.flyout && !in_rounded_r(lx, ly, window.w, window.h, FLYOUT_RADIUS) {
-                    continue;
+            if lx >= 0 && ly >= 0 && lx < outer_w && ly < outer_h {
+                let cov = ui::draw::rounded_coverage(lx, ly, outer_w, outer_h, radius);
+                if cov != 0 {
+                    let mut surface = screen.unpack(window_pixel(index, &window, px, py));
+                    // Inactive windows dim slightly; high contrast keeps full
+                    // contrast.
+                    if !focused && !high_contrast {
+                        surface = blend_rgb(0x000000, surface, 22);
+                    }
+                    let stroke_cov = ui::draw::stroke_coverage(lx, ly, outer_w, outer_h, radius, stroke_w);
+                    if stroke_cov != 0 {
+                        let (stroke_rgb, stroke_alpha) = if focused {
+                            if high_contrast {
+                                (0x00ff_ffffu32, 255u8)
+                            } else {
+                                (theme.color_accent, 255u8)
+                            }
+                        } else {
+                            (theme.stroke_subtle.rgb, theme.stroke_subtle.alpha)
+                        };
+                        if stroke_alpha != 0 {
+                            let alpha = ((stroke_alpha as u32 * stroke_cov + 8) / 16).min(255) as u8;
+                            surface = blend_rgb(stroke_rgb, surface, alpha);
+                        }
+                    }
+                    if cov >= 16 {
+                        color = surface;
+                    } else {
+                        let alpha = ((cov * 255 + 8) / 16).min(255) as u8;
+                        color = blend_rgb(surface, color, alpha);
+                    }
                 }
-                return window_pixel(index, &window, px, py);
+            }
+            index += 1;
+        }
+    }
+    // Shell taskbar (and any non-flyout shell surface) stays above apps.
+    let mut index = count;
+    while index != 0 {
+        index -= 1;
+        let window = windows()[index];
+        if !window.used || !window.visible || !window.shell || window.flyout {
+            continue;
+        }
+        let lx = px - window.x;
+        let ly = py - window.y;
+        if lx >= 0 && ly >= 0 && lx < window.w && ly < window.h {
+            if let Some(value) = shell_buffer_pixel(&window, lx, ly) {
+                color = value & 0x00ff_ffff;
+            }
+            break;
+        }
+    }
+    // Acrylic flyouts composite bottom-to-top with elevation 2 shadow,
+    // anti-aliased rounded corners, tint plus fine noise and a 1 px edge
+    // stroke. Shell content pixels stay opaque over the acrylic backdrop.
+    let flyout_radius = theme.radius_lg.max(1);
+    let stroke_w = theme.stroke_width.max(1);
+    index = 0;
+    while index < count {
+        let window = windows()[index];
+        if !window.used || !window.visible || !window.shell || !window.flyout {
+            index += 1;
+            continue;
+        }
+        let fx = window.x;
+        let fy = window.y;
+        let fw = window.w;
+        let fh = window.h;
+        let shadow = ui::surface::shadow_alpha_at(
+            theme,
+            2,
+            px,
+            py,
+            fx,
+            fy,
+            fw,
+            fh,
+            flyout_radius,
+        );
+        if shadow != 0 {
+            color = blend_rgb(0x000000, color, shadow);
+        }
+        let lx = px - fx;
+        let ly = py - fy;
+        let cov = ui::draw::rounded_coverage(lx, ly, fw, fh, flyout_radius);
+        if cov != 0 {
+            let mut surface = acrylic_pixel(screen, theme, px, py);
+            if let Some(value) = shell_buffer_pixel(&window, lx, ly) {
+                if (value >> 24) != 0xff {
+                    surface = value & 0x00ff_ffff;
+                }
+            }
+            let stroke_cov = ui::draw::stroke_coverage(lx, ly, fw, fh, flyout_radius, stroke_w);
+            if stroke_cov != 0 && theme.stroke_strong.alpha != 0 {
+                let alpha = ((theme.stroke_strong.alpha as u32 * stroke_cov + 8) / 16).min(255) as u8;
+                surface = blend_rgb(theme.stroke_strong.rgb, surface, alpha);
+            }
+            if cov >= 16 {
+                color = surface;
+            } else {
+                let alpha = ((cov * 255 + 8) / 16).min(255) as u8;
+                color = blend_rgb(surface, color, alpha);
             }
         }
-        pass += 1;
+        index += 1;
     }
-    base
+    pack_color(screen, color)
 }
 
 fn compose_pixel(px: i64, py: i64) -> u32 {
@@ -2421,7 +2785,7 @@ fn handle_create(message: &sys::Message) {
         mark_state_dirty();
     }
     if visible {
-        add_damage(cx, cy, outer_w, outer_h);
+        add_window_damage(cx, cy, outer_w, outer_h);
         present();
     }
     put(b"FORGEFRAME: m4a compositor window-create owner=");
@@ -2460,7 +2824,7 @@ fn handle_create(message: &sys::Message) {
 
 fn destroy_window_at(index: usize) -> Window {
     let window = windows()[index];
-    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
     let _ = sys::shm_unmap(window.buffer_ptr);
     let _ = sys::handle_close(window.buffer_handle);
     forget_window_state(window.owner, window.id);
@@ -2503,11 +2867,11 @@ fn handle_move(message: &sys::Message) {
         window.outer_h(),
     );
     if nx != window.x || ny != window.y {
-        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
         window.x = nx;
         window.y = ny;
         windows()[index] = window;
-        add_damage(nx, ny, window.outer_w(), window.outer_h());
+        add_window_damage(nx, ny, window.outer_w(), window.outer_h());
         present();
         put(b"FORGEFRAME: m4a compositor window-move owner=");
         put_u64(owner);
@@ -2548,14 +2912,14 @@ fn handle_resize(message: &sys::Message) {
         send_ack(owner, id, -1);
         return;
     }
-    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
     let (nx, ny) = clamp_position(window.x, window.y, outer_w, outer_h);
     window.x = nx;
     window.y = ny;
     window.w = w;
     window.h = h;
     windows()[index] = window;
-    add_damage(nx, ny, outer_w, outer_h);
+    add_window_damage(nx, ny, outer_w, outer_h);
     present();
     put(b"FORGEFRAME: m4a compositor window-resize owner=");
     put_u64(owner);
@@ -2579,7 +2943,7 @@ fn handle_raise(message: &sys::Message) {
     let count = *window_count();
     if index + 1 < count {
         let window = windows()[index];
-        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
         raise_window(index);
         present();
     }
@@ -2603,9 +2967,9 @@ fn handle_show(message: &sys::Message) {
     };
     let mut window = windows()[index];
     if window.visible != visible {
-        if !(window.shell && visible) {
-            add_damage(window.x, window.y, window.outer_w(), window.outer_h());
-        }
+        // Expand damage even for shell flyouts so their elevation shadow is
+        // painted/cleared outside the surface rectangle.
+        add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
         window.visible = visible;
         if visible {
             window.minimized = false;
@@ -3095,7 +3459,7 @@ fn handle_peer_gone(message: &sys::Message) {
     while index < *window_count() {
         let window = windows()[index];
         if window.used && window.owner == owner {
-            add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+            add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
             let _ = sys::shm_unmap(window.buffer_ptr);
             let _ = sys::handle_close(window.buffer_handle);
             forget_window_state(window.owner, window.id);
@@ -3282,7 +3646,7 @@ fn minimize_window(index: usize, source: &[u8]) {
         return;
     }
     clear_clipboard_grant();
-    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
     window.visible = false;
     window.minimized = true;
     windows()[index] = window;
@@ -3314,7 +3678,7 @@ fn toggle_maximize(index: usize, source: &[u8]) {
     if window.shell {
         return;
     }
-    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
     let action: &[u8];
     if window.maximized {
         window.maximized = false;
@@ -3336,7 +3700,7 @@ fn toggle_maximize(index: usize, source: &[u8]) {
         action = b"maximize";
     }
     windows()[index] = window;
-    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
     let (cx, cy) = {
         let state = ui();
         (state.cursor_x, state.cursor_y)
@@ -3497,7 +3861,7 @@ fn handle_right_click(x: i64, y: i64) -> bool {
     let clicked = windows()[index];
     let was_top = index + 1 == count;
     if !was_top {
-        add_damage(clicked.x, clicked.y, clicked.outer_w(), clicked.outer_h());
+        add_window_damage(clicked.x, clicked.y, clicked.outer_w(), clicked.outer_h());
         raise_window(index);
     }
     let top_index = count - 1;
@@ -3522,14 +3886,14 @@ fn handle_right_click(x: i64, y: i64) -> bool {
             release_focus_modifiers(old_owner, old_id);
             if let Some(old_index) = find_window(old_owner, old_id) {
                 let old = windows()[old_index];
-                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+                add_window_damage(old.x, old.y, old.outer_w(), old.outer_h());
             }
         }
         let state = ui();
         state.focused_valid = true;
         state.focused_owner = window.owner;
         state.focused_id = window.id;
-        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
         mark_state_dirty();
     }
     if focus_changed || !was_top {
@@ -3646,7 +4010,7 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
             let state = ui();
             if let Some(old_index) = find_window(old_owner, old_id) {
                 let old = windows()[old_index];
-                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+                add_window_damage(old.x, old.y, old.outer_w(), old.outer_h());
             }
             state.focused_valid = false;
             state.focused_owner = 0;
@@ -3661,7 +4025,7 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
     let clicked = windows()[index];
     let was_top = index + 1 == count;
     if !was_top {
-        add_damage(clicked.x, clicked.y, clicked.outer_w(), clicked.outer_h());
+        add_window_damage(clicked.x, clicked.y, clicked.outer_w(), clicked.outer_h());
         raise_window(index);
     }
     let top_index = count - 1;
@@ -3684,14 +4048,14 @@ fn handle_click(x: i64, y: i64, down: bool) -> bool {
             release_focus_modifiers(old_owner, old_id);
             if let Some(old_index) = find_window(old_owner, old_id) {
                 let old = windows()[old_index];
-                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+                add_window_damage(old.x, old.y, old.outer_w(), old.outer_h());
             }
         }
         let state = ui();
         state.focused_valid = true;
         state.focused_owner = window.owner;
         state.focused_id = window.id;
-        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
         mark_state_dirty();
     }
     let btn = button_at(&window, x, y);
@@ -3799,11 +4163,11 @@ fn handle_mouse_move(dx: i64, dy: i64) {
                     window.outer_h(),
                 );
                 if wx != window.x || wy != window.y {
-                    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+                    add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
                     window.x = wx;
                     window.y = wy;
                     windows()[index] = window;
-                    add_damage(wx, wy, window.outer_w(), window.outer_h());
+                    add_window_damage(wx, wy, window.outer_w(), window.outer_h());
                     put(b"FORGEFRAME: m4b compositor window-drag owner=");
                     put_u64(drag_owner);
                     put(b" id=");
@@ -3964,7 +4328,7 @@ fn cycle_focus(direction: i64) {
     if old_focused {
         release_focus_modifiers(old_owner, old_id);
     }
-    add_damage(target.x, target.y, target.outer_w(), target.outer_h());
+    add_window_damage(target.x, target.y, target.outer_w(), target.outer_h());
     if target_index + 1 < count {
         raise_window(target_index);
     }
@@ -3973,11 +4337,11 @@ fn cycle_focus(direction: i64) {
         if let Some(old_index) = find_window(old_owner, old_id) {
             let old = windows()[old_index];
             if old.owner != raised.owner || old.id != raised.id {
-                add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+                add_window_damage(old.x, old.y, old.outer_w(), old.outer_h());
             }
         }
     }
-    add_damage(raised.x, raised.y, raised.outer_w(), raised.outer_h());
+    add_window_damage(raised.x, raised.y, raised.outer_w(), raised.outer_h());
     let state = ui();
     state.focused_valid = true;
     state.focused_owner = raised.owner;
@@ -5046,14 +5410,14 @@ fn focus_window_index(index: usize) -> bool {
         release_focus_modifiers(old_owner, old_id);
         if let Some(old_index) = find_window(old_owner, old_id) {
             let old = windows()[old_index];
-            add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+            add_window_damage(old.x, old.y, old.outer_w(), old.outer_h());
         }
     }
     let state = ui();
     state.focused_valid = true;
     state.focused_owner = window.owner;
     state.focused_id = window.id;
-    add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
     true
 }
 
@@ -5070,7 +5434,7 @@ fn clear_focus() -> bool {
     release_focus_modifiers(old_owner, old_id);
     if let Some(old_index) = find_window(old_owner, old_id) {
         let old = windows()[old_index];
-        add_damage(old.x, old.y, old.outer_w(), old.outer_h());
+        add_window_damage(old.x, old.y, old.outer_w(), old.outer_h());
     }
     let state = ui();
     state.focused_valid = false;
@@ -5312,20 +5676,20 @@ fn handle_activate(message: &sys::Message) {
         return;
     }
     if !window.visible || window.minimized {
-        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
         window.visible = true;
         window.minimized = false;
         windows()[index] = window;
     }
     let count = *window_count();
     if index + 1 < count {
-        add_damage(window.x, window.y, window.outer_w(), window.outer_h());
+        add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
         raise_window(index);
     }
     let top_index = count - 1;
     focus_window_index(top_index);
     let top = windows()[top_index];
-    add_damage(top.x, top.y, top.outer_w(), top.outer_h());
+    add_window_damage(top.x, top.y, top.outer_w(), top.outer_h());
     present();
     mark_state_dirty();
     send_ack(sender, target_id, 0);
@@ -5514,7 +5878,9 @@ pub extern "C" fn user_main(case: u64) -> ! {
         *core::ptr::addr_of_mut!(SETTINGS) = loaded;
         *core::ptr::addr_of_mut!(SETTINGS_FROM_FILE) = from_file;
     }
+    refresh_active_theme();
     wallpaper_build(if loaded.theme == 1 { 1 } else { 0 });
+    log_render_caches();
     shared_font_load(ui::scale::percent());
     add_damage(0, 0, info.width as i64, info.height as i64);
     present();

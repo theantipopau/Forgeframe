@@ -6,6 +6,7 @@
 
 use super::draw::{Canvas, Color, Rect};
 use super::font::Font;
+use super::surface;
 use super::text;
 use super::scale;
 use super::theme::Theme;
@@ -798,8 +799,10 @@ impl ContextMenu {
             return;
         }
         let r = self.rect;
-        canvas.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.menu_fill());
-        canvas.stroke_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.menu_border());
+        // Layered context menu: 9-slice elevation-2 shadow, rounded AA fill
+        // with acrylic noise and a 1 px alpha edge stroke (opaque white in
+        // high contrast, no shadow or noise).
+        surface::draw_context_menu(canvas, theme, r);
         let scale = theme.font_scale_body;
         let old = canvas.clip();
         canvas.set_clip(r);
@@ -809,11 +812,13 @@ impl ContextMenu {
             let highlighted = (self.has_selection && self.selected == index)
                 || self.hover == Some(index);
             if highlighted && self.enabled[index] {
-                canvas.fill_rect(
-                    r.x + 1,
+                let inset = 2;
+                canvas.fill_rounded_rect(
+                    r.x + inset,
                     row_y + 1,
-                    (r.w - 2).max(1),
+                    (r.w - 2 * inset).max(1),
                     (self.row_h - 2).max(1),
+                    (theme.radius_sm - 1).max(0),
                     theme.menu_selection(),
                 );
             }

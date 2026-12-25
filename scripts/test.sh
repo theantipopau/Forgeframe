@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4V1 M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4V1 M4V1C M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -169,6 +169,7 @@ Gate names in run order:
   M4F-STRESS  tickless idle and input/wake stress
   ENABLERS    M4V visual enablers: PAT WC, clock/pacing, anon memory, resolution profiles
   M4V1        Shared read-only UI font, write probe and console fallback
+  M4V1C       Visual renderer, 9-slice shadows, mica/acrylic and idle
   M4I         Editor app
   M4J         desktop usability
   M4K         Settings app
@@ -2371,6 +2372,39 @@ done
 echo ""
 echo "M4V1 GATE: PASS (FFFONT2 parser, 25 malformed fixtures and four per-scale blobs; compositor builds one shared read-only object for the active scale (100%=307,975 bytes/76 pages), unmaps its writable map and seals it with shm_seal_ro (seal=ok); shell, Files, Editor and Settings map it read-only and log source=shm-ro; Files and m4v1-probe render the same text (bin docs system) from the same object with anti-aliased pixels; a writable shm_map of the font handle is refused with -3; system-wide font memory 311,296 bytes shared vs 2,093,056 bytes per app before; /disk/bin/m4v1-probe write to the read-only mapping faults with user-write-denied and kills only the probe while Terminal keeps running commands; missing font logs ui-font-missing and invalid font logs font2-bad-magic/ui-font-invalid, both fall back to console-font; Files /disk has bin, docs, system)"
 echo "M4V1: PASS (shared read-only UI font build, parser, scales, probe and fallback)"
+echo ""
+
+# @@GATE: M4V1C
+# M4V-1 Part C Stage 1: premultiplied AA renderer, 1 px alpha strokes,
+# gradients, 9-slice shadows, mica/acrylic backgrounds, surface tokens and
+# idle zero-copy pixel checks in dark, light and high contrast.
+echo ""
+echo "== M4V-1 Part C gate: build user programs and desktop image =="
+if ! ./scripts/build-user.sh; then
+    echo "M4V1C GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4V1C GATE: FAIL (desktop image build)"
+    exit 1
+fi
+echo ""
+echo "== M4V-1 Part C gate: settled pixel checks at 1920x1080 125% =="
+python -u scripts/m4v1c_test.py \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --log-prefix "$RUN_DIR/m4v1c-gate" \
+    --png-prefix "$RUN_DIR/screenshots/m4v1c-gate" \
+    --capture "$RUN_DIR/screenshots/m4v1c-gate/files-dark.png" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4V1C GATE: FAIL (see $RUN_DIR/m4v1c-gate-*.log and $RUN_DIR/screenshots/m4v1c-gate/)"
+    exit 1
+fi
+echo ""
+echo "M4V1C GATE: PASS (premultiplied AA renderer, 1 px alpha strokes, gradients, four precomputed 9-slice shadow levels, mica window title bars and acrylic Start flyouts with fine noise in dark/light, high contrast with no blur/tint/shadow, focused accent stroke and stronger shadow, taskbar surface layers, idle copies 0 pixels, ELF headroom and cache bytes reported)"
+echo "M4V1C: PASS (visual renderer, shadows, mica/acrylic and idle)"
 echo ""
 
 # @@GATE: M4H

@@ -11,6 +11,7 @@ pub mod draw;
 pub mod font;
 pub mod icons;
 pub mod scale;
+pub mod surface;
 pub mod text;
 pub mod theme;
 pub mod ui_font;

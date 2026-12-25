@@ -5170,7 +5170,16 @@ fn draw_cmd_button(
         theme.color_text_muted
     };
     canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, theme.radius_md, fill);
-    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, theme.radius_md, theme.color_border);
+    canvas.stroke_rounded_rect_alpha(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        theme.radius_md,
+        theme.stroke_subtle.rgb,
+        theme.stroke_subtle.alpha,
+        theme.stroke_width.max(1),
+    );
     let body_scale = theme.font_scale_body;
     let icon_px = p(16);
     let gap = p(2);
@@ -5194,7 +5203,7 @@ fn draw_cmd_button(
 }
 
 fn draw_toolbar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(0, 0, win_w(), p(38), theme.color_bg);
+    canvas.fill_rect(0, 0, win_w(), p(38), theme.surface_layer);
     let body_scale = theme.font_scale_body;
     draw_button(canvas, font, theme, state, BTN_BACK, back_rect(), b"<", back_enabled());
     draw_button(
@@ -5218,15 +5227,17 @@ fn draw_toolbar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
             crumb.w,
             crumb.h,
             theme.radius_sm,
-            theme.color_field_bg,
+            theme.surface_card,
         );
-        canvas.stroke_rounded_rect(
+        canvas.stroke_rounded_rect_alpha(
             crumb.x,
             crumb.y,
             crumb.w,
             crumb.h,
             theme.radius_sm,
-            theme.color_border,
+            theme.stroke_subtle.rgb,
+            theme.stroke_subtle.alpha,
+            theme.stroke_width.max(1),
         );
         let clip = Rect::new(crumb.x + p(6), crumb.y, crumb.w - p(12), crumb.h);
         text::draw_text_clipped(
@@ -5244,7 +5255,7 @@ fn draw_toolbar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
 }
 
 fn draw_actions(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(0, p(38), win_w(), p(36), theme.color_bg);
+    canvas.fill_rect(0, p(38), win_w(), p(36), theme.surface_layer);
     let recycle = is_recycle_path(state.path.as_slice());
     if recycle {
         draw_cmd_button(
@@ -5364,13 +5375,15 @@ fn draw_side_item(
             theme.color_selection,
         );
     } else {
-        canvas.stroke_rounded_rect(
+        canvas.stroke_rounded_rect_alpha(
             rect.x,
             rect.y,
             rect.w,
             rect.h,
             theme.radius_sm,
-            theme.color_border,
+            theme.stroke_subtle.rgb,
+            theme.stroke_subtle.alpha,
+            theme.stroke_width.max(1),
         );
     }
     let color = if selected {
@@ -5415,23 +5428,17 @@ fn draw_side_item(
 }
 
 fn draw_sidebar(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(p(4), p(70), p(108), p(272), theme.color_bg);
+    canvas.fill_rect(p(4), p(70), p(108), p(272), theme.surface_layer);
     let panel = Rect::new(p(8), p(74), p(96), p(264));
-    canvas.fill_rounded_rect(
-        panel.x,
-        panel.y,
-        panel.w,
-        panel.h,
+    ui::surface::draw_surface(
+        canvas,
+        theme,
+        panel,
         theme.radius_md,
-        theme.color_surface,
-    );
-    canvas.stroke_rounded_rect(
-        panel.x,
-        panel.y,
-        panel.w,
-        panel.h,
-        theme.radius_md,
-        theme.color_border,
+        theme.surface_card,
+        theme.stroke_subtle,
+        1,
+        false,
     );
     text::draw_text(
         canvas,
@@ -5574,15 +5581,24 @@ fn size_text(size: u64, out: &mut [u8]) -> usize {
 
 fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
     let body_scale = theme.font_scale_body;
-    canvas.fill_rect(p(108), p(70), p(400), p(272), theme.color_bg);
-    canvas.fill_rect(list_x(), list_y(), list_w(), list_h(), theme.color_list_bg);
-    canvas.stroke_rect(list_x(), list_y(), list_w(), list_h(), theme.color_border);
+    canvas.fill_rect(p(108), p(70), p(400), p(272), theme.surface_layer);
+    let list = Rect::new(list_x(), list_y(), list_w(), list_h());
+    ui::surface::draw_shadow(canvas, theme, list, theme.radius_sm, 1);
+    canvas.fill_rounded_rect_aa(
+        list.x,
+        list.y,
+        list.w,
+        list.h,
+        theme.radius_sm,
+        theme.surface_card,
+        255,
+    );
     canvas.fill_rect(
-        list_x() + p(1),
-        list_y() + p(1),
-        list_w() - p(2),
-        header_h() - p(1),
-        theme.color_surface_alt,
+        list_x() + p(2),
+        list_y() + p(2),
+        list_w() - p(4),
+        (header_h() - p(2)).max(1),
+        theme.surface_layer,
     );
     let header_y = list_y() + (header_h() - text::line_height(body_scale)) / 2;
     if state.view_mode == 0 {
@@ -5594,7 +5610,24 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
     } else {
         text::draw_text(canvas, font, p(136), header_y, b"Name", body_scale, theme.color_text_muted);
     }
-    canvas.fill_rect(list_x() + p(1), list_y() + header_h(), list_w() - p(2), p(1), theme.color_border);
+    canvas.fill_rect_alpha(
+        list_x() + p(2),
+        list_y() + header_h(),
+        list_w() - p(4),
+        p(1),
+        theme.stroke_subtle.rgb,
+        theme.stroke_subtle.alpha,
+    );
+    canvas.stroke_rounded_rect_alpha(
+        list.x,
+        list.y,
+        list.w,
+        list.h,
+        theme.radius_sm,
+        theme.stroke_subtle.rgb,
+        theme.stroke_subtle.alpha,
+        theme.stroke_width.max(1),
+    );
 
     let query = state.search_field.text.as_bytes();
     let mut row = 0usize;
@@ -5692,7 +5725,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
 }
 
 fn draw_status(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(p(4), p(340), p(504), p(40), theme.color_bg);
+    canvas.fill_rect(p(4), p(340), p(504), p(40), theme.surface_layer);
     let status = status_rect();
     canvas.fill_rounded_rect(
         status.x,
@@ -5700,15 +5733,17 @@ fn draw_status(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
         status.w,
         status.h,
         theme.radius_sm,
-        theme.color_surface,
+        theme.surface_card,
     );
-    canvas.stroke_rounded_rect(
+    canvas.stroke_rounded_rect_alpha(
         status.x,
         status.y,
         status.w,
         status.h,
         theme.radius_sm,
-        theme.color_border,
+        theme.stroke_subtle.rgb,
+        theme.stroke_subtle.alpha,
+        theme.stroke_width.max(1),
     );
     let body_scale = theme.font_scale_body;
     let ty = text_y(status, body_scale);
@@ -6043,7 +6078,7 @@ fn draw_modal(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
 }
 
 fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.clear(theme.color_bg);
+    canvas.clear(theme.surface_layer);
     draw_toolbar(canvas, font, theme, state);
     draw_actions(canvas, font, theme, state);
     draw_sidebar(canvas, font, theme, state);

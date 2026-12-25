@@ -886,9 +886,9 @@ fn tooltip_surface() -> Surface {
 }
 
 fn draw_tooltip(canvas: &mut Canvas) {
-    let surf = tooltip_surface();
-    canvas.fill_rounded_rect(0, 0, surf.w, surf.h, th().radius_md, th().color_surface);
-    canvas.stroke_rounded_rect(0, 0, surf.w, surf.h, th().radius_md, th().color_border);
+    // Transparent sentinel: the compositor draws the acrylic backdrop, rounded
+    // corners, edge stroke and flyout shadow behind this content.
+    canvas.clear(0xFF00_0000);
     draw_text_at(canvas, p(10), p(7), NET_NAME, th().font_scale_body, th().color_text);
     draw_text_at(
         canvas,
@@ -926,8 +926,8 @@ fn hide_tooltip(reason: &[u8]) {
 
 fn draw_qs_network(canvas: &mut Canvas) {
     let rect = qs_tile_rect(0);
-    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_list_bg);
-    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().surface_card);
+    stroke_subtle_rounded(canvas, rect, th().radius_md);
     draw_icon(canvas, network_icon_kind(), rect.x + p(12), rect.y + p(12), 24, th().color_button_text, false);
     draw_text_at(canvas, rect.x + p(44), rect.y + p(12), NET_NAME, th().font_scale_body, th().color_button_text);
     draw_text_at(
@@ -1452,6 +1452,21 @@ fn with_canvas<F: FnOnce(&mut Canvas)>(surface_id: u8, func: F) {
 // Drawing helpers
 // ---------------------------------------------------------------------------
 
+/// Draw a 1 px theme stroke token over an already filled opaque surface.
+fn stroke_subtle_rounded(canvas: &mut Canvas, rect: Rect, radius: i64) {
+    let stroke = th().stroke_subtle;
+    canvas.stroke_rounded_rect_alpha(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        radius,
+        stroke.rgb,
+        stroke.alpha,
+        th().stroke_width.max(1),
+    );
+}
+
 fn draw_focus_ring(canvas: &mut Canvas, rect: Rect, radius: i64) {
     let width = th().focus_width.max(1);
     let mut inset = 0i64;
@@ -1915,7 +1930,7 @@ fn button_fill(hovered: bool, pressed: bool, open: bool) -> u32 {
     } else if hovered || open {
         th().color_hover
     } else {
-        th().color_surface
+        th().surface_card
     }
 }
 
@@ -1935,8 +1950,9 @@ fn is_pressed(surface_id: u8, ctrl: i32) -> bool {
 
 fn draw_taskbar(canvas: &mut Canvas) {
     let s = taskbar_surface();
-    canvas.fill_rect(0, 0, s.w, s.h, th().color_surface);
-    canvas.fill_rect(0, 0, s.w, p(1), th().color_border);
+    canvas.fill_rect(0, 0, s.w, s.h, th().surface_layer);
+    let hairline = th().stroke_subtle;
+    canvas.fill_rect_alpha(0, 0, s.w, p(1), hairline.rgb, hairline.alpha);
     let open = st().open;
 
     // Start button.
@@ -1973,7 +1989,7 @@ fn draw_taskbar(canvas: &mut Canvas) {
     } else if search_hover {
         th().color_hover
     } else {
-        th().color_surface_alt
+        th().surface_card
     };
     let search_text = if search_hover || search_pressed {
         th().color_text
@@ -1981,7 +1997,7 @@ fn draw_taskbar(canvas: &mut Canvas) {
         th().color_text_muted
     };
     canvas.fill_rounded_rect(search.x, search.y, search.w, search.h, th().radius_lg, search_fill);
-    canvas.stroke_rounded_rect(search.x, search.y, search.w, search.h, th().radius_lg, th().color_border);
+    stroke_subtle_rounded(canvas, search, th().radius_lg);
     draw_icon(canvas, 8, search.x + p(8), search.y + p(8), 16, search_text, false);
     draw_text_at(canvas, search.x + p(32), search.y + p(8), b"Search", th().font_scale_body, search_text);
 
@@ -2324,20 +2340,20 @@ fn start_focus_visible_rows() {
 }
 
 fn draw_start(canvas: &mut Canvas) {
-    let s_copy = start_surface();
-    canvas.fill_rounded_rect(0, 0, s_copy.w, s_copy.h, th().radius_lg, th().color_surface);
-    canvas.stroke_rounded_rect(0, 0, s_copy.w, s_copy.h, th().radius_lg, th().color_border);
+    // Transparent sentinel: the compositor draws the acrylic backdrop, rounded
+    // corners, edge stroke and flyout shadow behind this content.
+    canvas.clear(0xFF00_0000);
     let state = st();
     let query_len = state.query_len as usize;
     let start_focus = state.start_focus;
 
     // Search field.
     let field = start_search_rect();
-    canvas.fill_rounded_rect(field.x, field.y, field.w, field.h, th().radius_sm, th().color_field_bg);
+    canvas.fill_rounded_rect(field.x, field.y, field.w, field.h, th().radius_sm, th().surface_card);
     if start_focus == FOCUS_SEARCH {
         draw_focus_ring(canvas, field, th().radius_sm);
     } else {
-        canvas.stroke_rounded_rect(field.x, field.y, field.w, field.h, th().radius_sm, th().color_border);
+        stroke_subtle_rounded(canvas, field, th().radius_sm);
     }
     if query_len == 0 {
         let old = canvas.clip();
@@ -2376,16 +2392,15 @@ fn draw_start(canvas: &mut Canvas) {
             let ctrl = CTRL_PINNED_BASE + i as i32;
             let hovered = is_hover(SURF_START, ctrl);
             let pressed = is_pressed(SURF_START, ctrl);
-            if hovered || pressed {
-                canvas.fill_rounded_rect(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    th().radius_md,
-                    if pressed { th().color_pressed } else { th().color_hover },
-                );
-            }
+            let fill = if pressed {
+                th().color_pressed
+            } else if hovered {
+                th().color_hover
+            } else {
+                th().surface_card
+            };
+            canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
+            stroke_subtle_rounded(canvas, rect, th().radius_md);
             draw_icon(canvas, PINNED[i].icon, rect.x + p(24), rect.y + p(8), 32, th().color_text, false);
             draw_text_centered(canvas, rect, PINNED[i].label, p(48), th().color_text);
             if start_focus == ctrl {
@@ -2408,12 +2423,10 @@ fn draw_start(canvas: &mut Canvas) {
                 } else if hovered {
                     th().color_hover
                 } else {
-                    th().color_list_bg
+                    th().surface_card
                 };
                 canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
-                if !hovered && !pressed {
-                    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, th().color_border);
-                }
+                stroke_subtle_rounded(canvas, rect, th().radius_sm);
                 let app_idx = state.recent[r] as usize;
                 draw_icon(canvas, PINNED[app_idx].icon, rect.x + p(8), rect.y + p(8), 24, th().color_text, false);
                 draw_text_clipped(canvas, rect.x + p(40), rect.y + p(12), PINNED[app_idx].label, th().color_text, rect);
@@ -2438,12 +2451,10 @@ fn draw_start(canvas: &mut Canvas) {
                 } else if hovered {
                     th().color_hover
                 } else {
-                    th().color_list_bg
+                    th().surface_card
                 };
                 canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
-                if !hovered && !pressed {
-                    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, th().color_border);
-                }
+                stroke_subtle_rounded(canvas, rect, th().radius_sm);
                 let app_idx = state.results[i] as usize;
                 draw_icon(canvas, PINNED[app_idx].icon, rect.x + p(8), rect.y + p(8), 24, th().color_text, false);
                 draw_text_clipped(canvas, rect.x + p(40), rect.y + p(12), PINNED[app_idx].label, th().color_text, rect);
@@ -2485,9 +2496,9 @@ fn qs_control_rect(ctrl: i32) -> Rect {
 }
 
 fn draw_qs(canvas: &mut Canvas) {
-    let surf = qs_surface();
-    canvas.fill_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_surface);
-    canvas.stroke_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_border);
+    // Transparent sentinel: the compositor draws the acrylic backdrop, rounded
+    // corners, edge stroke and flyout shadow behind this content.
+    canvas.clear(0xFF00_0000);
     draw_text_at(canvas, p(16), p(16), b"Quick Settings", th().font_scale_body, th().color_text);
     let s = st();
     // M4K: Settings link in the header.
@@ -2500,10 +2511,10 @@ fn draw_qs(canvas: &mut Canvas) {
         } else if hovered {
             th().color_hover
         } else {
-            th().color_button
+            th().surface_card
         };
         canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
-        canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+        stroke_subtle_rounded(canvas, rect, th().radius_md);
         let text_color = if pressed { th().color_button_text } else { th().color_button_text };
         let label = b"Settings";
         let text_w = font::text_width(font(), label, th().font_scale_body);
@@ -2581,7 +2592,7 @@ fn draw_qs_tile(
     } else if on {
         th().color_accent
     } else {
-        th().color_button
+        th().surface_card
     };
     let fg = if disabled {
         th().color_text_muted
@@ -2593,8 +2604,20 @@ fn draw_qs_tile(
         th().color_button_text
     };
     canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
-    if !disabled && !on && !pressed && !hovered {
-        canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+    if hovered && !disabled {
+        let strong = th().stroke_strong;
+        canvas.stroke_rounded_rect_alpha(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            th().radius_md,
+            strong.rgb,
+            strong.alpha,
+            th().stroke_width.max(1),
+        );
+    } else {
+        stroke_subtle_rounded(canvas, rect, th().radius_md);
     }
     draw_icon(canvas, icon, rect.x + p(12), rect.y + p(12), 24, fg, disabled);
     draw_text_at(canvas, rect.x + p(44), rect.y + p(12), label, th().font_scale_body, fg);
@@ -2603,8 +2626,8 @@ fn draw_qs_tile(
 
 fn draw_qs_status(canvas: &mut Canvas, index: usize, label: &[u8], status: &[u8], icon: u8) {
     let rect = qs_tile_rect(index);
-    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_list_bg);
-    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().surface_card);
+    stroke_subtle_rounded(canvas, rect, th().radius_md);
     draw_icon(canvas, icon, rect.x + p(12), rect.y + p(12), 24, th().color_button_text, false);
     draw_text_at(canvas, rect.x + p(44), rect.y + p(12), label, th().font_scale_body, th().color_button_text);
     draw_text_at(canvas, rect.x + p(44), rect.y + p(32), status, th().font_scale_body, th().color_text_muted);
@@ -2649,9 +2672,9 @@ fn notif_control_rect(ctrl: i32) -> Rect {
 }
 
 fn draw_notif(canvas: &mut Canvas) {
-    let surf = notif_surface();
-    canvas.fill_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_surface);
-    canvas.stroke_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_border);
+    // Transparent sentinel: the compositor draws the acrylic backdrop, rounded
+    // corners, edge stroke and flyout shadow behind this content.
+    canvas.clear(0xFF00_0000);
     let clock = clock_now();
     let mut time = [0u8; 5];
     fmt_time(&clock, &mut time);
@@ -2715,11 +2738,11 @@ fn draw_notif(canvas: &mut Canvas) {
         } else if hovered {
             th().color_hover
         } else {
-            th().color_button
+            th().surface_card
         };
         canvas.fill_rounded_rect(clear.x, clear.y, clear.w, clear.h, th().radius_sm, fill);
         if !hovered && !pressed {
-            canvas.stroke_rounded_rect(clear.x, clear.y, clear.w, clear.h, th().radius_sm, th().color_border);
+            stroke_subtle_rounded(canvas, clear, th().radius_sm);
         }
         draw_text_at(canvas, clear.x + p(8), clear.y + p(4), b"Clear all", th().font_scale_body, th().color_button_text);
         if s.notif_focus == CTRL_NOTIF_CLEAR {
@@ -2740,11 +2763,11 @@ fn draw_notif(canvas: &mut Canvas) {
             } else if hovered {
                 th().color_hover
             } else {
-                th().color_list_bg
+                th().surface_card
             };
             canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
             if !hovered && !pressed {
-                canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, th().color_border);
+                stroke_subtle_rounded(canvas, rect, th().radius_sm);
             }
             let n = s.notifs[idx];
             draw_text_clipped(canvas, rect.x + p(8), rect.y + p(4), &n.title[..n.title_len as usize], th().color_text, rect);
@@ -4608,7 +4631,7 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         tip_y,
         tip_w,
         tip_h,
-        sys::MSG_FLAG_SHELL | sys::MSG_FLAG_INITIAL_HIDDEN,
+        sys::MSG_FLAG_SHELL | sys::MSG_FLAG_SHELL_FLYOUT | sys::MSG_FLAG_INITIAL_HIDDEN,
     ) {
         sys::exit(2);
     }
