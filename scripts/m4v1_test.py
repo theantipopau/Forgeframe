@@ -4,14 +4,15 @@
 Modes:
   valid    Desktop image with desktop-disk staged with the per-scale FFFONT2
            files. Requires the compositor to build one shared-memory object for
-           the current scale (writable mapping unmapped, seal=pending), passes
-           the handle to shell, Files, Editor and Settings (each logs
-           source=shm-ro and maps it read-only), opens shell, Files, Editor,
-           Settings and Terminal, checks two apps render anti-aliased text from
-           the same object, reports system-wide font memory, runs
-           /disk/bin/m4v1-probe through Terminal and requires its write to the
-           read-only mapping to fault (user-write-denied) while the other apps
-           keep working.
+           the current scale (writable mapping unmapped, sealed with
+           shm_seal_ro, seal=ok), passes the handle to shell, Files, Editor
+           and Settings (each logs source=shm-ro and maps it read-only), opens
+           shell, Files, Editor, Settings and Terminal, checks two apps render
+           anti-aliased text from the same object, reports system-wide font
+           memory, requires a writable shm_map of the font handle to be refused
+           with -3, runs /disk/bin/m4v1-probe through Terminal and requires its
+           write to the read-only mapping to fault (user-write-denied) while
+           the other apps keep working.
   missing  Same staging without any forgeframe-sans font file. Requires the
            compositor and apps to log status=fallback reason=ui-font-missing
            source=console-font and a working console-font Files window.
@@ -37,6 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
+import evidence  # noqa: E402
 import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
 import m4c_test as m4c  # noqa: E402
@@ -44,7 +46,7 @@ import m4e_test as m4e  # noqa: E402
 import m4i_test as m4i  # noqa: E402
 
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
-STAGE_DIR = os.path.join(ROOT, "build", "user", "desktop-disk")
+STAGE_DIR = evidence.staging_dir("desktop-disk")
 SCRATCH_BYTES = 64 * 1024 * 1024
 MANIFEST = os.path.join(ROOT, "build", "generated", "ui_font.txt")
 SCALES_MANIFEST = os.path.join(ROOT, "build", "generated", "ui_font-scales.txt")
@@ -272,7 +274,7 @@ def main() -> int:
                 driver,
                 rf"FORGEFRAME: m4v1 compositor ui-font path={re.escape(font_path(scale))} scale={scale} "
                 rf"status=ok reason=ok source=shm bytes={font_bytes} atlases={font_atlases} "
-                rf"glyphs={font_glyphs} pages={font_pages} shm-handle=\d+ seal=pending "
+                rf"glyphs={font_glyphs} pages={font_pages} shm-handle=\d+ seal=ok "
                 rf"writable-map=unmapped load-us=[0-9]+",
                 30.0,
             )
@@ -398,6 +400,17 @@ def main() -> int:
                 offset,
                 'FORGEFRAME: m4v1 probe rendered text="bin docs system" status=ok source=shm-ro',
                 15.0,
+            )
+            wait_regex(
+                driver,
+                rf"FORGEFRAME: m4v1 probe writable-map handle=\d+ ret=-3\r?\n",
+                10.0,
+            )
+            wait_regex(
+                driver,
+                rf"FORGEFRAME: m4a shm map refused pid={probe_pid} handle=\d+ object={font_object} "
+                rf"reason=sealed ret=-3",
+                10.0,
             )
             if args.capture and not args.no_pixel_check:
                 time.sleep(0.3)

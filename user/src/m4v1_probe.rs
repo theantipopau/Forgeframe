@@ -181,6 +181,19 @@ pub extern "C" fn user_main() -> ! {
         put(b" scale=");
         put_i64(info.scale);
         put(b"\r\n");
+        // The compositor seals the shared font before passing its handle. A
+        // writable map of that sealed object must be refused with -3.
+        let handle = ui_font_loader::mapping_handle();
+        let writable = sys::shm_map(handle);
+        put(b"FORGEFRAME: m4v1 probe writable-map handle=");
+        put_u64(handle);
+        put(b" ret=");
+        put_i64(writable);
+        put(b"\r\n");
+        if writable > 0 {
+            let _ = sys::shm_unmap(writable as u64);
+            sys::exit(8);
+        }
         // Wait for a click inside the probe window, then write to the mapping.
         loop {
             let mut message = sys::Message::EMPTY;

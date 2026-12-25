@@ -81,6 +81,11 @@ pub fn mapping_base() -> u64 {
     unsafe { (*core::ptr::addr_of!(SHARED)).base }
 }
 
+pub fn mapping_handle() -> u64 {
+    // SAFETY: single-threaded user process.
+    unsafe { (*core::ptr::addr_of!(SHARED)).handle }
+}
+
 pub fn is_ready() -> bool {
     // SAFETY: single-threaded user process.
     unsafe { (*core::ptr::addr_of!(SHARED)).active }
@@ -96,6 +101,7 @@ fn reason_for_code(code: u64) -> &'static str {
         6 => "ui-font-read-failed",
         7 => "ui-font-invalid",
         8 => "ui-font-unmap-failed",
+        9 => "ui-font-seal-failed",
         _ => "font-handle-missing",
     }
 }

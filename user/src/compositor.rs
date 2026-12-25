@@ -2196,6 +2196,18 @@ fn shared_font_load(scale: i64) -> bool {
             start_ns,
         );
     }
+    if sys::shm_seal_ro(handle) != 0 {
+        let _ = sys::handle_close(handle);
+        return font_fail(
+            path,
+            scale,
+            generation,
+            "ui-font-seal-failed",
+            9,
+            size,
+            start_ns,
+        );
+    }
     *shared_font_mut() = SharedFont {
         valid: true,
         handle,
@@ -2207,9 +2219,6 @@ fn shared_font_load(scale: i64) -> bool {
         generation,
         reason_code: 0,
     };
-    // Seal hooks: Agent 1's shm_seal_ro (syscall 47) is not in the kernel yet,
-    // so the object stays unsealed and the log says seal=pending. When the
-    // syscall lands, call it on `handle` here before any pass and log seal=ok.
     put(b"FORGEFRAME: m4v1 compositor ui-font path=");
     put(path);
     put(b" scale=");
@@ -2225,7 +2234,7 @@ fn shared_font_load(scale: i64) -> bool {
     put_u64(pages);
     put(b" shm-handle=");
     put_u64(handle);
-    put(b" seal=pending writable-map=unmapped load-us=");
+    put(b" seal=ok writable-map=unmapped load-us=");
     put_u64(font_elapsed_us(start_ns));
     put(b"\r\n");
     true

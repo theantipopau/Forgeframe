@@ -386,12 +386,14 @@ physical frames. No app makes a private copy.
   needs other atlases, the compositor selects
   `forgeframe-sans-<scale>.fffont`, checks its size, creates one shared
   object, fills it through the writable `shm_map`, validates it with the
-  untrusted parser, then unmaps the writable mapping. The handle stays in the
+  untrusted parser and unmaps the writable mapping. The compositor then
+  seals the object with `shm_seal_ro(handle)` (syscall 47) before the first
+  handle pass, so a writable `shm_map` of the font handle is refused with
+  `-3` while read-only maps still work. The handle stays in the
   compositor's handle table and the log records
-  `status=ok source=shm ... shm-handle=<n> seal=pending writable-map=unmapped
-  load-us=<us>`. When Agent 1's `shm_seal_ro` (syscall 47) lands, the
-  compositor calls it before the first handle pass and logs `seal=ok`; until
-  then every load logs `seal=pending`.
+  `status=ok source=shm ... shm-handle=<n> seal=ok writable-map=unmapped
+  load-us=<us>`. If the seal fails, the compositor closes the handle and
+  falls back with `reason=ui-font-seal-failed`.
 - **Handle pass.** After the window-create ACK, the compositor sends
   `MSG_FONT` (message kind `0x8011`) to the window owner with
   `MSG_FLAG_PASS_HANDLE` and the font handle; the kernel translates the
@@ -423,7 +425,8 @@ physical frames. No app makes a private copy.
 - **Fallback.** If the scale file is missing, too large, unreadable or
   invalid, the compositor logs `status=fallback reason=<ui-font-missing |
   ui-font-bad-size | ui-font-open-failed | ui-font-create-failed |
-  ui-font-map-failed | ui-font-read-failed | font2-... | ui-font-unmap-failed>
+  ui-font-map-failed | ui-font-read-failed | font2-... | ui-font-unmap-failed |
+  ui-font-seal-failed>
   ... source=console-font ... seal=none`. Apps receive a no-handle message and
   log `status=fallback reason=<the same reason or ui-font-invalid>
   source=console-font`; a failed map or parse also falls back with
