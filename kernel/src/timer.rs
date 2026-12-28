@@ -761,8 +761,8 @@ fn apic_dispatch(vector: u64) {
         // moves completed RX buffers into a bounded queue and bumps the
         // completion generation; it allocates and prints nothing.
         sync_hardware_interrupt();
-        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
-        crate::virtio_net::handle_irq();
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "e1000-gate-test"))]
+        crate::netdev::handle_irq();
         lapic::eoi();
     } else if vector == crate::arch::x86_64::idt::USB_VECTOR as u64 {
         // M6: xHCI USB completion (MSI-X, MSI or IOAPIC INTx). The handler only

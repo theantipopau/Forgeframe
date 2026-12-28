@@ -911,6 +911,103 @@ def check_fallback(checks: Checks, text: str, pcap_path: str) -> None:
     check_pcap_common(checks, pcap_frames(pcap_path), "fallback")
 
 
+def check_e1000(checks: Checks, text: str, net_device: str, mode: str) -> None:
+    """Checks for the Intel e1000/e1000e driver run of the M5B-2 gate."""
+    family = "e1000e" if net_device == "e1000e" else "e1000"
+    bound = [
+        parse_kv(line)
+        for line in text.splitlines()
+        if "FORGEFRAME: m3c pci device" in line
+        and "vendor=0x8086" in line
+        and "driver=e1000" in line
+        and "state=bound" in line
+    ]
+    checks.ok(bool(bound), f"PCI device bound with driver=e1000 ({net_device})")
+    mmio = line_with(text, "FORGEFRAME: e1000 mmio")
+    checks.ok(
+        bool(mmio)
+        and mmio.get("pcd") == "yes"
+        and mmio.get("pwt") == "yes"
+        and mmio.get("nx") == "yes"
+        and mmio.get("user") == "no"
+        and mmio.get("uncached") == "yes"
+        and mmio.get("verified") == "yes",
+        "e1000 BAR0 mapped uncached, NX, supervisor and verified",
+    )
+    pci_cmd = line_with(text, "FORGEFRAME: e1000 pci command")
+    checks.ok(
+        bool(pci_cmd)
+        and pci_cmd.get("memory") == "yes"
+        and pci_cmd.get("bus-master") == "yes"
+        and pci_cmd.get("readback") == "yes",
+        "e1000 PCI command memory and bus master set and read back",
+    )
+    init = line_with(text, "FORGEFRAME: e1000 init")
+    checks.ok(bool(init), "e1000 init line present")
+    if init:
+        checks.ok(init.get("family") == family, f"e1000 family {init.get('family')} == {family}")
+        checks.ok(init.get("link") == "up", f"e1000 link up (link-polls={init.get('link-polls')})")
+        checks.ok(init.get("mac") == GUEST_MAC, f"e1000 MAC {init.get('mac')} == {GUEST_MAC}")
+        checks.ok(init.get("mac-source") in ("eeprom", "ral-rah"), f"e1000 MAC source {init.get('mac-source')}")
+        checks.ok(init.get("rx-count") == "128" and init.get("tx-count") == "8",
+                  f"e1000 rings rx={init.get('rx-count')} tx={init.get('tx-count')}")
+        checks.ok(init.get("rx-buffer-bytes") == "2048" and init.get("tx-buffer-bytes") == "2048",
+                  "e1000 RX/TX buffers are 2048 bytes")
+        checks.ok(init.get("dma-frames") == "70" and init.get("owned") == "yes",
+                  f"e1000 owns driver DMA frames dma-frames={init.get('dma-frames')}")
+        checks.ok(init.get("irq-vector") == "69", f"e1000 IRQ vector {init.get('irq-vector')} == 69")
+        checks.ok(init.get("completion") in ("msi", "intx", "polled"),
+                  f"e1000 completion={init.get('completion')}")
+        checks.ok((init.get("polled") == "yes") == (init.get("completion") == "polled"),
+                  "e1000 polled flag matches completion mode")
+        checks.ok(init.get("msi") in ("present", "absent"), f"e1000 MSI capability {init.get('msi')}")
+        if init.get("completion") == "msi":
+            checks.ok(init.get("msi") == "present", "e1000 MSI completion needs the MSI capability")
+    driver = line_with(text, "FORGEFRAME: m5b net driver")
+    checks.ok(
+        bool(driver)
+        and driver.get("backend") == "e1000"
+        and driver.get("rx-queue") == "128"
+        and driver.get("tx-queue") == "8"
+        and bool(init)
+        and driver.get("mac-source") == init.get("mac-source"),
+        "net stack bound to the e1000 backend with 128 RX and 8 TX descriptors",
+    )
+    fixtures = line_with(text, "FORGEFRAME: e1000 fixtures passed=")
+    checks.ok(
+        bool(fixtures)
+        and fixtures.get("all-safe") == "yes"
+        and fixtures.get("passed") == fixtures.get("total"),
+        f"e1000 fixtures passed={fixtures.get('passed')}/{fixtures.get('total')} all-safe={fixtures.get('all-safe')}",
+    )
+    fixture_lines = [parse_kv(line) for line in text.splitlines() if "FORGEFRAME: e1000 fixture " in line]
+    checks.ok(len(fixture_lines) >= 20, f"e1000 fixture case lines={len(fixture_lines)} >= 20")
+    checks.ok(all(item.get("pass") == "yes" for item in fixture_lines), "every e1000 fixture case passed")
+    checks.ok("FORGEFRAME: e1000 fault" not in text, "no e1000 driver fault")
+    e1000_teardown = line_with(text, "FORGEFRAME: e1000 teardown")
+    checks.ok(bool(e1000_teardown), "e1000 teardown line present")
+    if e1000_teardown:
+        checks.ok(e1000_teardown.get("pass") == "yes", "e1000 teardown pass=yes")
+        checks.ok(e1000_teardown.get("reset") == "yes", "e1000 reset during teardown")
+        checks.ok(e1000_teardown.get("frames-freed") == "70" and e1000_teardown.get("owned-remaining") == "0",
+                  f"e1000 teardown freed {e1000_teardown.get('frames-freed')} DMA frames, remaining={e1000_teardown.get('owned-remaining')}")
+        min_rx = 100 if mode == "peer" else 1
+        checks.ok(int(e1000_teardown.get("rx-frames", "0")) >= min_rx,
+                  f"e1000 RX frames={e1000_teardown.get('rx-frames')} >= {min_rx}")
+        checks.ok(int(e1000_teardown.get("tx-frames", "0")) >= 1,
+                  f"e1000 TX frames={e1000_teardown.get('tx-frames')} >= 1")
+        checks.ok(int(e1000_teardown.get("tx-completed", "0")) >= 1,
+                  f"e1000 TX completions={e1000_teardown.get('tx-completed')} >= 1")
+        if mode == "peer":
+            checks.ok(int(e1000_teardown.get("rx-queue-drops", "0")) >= 1,
+                      f"e1000 RX queue drops={e1000_teardown.get('rx-queue-drops')} >= 1")
+        if init and init.get("completion") != "polled":
+            checks.ok(int(e1000_teardown.get("irq-count", "0")) >= 1,
+                      f"e1000 interrupts delivered={e1000_teardown.get('irq-count')} >= 1")
+            checks.ok(e1000_teardown.get("previous-completion") == init.get("completion"),
+                      "e1000 teardown reports the previous completion mode")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
@@ -918,6 +1015,7 @@ def main() -> int:
     parser.add_argument("--mode", required=True, choices=("online", "peer", "fallback"))
     parser.add_argument("--memory", default="256M")
     parser.add_argument("--machine", default="q35")
+    parser.add_argument("--net-device", default="virtio", choices=("virtio", "e1000", "e1000e"))
     parser.add_argument("--timeout", type=float, default=300.0)
     args = parser.parse_args()
 
@@ -945,7 +1043,11 @@ def main() -> int:
     peer: PeerServer | None = None
     try:
         ovmf.prepare_vars(ovmf_vars, vars_path)
-        network: dict[str, object] = {"net_pcap": pcap_path, "net_mac": GUEST_MAC}
+        network: dict[str, object] = {
+            "net_pcap": pcap_path,
+            "net_mac": GUEST_MAC,
+            "net_device": args.net_device,
+        }
         if args.mode == "online":
             network.update({"net_user": True, "net_socket": False})
         else:
@@ -1087,10 +1189,12 @@ def main() -> int:
         text,
     )
     checks.ok(leak is not None, "final no-leak line: frames, heap and process table equal baseline")
+    expected_freed = 30 if args.net_device == "virtio" else 70
     teardown = line_with(text, "FORGEFRAME: m5b2 gate teardown")
     if teardown:
         checks.ok(
-            int(teardown.get("frames-freed", "0")) == 30 and teardown.get("owned-remaining") == "0",
+            int(teardown.get("frames-freed", "0")) == expected_freed
+            and teardown.get("owned-remaining") == "0",
             f"teardown freed {teardown.get('frames-freed')} driver-owned DMA frames",
         )
     else:
@@ -1101,6 +1205,8 @@ def main() -> int:
         check_peer(checks, text, pcap_path)
     else:
         check_fallback(checks, text, pcap_path)
+    if args.net_device != "virtio":
+        check_e1000(checks, text, args.net_device, args.mode)
     checks.ok(os.path.isfile(pcap_path), f"pcap evidence exists: {pcap_path}")
     if os.path.isfile(pcap_path):
         print(f"  pcap frames={len(pcap_frames(pcap_path))} bytes={os.path.getsize(pcap_path)}", flush=True)
@@ -1108,7 +1214,7 @@ def main() -> int:
     print(
         f"\nM5B-2 GATE ({args.mode.upper()}): {'PASS' if checks.failures == 0 else 'FAIL'} "
         f"checks={checks.passed}/{checks.passed + checks.failures} memory={args.memory} "
-        f"machine={args.machine} log={log_path} pcap={pcap_path}",
+        f"machine={args.machine} net-device={args.net_device} log={log_path} pcap={pcap_path}",
         flush=True,
     )
     return 0 if checks.failures == 0 else 1

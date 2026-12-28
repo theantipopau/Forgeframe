@@ -170,7 +170,7 @@ fn send_packet(destination_mac: [u8; 6], opcode: u16, target_mac: [u8; 6], targe
     packet[4] = 6;
     packet[5] = 4;
     super::write_be16(&mut packet, 6, opcode);
-    let source = crate::virtio_net::mac();
+    let source = crate::netdev::mac();
     packet[8..14].copy_from_slice(&source);
     packet[14..18].copy_from_slice(&local_ip());
     packet[18..24].copy_from_slice(&target_mac);

@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI M6 DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -182,6 +182,7 @@ Gate names in run order:
   M5P         wait_event readiness and blocking
   NVME        NVMe block layer, read-only GPT, mount rules and write protection
   AHCI        AHCI (SATA) block driver, MBR/GPT mounts and write protection
+  E1000       Intel e1000/e1000e NIC: DHCP, ping, DNS, flood and fixtures
   M6          xHCI USB input
   DESKTOP     desktop integration
 EOF
@@ -2637,6 +2638,64 @@ echo ""
 echo "AHCI GATE: PASS (256 MiB and 512 MiB: cold/warm/polled GPT read-write boots, MBR read-only boot, read-only-attribute, serial-mismatch and basic-data GUID read-only mounts with unchanged image hashes, 18 GPT + 36 AHCI fixtures, 4096-byte blocks, end-of-disk and past-end checks, write protection, timeout fail-closed and recovery, user file persistence across reboot, absent device, no frame/heap/process leaks)"
 echo ""
 echo "AHCI: PASS (AHCI SATA block driver, MBR/GPT mount rules and physical-disk write protection)"
+echo ""
+
+# ---------------------------------------------------------------------------
+# @@GATE: E1000
+# Intel e1000/e1000e: RX/TX rings with driver-owned DMA, link status, MAC
+# from EEPROM or RAL/RAH, interrupts, untrusted descriptor lengths and status,
+# and the full M5B-2 peer scenario (DHCP, ICMP ping, DNS, UDP, malformed
+# fixtures, frame flood, leak checks) on QEMU e1000 and e1000e, plus an online
+# DHCP/DNS run on e1000.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== E1000 gate: build user programs and gate image =="
+if ! ./scripts/build-user.sh; then
+    echo "E1000 GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --e1000-gate; then
+    echo "E1000 GATE: FAIL (gate image build)"
+    exit 1
+fi
+E1000_FAIL=0
+for device in e1000 e1000e; do
+    for size in 256M 512M; do
+        echo ""
+        echo "== E1000 gate ($size, $device, peer): rings, MAC, DHCP, ping, DNS, fixtures, flood, leaks =="
+        python -u scripts/m5b2_test.py \
+            --image build/forgeframe-test-e1000-gate.img \
+            --mode peer \
+            --memory "$size" \
+            --net-device "$device" \
+            --log-prefix "$RUN_DIR/e1000-gate-$device-peer-$size" \
+            --timeout 300
+        if [[ $? -ne 0 ]]; then
+            E1000_FAIL=1
+        fi
+    done
+done
+echo ""
+echo "== E1000 gate (256M, e1000, online): slirp DHCP and DNS =="
+python -u scripts/m5b2_test.py \
+    --image build/forgeframe-test-e1000-gate.img \
+    --mode online \
+    --memory 256M \
+    --net-device e1000 \
+    --log-prefix "$RUN_DIR/e1000-gate-e1000-online-256M" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    E1000_FAIL=1
+fi
+if [[ $E1000_FAIL -ne 0 ]]; then
+    echo ""
+    echo "E1000 GATE: FAIL (see $RUN_DIR/e1000-gate-*.log and $RUN_DIR/e1000-gate-*.pcap)"
+    exit 1
+fi
+echo ""
+echo "E1000 GATE: PASS (QEMU e1000 and e1000e at 256 MiB and 512 MiB: driver-owned RX/TX rings, EEPROM/RAL-RAH MAC, link up, MSI/INTx completion, untrusted descriptor fixtures, DHCP lease/renew/rebind/expiry, ICMP ping, DNS fixtures/cache/TTL, UDP fixtures, 4000-frame flood with queue drops and scheduler progress, tickless idle, teardown with all DMA frames freed, no leaks; e1000 online DHCP/DNS)"
+echo ""
+echo "E1000: PASS (Intel e1000/e1000e network driver behind the net stack)"
 echo ""
 
 # ---------------------------------------------------------------------------

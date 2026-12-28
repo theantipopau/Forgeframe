@@ -28,7 +28,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::arch::x86_64::cpu;
 use crate::kprintln;
 use crate::process::NetCounters;
-use crate::virtio_net::{self, RxKind, RX_SLOT_BYTES, VIRTIO_NET_HDR_LEN};
+use crate::netdev::{self, RxKind, RX_SLOT_BYTES, VIRTIO_NET_HDR_LEN};
 
 /// Static fallback IPv4 address for QEMU user-mode networking.
 pub const LOCAL_IP: [u8; 4] = [10, 0, 2, 15];
@@ -181,7 +181,7 @@ pub fn state_configured(state: u64) -> bool {
         || state == STATE_FALLBACK
 }
 pub fn link_up() -> bool {
-    virtio_net::is_initialized()
+    netdev::is_initialized()
 }
 pub fn lease_seconds() -> u64 {
     CFG_LEASE_SECONDS.load(Ordering::Relaxed)
@@ -280,7 +280,7 @@ pub fn configure_fallback() {
 /// the network device initialises, before any transaction ID is generated.
 pub fn seed_rng() {
     let tsc = unsafe { core::arch::x86_64::_rdtsc() };
-    let mac = virtio_net::mac();
+    let mac = netdev::mac();
     let mac_word = (mac[0] as u64)
         | ((mac[1] as u64) << 8)
         | ((mac[2] as u64) << 16)
@@ -504,16 +504,16 @@ pub fn next_hop(ip: [u8; 4]) -> [u8; 4] {
 /// Transmit one Ethernet frame through the driver. The driver counts accepted
 /// frames; a full TX ring is reported to the caller and the packet is dropped.
 pub fn transmit_frame(frame: &[u8]) -> bool {
-    virtio_net::transmit(frame).is_ok()
+    netdev::transmit(frame).is_ok()
 }
 
 /// Snapshot every M5B network counter for `SYS_SYSINFO` and gate summaries.
 pub fn counters() -> NetCounters {
     NetCounters {
-        rx_frames: virtio_net::rx_frames(),
-        tx_frames: virtio_net::tx_frames(),
+        rx_frames: netdev::rx_frames(),
+        tx_frames: netdev::tx_frames(),
         rx_dropped: RX_DROPPED.load(Ordering::Relaxed)
-            + virtio_net::rx_queue_drops(),
+            + netdev::rx_queue_drops(),
         bad_checksum: BAD_CHECKSUM.load(Ordering::Relaxed),
         malformed: MALFORMED.load(Ordering::Relaxed),
         arp_requests: ARP_REQUESTS.load(Ordering::Relaxed),
@@ -531,7 +531,7 @@ pub fn extended_counters() -> crate::process::NetInfo {
         link: if link_up() { 1 } else { 0 },
         state: config_state(),
         mac: {
-            let mac = virtio_net::mac();
+            let mac = netdev::mac();
             (mac[0] as u64)
                 | ((mac[1] as u64) << 8)
                 | ((mac[2] as u64) << 16)
@@ -555,9 +555,9 @@ pub fn extended_counters() -> crate::process::NetInfo {
             .saturating_sub(CFG_LEASE_START_TICK.load(Ordering::Relaxed)),
         lease_start_epoch: CFG_LEASE_START.load(Ordering::Relaxed),
         lease_expires_epoch: CFG_LEASE_EXPIRES.load(Ordering::Relaxed),
-        rx_frames: virtio_net::rx_frames(),
-        tx_frames: virtio_net::tx_frames(),
-        rx_dropped: RX_DROPPED.load(Ordering::Relaxed) + virtio_net::rx_queue_drops(),
+        rx_frames: netdev::rx_frames(),
+        tx_frames: netdev::tx_frames(),
+        rx_dropped: RX_DROPPED.load(Ordering::Relaxed) + netdev::rx_queue_drops(),
         bad_checksum: BAD_CHECKSUM.load(Ordering::Relaxed),
         malformed: MALFORMED.load(Ordering::Relaxed),
         arp_requests: ARP_REQUESTS.load(Ordering::Relaxed),
@@ -659,11 +659,11 @@ pub fn echo_answered() -> u64 {
 pub fn poll() -> usize {
     let flags = cpu::read_rflags();
     cpu::disable_interrupts();
-    virtio_net::service();
+    netdev::service();
     let mut processed = 0usize;
     let mut buffer = [0u8; RX_SLOT_BYTES];
     while processed < MAX_FRAMES_PER_POLL {
-        let Some(record) = virtio_net::pop_rx(&mut buffer) else {
+        let Some(record) = netdev::pop_rx(&mut buffer) else {
             break;
         };
         processed += 1;
@@ -700,7 +700,7 @@ pub fn next_deadline() -> Option<u64> {
 /// True when the driver is initialised and has a non-polled interrupt path.
 #[allow(dead_code)]
 pub fn available() -> bool {
-    virtio_net::is_initialized()
+    netdev::is_initialized()
 }
 
 /// Block the caller (IF=0) in tickless idle until `deadline` or any interrupt.

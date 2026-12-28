@@ -22,7 +22,7 @@ use crate::net::{self, arp, dns, icmp, udp};
 use crate::process;
 use crate::sched::{self, SpawnError};
 use crate::timer;
-use crate::virtio_net;
+use crate::netdev;
 
 const PEER_HOST_IP: [u8; 4] = [10, 0, 2, 2];
 const PEER_DEAD_IP: [u8; 4] = [10, 0, 2, 254];
@@ -74,7 +74,7 @@ fn record_baseline() {
         stats.allocated,
         stats.free,
         heap_stats.in_use_bytes,
-        virtio_net::owned_frame_count()
+        netdev::owned_frame_count()
     );
 }
 
@@ -203,7 +203,7 @@ fn log_counters(label: &str) {
         c.icmp_echo_sent,
         c.icmp_echo_replies,
         c.icmp_unreachable_sent,
-        virtio_net::rx_queue_drops()
+        netdev::rx_queue_drops()
     );
 }
 
@@ -211,8 +211,8 @@ fn teardown(passed: &mut u32, total: &mut u32) {
     let Some(before) = frames::stats() else {
         fail("teardown-frame-stats");
     };
-    let owned = virtio_net::owned_frame_count() as u64;
-    let result = virtio_net::teardown();
+    let owned = netdev::owned_frame_count() as u64;
+    let result = netdev::teardown();
     require(result.is_ok(), "teardown-pass", passed, total);
     let Some(after) = frames::stats() else {
         fail("teardown-frame-stats-after");
@@ -430,7 +430,7 @@ fn run_peer(passed: &mut u32, total: &mut u32) -> ! {
         "FORGEFRAME: m5b2 gate dhcp-reacquired lease-seconds={} offers={} acks={} ip={}.{}.{}.{}",
         lease, after_reacquire.dhcp_offers, after_reacquire.dhcp_acks, ip[0], ip[1], ip[2], ip[3]
     );
-    let mac = virtio_net::mac();
+    let mac = netdev::mac();
     kprintln!(
         "FORGEFRAME: m5b2 gate ready mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} ip={}.{}.{}.{} gateway={}.{}.{}.{} dns={}.{}.{}.{} lease-seconds={}",
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
@@ -645,7 +645,7 @@ fn run_peer(passed: &mut u32, total: &mut u32) -> ! {
     // Frame flood while a user process is runnable: the scheduler must still
     // run the process to completion and RX overflow must be counted.
     let flood_before = net::extended_counters();
-    let queue_drops_before = virtio_net::rx_queue_drops();
+    let queue_drops_before = netdev::rx_queue_drops();
     let busy_start = timer::ticks();
     kprintln!("FORGEFRAME: m5b2 gate flood-begin");
     let busy_pid = spawn_elf("m5b2-busy", process::M5B_BUSY_ELF, "m5b-busy.elf", 0);
@@ -660,7 +660,7 @@ fn run_peer(passed: &mut u32, total: &mut u32) -> ! {
     let flood_after = net::extended_counters();
     let flood_rx = flood_after.rx_frames.saturating_sub(flood_before.rx_frames);
     let flood_dropped = flood_after.rx_dropped.saturating_sub(flood_before.rx_dropped);
-    let queue_drops = virtio_net::rx_queue_drops().saturating_sub(queue_drops_before);
+    let queue_drops = netdev::rx_queue_drops().saturating_sub(queue_drops_before);
     require(flood_rx >= 100, "flood-frames-observed", passed, total);
     require(flood_dropped >= 1, "flood-drops-counted", passed, total);
     require(queue_drops >= 1, "flood-queue-full-drops", passed, total);
@@ -678,11 +678,21 @@ fn run_peer(passed: &mut u32, total: &mut u32) -> ! {
 pub fn run_gate() -> ! {
     kprintln!();
     kprintln!("FORGEFRAME: m5b2 gate begin");
-    if !virtio_net::is_initialized() {
+    if !netdev::is_initialized() {
         fail("driver-not-initialized");
     }
     let mut passed = 0u32;
     let mut total = 0u32;
+    #[cfg(feature = "e1000-gate-test")]
+    {
+        let (fixture_passed, fixture_total) = crate::e1000::log_fixtures();
+        require(
+            fixture_total > 0 && fixture_passed == fixture_total,
+            "e1000-fixtures",
+            &mut passed,
+            &mut total,
+        );
+    }
     let reached = wait_net(800, || {
         let state = net::config_state();
         state == net::STATE_BOUND || state == net::STATE_FALLBACK

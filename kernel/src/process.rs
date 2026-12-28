@@ -523,10 +523,10 @@ pub static M5P_ELF: &[u8] = include_bytes!("../../build/user/m5p.elf");
 #[cfg(feature = "m5p-gate-test")]
 pub static M5P_COMPOSITOR_ELF: &[u8] = include_bytes!("../../build/user/m5p-compositor.elf");
 /// M5B network flood scheduler probe, embedded in the M5B and M5B-2 gates.
-#[cfg(any(feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
+#[cfg(any(feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "e1000-gate-test"))]
 pub static M5B_BUSY_ELF: &[u8] = include_bytes!("../../build/user/m5b-busy.elf");
 /// M5B-2 user network syscall and sysinfo probe, embedded in its gate image.
-#[cfg(feature = "m5b2-gate-test")]
+#[cfg(any(feature = "m5b2-gate-test", feature = "e1000-gate-test"))]
 pub static M5B2_ELF: &[u8] = include_bytes!("../../build/user/m5b2.elf");
 /// M4A compositor and demo clients, embedded for the desktop profile and the
 /// M4A gate/crash images.

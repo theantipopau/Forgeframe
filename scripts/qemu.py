@@ -71,6 +71,7 @@ def guest_arguments(
     net_socket_port: int | None = None,
     net_pcap: str | None = None,
     net_mac: str = "52:54:00:12:34:56",
+    net_device: str = "virtio",
     net_user: bool = True,
     net_socket: bool | None = None,
     no_reboot: bool = True,
@@ -177,7 +178,14 @@ def guest_arguments(
             arguments += [
                 "-object", f"filter-dump,id=f0,netdev=hp2,file={net_pcap}",
             ]
+        device = {
+            "virtio": "virtio-net-pci,disable-legacy=on",
+            "e1000": "e1000",
+            "e1000e": "e1000e",
+        }.get(net_device)
+        if device is None:
+            raise ValueError(f"unknown net_device: {net_device}")
         arguments += [
-            "-device", f"virtio-net-pci,netdev=hp2,disable-legacy=on,mac={net_mac}",
+            "-device", f"{device},netdev=hp2,mac={net_mac}",
         ]
     return arguments

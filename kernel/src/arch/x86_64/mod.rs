@@ -122,7 +122,7 @@ pub const QEMU_M5B_EXIT_CODE: u32 = 0x2d;
 pub const QEMU_M5B_ABSENT_EXIT_CODE: u32 = 0x2e;
 /// Exit value for a passed M5B-2 gate (DHCP, UDP, DNS, network syscalls).
 /// QEMU reports (0x30 << 1) | 1 = 97.
-#[cfg(feature = "m5b2-gate-test")]
+#[cfg(any(feature = "m5b2-gate-test", feature = "e1000-gate-test"))]
 pub const QEMU_M5B2_EXIT_CODE: u32 = 0x30;
 /// Exit value for a passed M6 USB input gate. QEMU reports (0x31 << 1) | 1 = 99.
 #[cfg(feature = "m6-usb-gate-test")]

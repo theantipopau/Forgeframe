@@ -4,7 +4,7 @@
 //! station or broadcast, and carries ARP (0x0806) or IPv4 (0x0800). Every
 //! length is checked against the received slice before any field is read.
 
-use crate::virtio_net;
+use crate::netdev;
 
 use super::{arp, ipv4, note_dropped, note_malformed, read_be16};
 
@@ -26,7 +26,7 @@ pub fn handle(frame: &[u8]) {
         note_malformed("oversize-frame", length);
         return;
     }
-    let mac = virtio_net::mac();
+    let mac = netdev::mac();
     if !is_for_us(&frame[0..6], mac) {
         note_dropped();
         return;
@@ -49,7 +49,7 @@ pub fn send(destination: [u8; 6], ethertype: u16, payload: &[u8]) -> bool {
         return false;
     }
     let mut frame = [0u8; super::MAX_FRAME_BYTES];
-    let source = virtio_net::mac();
+    let source = netdev::mac();
     frame[0..6].copy_from_slice(&destination);
     frame[6..12].copy_from_slice(&source);
     super::write_be16(&mut frame, 12, ethertype);

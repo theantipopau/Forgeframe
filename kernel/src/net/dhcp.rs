@@ -246,7 +246,7 @@ fn build_packet(
     let flags: u16 = if broadcast { 0x8000 } else { 0 };
     write_be16(&mut packet, 10, flags);
     packet[12..16].copy_from_slice(&ciaddr);
-    let mac = crate::virtio_net::mac();
+    let mac = crate::netdev::mac();
     packet[28..34].copy_from_slice(&mac);
     packet[236..240].copy_from_slice(&COOKIE);
     let mut offset = 240usize;
@@ -689,7 +689,7 @@ pub fn handle(source_ip: [u8; 4], source_port: u16, packet: &[u8]) {
         note_drop("wrong-xid", packet.len());
         return;
     }
-    let mac = crate::virtio_net::mac();
+    let mac = crate::netdev::mac();
     if packet[28..34] != mac {
         bump_dhcp_bad_mac();
         note_drop("wrong-mac", packet.len());
