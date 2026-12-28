@@ -23,10 +23,12 @@ use core::arch::global_asm;
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::icons;
+use ui::motion;
 use ui::scale;
 use ui::text;
 use ui::theme::{self, Theme};
 use ui::ui_font_loader;
+use ui::icon_loader;
 
 global_asm!(
     r#"
@@ -317,7 +319,6 @@ impl State {
 
 static mut STATE: State = State::EMPTY;
 static mut FONT: Font<'static> = Font::fallback("uninit");
-static mut ICONS: icons::IconSet<'static> = icons::IconSet::empty("uninit");
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
 static mut PENDING: [sys::Message; 16] = [sys::Message::EMPTY; 16];
@@ -354,14 +355,8 @@ fn font_mut() -> &'static mut Font<'static> {
     unsafe { &mut *core::ptr::addr_of_mut!(FONT) }
 }
 
-fn shell_icons() -> &'static icons::IconSet<'static> {
-    // SAFETY: written once in user_main before any drawing.
-    unsafe { &*core::ptr::addr_of!(ICONS) }
-}
-
-fn shell_icons_mut() -> &'static mut icons::IconSet<'static> {
-    // SAFETY: written once in user_main.
-    unsafe { &mut *core::ptr::addr_of_mut!(ICONS) }
+fn shell_icons() -> &'static icons::IconAtlas {
+    icons::active()
 }
 
 fn put(bytes: &[u8]) {
@@ -1924,14 +1919,48 @@ fn draw_accent_bar(canvas: &mut Canvas, rect: Rect) {
     );
 }
 
+static mut HOVER_START_NS: u64 = 0;
+static mut REDUCED_MOTION: bool = false;
+
+fn mark_hover_motion() {
+    // SAFETY: single-threaded shell process.
+    unsafe {
+        *core::ptr::addr_of_mut!(HOVER_START_NS) = sys::clock_ns();
+    }
+}
+
+fn hover_motion_amount() -> u32 {
+    // SAFETY: single-threaded shell process.
+    let start = unsafe { *core::ptr::addr_of!(HOVER_START_NS) };
+    let duration = th().motion_ms(th().motion_fast_ms);
+    if start == 0 || duration == 0 {
+        return 1000;
+    }
+    motion::progress(start, sys::clock_ns(), duration, th().motion_enter)
+}
+
+fn hover_motion_active() -> bool {
+    // SAFETY: single-threaded shell process.
+    let start = unsafe { *core::ptr::addr_of!(HOVER_START_NS) };
+    let duration = th().motion_ms(th().motion_fast_ms);
+    if start == 0 || duration == 0 {
+        return false;
+    }
+    motion::active(start, sys::clock_ns(), duration)
+}
+
 fn button_fill(hovered: bool, pressed: bool, open: bool) -> u32 {
-    if pressed {
+    let target = if pressed {
         th().color_pressed
     } else if hovered || open {
         th().color_hover
     } else {
         th().surface_card
+    };
+    if !(pressed || hovered || open) {
+        return target;
     }
+    motion::mix(th().surface_card, target, hover_motion_amount())
 }
 
 fn is_hover(surface_id: u8, ctrl: i32) -> bool {
@@ -1984,13 +2013,7 @@ fn draw_taskbar(canvas: &mut Canvas) {
     let search = taskbar_search_rect();
     let search_hover = is_hover(SURF_TASKBAR, CTRL_TASKBAR_SEARCH);
     let search_pressed = is_pressed(SURF_TASKBAR, CTRL_TASKBAR_SEARCH);
-    let search_fill = if search_pressed {
-        th().color_pressed
-    } else if search_hover {
-        th().color_hover
-    } else {
-        th().surface_card
-    };
+    let search_fill = button_fill(search_hover, search_pressed, false);
     let search_text = if search_hover || search_pressed {
         th().color_text
     } else {
@@ -2392,13 +2415,7 @@ fn draw_start(canvas: &mut Canvas) {
             let ctrl = CTRL_PINNED_BASE + i as i32;
             let hovered = is_hover(SURF_START, ctrl);
             let pressed = is_pressed(SURF_START, ctrl);
-            let fill = if pressed {
-                th().color_pressed
-            } else if hovered {
-                th().color_hover
-            } else {
-                th().surface_card
-            };
+            let fill = button_fill(hovered, pressed, false);
             canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
             stroke_subtle_rounded(canvas, rect, th().radius_md);
             draw_icon(canvas, PINNED[i].icon, rect.x + p(24), rect.y + p(8), 32, th().color_text, false);
@@ -2418,13 +2435,7 @@ fn draw_start(canvas: &mut Canvas) {
                 let ctrl = CTRL_RECENT_BASE + r as i32;
                 let hovered = is_hover(SURF_START, ctrl);
                 let pressed = is_pressed(SURF_START, ctrl);
-                let fill = if pressed {
-                    th().color_pressed
-                } else if hovered {
-                    th().color_hover
-                } else {
-                    th().surface_card
-                };
+                let fill = button_fill(hovered, pressed, false);
                 canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
                 stroke_subtle_rounded(canvas, rect, th().radius_sm);
                 let app_idx = state.recent[r] as usize;
@@ -2446,13 +2457,7 @@ fn draw_start(canvas: &mut Canvas) {
                 let ctrl = CTRL_RESULT_BASE + i as i32;
                 let hovered = is_hover(SURF_START, ctrl);
                 let pressed = is_pressed(SURF_START, ctrl);
-                let fill = if pressed {
-                    th().color_pressed
-                } else if hovered {
-                    th().color_hover
-                } else {
-                    th().surface_card
-                };
+                let fill = button_fill(hovered, pressed, false);
                 canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
                 stroke_subtle_rounded(canvas, rect, th().radius_sm);
                 let app_idx = state.results[i] as usize;
@@ -2506,13 +2511,7 @@ fn draw_qs(canvas: &mut Canvas) {
         let rect = qs_settings_rect();
         let hovered = is_hover(SURF_QS, CTRL_QS_SETTINGS);
         let pressed = is_pressed(SURF_QS, CTRL_QS_SETTINGS);
-        let fill = if pressed {
-            th().color_pressed
-        } else if hovered {
-            th().color_hover
-        } else {
-            th().surface_card
-        };
+        let fill = button_fill(hovered, pressed, false);
         canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
         stroke_subtle_rounded(canvas, rect, th().radius_md);
         let text_color = if pressed { th().color_button_text } else { th().color_button_text };
@@ -2733,13 +2732,7 @@ fn draw_notif(canvas: &mut Canvas) {
         let clear = notif_clear_rect();
         let hovered = is_hover(SURF_NOTIF, CTRL_NOTIF_CLEAR);
         let pressed = is_pressed(SURF_NOTIF, CTRL_NOTIF_CLEAR);
-        let fill = if pressed {
-            th().color_pressed
-        } else if hovered {
-            th().color_hover
-        } else {
-            th().surface_card
-        };
+        let fill = button_fill(hovered, pressed, false);
         canvas.fill_rounded_rect(clear.x, clear.y, clear.w, clear.h, th().radius_sm, fill);
         if !hovered && !pressed {
             stroke_subtle_rounded(canvas, clear, th().radius_sm);
@@ -2758,13 +2751,7 @@ fn draw_notif(canvas: &mut Canvas) {
             let ctrl = CTRL_NOTIF_ROW_BASE + idx as i32;
             let hovered = is_hover(SURF_NOTIF, ctrl);
             let pressed = is_pressed(SURF_NOTIF, ctrl);
-            let fill = if pressed {
-                th().color_pressed
-            } else if hovered {
-                th().color_hover
-            } else {
-                th().surface_card
-            };
+            let fill = button_fill(hovered, pressed, false);
             canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
             if !hovered && !pressed {
                 stroke_subtle_rounded(canvas, rect, th().radius_sm);
@@ -2962,6 +2949,7 @@ fn change_hover(surface_id: u8, ctrl: i32) {
         s.hover_id = ctrl;
         s.hover_surf = if ctrl >= 0 { surface_id } else { 0 };
     }
+    mark_hover_motion();
     let old_valid = old_id >= 0;
     let new_valid = ctrl >= 0;
     if old_valid && new_valid && old_surf == surface_id {
@@ -3024,6 +3012,7 @@ fn on_pointer_down(surface_id: u8, lx: i64, ly: i64) {
         s.pressed_id = ctrl;
         s.pressed_surf = surface_id;
     }
+    mark_hover_motion();
     redraw_and_update_control(surface_id, ctrl);
 }
 
@@ -3040,6 +3029,7 @@ fn on_pointer_up(surface_id: u8, lx: i64, ly: i64) {
         s.pressed_id = -1;
         s.pressed_surf = 0;
     }
+    mark_hover_motion();
     let released = hit_control(surface_id, lx, ly);
     redraw_surface(pressed_surf);
     let _ = send_update_rect(pressed_surf, surface_control_rect(pressed_surf, pressed_id));
@@ -3512,6 +3502,7 @@ fn open_start(trigger: &[u8]) {
     s.pressed_id = -1;
     s.pressed_surf = 0;
     compute_results();
+    mark_hover_motion();
     redraw_surface(SURF_START);
     let _ = send_show(SURF_START, true);
     let surf = start_surface();
@@ -3535,6 +3526,7 @@ fn open_panel(which: u8, trigger: &[u8]) {
     s.pressed_surf = 0;
     if which == OPEN_QS {
         s.qs_focus = CTRL_QS_DND;
+        mark_hover_motion();
         redraw_surface(SURF_QS);
         let _ = send_show(SURF_QS, true);
         let surf = qs_surface();
@@ -4128,7 +4120,9 @@ fn handle_input(message: &sys::Message) {
 fn install_theme(index: u64, accent: usize) {
     let mut resolved = theme::resolved(index, accent);
     resolved = resolved.scaled(scale::percent());
-    *th_mut() = resolved;
+    // SAFETY: single-threaded shell process.
+    let reduced = unsafe { *core::ptr::addr_of!(REDUCED_MOTION) };
+    *th_mut() = resolved.with_reduced_motion(reduced);
 }
 
 fn apply_meta_snapshot() {
@@ -4442,6 +4436,12 @@ fn handle_message(message: &sys::Message) {
                 redraw_all_surfaces();
             }
         }
+        sys::MSG_ICONS => {
+            if let Some(info) = icon_loader::on_message(message) {
+                icon_loader::log(info, put);
+                redraw_all_surfaces();
+            }
+        }
         sys::MSG_THEME => apply_theme(
             message.arg0,
             message.arg1 as usize,
@@ -4514,7 +4514,7 @@ fn create_surface(surface_id: u8, x: i64, y: i64, w: i64, h: i64, flags: u32) ->
 #[no_mangle]
 pub extern "C" fn user_main(_case: u64) -> ! {
     *font_mut() = font::embedded_font();
-    *shell_icons_mut() = icons::embedded();
+    icons::reset_embedded();
     log_icons();
     {
         let s = st();
@@ -4543,8 +4543,13 @@ pub extern "C" fn user_main(_case: u64) -> ! {
                         theme: packed & 0xFF,
                         accent: ((packed >> 8) & 0xFF) as usize,
                         wallpaper: message.arg4 as u32,
+                        reduced_motion: (packed >> 24) & 1 != 0,
                     };
                     settings_core::log_source(put, b"shell", (packed >> 16) & 1 != 0, &loaded);
+                    // SAFETY: single-threaded shell process.
+                    unsafe {
+                        *core::ptr::addr_of_mut!(REDUCED_MOTION) = loaded.reduced_motion;
+                    }
                     install_theme(loaded.theme, loaded.accent);
                     // SAFETY: single-threaded shell process.
                     unsafe {
@@ -4660,6 +4665,28 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         if !st().idle_logged {
             st().idle_logged = true;
             log_idle();
+        }
+        if hover_motion_active() {
+            // M4V-2 hover/press transition: 60 Hz frames paced on clock_ns and
+            // wait_event_ns. Channel messages still wake the shell at once.
+            let mut message = sys::Message::EMPTY;
+            let deadline = sys::clock_ns().saturating_add(motion::FRAME_NS);
+            let mask = sys::wait_event_ns(Some(&mut message), &[], deadline);
+            if mask < 0 {
+                sys::exit(4);
+            }
+            if mask & 1 != 0 {
+                handle_message(&message);
+            } else {
+                let s = st();
+                let surf = s.hover_surf;
+                let ctrl = s.hover_id;
+                if surf != 0 && ctrl >= 0 {
+                    redraw_surface(surf);
+                    let _ = send_update_rect(surf, surface_control_rect(surf, ctrl));
+                }
+            }
+            continue;
         }
         let mut wait = ticks_until_next_minute();
         if st().net_watch && (wait == 0 || wait > NET_RETRY_TICKS) {

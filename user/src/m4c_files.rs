@@ -29,9 +29,11 @@ use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::icons;
+use ui::motion;
 use ui::scale;
 use ui::text;
 use ui::ui_font_loader;
+use ui::icon_loader;
 use ui::theme::{self, Theme};
 use ui::widgets::{
     Button, ButtonState, ContextMenu, TextField, MENU_KEY_ACTIVATE, MENU_KEY_CONSUMED,
@@ -550,7 +552,6 @@ impl State {
 }
 
 static mut STATE: State = State::empty();
-static mut ICONS: icons::IconSet<'static> = icons::IconSet::empty("uninit");
 static mut IO_BUF: [u8; 4096] = [0; 4096];
 static mut NAME_SCRATCH: [u8; 256] = [0; 256];
 static mut INDEX_SCRATCH: [u8; 4096] = [0; 4096];
@@ -614,14 +615,8 @@ fn io_buf() -> &'static mut [u8; 4096] {
     unsafe { &mut *core::ptr::addr_of_mut!(IO_BUF) }
 }
 
-fn file_icons() -> &'static icons::IconSet<'static> {
-    // SAFETY: written once in run_files before any drawing.
-    unsafe { &*core::ptr::addr_of!(ICONS) }
-}
-
-fn file_icons_mut() -> &'static mut icons::IconSet<'static> {
-    // SAFETY: written once in run_files.
-    unsafe { &mut *core::ptr::addr_of_mut!(ICONS) }
+fn file_icons() -> &'static icons::IconAtlas {
+    icons::active()
 }
 
 // ---------------------------------------------------------------------------
@@ -6154,6 +6149,13 @@ fn dispatch_message(client: &WindowClient, theme: &mut Theme, message: &sys::Mes
         }
         return 0;
     }
+    if message.kind == sys::MSG_ICONS {
+        if let Some(info) = icon_loader::on_message(message) {
+            icon_loader::log(info, put);
+            return D_FULL;
+        }
+        return 0;
+    }
     if message.kind == sys::MSG_THEME {
         *theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());
         let token = theme::accent_token(message.arg1 as usize);
@@ -6263,7 +6265,7 @@ fn run_files() -> ! {
         }
     };
     let font = font::embedded_font();
-    *file_icons_mut() = icons::embedded();
+    icons::reset_embedded();
     log_icons();
     init_theme();
     {
@@ -6316,21 +6318,37 @@ fn run_files() -> ! {
         let _ = poll_children();
         // A copy paused by the close-confirmation modal blocks on channel
         // messages like an idle app, so it does not tick-spin while asking.
-        let active = st().listing_active || (st().copy_active && st().prompt == P_NONE);
+        let busy = st().listing_active || (st().copy_active && st().prompt == P_NONE);
+        let fade_active = st().context.fade_active(theme_ref(), sys::clock_ns());
+        let active = busy || fade_active;
         let mut first = sys::Message::EMPTY;
         let mut got_message = false;
         if active {
-            let woke = sys::sleep_wakeable(1);
-            if woke < 0 {
-                sys::exit(4);
-            }
-            if woke == 1 {
-                if client.recv(&mut first) != 0 {
+            if fade_active && !busy {
+                let deadline = sys::clock_ns().saturating_add(motion::FRAME_NS);
+                let result = client.recv_until_ns(&mut first, deadline);
+                if result == 0 {
+                    got_message = true;
+                } else if result == ui::app::RECV_TIMEOUT {
+                    dirty |= D_FULL;
+                } else {
                     log_begin();
                     put(b"recv-error\r\n");
                     sys::exit(4);
                 }
-                got_message = true;
+            } else {
+                let woke = sys::sleep_wakeable(1);
+                if woke < 0 {
+                    sys::exit(4);
+                }
+                if woke == 1 {
+                    if client.recv(&mut first) != 0 {
+                        log_begin();
+                        put(b"recv-error\r\n");
+                        sys::exit(4);
+                    }
+                    got_message = true;
+                }
             }
         } else {
             if client.recv(&mut first) != 0 {

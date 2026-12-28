@@ -34,6 +34,8 @@ use ui::scale;
 use ui::text;
 use ui::theme::{self, Theme};
 use ui::ui_font_loader;
+use ui::icon_loader;
+use ui::motion;
 use ui::widgets::{ContextMenu, TextField, MENU_KEY_ACTIVATE, MENU_KEY_CONSUMED};
 
 global_asm!(
@@ -3384,13 +3386,29 @@ fn run_editor(arg_path: &[u8]) -> ! {
             close_now(&mut client);
         }
         let mut first = sys::Message::EMPTY;
-        let result = client.recv(&mut first);
+        let mut fade_timeout = false;
+        let result = if st().context.fade_active(&theme, sys::clock_ns()) {
+            let deadline = sys::clock_ns().saturating_add(motion::FRAME_NS);
+            let r = client.recv_until_ns(&mut first, deadline);
+            if r == ui::app::RECV_TIMEOUT {
+                fade_timeout = true;
+                0
+            } else {
+                r
+            }
+        } else {
+            client.recv(&mut first)
+        };
         if result != 0 {
             log_begin();
             put(b"recv-error ret=");
             put_i64(result);
             put(b"\n");
             sys::exit(4);
+        }
+        if fade_timeout {
+            redraw(&mut client, &font, &theme);
+            continue;
         }
         // Drain every pending message first, then redraw once for the whole
         // burst and send a single merged damage rectangle.
@@ -3435,6 +3453,10 @@ fn run_editor(arg_path: &[u8]) -> ! {
                 if let Some(info) = ui_font_loader::on_message(message) {
                     log_ui_font(info);
                     dirty = true;
+                }
+            } else if message.kind == sys::MSG_ICONS {
+                if let Some(info) = icon_loader::on_message(message) {
+                    icon_loader::log(info, put);
                 }
             } else if message.kind == sys::MSG_THEME {
                 theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());

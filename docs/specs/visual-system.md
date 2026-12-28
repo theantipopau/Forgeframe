@@ -232,3 +232,35 @@ Windows 11 reference behaviour (3 to 5 lines):
   per-tick redraw. Idle compositor copies 0 pixels. Part B does not add
   animation code; the tokens are consumed by the Part C and M4V-2 motion
   work.
+
+### M4V-2 motion implementation
+
+- `ui::motion` evaluates the cubic-Bezier tokens on `clock_ns` with no
+  allocation. Frame pacing uses `FRAME_NS = 16,666,667` (60 Hz) and
+  `wait_event_ns`; the compositor and shell only wait on frame deadlines while
+  an animation is active.
+- Window open/close (scale plus fade, 250 ms cap via `motion_normal_ms`),
+  minimise/restore to the taskbar, Start/Quick Settings slide-in (14 px +
+  fade) and menu fade use the motion tokens. `reduced-motion=on` in
+  `/disk/etc/settings.cfg` sets `Theme::reduced_motion`, which makes every
+  duration zero and disables all animation frames.
+- New input snaps or cancels a running animation before it is handled. The
+  compositor wakes in 2 ms `wait_event_ns` slices during animation so queued
+  input is polled promptly; `motion-snap reason=input` logs the snap.
+- Animation frame figures are logged as
+  `m4v2 compositor motion-present frame=N dt-us=...`. In QEMU TCG these
+  intervals include software rendering time and are not hardware results.
+- The blur cache stays bilinear (`upsample=bilinear`) and RGB565 expansion
+  uses a 4x4 Bayer ordered dither (`dither=bayer4x4`). Cache size is unchanged:
+  at 1920x1080 the 96x54 cache is 10,368 bytes per theme (24,576 bytes
+  reserved); above 1920x1080 the 92x52 cache is 9,568 bytes per theme.
+- FFICON2 stores per-scale, per-theme full-colour RGBA RLE glyphs for dark and
+  light themes; high contrast keeps the solid FFICON1 masks. Blobs are loaded
+  once by the compositor into a shared object, sealed read-only with
+  `shm_seal_ro`, and mapped read-only by apps with embedded FFICON1 fallback
+  on missing or malformed input.
+- The cursor is a 12x18 anti-aliased arrow with a soft shadow baked into a
+  20x26 RGBA cache (hotspot at 4,4); high contrast keeps a hard shadowless
+  cursor. Damage tracking uses the 20x26 padded rectangle.
+- Native wallpaper assets are selected for the fitted screen: 1920x1080 and
+  2560x1440 have separate native SVGs and generated data tables.

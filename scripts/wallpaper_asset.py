@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Generate the cached wallpaper data from the original SVG sources.
+"""Generate the cached wallpaper data and native-resolution wallpaper sources.
 
-The compositor has no SVG parser. This host script validates the two wallpaper
+The compositor has no SVG parser. This host script validates the wallpaper
 sources in `assets/wallpaper/` (a vertical linear gradient plus rounded
-rectangles) and emits `user/src/wallpaper_data.rs`. The compositor rasterises
-those shapes once for the active screen size into its static cache, then draws
-the desktop from that cache. No pixel is copied while the desktop is idle.
+rectangles) and emits `user/src/wallpaper_data.rs`. Native-resolution sources
+for 1920x1080 and 2560x1440 are generated from the 1600x1000 master SVG and
+kept as committed assets. The compositor rasterises the active native shape
+set once for the active screen size into its static cache, then draws the
+desktop from that cache. No pixel is copied while the desktop is idle.
 
 Usage:
     python scripts/wallpaper_asset.py
     python scripts/wallpaper_asset.py --check
+    python scripts/wallpaper_asset.py --write-native
 """
 
 from __future__ import annotations
@@ -18,13 +21,13 @@ import argparse
 import os
 import re
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SRC_DIR = os.path.join(ROOT, "assets", "wallpaper")
 OUT_PATH = os.path.join(ROOT, "user", "src", "wallpaper_data.rs")
 VIEW_W, VIEW_H = 1600, 1000
+NATIVE_SIZES = ((1920, 1080), (2560, 1440))
 
 
 def parse_color(text: str) -> int:
@@ -55,8 +58,9 @@ def parse_svg(path: str) -> dict:
     if re.search(r"<(path|circle|ellipse|polygon|polyline|line|transform)\b", text):
         raise ValueError(f"{path}: only rounded rectangles are supported")
     view = re.search(r'viewBox="0 0 (\d+) (\d+)"', text)
-    if not view or (int(view.group(1)), int(view.group(2))) != (VIEW_W, VIEW_H):
-        raise ValueError(f"{path}: viewBox must be 0 0 {VIEW_W} {VIEW_H}")
+    if not view:
+        raise ValueError(f"{path}: missing viewBox")
+    view_w, view_h = int(view.group(1)), int(view.group(2))
     gradient = re.search(r"<linearGradient\b[^>]*>(.*?)</linearGradient>", text, re.S)
     if not gradient:
         raise ValueError(f"{path}: missing linearGradient")
@@ -96,6 +100,14 @@ def parse_svg(path: str) -> dict:
             opacity *= parse_number(attrs, "stroke-opacity", 1.0)
             stroke_width = parse_number(attrs, "stroke-width", 1.0)
         alpha = max(0, min(255, int(round(opacity * 255))))
+        sx = view_w / VIEW_W
+        sy = view_h / VIEW_H
+        x = round(x * sx, 2)
+        y = round(y * sy, 2)
+        w = round(w * sx, 2)
+        h = round(h * sy, 2)
+        rx = round(rx * min(sx, sy), 2)
+        stroke_width = round(stroke_width * min(sx, sy), 2)
         shapes.append(
             {
                 "x": int(round(x)),
@@ -110,19 +122,77 @@ def parse_svg(path: str) -> dict:
         )
     if not shapes:
         raise ValueError(f"{path}: no shapes")
-    return {"top": colors["0"], "bottom": colors["255"], "shapes": shapes}
+    return {
+        "view_w": view_w,
+        "view_h": view_h,
+        "top": colors["0"],
+        "bottom": colors["255"],
+        "shapes": shapes,
+    }
+
+
+def native_path(theme: str, width: int, height: int) -> str:
+    return os.path.join(SRC_DIR, f"forgeframe-{theme}-{width}x{height}.svg")
+
+
+def native_svg_text(theme: str, width: int, height: int) -> str:
+    master = os.path.join(SRC_DIR, f"forgeframe-{theme}.svg")
+    with open(master, "r", encoding="utf-8") as handle:
+        text = handle.read()
+    text = text.replace('viewBox="0 0 1600 1000"', f'viewBox="0 0 {width} {height}"')
+    text = re.sub(
+        r"<title>[^<]*</title>",
+        f"<title>Forgeframe wallpaper ({theme}) - {width}x{height} native</title>",
+        text,
+        count=1,
+    )
+    sx, sy = width / VIEW_W, height / VIEW_H
+    sm = min(sx, sy)
+
+    def scale_rect(match: re.Match[str]) -> str:
+        attrs = match.group(1)
+
+        def repl(attr_match: re.Match[str]) -> str:
+            key, raw = attr_match.group(1), attr_match.group(2)
+            if key in ("x", "width"):
+                value = float(raw) * sx
+            elif key in ("y", "height"):
+                value = float(raw) * sy
+            elif key in ("rx", "ry"):
+                value = float(raw) * sm
+            elif key == "stroke-width":
+                value = float(raw) * sm
+            else:
+                return attr_match.group(0)
+            rendered = f"{value:.2f}".rstrip("0").rstrip(".")
+            return f'{key}="{rendered}"'
+
+        return re.sub(r'([a-zA-Z-]+)="([^"]*)"', repl, f"<rect{attrs}/>")
+
+    return re.sub(r"<rect\b([^>]*)/>", scale_rect, text)
+
+
+def write_native() -> None:
+    for theme in ("dark", "light"):
+        for width, height in NATIVE_SIZES:
+            path = native_path(theme, width, height)
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(native_svg_text(theme, width, height))
+            print(f"wrote {path}")
 
 
 def render_rust() -> str:
-    dark = parse_svg(os.path.join(SRC_DIR, "forgeframe-dark.svg"))
-    light = parse_svg(os.path.join(SRC_DIR, "forgeframe-light.svg"))
+    sets = []
+    for theme in ("dark", "light"):
+        for width, height in NATIVE_SIZES:
+            path = native_path(theme, width, height)
+            if not os.path.isfile(path):
+                raise ValueError(f"missing native wallpaper source: {path}")
+            sets.append((theme, width, height, parse_svg(path)))
     lines = [
         "// Generated by scripts/wallpaper_asset.py from assets/wallpaper/*.svg.",
         "// Do not edit by hand; run the script to regenerate.",
         "#![allow(dead_code)]",
-        "",
-        "pub const VIEW_W: i64 = 1600;",
-        "pub const VIEW_H: i64 = 1000;",
         "",
         "#[derive(Clone, Copy)]",
         "pub struct Shape {",
@@ -137,13 +207,16 @@ def render_rust() -> str:
         "}",
         "",
         "pub struct Wallpaper {",
+        "    pub view_w: i64,",
+        "    pub view_h: i64,",
         "    pub bg_top: u32,",
         "    pub bg_bottom: u32,",
         "    pub shapes: &'static [Shape],",
         "}",
         "",
     ]
-    for name, data in (("DARK", dark), ("LIGHT", light)):
+    for theme, width, height, data in sets:
+        name = f"{theme.upper()}_{width}"
         lines.append(f"static {name}_SHAPES: [Shape; {len(data['shapes'])}] = [")
         for shape in data["shapes"]:
             lines.append(
@@ -162,17 +235,42 @@ def render_rust() -> str:
         lines.append("];")
         lines.append("")
         lines.append(
-            f"pub static {name}: Wallpaper = Wallpaper {{ bg_top: 0x{data['top']:06x}, "
+            f"pub static {name}: Wallpaper = Wallpaper {{ view_w: {data['view_w']}, "
+            f"view_h: {data['view_h']}, bg_top: 0x{data['top']:06x}, "
             f"bg_bottom: 0x{data['bottom']:06x}, shapes: &{name}_SHAPES }};"
         )
         lines.append("")
+    lines.extend(
+        [
+            "/// Select the native-resolution shape set for the active screen.",
+            "/// 2560x1440 uses its own source; all other screens use the",
+            "/// native 1920x1080 source scaled to the screen.",
+            "pub fn select(theme_index: u64, width: i64, height: i64) -> &'static Wallpaper {",
+            "    if theme_index == 1 {",
+            "        if width == 2560 && height == 1440 {",
+            "            &LIGHT_2560",
+            "        } else {",
+            "            &LIGHT_1920",
+            "        }",
+            "    } else if width == 2560 && height == 1440 {",
+            "        &DARK_2560",
+            "    } else {",
+            "        &DARK_1920",
+            "    }",
+            "}",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="compare generated output with the committed file")
+    parser.add_argument("--write-native", action="store_true", help="regenerate the native SVG sources")
     args = parser.parse_args()
+    if args.write_native:
+        write_native()
     generated = render_rust()
     if args.check:
         with open(OUT_PATH, "r", encoding="utf-8") as handle:

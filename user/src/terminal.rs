@@ -1643,8 +1643,18 @@ fn run_terminal() -> ! {
                 nfds += 1;
             }
         }
-        let timeout = if job().active { 5 } else { u64::MAX };
-        let result = sys::wait_event(Some(&mut first), &fds[..nfds], timeout);
+        let fade_active = menu().fade_active(&theme, sys::clock_ns());
+        let fade_timeout = fade_active;
+        let result = if fade_active {
+            let deadline = sys::clock_ns().saturating_add(ui::motion::FRAME_NS);
+            sys::wait_event_ns(Some(&mut first), &fds[..nfds], deadline)
+        } else {
+            let timeout = if job().active { 5 } else { u64::MAX };
+            sys::wait_event(Some(&mut first), &fds[..nfds], timeout)
+        };
+        if fade_timeout && result == 0 {
+            dirty = true;
+        }
         if result < 0 {
             put(b"FORGEFRAME: m4h terminal recv-error ret=");
             put_i64(result);

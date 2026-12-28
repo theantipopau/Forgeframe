@@ -9,6 +9,7 @@ use super::font::Font;
 use super::surface;
 use super::text;
 use super::scale;
+use super::motion;
 use super::theme::Theme;
 
 pub const MAX_TEXT: usize = 256;
@@ -573,6 +574,7 @@ pub struct ContextMenu {
     pub hover: Option<usize>,
     pub row_h: i64,
     pub label_pad: i64,
+    opened_ns: u64,
 }
 
 impl ContextMenu {
@@ -588,7 +590,23 @@ impl ContextMenu {
             hover: None,
             row_h: 24,
             label_pad: 10,
+            opened_ns: 0,
         }
+    }
+
+    /// True while the menu fade-in is still running.
+    pub fn fade_active(&self, theme: &Theme, now_ns: u64) -> bool {
+        self.open && motion::active(self.opened_ns, now_ns, theme.motion_ms(theme.motion_fast_ms))
+    }
+
+    /// Menu opacity in 0..=255 for the current fade progress.
+    pub fn fade_alpha(&self, theme: &Theme, now_ns: u64) -> u8 {
+        let duration = theme.motion_ms(theme.motion_fast_ms);
+        if duration == 0 {
+            return 255;
+        }
+        let eased = motion::progress(self.opened_ns, now_ns, duration, theme.motion_enter);
+        ((eased * 255 + 500) / 1000).min(255) as u8
     }
 
     pub fn set_items(&mut self, items: &[(&'static [u8], bool)]) {
@@ -640,6 +658,7 @@ impl ContextMenu {
         self.has_selection = false;
         self.hover = None;
         self.open = true;
+        self.opened_ns = crate::sys::clock_ns();
     }
 
     pub fn close(&mut self) {
@@ -799,6 +818,11 @@ impl ContextMenu {
             return;
         }
         let r = self.rect;
+        // M4V-2 menu fade: the whole menu draws through Canvas opacity so
+        // every layer blends over the app content already in the buffer.
+        let old_opacity = canvas.opacity();
+        let alpha = self.fade_alpha(theme, crate::sys::clock_ns());
+        canvas.set_opacity(((old_opacity as u32 * alpha as u32 + 127) / 255) as u8);
         // Layered context menu: 9-slice elevation-2 shadow, rounded AA fill
         // with acrylic noise and a 1 px alpha edge stroke (opaque white in
         // high contrast, no shadow or noise).
@@ -842,6 +866,7 @@ impl ContextMenu {
             index += 1;
         }
         canvas.set_clip(old);
+        canvas.set_opacity(old_opacity);
     }
 }
 

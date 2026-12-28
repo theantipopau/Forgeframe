@@ -29,6 +29,7 @@ use ui::scale;
 use ui::text;
 use ui::theme::{self, AccentToken, Theme, ACCENT_COUNT, SOLID_PALETTE};
 use ui::ui_font_loader;
+use ui::icon_loader;
 use ui::widgets::{Button, ButtonState};
 
 global_asm!(
@@ -736,6 +737,7 @@ impl App {
             } else {
                 WALLPAPER_DEFAULT
             },
+            reduced_motion: self.current.reduced_motion,
         };
         self.current = next;
         self.theme = next.resolved_theme().scaled(scale::percent());
@@ -870,6 +872,10 @@ pub extern "C" fn user_main() -> ! {
                 if let Some(info) = ui_font_loader::on_message(message) {
                     log_ui_font(info);
                     dirty = true;
+                }
+            } else if message.kind == sys::MSG_ICONS {
+                if let Some(info) = icon_loader::on_message(message) {
+                    icon_loader::log(info, put);
                 }
             } else if message.kind == sys::MSG_THEME {
                 if app.apply_theme_message(message) {

@@ -2,9 +2,6 @@
 // Do not edit by hand; run the script to regenerate.
 #![allow(dead_code)]
 
-pub const VIEW_W: i64 = 1600;
-pub const VIEW_H: i64 = 1000;
-
 #[derive(Clone, Copy)]
 pub struct Shape {
     pub x: i64,
@@ -18,33 +15,78 @@ pub struct Shape {
 }
 
 pub struct Wallpaper {
+    pub view_w: i64,
+    pub view_h: i64,
     pub bg_top: u32,
     pub bg_bottom: u32,
     pub shapes: &'static [Shape],
 }
 
-static DARK_SHAPES: [Shape; 8] = [
-    Shape { x: 96, y: 120, w: 4, h: 200, rx: 0, color: 0x4c9aff, alpha: 140, stroke: 0 },
-    Shape { x: 96, y: 120, w: 140, h: 4, rx: 0, color: 0xff8a3d, alpha: 166, stroke: 0 },
-    Shape { x: 96, y: 316, w: 40, h: 4, rx: 0, color: 0xff8a3d, alpha: 115, stroke: 0 },
-    Shape { x: 860, y: 150, w: 600, h: 600, rx: 64, color: 0x2b3a4d, alpha: 178, stroke: 3 },
-    Shape { x: 920, y: 210, w: 480, h: 480, rx: 52, color: 0x34465c, alpha: 178, stroke: 3 },
-    Shape { x: 980, y: 270, w: 360, h: 360, rx: 40, color: 0x4c9aff, alpha: 89, stroke: 4 },
-    Shape { x: 1040, y: 330, w: 240, h: 240, rx: 30, color: 0xff8a3d, alpha: 76, stroke: 5 },
-    Shape { x: 1110, y: 400, w: 100, h: 100, rx: 22, color: 0x4c9aff, alpha: 46, stroke: 0 },
+static DARK_1920_SHAPES: [Shape; 8] = [
+    Shape { x: 138, y: 140, w: 6, h: 233, rx: 0, color: 0x4c9aff, alpha: 140, stroke: 0 },
+    Shape { x: 138, y: 140, w: 202, h: 5, rx: 0, color: 0xff8a3d, alpha: 166, stroke: 0 },
+    Shape { x: 138, y: 369, w: 58, h: 5, rx: 0, color: 0xff8a3d, alpha: 115, stroke: 0 },
+    Shape { x: 1238, y: 175, w: 864, h: 700, rx: 75, color: 0x2b3a4d, alpha: 178, stroke: 4 },
+    Shape { x: 1325, y: 245, w: 691, h: 560, rx: 61, color: 0x34465c, alpha: 178, stroke: 4 },
+    Shape { x: 1411, y: 315, w: 518, h: 420, rx: 47, color: 0x4c9aff, alpha: 89, stroke: 5 },
+    Shape { x: 1498, y: 385, w: 346, h: 280, rx: 35, color: 0xff8a3d, alpha: 76, stroke: 6 },
+    Shape { x: 1598, y: 467, w: 144, h: 117, rx: 26, color: 0x4c9aff, alpha: 46, stroke: 0 },
 ];
 
-pub static DARK: Wallpaper = Wallpaper { bg_top: 0x1b2430, bg_bottom: 0x101822, shapes: &DARK_SHAPES };
+pub static DARK_1920: Wallpaper = Wallpaper { view_w: 1920, view_h: 1080, bg_top: 0x1b2430, bg_bottom: 0x101822, shapes: &DARK_1920_SHAPES };
 
-static LIGHT_SHAPES: [Shape; 8] = [
-    Shape { x: 96, y: 120, w: 4, h: 200, rx: 0, color: 0x4c9aff, alpha: 140, stroke: 0 },
-    Shape { x: 96, y: 120, w: 140, h: 4, rx: 0, color: 0xff8a3d, alpha: 178, stroke: 0 },
-    Shape { x: 96, y: 316, w: 40, h: 4, rx: 0, color: 0xff8a3d, alpha: 128, stroke: 0 },
-    Shape { x: 860, y: 150, w: 600, h: 600, rx: 64, color: 0xc5cdeb, alpha: 230, stroke: 3 },
-    Shape { x: 920, y: 210, w: 480, h: 480, rx: 52, color: 0xa9bcd8, alpha: 217, stroke: 3 },
-    Shape { x: 980, y: 270, w: 360, h: 360, rx: 40, color: 0x4c9aff, alpha: 102, stroke: 4 },
-    Shape { x: 1040, y: 330, w: 240, h: 240, rx: 30, color: 0xff8a3d, alpha: 102, stroke: 5 },
-    Shape { x: 1110, y: 400, w: 100, h: 100, rx: 22, color: 0x4c9aff, alpha: 36, stroke: 0 },
+static DARK_2560_SHAPES: [Shape; 8] = [
+    Shape { x: 246, y: 249, w: 10, h: 415, rx: 0, color: 0x4c9aff, alpha: 140, stroke: 0 },
+    Shape { x: 246, y: 249, w: 358, h: 8, rx: 0, color: 0xff8a3d, alpha: 166, stroke: 0 },
+    Shape { x: 246, y: 655, w: 102, h: 8, rx: 0, color: 0xff8a3d, alpha: 115, stroke: 0 },
+    Shape { x: 2202, y: 311, w: 1536, h: 1244, rx: 133, color: 0x2b3a4d, alpha: 178, stroke: 6 },
+    Shape { x: 2355, y: 435, w: 1229, h: 995, rx: 108, color: 0x34465c, alpha: 178, stroke: 6 },
+    Shape { x: 2509, y: 560, w: 922, h: 746, rx: 83, color: 0x4c9aff, alpha: 89, stroke: 8 },
+    Shape { x: 2662, y: 684, w: 614, h: 498, rx: 62, color: 0xff8a3d, alpha: 76, stroke: 10 },
+    Shape { x: 2842, y: 829, w: 256, h: 207, rx: 46, color: 0x4c9aff, alpha: 46, stroke: 0 },
 ];
 
-pub static LIGHT: Wallpaper = Wallpaper { bg_top: 0xf3f5f8, bg_bottom: 0xdde7f3, shapes: &LIGHT_SHAPES };
+pub static DARK_2560: Wallpaper = Wallpaper { view_w: 2560, view_h: 1440, bg_top: 0x1b2430, bg_bottom: 0x101822, shapes: &DARK_2560_SHAPES };
+
+static LIGHT_1920_SHAPES: [Shape; 8] = [
+    Shape { x: 138, y: 140, w: 6, h: 233, rx: 0, color: 0x4c9aff, alpha: 140, stroke: 0 },
+    Shape { x: 138, y: 140, w: 202, h: 5, rx: 0, color: 0xff8a3d, alpha: 178, stroke: 0 },
+    Shape { x: 138, y: 369, w: 58, h: 5, rx: 0, color: 0xff8a3d, alpha: 128, stroke: 0 },
+    Shape { x: 1238, y: 175, w: 864, h: 700, rx: 75, color: 0xc5cdeb, alpha: 230, stroke: 4 },
+    Shape { x: 1325, y: 245, w: 691, h: 560, rx: 61, color: 0xa9bcd8, alpha: 217, stroke: 4 },
+    Shape { x: 1411, y: 315, w: 518, h: 420, rx: 47, color: 0x4c9aff, alpha: 102, stroke: 5 },
+    Shape { x: 1498, y: 385, w: 346, h: 280, rx: 35, color: 0xff8a3d, alpha: 102, stroke: 6 },
+    Shape { x: 1598, y: 467, w: 144, h: 117, rx: 26, color: 0x4c9aff, alpha: 36, stroke: 0 },
+];
+
+pub static LIGHT_1920: Wallpaper = Wallpaper { view_w: 1920, view_h: 1080, bg_top: 0xf3f5f8, bg_bottom: 0xdde7f3, shapes: &LIGHT_1920_SHAPES };
+
+static LIGHT_2560_SHAPES: [Shape; 8] = [
+    Shape { x: 246, y: 249, w: 10, h: 415, rx: 0, color: 0x4c9aff, alpha: 140, stroke: 0 },
+    Shape { x: 246, y: 249, w: 358, h: 8, rx: 0, color: 0xff8a3d, alpha: 178, stroke: 0 },
+    Shape { x: 246, y: 655, w: 102, h: 8, rx: 0, color: 0xff8a3d, alpha: 128, stroke: 0 },
+    Shape { x: 2202, y: 311, w: 1536, h: 1244, rx: 133, color: 0xc5cdeb, alpha: 230, stroke: 6 },
+    Shape { x: 2355, y: 435, w: 1229, h: 995, rx: 108, color: 0xa9bcd8, alpha: 217, stroke: 6 },
+    Shape { x: 2509, y: 560, w: 922, h: 746, rx: 83, color: 0x4c9aff, alpha: 102, stroke: 8 },
+    Shape { x: 2662, y: 684, w: 614, h: 498, rx: 62, color: 0xff8a3d, alpha: 102, stroke: 10 },
+    Shape { x: 2842, y: 829, w: 256, h: 207, rx: 46, color: 0x4c9aff, alpha: 36, stroke: 0 },
+];
+
+pub static LIGHT_2560: Wallpaper = Wallpaper { view_w: 2560, view_h: 1440, bg_top: 0xf3f5f8, bg_bottom: 0xdde7f3, shapes: &LIGHT_2560_SHAPES };
+
+/// Select the native-resolution shape set for the active screen.
+/// 2560x1440 uses its own source; all other screens use the
+/// native 1920x1080 source scaled to the screen.
+pub fn select(theme_index: u64, width: i64, height: i64) -> &'static Wallpaper {
+    if theme_index == 1 {
+        if width == 2560 && height == 1440 {
+            &LIGHT_2560
+        } else {
+            &LIGHT_1920
+        }
+    } else if width == 2560 && height == 1440 {
+        &DARK_2560
+    } else {
+        &DARK_1920
+    }
+}

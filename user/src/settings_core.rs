@@ -27,6 +27,8 @@ pub struct Settings {
     pub accent: usize,
     /// `WALLPAPER_DEFAULT` or a solid `0x00RRGGBB` colour.
     pub wallpaper: u32,
+    /// M4V-2 reduced-motion mode: disables all UI animations.
+    pub reduced_motion: bool,
 }
 
 impl Settings {
@@ -34,6 +36,7 @@ impl Settings {
         theme: 0,
         accent: 0,
         wallpaper: WALLPAPER_DEFAULT,
+        reduced_motion: false,
     };
 
     pub fn wallpaper_mode(&self) -> u64 {
@@ -128,6 +131,9 @@ pub fn format(settings: &Settings, out: &mut [u8]) -> usize {
         len = write_hex(out, len, settings.wallpaper);
     }
     push(out, &mut len, b"\n");
+    if settings.reduced_motion {
+        push(out, &mut len, b"reduced-motion=on\n");
+    }
     len
 }
 
@@ -255,6 +261,19 @@ fn parse_line(
                 prefix,
                 &[b"invalid key=wallpaper reason=bad-value action=default"],
             );
+        }
+    } else if key == b"reduced-motion" {
+        match value {
+            b"on" | b"true" | b"1" => out.reduced_motion = true,
+            b"off" | b"false" | b"0" => out.reduced_motion = false,
+            _ => {
+                out.reduced_motion = false;
+                log_parts(
+                    log,
+                    prefix,
+                    &[b"invalid key=reduced-motion reason=bad-value action=default"],
+                );
+            }
         }
     } else {
         log_parts(log, prefix, &[b"unknown key=", key, b" action=ignore"]);

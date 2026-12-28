@@ -16,4 +16,6 @@ pub mod text;
 pub mod theme;
 pub mod ui_font;
 pub mod ui_font_loader;
+pub mod icon_loader;
+pub mod motion;
 pub mod widgets;

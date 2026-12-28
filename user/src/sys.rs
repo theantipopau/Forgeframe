@@ -178,6 +178,11 @@ pub const MSG_THEME: u32 = 0x8010;
 /// (map it with SHM_MAP_FLAG_READ_ONLY). arg0 = display scale percent,
 /// arg1 = font generation, arg2 = fallback reason code (0 = ok).
 pub const MSG_FONT: u32 = 0x8011;
+/// M4V-2 compositor -> client: shared read-only FFICON2 icon handle. Sent
+/// after window-create ACK and on scale change. arg0 = display scale percent,
+/// arg1 = icon generation, arg2 = fallback reason code (0 = ok), arg3 = bytes,
+/// arg4 = pages, passed handle = shared blob.
+pub const MSG_ICONS: u32 = 0x8012;
 /// M4J desktop clipboard service messages (client -> compositor).
 /// SET: arg0 = length, passed handle = shared buffer with the text.
 /// GET: arg0 = maximum length, passed handle = shared buffer to fill.

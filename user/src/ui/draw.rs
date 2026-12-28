@@ -250,6 +250,7 @@ pub struct Canvas<'a> {
     width: i64,
     height: i64,
     clip: Rect,
+    opacity: u8,
 }
 
 impl<'a> Canvas<'a> {
@@ -261,7 +262,18 @@ impl<'a> Canvas<'a> {
             width: w,
             height: h,
             clip: Rect::new(0, 0, w, h),
+            opacity: 255,
         }
+    }
+
+    /// Set a whole-canvas opacity in 0..=255. Writes blend over the pixels
+    /// already in the buffer; used for short menu fades. 255 is opaque.
+    pub fn set_opacity(&mut self, opacity: u8) {
+        self.opacity = opacity;
+    }
+
+    pub fn opacity(&self) -> u8 {
+        self.opacity
     }
 
     pub fn width(&self) -> i64 {
@@ -304,7 +316,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Write one pixel if it is inside the clip and the backing buffer.
-    pub fn pixel(&mut self, x: i64, y: i64, color: Color) {
+    fn write_raw(&mut self, x: i64, y: i64, color: Color) {
         if x < self.clip.x
             || y < self.clip.y
             || x >= self.clip.right()
@@ -318,10 +330,22 @@ impl<'a> Canvas<'a> {
         }
         let index = (y as usize)
             .saturating_mul(self.width as usize)
-            .saturating_add(x as usize);
+            .saturating_add((x as usize).min(self.width as usize - 1));
         if let Some(slot) = self.pixels.get_mut(index) {
             *slot = color;
         }
+    }
+
+    pub fn pixel(&mut self, x: i64, y: i64, color: Color) {
+        if self.opacity == 255 {
+            self.write_raw(x, y, color);
+            return;
+        }
+        let Some(dst) = self.pixel_at(x, y) else {
+            return;
+        };
+        let out = blend_over(dst & 0x00ff_ffff, color & 0x00ff_ffff, self.opacity);
+        self.write_raw(x, y, out);
     }
 
     pub fn fill_rect(&mut self, x: i64, y: i64, w: i64, h: i64, color: Color) {
@@ -339,8 +363,12 @@ impl<'a> Canvas<'a> {
             let mut px = area.x;
             while px < area.right() {
                 let index = row.saturating_add(px as usize);
-                if let Some(slot) = self.pixels.get_mut(index) {
-                    *slot = color;
+                if self.opacity == 255 {
+                    if let Some(slot) = self.pixels.get_mut(index) {
+                        *slot = color;
+                    }
+                } else {
+                    self.pixel(px, py, color);
                 }
                 px += 1;
             }
@@ -472,6 +500,7 @@ impl<'a> Canvas<'a> {
     /// Blend one pixel with premultiplied alpha. The destination pixel is
     /// read through the same clip/bounds checks as every other write.
     pub fn blend_pixel(&mut self, x: i64, y: i64, color: Color, alpha: u8) {
+        let alpha = ((alpha as u32 * self.opacity as u32 + 127) / 255).min(255) as u8;
         if alpha == 0 {
             return;
         }
@@ -486,7 +515,7 @@ impl<'a> Canvas<'a> {
         } else {
             blend_over(dst, color, alpha)
         };
-        self.pixel(x, y, out);
+        self.write_raw(x, y, out);
     }
 
     pub fn fill_rect_alpha(

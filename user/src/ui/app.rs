@@ -8,6 +8,8 @@ use super::draw::{Canvas, Rect};
 use crate::sys;
 
 pub const MAX_DAMAGE_RECTS: usize = 6;
+/// `recv_until_ns` return value when the deadline expired with no message.
+pub const RECV_TIMEOUT: i64 = 2;
 
 #[derive(Clone, Copy)]
 pub struct DamageList {
@@ -376,6 +378,25 @@ impl WindowClient {
             return 0;
         }
         sys::channel_recv(message)
+    }
+
+    /// Receive one message, waiting until `deadline_ns` with `wait_event_ns`.
+    /// Returns 0 when a message was copied, `RECV_TIMEOUT` (2) on deadline
+    /// expiry, or a negative error. Used by menus to pace a 60 Hz fade while
+    /// still waking immediately for compositor messages such as input.
+    pub fn recv_until_ns(&self, message: &mut sys::Message, deadline_ns: u64) -> i64 {
+        if take_pending(message) {
+            return 0;
+        }
+        let mask = sys::wait_event_ns(Some(message), &[], deadline_ns);
+        if mask < 0 {
+            return mask;
+        }
+        if mask & 1 != 0 {
+            0
+        } else {
+            RECV_TIMEOUT
+        }
     }
 
     /// Ask the compositor to update this window's title. The ACK is ignored by

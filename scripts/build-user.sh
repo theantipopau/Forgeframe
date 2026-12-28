@@ -17,13 +17,16 @@ if [[ ! -f build/generated/console_font.bin ]]; then
         --out build/generated/console_font.bin \
         --manifest build/generated/console_font.txt
 fi
-rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4a-ro-receiver.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/m4v-pace.elf build/user/m4v-anon.elf build/user/terminal.elf build/user/m4h-silent.elf build/user/m4v1-probe.elf build/user/m4l2-hung.elf build/user/m4j-clip-probe.elf build/user/m4k-settings-probe.elf build/user/editor.elf build/user/settings.elf build/user/m5a.elf build/user/m5a-cat.elf build/user/m5a-bigout.elf build/user/m5a-crashout.elf build/user/m5a-killprobe.elf build/user/m5b-busy.elf build/user/m5c.elf build/user/m5c-child.elf build/user/m5c-busy.elf build/user/m5p.elf build/user/m5p-child.elf build/user/m5p-compositor.elf build/user/ping.elf build/user/ipconfig.elf build/user/nslookup.elf build/user/hostname.elf build/user/m5b2.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
+rm -f build/user/hello.elf build/user/user.elf build/user/m2c.elf build/user/m3a.elf build/user/m3b.elf build/user/m3c.elf build/user/m3d.elf build/user/m3e.elf build/user/nvme.elf build/user/ahci.elf build/user/m3e-args.elf build/user/m3e-read.elf build/user/compositor.elf build/user/demo.elf build/user/m4a-probe.elf build/user/m4a-ro-receiver.elf build/user/m4b-probe.elf build/user/toolkit-demo.elf build/user/shell.elf build/user/m4c-files.elf build/user/m4c-test-client.elf build/user/m4e-cap-probe.elf build/user/m4f-probe.elf build/user/m4v-pace.elf build/user/m4v-anon.elf build/user/terminal.elf build/user/m4h-silent.elf build/user/m4v1-probe.elf build/user/m4l2-hung.elf build/user/m4j-clip-probe.elf build/user/m4k-settings-probe.elf build/user/editor.elf build/user/settings.elf build/user/m5a.elf build/user/m5a-cat.elf build/user/m5a-bigout.elf build/user/m5a-crashout.elf build/user/m5a-killprobe.elf build/user/m5b-busy.elf build/user/m5c.elf build/user/m5c-child.elf build/user/m5c-busy.elf build/user/m5p.elf build/user/m5p-child.elf build/user/m5p-compositor.elf build/user/ping.elf build/user/ipconfig.elf build/user/nslookup.elf build/user/hostname.elf build/user/m5b2.elf build/user/malformed.pack build/user/ramfs.img build/user/ramfs_bad.pack build/user/ramfs_bad_manifest.txt build/user/fat32_bad.pack build/user/fat32_bad_manifest.txt
 if [[ ! -f build/generated/ui_font.fffont || ! -f build/generated/ui_font-100.fffont || ! -f build/generated/ui_font-scales.txt ]]; then
     python scripts/ui_font_asset.py \
         --out build/generated/ui_font.fffont \
         --manifest build/generated/ui_font.txt \
         --fixtures-dir fonts/ui/fixtures \
         --specimen fonts/ui/specimen.png
+fi
+if [[ ! -f build/generated/icons/forgeframe-icons-100.fficon || ! -f build/generated/icons/forgeframe-icons-125.fficon || ! -f build/generated/icons/forgeframe-icons-150.fficon || ! -f build/generated/icons/forgeframe-icons-200.fficon ]]; then
+    python scripts/icon_ff2_asset.py --no-fixtures
 fi
 (
     cd user
@@ -151,6 +154,7 @@ python scripts/desktop_fixtures.py \
     --silent build/user/m4h-silent.elf \
     --settings build/user/settings.elf \
     --probe build/user/m4v1-probe.elf \
+    --icons-dir build/generated/icons \
     --out-dir "$STAGE_ROOT/desktop-disk"
 mkdir -p "$STAGE_ROOT/desktop-disk/bin"
 cp build/user/ping.elf "$STAGE_ROOT/desktop-disk/bin/ping"
