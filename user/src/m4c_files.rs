@@ -127,12 +127,19 @@ fn srect(rect: Rect) -> Rect {
     Rect::new(p(rect.x), p(rect.y), p(rect.w), p(rect.h))
 }
 
+static mut WIN_W_PX: i64 = 0;
+static mut WIN_H_PX: i64 = 0;
+static mut WIN_X_PX: i64 = 0;
+static mut WIN_Y_PX: i64 = 0;
+
 fn win_w() -> i64 {
-    p(WIDTH)
+    let runtime = unsafe { *core::ptr::addr_of!(WIN_W_PX) };
+    if runtime > 0 { runtime } else { p(WIDTH) }
 }
 
 fn win_h() -> i64 {
-    p(HEIGHT)
+    let runtime = unsafe { *core::ptr::addr_of!(WIN_H_PX) };
+    if runtime > 0 { runtime } else { p(HEIGHT) }
 }
 
 fn list_x() -> i64 {
@@ -142,10 +149,13 @@ fn list_y() -> i64 {
     p(LIST_Y)
 }
 fn list_w() -> i64 {
-    p(LIST_W)
+    (win_w() - p(116)).max(p(LIST_W))
 }
 fn list_h() -> i64 {
-    p(LIST_H)
+    (win_h() - p(74) - p(46)).max(p(80))
+}
+fn visible_rows() -> usize {
+    (((list_h() - header_h()).max(row_h())) / row_h().max(1)).clamp(1, 32) as usize
 }
 fn row_h() -> i64 {
     p(ROW_H)
@@ -169,44 +179,58 @@ fn crumb_rect() -> Rect {
 fn search_rect() -> Rect {
     srect(SEARCH_RECT)
 }
+/// Stretch command-bar button geometry with the window width so labels have
+/// room when the window is wide; at the base 512 logical width this is 1:1.
+fn action_rect(base: Rect) -> Rect {
+    let base_w = p(WIDTH).max(1);
+    let extra = (win_w() - base_w).max(0);
+    let x = base.x + (extra * base.x) / base_w;
+    let w = base.w + (extra * base.w) / base_w;
+    Rect::new(x, base.y, w.max(p(16)), base.h)
+}
+
+fn cmd_icon_only() -> bool {
+    win_w() < p(620)
+}
+
 fn new_rect() -> Rect {
-    srect(NEW_RECT)
+    action_rect(srect(NEW_RECT))
 }
 fn new_arrow_rect() -> Rect {
-    srect(NEW_ARROW_RECT)
+    action_rect(srect(NEW_ARROW_RECT))
 }
 fn cut_rect() -> Rect {
-    srect(CUT_RECT)
+    action_rect(srect(CUT_RECT))
 }
 fn copy_rect() -> Rect {
-    srect(COPY_RECT)
+    action_rect(srect(COPY_RECT))
 }
 fn paste_rect() -> Rect {
-    srect(PASTE_RECT)
+    action_rect(srect(PASTE_RECT))
 }
 fn rename_rect() -> Rect {
-    srect(RENAME_RECT)
+    action_rect(srect(RENAME_RECT))
 }
 fn delete_rect() -> Rect {
-    srect(DELETE_RECT)
+    action_rect(srect(DELETE_RECT))
 }
 fn sort_rect() -> Rect {
-    srect(SORT_RECT)
+    action_rect(srect(SORT_RECT))
 }
 fn view_rect() -> Rect {
-    srect(VIEW_RECT)
+    action_rect(srect(VIEW_RECT))
 }
 
 fn restore_rect() -> Rect {
-    srect(RESTORE_RECT)
+    action_rect(srect(RESTORE_RECT))
 }
 
 fn empty_rect() -> Rect {
-    srect(EMPTY_RECT)
+    action_rect(srect(EMPTY_RECT))
 }
 
 fn recycle_delete_rect() -> Rect {
-    srect(RECYCLE_DELETE_RECT)
+    action_rect(srect(RECYCLE_DELETE_RECT))
 }
 fn disk_item_rect() -> Rect {
     srect(DISK_ITEM_RECT)
@@ -221,7 +245,7 @@ fn props_rect() -> Rect {
     srect(PROPS_RECT)
 }
 fn status_rect() -> Rect {
-    srect(STATUS_RECT)
+    Rect::new(p(8), win_h() - p(40), win_w() - p(16), p(32))
 }
 fn modal_rect() -> Rect {
     srect(MODAL_RECT)
@@ -752,7 +776,7 @@ fn log_layout() {
         || list_y() < 0
         || list_x() + list_w() > w
         || list_y() + list_h() > h
-        || list_y() + header_h() + 10 * row_h() > list_y() + list_h() + p(1)
+        || list_y() + header_h() + row_h() > list_y() + list_h() + p(1)
     {
         clipped = true;
     }
@@ -763,11 +787,13 @@ fn log_layout() {
     put(b"x");
     put_u64(h as u64);
     put(b" at=");
-    put_u64(p(WIN_X) as u64);
+    put_i64(unsafe { *core::ptr::addr_of!(WIN_X_PX) });
     put(b",");
-    put_u64(p(WIN_Y) as u64);
+    put_i64(unsafe { *core::ptr::addr_of!(WIN_Y_PX) });
     put(b" clipped=");
     put(if clipped { b"yes" } else { b"no" });
+    put(b" cmd-mode=");
+    put(if cmd_icon_only() { b"icons" } else { b"labels" });
     put(b"\r\n");
 }
 
@@ -1577,7 +1603,7 @@ fn log_sort_order() {
 fn clamp_filter_state() {
     let s = st();
     let count = visible_count();
-    let max_scroll = count.saturating_sub(VISIBLE_ROWS);
+    let max_scroll = count.saturating_sub(visible_rows());
     if s.scroll > max_scroll {
         s.scroll = max_scroll;
     }
@@ -4125,7 +4151,7 @@ fn row_at(y: i64, scroll: usize, _count: usize) -> Option<usize> {
         return None;
     }
     let row = (y - (list_y() + header_h())) / row_h();
-    if row < 0 || row as usize >= VISIBLE_ROWS {
+    if row < 0 || row as usize >= visible_rows() {
         return None;
     }
     let pos = scroll + row as usize;
@@ -4548,8 +4574,8 @@ fn handle_key_down(event: &sys::InputEvent) -> u8 {
         s.all_selected = false;
         if pos < s.scroll {
             s.scroll = pos;
-        } else if pos >= s.scroll + VISIBLE_ROWS {
-            s.scroll = pos + 1 - VISIBLE_ROWS;
+        } else if pos >= s.scroll + visible_rows() {
+            s.scroll = pos + 1 - visible_rows();
         }
         let entry = s.entries[next_index];
         log_begin();
@@ -5036,6 +5062,9 @@ fn handle_input(message: &sys::Message) -> u8 {
             if new_btn != old_btn {
                 s.hover_btn = new_btn;
                 dirty |= button_region(old_btn) | button_region(new_btn);
+                if cmd_icon_only() {
+                    dirty |= D_LIST;
+                }
             }
             if new_row != old_row {
                 s.hover_row = new_row;
@@ -5069,10 +5098,10 @@ fn handle_input(message: &sys::Message) -> u8 {
             let delta = event.value as i64;
             let count = visible_count();
             let s = st();
-            if count <= VISIBLE_ROWS {
+            if count <= visible_rows() {
                 return 0;
             }
-            let max_scroll = (count - VISIBLE_ROWS) as i64;
+            let max_scroll = (count - visible_rows()) as i64;
             let next = (s.scroll as i64 - delta).clamp(0, max_scroll) as usize;
             if next != s.scroll {
                 s.scroll = next;
@@ -5177,15 +5206,20 @@ fn draw_cmd_button(
     );
     let body_scale = theme.font_scale_body;
     let icon_px = p(16);
-    let gap = p(2);
+    if cmd_icon_only() {
+        let start_x = rect.x + (rect.w - icon_px) / 2;
+        let icon_y = rect.y + (rect.h - icon_px) / 2;
+        draw_cmd_icon(canvas, theme, start_x, icon_y, icon_id, color);
+        return;
+    }
+    let gap = p(4);
     let text_w = text::text_width(font, label, body_scale);
     let total = icon_px + gap + text_w;
     let start_x = rect.x + ((rect.w - total) / 2).max(p(2));
     let icon_y = rect.y + (rect.h - icon_px) / 2;
     draw_cmd_icon(canvas, theme, start_x, icon_y, icon_id, color);
     let ty = rect.y + (rect.h - text::line_height(body_scale)) / 2;
-    let clip = Rect::new(rect.x + p(2), rect.y, rect.w - p(4), rect.h);
-    text::draw_text_clipped(
+    text::draw_text(
         canvas,
         font,
         start_x + icon_px + gap,
@@ -5193,7 +5227,6 @@ fn draw_cmd_button(
         label,
         body_scale,
         color,
-        clip,
     );
 }
 
@@ -5299,6 +5332,43 @@ fn draw_actions(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) 
     draw_cmd_button(
         canvas, font, theme, state, BTN_VIEW, view_rect(), b"View", ICON_VIEW, true,
     );
+    if cmd_icon_only() && state.hover_btn != BTN_NONE {
+        let (tip, anchor): (&[u8], Rect) = match state.hover_btn {
+            BTN_NEW_FOLDER => (b"New", new_rect()),
+            BTN_NEW_ARROW => (b"New", new_arrow_rect()),
+            BTN_CUT => (b"Cut", cut_rect()),
+            BTN_COPY => (b"Copy", copy_rect()),
+            BTN_PASTE => (b"Paste", paste_rect()),
+            BTN_RENAME => (b"Rename", rename_rect()),
+            BTN_DELETE => (b"Delete", delete_rect()),
+            BTN_SORT => (b"Sort", sort_rect()),
+            BTN_VIEW => (b"View", view_rect()),
+            BTN_RESTORE => (b"Restore", restore_rect()),
+            BTN_EMPTY => (b"Empty", empty_rect()),
+            _ => (b"", Rect::EMPTY),
+        };
+        if !tip.is_empty() {
+            let body_scale = theme.font_scale_body;
+            let tw = text::text_width(font, tip, body_scale);
+            let th = text::line_height(body_scale);
+            let bw = tw + p(14);
+            let bh = th + p(8);
+            let bx = anchor.x + (anchor.w - bw) / 2;
+            let by = p(76);
+            canvas.fill_rounded_rect(bx, by, bw, bh, theme.radius_sm, theme.surface_flyout);
+            canvas.stroke_rounded_rect_alpha(
+                bx,
+                by,
+                bw,
+                bh,
+                theme.radius_sm,
+                theme.stroke_strong.rgb,
+                theme.stroke_strong.alpha,
+                theme.stroke_width.max(1),
+            );
+            text::draw_text(canvas, font, bx + p(7), by + p(4), tip, body_scale, theme.color_text);
+        }
+    }
 }
 
 fn draw_folder_shape(canvas: &mut Canvas, x: i64, y: i64, size: i64, color: u32) {
@@ -5576,8 +5646,15 @@ fn size_text(size: u64, out: &mut [u8]) -> usize {
 
 fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
     let body_scale = theme.font_scale_body;
-    canvas.fill_rect(p(108), p(70), p(400), p(272), theme.surface_layer);
+    canvas.fill_rect(p(108), p(70), (win_w() - p(112)).max(p(400)), (win_h() - p(74)).max(p(272)), theme.surface_layer);
     let list = Rect::new(list_x(), list_y(), list_w(), list_h());
+    let name_x = list.x + p(24);
+    let name_w = (((list.w - p(24)) * 25) / 100).max(p(96));
+    let type_x = name_x + name_w + p(16);
+    let type_w = (((list.w - p(184)) * 16) / 100).max(p(56));
+    let date_x = type_x + type_w + p(12);
+    let date_w = (list.x + list.w - p(48) - date_x).max(p(96));
+    let size_right = list.x + list.w - p(12);
     ui::surface::draw_shadow(canvas, theme, list, theme.radius_sm, 1);
     canvas.fill_rounded_rect_aa(
         list.x,
@@ -5597,13 +5674,13 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
     );
     let header_y = list_y() + (header_h() - text::line_height(body_scale)) / 2;
     if state.view_mode == 0 {
-        text::draw_text(canvas, font, p(136), header_y, b"Name", body_scale, theme.color_text_muted);
-        text::draw_text(canvas, font, p(236), header_y, b"Type", body_scale, theme.color_text_muted);
-        text::draw_text(canvas, font, p(296), header_y, b"Date modified", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, name_x, header_y, b"Name", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, type_x, header_y, b"Type", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, date_x, header_y, b"Date modified", body_scale, theme.color_text_muted);
         let size_w = text::text_width(font, b"Size", body_scale);
-        text::draw_text(canvas, font, p(500) - size_w, header_y, b"Size", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, size_right - size_w, header_y, b"Size", body_scale, theme.color_text_muted);
     } else {
-        text::draw_text(canvas, font, p(136), header_y, b"Name", body_scale, theme.color_text_muted);
+        text::draw_text(canvas, font, name_x, header_y, b"Name", body_scale, theme.color_text_muted);
     }
     canvas.fill_rect_alpha(
         list_x() + p(2),
@@ -5626,7 +5703,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
 
     let query = state.search_field.text.as_bytes();
     let mut row = 0usize;
-    while row < VISIBLE_ROWS {
+    while row < visible_rows() {
         let pos = state.scroll + row;
         let Some(index) = view_entry_at(pos) else {
             break;
@@ -5660,39 +5737,39 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             text::draw_text_clipped(
                 canvas,
                 font,
-                p(136),
+                name_x,
                 ty,
                 entry.name_bytes(),
                 body_scale,
                 text_color,
-                Rect::new(p(136), y, p(96), row_h()),
+                Rect::new(name_x, y, name_w, row_h()),
             );
             text::draw_text_clipped(
                 canvas,
                 font,
-                p(236),
+                type_x,
                 ty,
                 entry_type_list_text(&entry),
                 body_scale,
                 text_color,
-                Rect::new(p(236), y, p(56), row_h()),
+                Rect::new(type_x, y, type_w, row_h()),
             );
             let mut date_buf = [0u8; 24];
             let date_len = format_dos_datetime(entry.modified_dos, &mut date_buf);
             text::draw_text_clipped(
                 canvas,
                 font,
-                p(296),
+                date_x,
                 ty,
                 &date_buf[..date_len],
                 body_scale,
                 text_color,
-                Rect::new(p(296), y, p(152), row_h()),
+                Rect::new(date_x, y, date_w, row_h()),
             );
             let mut size_buf = [0u8; 32];
             let size_len = entry_size_text(&entry, &mut size_buf);
             let width = text::text_width(font, &size_buf[..size_len], body_scale);
-            let sx = p(500) - width;
+            let sx = size_right - width;
             text::draw_text_clipped(
                 canvas,
                 font,
@@ -5701,18 +5778,18 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
                 &size_buf[..size_len],
                 body_scale,
                 text_color,
-                Rect::new(p(452), y, p(48), row_h()),
+                Rect::new(size_right - p(72), y, p(72), row_h()),
             );
         } else {
             text::draw_text_clipped(
                 canvas,
                 font,
-                p(136),
+                name_x,
                 ty,
                 entry.name_bytes(),
                 body_scale,
                 text_color,
-                Rect::new(p(136), y, p(360), row_h()),
+                Rect::new(name_x, y, (list.x + list.w - p(8) - name_x).max(p(96)), row_h()),
             );
         }
         row += 1;
@@ -5720,7 +5797,7 @@ fn draw_list(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
 }
 
 fn draw_status(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
-    canvas.fill_rect(p(4), p(340), p(504), p(40), theme.surface_layer);
+    canvas.fill_rect(p(4), win_h() - p(44), (win_w() - p(8)).max(p(504)), p(44), theme.surface_layer);
     let status = status_rect();
     canvas.fill_rounded_rect(
         status.x,
@@ -5767,7 +5844,7 @@ fn draw_status(canvas: &mut Canvas, font: &Font, theme: &Theme, state: &State) {
             &state.status[..state.status_len],
             body_scale,
             theme.color_text,
-            Rect::new(p(96), status.y, p(400), status.h),
+            Rect::new(p(96), status.y, (status.w - p(96)).max(p(80)), status.h),
         );
     }
 }
@@ -6112,11 +6189,11 @@ fn redraw(client: &mut WindowClient, font: &Font, theme: &Theme, bits: u8) {
             }
             if bits & D_LIST != 0 {
                 draw_list(&mut canvas, font, theme, state);
-                damage.add(Rect::new(p(116), p(70), p(392), p(272)));
+                damage.add(Rect::new(p(116), p(70), list_w(), list_h()));
             }
             if bits & D_STATUS != 0 {
                 draw_status(&mut canvas, font, theme, state);
-                damage.add(Rect::new(p(4), p(340), p(504), p(40)));
+                damage.add(Rect::new(p(4), win_h() - p(44), win_w() - p(8), p(44)));
             }
             if bits & D_MODAL != 0 && active {
                 draw_modal(&mut canvas, font, theme, state);
@@ -6246,15 +6323,7 @@ fn log_ui_font(info: text::LoadInfo) {
 
 fn run_files() -> ! {
     scale::set_percent(scale::from_sysinfo());
-    let mut client = match WindowClient::create(
-        WINDOW_ID,
-        p(WIN_X),
-        p(WIN_Y),
-        win_w(),
-        win_h(),
-        TITLE,
-        true,
-    ) {
+    let mut client = match WindowClient::create_default(WINDOW_ID, TITLE, true) {
         Ok(client) => client,
         Err(code) => {
             log_begin();
@@ -6264,6 +6333,12 @@ fn run_files() -> ! {
             sys::exit(2);
         }
     };
+    unsafe {
+        *core::ptr::addr_of_mut!(WIN_W_PX) = client.width;
+        *core::ptr::addr_of_mut!(WIN_H_PX) = client.height;
+        *core::ptr::addr_of_mut!(WIN_X_PX) = client.x;
+        *core::ptr::addr_of_mut!(WIN_Y_PX) = client.y;
+    }
     let font = font::embedded_font();
     icons::reset_embedded();
     log_icons();

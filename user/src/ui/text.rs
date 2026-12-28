@@ -162,7 +162,7 @@ pub fn is_loaded() -> bool {
     unsafe { core::ptr::read(core::ptr::addr_of!(UI_VALID)) }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn active_font() -> Option<&'static UiFont<'static>> {
     if !is_loaded() {
         return None;
@@ -172,7 +172,7 @@ fn active_font() -> Option<&'static UiFont<'static>> {
     Some(unsafe { &*core::ptr::addr_of!(UI_FONT) })
 }
 
-#[inline(always)]
+#[inline(never)]
 fn role_atlas(role: Role) -> Option<(&'static UiFont<'static>, usize)> {
     let font = active_font()?;
     let token = role.token();
@@ -181,7 +181,7 @@ fn role_atlas(role: Role) -> Option<(&'static UiFont<'static>, usize)> {
     Some((font, atlas))
 }
 
-#[inline(always)]
+#[inline(never)]
 fn role_for_scale(console_scale: i64) -> Role {
     let base = if scale::percent() >= 200 { 2 } else { 1 };
     if console_scale >= base * 2 {
@@ -246,7 +246,7 @@ pub fn draw_role_clipped(
 }
 
 /// Advance width for a role (UI font when loaded, console fallback otherwise).
-#[inline(always)]
+#[inline(never)]
 pub fn role_width(console: &Font, text: &[u8], role: Role) -> i64 {
     if let Some((font, atlas)) = role_atlas(role) {
         font.text_width(atlas, text)
@@ -260,8 +260,24 @@ pub fn role_width(console: &Font, text: &[u8], role: Role) -> i64 {
     }
 }
 
+/// Cap height in physical pixels for the role's atlas (bitmap height of 'H').
+#[inline(never)]
+pub fn role_cap_height(role: Role) -> i64 {
+    if let Some((font, atlas)) = role_atlas(role) {
+        if let Some(glyph) = font.glyph(atlas, b'H' as u32) {
+            return glyph.height;
+        }
+    }
+    let percent = scale::percent();
+    let fallback = match role {
+        Role::Caption | Role::Body | Role::BodyStrong => scale::font_scale_at(1, percent),
+        Role::Subtitle | Role::Title => scale::font_scale_at(2, percent),
+    };
+    font::CELL_HEIGHT * fallback
+}
+
 /// Line-box height for a role.
-#[inline(always)]
+#[inline(never)]
 pub fn role_height(role: Role) -> i64 {
     if let Some((font, atlas)) = role_atlas(role) {
         if let Some(info) = font.atlas_info(atlas) {

@@ -183,6 +183,11 @@ pub const MSG_FONT: u32 = 0x8011;
 /// arg1 = icon generation, arg2 = fallback reason code (0 = ok), arg3 = bytes,
 /// arg4 = pages, passed handle = shared blob.
 pub const MSG_ICONS: u32 = 0x8012;
+/// App query for the work area and cascade slot before creating a default window.
+pub const MSG_SCREEN_QUERY: u32 = 0x8013;
+/// Compositor reply to MSG_SCREEN_QUERY: arg0=width, arg1=work height,
+/// arg2=scale percent, arg3=cascade slot.
+pub const MSG_SCREEN_INFO: u32 = 0x8014;
 /// M4J desktop clipboard service messages (client -> compositor).
 /// SET: arg0 = length, passed handle = shared buffer with the text.
 /// GET: arg0 = maximum length, passed handle = shared buffer to fill.

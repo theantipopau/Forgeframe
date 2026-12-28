@@ -80,6 +80,8 @@ impl DamageList {
 
 pub struct WindowClient {
     pub window_id: u64,
+    pub x: i64,
+    pub y: i64,
     pub width: i64,
     pub height: i64,
     pub buffer: u64,
@@ -179,6 +181,75 @@ impl WindowClient {
         title: &[u8],
         pointer_events: bool,
     ) -> Result<Self, i64> {
+        Self::create_inner(window_id, x, y, width, height, title, pointer_events, false)
+    }
+
+    /// Create an app window at the Windows 11 style default size: about 60% of
+    /// the work area (screen minus taskbar), centred and cascaded by slot.
+    /// The compositor reports the screen size and current app window count.
+    pub fn create_default(
+        window_id: u64,
+        title: &[u8],
+        pointer_events: bool,
+    ) -> Result<Self, i64> {
+        let opened = sys::channel_open();
+        if opened != 0 {
+            return Err(opened);
+        }
+        let query = sys::Message {
+            kind: sys::MSG_SCREEN_QUERY,
+            flags: 0,
+            sender_pid: 0,
+            arg0: window_id,
+            arg1: 0,
+            arg2: 0,
+            arg3: 0,
+            arg4: 0,
+            handle: 0,
+        };
+        if sys::channel_send(0, &query) != 0 {
+            return Err(-11);
+        }
+        let mut info = sys::Message::EMPTY;
+        loop {
+            if sys::channel_recv(&mut info) != 0 {
+                return Err(-11);
+            }
+            if info.kind == sys::MSG_SCREEN_INFO {
+                break;
+            }
+            queue_pending(info);
+        }
+        let screen_w = info.arg0 as i64;
+        let work_h = info.arg1 as i64;
+        let scale = info.arg2 as i64;
+        let slot = info.arg3 as i64;
+        if screen_w <= 0 || work_h <= 0 {
+            return Err(-1);
+        }
+        let mut width = (screen_w * 60 / 100).max(1);
+        let mut height = (work_h * 60 / 100).max(1);
+        width = width.min(1600);
+        height = height.min(960);
+        let cascade = slot.clamp(0, 8) * super::scale::px_at(24, if scale > 0 { scale } else { 100 });
+        let max_x = (screen_w - width).max(0);
+        let max_y = (work_h - height).max(0);
+        let x = (((screen_w - width) / 2) + cascade).clamp(0, max_x);
+        let y = (((work_h - height) / 2) + cascade).clamp(0, max_y);
+        Self::create_inner(window_id, x, y, width, height, title, pointer_events, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_inner(
+        window_id: u64,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        title: &[u8],
+        pointer_events: bool,
+        already_open: bool,
+    ) -> Result<Self, i64> {
         if width <= 0 || height <= 0 {
             return Err(-1);
         }
@@ -198,11 +269,13 @@ impl WindowClient {
             return Err(buffer);
         }
         let buffer = buffer as u64;
-        let opened = sys::channel_open();
-        if opened != 0 {
-            let _ = sys::shm_unmap(buffer);
-            let _ = sys::handle_close(handle);
-            return Err(opened);
+        if !already_open {
+            let opened = sys::channel_open();
+            if opened != 0 {
+                let _ = sys::shm_unmap(buffer);
+                let _ = sys::handle_close(handle);
+                return Err(opened);
+            }
         }
         let mut flags = sys::MSG_FLAG_PASS_HANDLE;
         if pointer_events {
@@ -255,6 +328,8 @@ impl WindowClient {
         }
         Ok(Self {
             window_id,
+            x,
+            y,
             width,
             height,
             buffer,

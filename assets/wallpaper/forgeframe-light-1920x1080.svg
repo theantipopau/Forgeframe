@@ -3,17 +3,17 @@
   <title>Forgeframe wallpaper (light) - 1920x1080 native</title>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#f3f5f8"/>
-      <stop offset="1" stop-color="#dde7f3"/>
+      <stop offset="0" stop-color="#f4f7fb"/>
+      <stop offset="0.55" stop-color="#e8eff7"/>
+      <stop offset="1" stop-color="#d9e5f2"/>
     </linearGradient>
   </defs>
   <rect x="0" y="0" width="1920" height="1080" fill="url(#bg)"/>
-  <rect x="115.2" y="129.6" width="4.8" height="216" fill="#4c9aff" opacity="0.55"/>
-  <rect x="115.2" y="129.6" width="168" height="4.32" fill="#ff8a3d" opacity="0.70"/>
-  <rect x="115.2" y="341.28" width="48" height="4.32" fill="#ff8a3d" opacity="0.50"/>
-  <rect x="1032" y="162" width="720" height="648" rx="69.12" fill="none" stroke="#c5cdeb" stroke-width="3.24" opacity="0.9"/>
-  <rect x="1104" y="226.8" width="576" height="518.4" rx="56.16" fill="none" stroke="#a9bcd8" stroke-width="3.24" opacity="0.85"/>
-  <rect x="1176" y="291.6" width="432" height="388.8" rx="43.2" fill="none" stroke="#4c9aff" stroke-width="4.32" opacity="0.40"/>
-  <rect x="1248" y="356.4" width="288" height="259.2" rx="32.4" fill="none" stroke="#ff8a3d" stroke-width="5.4" opacity="0.40"/>
-  <rect x="1332" y="432" width="120" height="108" rx="23.76" fill="#4c9aff" opacity="0.14"/>
+  <rect x="1176" y="75.6" width="744" height="669.6" rx="334.8" fill="#ffffff" opacity="0.58"/>
+  <rect x="1476" y="324" width="504" height="453.6" rx="226.8" fill="#b9d0ea" opacity="0.38"/>
+  <rect x="864" y="561.6" width="912" height="820.8" rx="410.4" fill="#c6d8ec" opacity="0.36"/>
+  <rect x="-264" y="799.2" width="744" height="669.6" rx="334.8" fill="#d2e0f0" opacity="0.55"/>
+  <rect x="252" y="162" width="360" height="324" rx="162" fill="#8fb8ff" opacity="0.13"/>
+  <rect x="1560" y="853.2" width="168" height="151.2" rx="75.6" fill="#7ea6dd" opacity="0.14"/>
+  <rect x="1236" y="950.4" width="72" height="64.8" rx="32.4" fill="#ffffff" opacity="0.55"/>
 </svg>

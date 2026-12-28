@@ -61,8 +61,8 @@ const WALLPAPER_MAX_W: usize = 2560;
 const WALLPAPER_MAX_H: usize = 1440;
 const MIN_W: i64 = 32;
 const MIN_H: i64 = 24;
-const MAX_W: i64 = 1024;
-const MAX_H: i64 = 768;
+const MAX_W: i64 = 1600;
+const MAX_H: i64 = 960;
 const MAX_SHELL_W: i64 = 2560;
 const MAX_SHELL_H: i64 = 1440;
 const FLYOUT_RADIUS: i64 = 12;
@@ -430,6 +430,9 @@ const INPUT_BATCH_MAX: usize = 32;
 static mut INPUT_BATCH: [sys::InputEvent; INPUT_BATCH_MAX] = [sys::InputEvent::EMPTY; INPUT_BATCH_MAX];
 static mut IDLE_LOGGED: bool = false;
 static mut FONT: Font<'static> = Font::fallback("uninit");
+static mut TITLE_UI_FONT: ui::ui_font::UiFont<'static> =
+    ui::ui_font::UiFont::fallback("ui-font-not-loaded");
+static mut TITLE_UI_FONT_VALID: bool = false;
 static mut TITLE_SCRATCH: [u32; TITLE_SCRATCH_W * TITLE_SCRATCH_H] =
     [0; TITLE_SCRATCH_W * TITLE_SCRATCH_H];
 static mut TITLES: [[u8; 32]; MAX_WINDOWS] = [[0; 32]; MAX_WINDOWS];
@@ -1843,6 +1846,62 @@ fn alloc_title_slot(index: usize) -> Option<usize> {
     None
 }
 
+fn title_ui_font_ready() -> bool {
+    // SAFETY: single-threaded user process; written once when the font loads.
+    unsafe { *core::ptr::addr_of!(TITLE_UI_FONT_VALID) }
+}
+
+fn title_ui_font() -> &'static ui::ui_font::UiFont<'static> {
+    // SAFETY: single-threaded user process; the parsed font borrows a live
+    // read-only mapping of the sealed shared font object.
+    unsafe { &*core::ptr::addr_of!(TITLE_UI_FONT) }
+}
+
+fn load_title_ui_font(handle: u64) {
+    let mapped = sys::shm_map_read_only(handle);
+    if mapped <= 0 {
+        return;
+    }
+    let ptr = mapped as *const u8;
+    // SAFETY: the sealed shared font object is immutable for the process
+    // lifetime; `shared_font().bytes` is the validated object size.
+    let data: &'static [u8] = unsafe { core::slice::from_raw_parts(ptr, shared_font().bytes as usize) };
+    match ui::ui_font::UiFont::parse(data) {
+        Ok(parsed) => {
+            // SAFETY: single-threaded compositor; written before titles render.
+            unsafe {
+                core::ptr::write(core::ptr::addr_of_mut!(TITLE_UI_FONT), parsed);
+                core::ptr::write(core::ptr::addr_of_mut!(TITLE_UI_FONT_VALID), true);
+            }
+            put(b"FORGEFRAME: m4v1 compositor title-font=inter source=shm\r\n");
+        }
+        Err(_) => {
+            unsafe {
+                core::ptr::write(core::ptr::addr_of_mut!(TITLE_UI_FONT_VALID), false);
+            }
+        }
+    }
+}
+
+fn title_ui_atlas() -> Option<usize> {
+    if !title_ui_font_ready() {
+        return None;
+    }
+    let token = ui::theme::TYPE_RAMP.body_strong;
+    let physical = scale::px_at(token.size_px as i64, scale::percent());
+    title_ui_font().atlas_index(physical, token.weight)
+}
+
+fn title_text_y() -> i64 {
+    if let Some(atlas) = title_ui_atlas() {
+        if let Some(info) = title_ui_font().atlas_info(atlas) {
+            return ((title_h_px() - info.line_height) / 2).max(0);
+        }
+    }
+    let body_scale = scale::font_scale_at(1, scale::percent());
+    (title_h_px() - font::CELL_HEIGHT * body_scale) / 2
+}
+
 fn rebuild_title_mask(index: usize) {
     let mut title = [0u8; 32];
     // SAFETY: single-threaded user process.
@@ -1873,6 +1932,48 @@ fn rebuild_title_mask(index: usize) {
         }
     }
     let scratch = title_scratch();
+    if let Some(atlas) = title_ui_atlas() {
+        let ui_font = title_ui_font();
+        let mut char_index = 0usize;
+        while char_index < title_len {
+            let prefix_width = ui_font.text_width(atlas, &title[..char_index]);
+            if prefix_width >= TITLE_MASK_COLS as i64 {
+                break;
+            }
+            let mut clear = 0usize;
+            while clear < TITLE_SCRATCH_W * TITLE_SCRATCH_H {
+                scratch[clear] = 0;
+                clear += 1;
+            }
+            let mut canvas =
+                Canvas::new(&mut scratch[..], TITLE_SCRATCH_W as i64, TITLE_SCRATCH_H as i64);
+            let glyph = &title[char_index..char_index + 1];
+            ui_font.draw_text_top(&mut canvas, atlas, 0, 0, glyph, 0x00ff_ffff);
+            let mut gy = 0i64;
+            while gy < TITLE_MASK_ROWS as i64 && gy < TITLE_SCRATCH_H as i64 {
+                let mut gx = 0i64;
+                while gx < TITLE_SCRATCH_W as i64 {
+                    let col = prefix_width + gx;
+                    if col >= TITLE_MASK_COLS as i64 {
+                        break;
+                    }
+                    if scratch[(gy * TITLE_SCRATCH_W as i64 + gx) as usize] != 0 {
+                        // SAFETY: single-threaded user process; indices are in bounds.
+                        unsafe {
+                            let row = gy as usize;
+                            let c = col as usize;
+                            TITLE_MASKS[slot][row * TITLE_MASK_ROW_WORDS + c / 64] |=
+                                1u64 << (c % 64);
+                        }
+                    }
+                    gx += 1;
+                }
+                gy += 1;
+            }
+            char_index += 1;
+        }
+        return;
+    }
     let body_scale = scale::font_scale_at(1, scale::percent());
     let advance = 8 * body_scale;
     let mut char_index = 0usize;
@@ -2461,7 +2562,7 @@ fn acrylic_pixel(screen: &Display, theme: &theme::Theme, px: i64, py: i64) -> u3
         return theme.surface_flyout;
     }
     let blurred = blur_sample(if index == 1 { 1 } else { 0 }, screen, px, py);
-    let tinted = blend_rgb(theme.surface_flyout, blurred, 168);
+    let tinted = blend_rgb(theme.surface_flyout, blurred, 208);
     perturb_rgb(tinted, ui::draw::noise(px, py, BLUR_SEED))
 }
 
@@ -2876,8 +2977,7 @@ fn window_pixel(index: usize, window: &Window, px: i64, py: i64) -> u32 {
         let text_limit = buttons_start - scale::px(4);
         if lx >= tx0 && lx < text_limit {
             let mx = lx - tx0;
-            let body_scale = scale::font_scale_at(1, scale::percent());
-            let ty = (th - font::CELL_HEIGHT * body_scale) / 2;
+            let ty = title_text_y();
             let my = ly - b - ty;
             // SAFETY: single-threaded user process.
             let slot = unsafe { TITLE_SLOTS[index] };
@@ -3103,6 +3203,12 @@ fn compose_base_pixel(px: i64, py: i64) -> u32 {
             if stroke_cov != 0 && theme.stroke_strong.alpha != 0 {
                 let alpha = ((theme.stroke_strong.alpha as u32 * stroke_cov + 8) / 16).min(255) as u8;
                 surface = blend_rgb(theme.stroke_strong.rgb, surface, alpha);
+            }
+            // 1 px light top highlight on flyouts (M4V-1 finish), over the stroke.
+            let highlight = scale::px(1).max(1);
+            if ly >= 0 && ly < highlight && lx >= flyout_radius && lx < fw - flyout_radius {
+                let alpha = if theme.color_text < 0x0080_8080 { 255 } else { 64 };
+                surface = blend_rgb(0x00FF_FFFF, surface, alpha);
             }
             let alpha = ((cov as u32 * fade as u32 + 8) / 16).min(255) as u8;
             if alpha >= 255 {
@@ -3443,6 +3549,9 @@ fn font_fail(
         generation,
         reason_code: code,
     };
+    unsafe {
+        core::ptr::write(core::ptr::addr_of_mut!(TITLE_UI_FONT_VALID), false);
+    }
     put(b"FORGEFRAME: m4v1 compositor ui-font path=");
     put(path);
     put(b" scale=");
@@ -3604,6 +3713,7 @@ fn shared_font_load(scale: i64) -> bool {
         generation,
         reason_code: 0,
     };
+    load_title_ui_font(handle);
     put(b"FORGEFRAME: m4v1 compositor ui-font path=");
     put(path);
     put(b" scale=");
@@ -7179,8 +7289,37 @@ fn handle_close_ack(message: &sys::Message) {
     put(b"\r\n");
 }
 
+fn handle_screen_query(message: &sys::Message) {
+    let screen = display();
+    let taskbar = scale::px(48);
+    let work_h = (screen.height - taskbar).max(1);
+    let count = *window_count();
+    let mut slot = 0u64;
+    let mut index = 0usize;
+    while index < count {
+        let window = windows()[index];
+        if window.used && !window.shell {
+            slot += 1;
+        }
+        index += 1;
+    }
+    let reply = sys::Message {
+        kind: sys::MSG_SCREEN_INFO,
+        flags: 0,
+        sender_pid: 0,
+        arg0: screen.width as u64,
+        arg1: work_h as u64,
+        arg2: scale::percent() as u64,
+        arg3: slot,
+        arg4: 0,
+        handle: 0,
+    };
+    let _ = sys::channel_send(message.sender_pid, &reply);
+}
+
 fn handle_message(message: &sys::Message) {
     match message.kind {
+        sys::MSG_SCREEN_QUERY => handle_screen_query(message),
         sys::MSG_WINDOW_CREATE => handle_create(message),
         sys::MSG_WINDOW_DESTROY => handle_destroy(message),
         sys::MSG_WINDOW_CLOSE_ACK => handle_close_ack(message),

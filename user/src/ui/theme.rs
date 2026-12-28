@@ -81,9 +81,9 @@ pub const TYPE_RAMP: TypeRamp = TypeRamp {
 };
 
 pub const ELEVATION_FLAT: Shadow = Shadow { dx: 0, dy: 0, blur: 0, alpha: 0 };
-pub const ELEVATION_RAISED: Shadow = Shadow { dx: 0, dy: 1, blur: 4, alpha: 28 };
-pub const ELEVATION_FLYOUT: Shadow = Shadow { dx: 0, dy: 4, blur: 12, alpha: 44 };
-pub const ELEVATION_DIALOG: Shadow = Shadow { dx: 0, dy: 8, blur: 24, alpha: 64 };
+pub const ELEVATION_RAISED: Shadow = Shadow { dx: 0, dy: 2, blur: 10, alpha: 64 };
+pub const ELEVATION_FLYOUT: Shadow = Shadow { dx: 0, dy: 8, blur: 24, alpha: 80 };
+pub const ELEVATION_DIALOG: Shadow = Shadow { dx: 0, dy: 10, blur: 30, alpha: 86 };
 
 /// Default accent colour shared by all themes.
 pub const ACCENT: Color = 0x004C_9AFF;
@@ -337,7 +337,7 @@ pub const DARK: Theme = Theme {
     surface_base: 0x0014_1C27,
     surface_layer: 0x001B_2430,
     surface_card: 0x0024_303F,
-    surface_flyout: 0x002B_3A4D,
+    surface_flyout: 0x0027_374B,
     color_ember: COLOR_EMBER,
     stroke_width: 1,
     type_ramp: TYPE_RAMP,
