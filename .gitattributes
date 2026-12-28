@@ -2,6 +2,10 @@
 # after a fresh clone on Windows or Linux.
 * text=auto eol=lf
 
+# Windows batch launchers stay CRLF in the working tree.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
 # Generated media is binary if it is ever force-added.
 *.img binary
 *.fd binary
