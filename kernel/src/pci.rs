@@ -99,11 +99,13 @@ impl PciDevice {
     }
 
     /// True for an AHCI (SATA) controller (mass storage 01/06/01).
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "ahci-gate-test"))]
     pub fn is_ahci(&self) -> bool {
         self.base_class == 0x01 && self.subclass == 0x06 && self.prog_if == 0x01
     }
 
     /// True for an Intel e1000 or e1000e network controller (class 02/00/00).
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "e1000-gate-test"))]
     pub fn is_e1000(&self) -> bool {
         self.vendor == 0x8086
             && self.base_class == 0x02
