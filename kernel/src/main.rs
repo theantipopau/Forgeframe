@@ -100,8 +100,14 @@ mod virtio_blk;
 mod block;
 #[cfg_attr(not(feature = "nvme-gate-test"), allow(dead_code))]
 mod nvme;
+#[cfg_attr(not(feature = "ahci-gate-test"), allow(dead_code))]
+mod ahci;
 #[cfg(feature = "nvme-gate-test")]
 mod nvme_tests;
+#[cfg(feature = "ahci-gate-test")]
+mod ahci_tests;
+#[cfg(any(feature = "nvme-gate-test", feature = "ahci-gate-test"))]
+mod gpt_fixtures;
 // The driver is compiled into every kernel configuration (the PCI log and the
 // network gates use it); gate-only helpers are unused in some configurations.
 #[allow(dead_code)]
@@ -232,12 +238,13 @@ const _: () = {
     let m5p_gate = cfg!(feature = "m5p-gate-test") as u8;
     let m6_usb_gate = cfg!(feature = "m6-usb-gate-test") as u8;
     let nvme_gate = cfg!(feature = "nvme-gate-test") as u8;
+    let ahci_gate = cfg!(feature = "ahci-gate-test") as u8;
     // The M1E images test the APIC timer; the legacy feature selects the PIC.
     let legacy_conflict = cfg!(feature = "legacy-pic-timer") as u8
-        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m4_enablers + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate + nvme_gate);
+        * (m1e + m3b + m3c + m3d + m3e + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m4_enablers + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate + nvme_gate + ahci_gate);
     assert!(
         m1a + m1b + m1c + m1d + m1e + m1f + m1g + m2a + m2b + m2c + m3a + m3b + m3c + m3d + m3e
-            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m4_enablers + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate + nvme_gate
+            + m4a_gate + m4a_crash + m4b_gate + m4d_gate + m4c_gate + m4e_gate + m4f_gate + m4f_stress + m4_enablers + m5a_gate + m5b_gate + m5b2_gate + m5c_gate + m5p_gate + m6_usb_gate + nvme_gate + ahci_gate
             <= 1
             && legacy_conflict == 0,
         "build one test image at a time, and never combine an APIC timer image with the legacy PIC timer"
@@ -267,6 +274,7 @@ const M3B_BOOT: bool = cfg!(feature = "m3b-gate-test")
     || cfg!(feature = "m5p-gate-test")
     || cfg!(feature = "m6-usb-gate-test")
     || cfg!(feature = "nvme-gate-test")
+    || cfg!(feature = "ahci-gate-test")
     || !cfg!(any(
         feature = "m1a-pf-test",
         feature = "m1a-gp-test",
@@ -380,7 +388,7 @@ pub extern "C" fn kernel_main() -> ! {
         feature = "m4c-gate-test",
         feature = "m4e-gate-test",
         feature = "m4f-gate-test",
-        feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test",
+        feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test",
         feature = "m5b-gate-test", feature = "m5b2-gate-test",
         feature = "m4f-stress-test",
         feature = "m4-enablers-test",
@@ -503,7 +511,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     // M3C: enumerate PCI (MCFG ECAM when a valid table is present, otherwise
     // legacy 0xCF8/0xCFC), log every device, probe the modern virtio-blk
     // driver and verify its BAR mappings. Runs before interrupts are enabled.
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "m6-usb-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "m6-usb-gate-test"))]
     if let Err(reason) = m3c_init() {
         kprintln!("FORGEFRAME: FATAL: m3c init failed reason={}", reason);
         halt_forever();
@@ -512,7 +520,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     // M3D: initialise the bound virtio-blk device and mount the FAT32 scratch
     // disk at /disk. A missing or malformed disk is logged and leaves /disk
     // unmounted; boot continues.
-    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"))]
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test"))]
     m3d_boot();
 
     // M5B: initialise the bound virtio-net device and log the static network
@@ -746,7 +754,7 @@ fn finish() -> ! {
 /// after the heap and the active page tables exist and before the timer's STI.
 /// M3C boot-time PCI enumeration and virtio-blk probe. A missing virtio-blk
 /// device is logged as absent, not a boot failure.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "m6-usb-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test", feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "m6-usb-gate-test"))]
 fn m3c_init() -> Result<(), &'static str> {
     let hhdm = limine::hhdm_offset().ok_or("hhdm-missing")?;
     pci::enumerate(hhdm);
@@ -807,7 +815,7 @@ fn m5b_boot() {
 
 /// M3D boot: bring up the bound block device (virtio-blk preferred, NVMe
 /// fallback) and mount FAT32.
-#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"))]
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test"))]
 fn m3d_boot() {
     let Some(hhdm) = limine::hhdm_offset() else {
         kprintln!(
@@ -1130,6 +1138,11 @@ fn run_exception_test() {
     nvme_tests::run_gate()
 }
 
+#[cfg(feature = "ahci-gate-test")]
+fn run_exception_test() {
+    ahci_tests::run_gate()
+}
+
 #[cfg(any(feature = "m2a-neg-user-bit", feature = "m2a-neg-kernel-user-bit"))]
 fn run_exception_test() {
     m2a_tests::negative_control()
@@ -1173,11 +1186,11 @@ fn run_exception_test() {
     feature = "m4c-gate-test",
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test",
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test",
     feature = "m5b-gate-test",
     feature = "m5b2-gate-test",
     feature = "m5c-gate-test",
-    feature = "m5p-gate-test", feature = "nvme-gate-test",
+    feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test",
     feature = "m4f-stress-test",
     feature = "m4-enablers-test",
     feature = "m6-usb-gate-test"

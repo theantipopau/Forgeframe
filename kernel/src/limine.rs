@@ -596,9 +596,10 @@ pub fn blk_poll_requested() -> bool {
     matches!(cmdline_value(b"forgeframe.blk="), Some(b"poll"))
 }
 
-/// `forgeframe.nvme_write=<serial>` selects the one NVMe device serial that
-/// may be mounted read-write. Returns `Some(serial)` only for a non-empty
-/// token; the caller compares it byte for byte with the controller serial.
+/// `forgeframe.nvme_write=<serial>` selects the one protected disk serial
+/// (NVMe controller or AHCI ATA disk) that may be mounted read-write. Returns
+/// `Some(serial)` only for a non-empty token; the caller compares it byte for
+/// byte with the device serial.
 #[allow(dead_code)]
 pub fn nvme_write_serial() -> Option<&'static [u8]> {
     match cmdline_value(b"forgeframe.nvme_write=") {

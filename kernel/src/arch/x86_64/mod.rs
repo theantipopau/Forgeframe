@@ -137,6 +137,12 @@ pub const QEMU_NVME_EXIT_CODE: u32 = 0x41;
 /// Exit value for the NVMe gate absent-device boot. QEMU reports 133.
 #[cfg(feature = "nvme-gate-test")]
 pub const QEMU_NVME_ABSENT_EXIT_CODE: u32 = 0x42;
+/// Exit value for the AHCI gate (bound device path). QEMU reports 135.
+#[cfg(feature = "ahci-gate-test")]
+pub const QEMU_AHCI_EXIT_CODE: u32 = 0x43;
+/// Exit value for the AHCI gate absent-device boot. QEMU reports 137.
+#[cfg(feature = "ahci-gate-test")]
+pub const QEMU_AHCI_ABSENT_EXIT_CODE: u32 = 0x44;
 
 /// Write one byte to an I/O port.
 ///

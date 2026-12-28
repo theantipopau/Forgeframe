@@ -506,6 +506,9 @@ pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
 /// NVMe gate user program, embedded only in the NVMe gate image.
 #[cfg(feature = "nvme-gate-test")]
 pub static NVME_ELF: &[u8] = include_bytes!("../../build/user/nvme.elf");
+/// AHCI gate user program, embedded only in the AHCI gate image.
+#[cfg(feature = "ahci-gate-test")]
+pub static AHCI_ELF: &[u8] = include_bytes!("../../build/user/ahci.elf");
 /// M5A FAT32/pipe gate driver, embedded only in the M5A gate image.
 #[cfg(feature = "m5a-gate-test")]
 pub static M5A_ELF: &[u8] = include_bytes!("../../build/user/m5a.elf");

@@ -26,6 +26,10 @@ pub const PCI_NET_MMIO_VIRT_BASE: u64 = 0xffff_ffff_e000_0000;
 /// Separate higher-half MMIO window for NVMe BARs so an NVMe controller never
 /// shares a virtual mapping with virtio-blk, virtio-net or the ECAM window.
 pub const PCI_NVME_MMIO_VIRT_BASE: u64 = 0xffff_ffff_f000_0000;
+/// Separate higher-half MMIO window for the AHCI ABAR (BAR5). Avoids the
+/// heap (0xffff_ffff_b000_0000), PAT bench, PCI, ECAM, virtio-net and NVMe
+/// windows.
+pub const PCI_AHCI_MMIO_VIRT_BASE: u64 = 0xffff_ffff_b800_0000;
 pub const PCI_BAR_SLOT_BYTES: u64 = 0x0100_0000;
 
 /// Higher-half window for the 256 MiB ECAM configuration space.
@@ -90,6 +94,11 @@ impl PciDevice {
     /// True for an NVMe controller (mass storage 01/08/02).
     pub fn is_nvme(&self) -> bool {
         self.base_class == 0x01 && self.subclass == 0x08 && self.prog_if == 0x02
+    }
+
+    /// True for an AHCI (SATA) controller (mass storage 01/06/01).
+    pub fn is_ahci(&self) -> bool {
+        self.base_class == 0x01 && self.subclass == 0x06 && self.prog_if == 0x01
     }
 }
 
@@ -507,6 +516,12 @@ pub fn enumerate(hhdm: u64) {
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"))]
     #[allow(unused_mut)]
     let mut saw_nvme = false;
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "ahci-gate-test"))]
+    #[allow(unused_mut)]
+    let mut bound_ahci = false;
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "ahci-gate-test"))]
+    #[allow(unused_mut)]
+    let mut saw_ahci = false;
     for index in 0..count {
         let device = devices[index];
         #[allow(unused_mut)]
@@ -581,6 +596,27 @@ pub fn enumerate(hhdm: u64) {
                 }
             }
         }
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "ahci-gate-test"))]
+        if !handled && device.is_ahci() {
+            saw_ahci = true;
+            if bound_ahci {
+                reason = "multiple-devices-unsupported";
+            } else {
+                match crate::ahci::probe(&device, &config, hhdm) {
+                    Ok(()) => {
+                        bound_ahci = true;
+                        crate::block::note_ahci_bound();
+                        state = "bound";
+                        driver = "ahci";
+                        reason = "ok";
+                    }
+                    Err(probe_reason) => {
+                        state = "failed";
+                        reason = probe_reason;
+                    }
+                }
+            }
+        }
         kprintln!(
             "FORGEFRAME: m3c pci device address={:04x}:{:02x}:{:02x}.{} vendor=0x{:04x} device=0x{:04x} subsystem=0x{:04x}:0x{:04x} class=0x{:02x} subclass=0x{:02x} prog-if=0x{:02x} header=0x{:02x} state={} driver={} reason={}",
             device.segment,
@@ -620,6 +656,18 @@ pub fn enumerate(hhdm: u64) {
         } else if !bound_nvme {
             kprintln!(
                 "FORGEFRAME: nvme absent reason=no-device driver=none-first-probe source={}",
+                source
+            );
+        }
+    }
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "ahci-gate-test"))]
+    {
+        let _ = saw_ahci;
+        if !bound_ahci && saw_ahci {
+            kprintln!("FORGEFRAME: ahci probe-failed driver=none source={}", source);
+        } else if !bound_ahci {
+            kprintln!(
+                "FORGEFRAME: ahci absent reason=no-device driver=none-first-probe source={}",
                 source
             );
         }

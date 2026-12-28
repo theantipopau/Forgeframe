@@ -134,6 +134,9 @@ m5p-gate-test = ["qemu-test-exit"]
 # NVMe gate: block layer, NVMe driver, read-only GPT and write protection.
 # Serial-only; never enable this for an image meant for hardware.
 nvme-gate-test = ["qemu-test-exit"]
+# AHCI gate: AHCI (SATA) driver, MBR/GPT mounts and write protection.
+# Serial-only; never enable this for an image meant for hardware.
+ahci-gate-test = ["qemu-test-exit"]
 # Milestone 6 gate: xHCI USB boot keyboard/mouse enumeration, HID input,
 # hot-plug and malformed fixtures. Test only; never enable for hardware.
 m6-usb-gate-test = ["qemu-test-exit", "framebuffer-console"]

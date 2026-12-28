@@ -64,6 +64,8 @@ def guest_arguments(
     resolution: tuple[int, int] | None = None,
     virtio_blk_disk: str | None = None,
     nvme_disk: str | None = None,
+    ahci_disk: str | None = None,
+    ahci_serial: str = "FFSATA01",
     machine: str | None = None,
     rtc_base: str | None = None,
     net_socket_port: int | None = None,
@@ -137,6 +139,15 @@ def guest_arguments(
         arguments += [
             "-drive", f"file={nvme_disk},format=raw,if=none,id=nvmedisk",
             "-device", "nvme,drive=nvmedisk,serial=FFNVME01",
+        ]
+    if ahci_disk is not None:
+        # Scratch SATA disk on a dedicated AHCI controller. The boot image stays
+        # on the machine's default IDE controller (PIIX3 on pc), so the only
+        # AHCI controller in the VM is this one.
+        arguments += [
+            "-device", "ahci,id=ahci0",
+            "-drive", f"file={ahci_disk},format=raw,if=none,id=ahciscratch",
+            "-device", f"ide-hd,drive=ahciscratch,bus=ahci0.0,serial={ahci_serial}",
         ]
     if net_socket_port is not None or net_pcap is not None or net_socket is not None:
         # M5B/M5B-2: optional user-mode slirp (10.0.2.15, gateway 10.0.2.2)
