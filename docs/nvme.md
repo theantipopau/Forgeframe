@@ -1,7 +1,9 @@
 # NVMe, read-only GPT and mount write protection
 
 Status: implemented and QEMU-verified with the pinned OVMF and Limine at 256
-and 512 MiB. Real NVMe hardware is unverified. AHCI/SATA is not implemented.
+and 512 MiB. Real NVMe hardware is unverified. AHCI/SATA is implemented and
+QEMU-verified separately; VirtualBox and VMware are untested, see
+[`docs/virtualbox.md`](virtualbox.md).
 
 ## Scope
 

@@ -83,7 +83,10 @@ committed as `e09a672` after verification at 256 and 512 MiB. M3E (exec from
 disk) is implemented, verified at 256 and 512 MiB and committed; **M3 is
 complete**. The NVMe block layer, read-only GPT and mount write rules are
 implemented and QEMU-verified at 256 and 512 MiB; real NVMe hardware is
-unverified. M4A to M4F are implemented, verified and committed; **M4 is
+unverified. AHCI (SATA) and the Intel e1000/e1000e network driver are
+implemented and QEMU-verified at 256 and 512 MiB; VirtualBox and VMware are
+untested, see [`docs/virtualbox.md`](docs/virtualbox.md). M4A to M4F are
+implemented, verified and committed; **M4 is
 complete**, and M5 is next. M4I adds the Editor app on `design/m4i` with its
 own QMP and host FAT32 gate; see [`docs/specs/editor.md`](docs/specs/editor.md).
 M4J adds desktop usability on `design/m4j`: one shared 4 KiB UTF-8 clipboard
@@ -732,6 +735,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
   background, integer scaling, fallback reasons and the framebuffer shell console.
 - [`docs/nvme.md`](docs/nvme.md): NVMe driver, read-only GPT, mount write rules
   and gate.
+- [`docs/virtualbox.md`](docs/virtualbox.md): expected VirtualBox settings and
+  disk image steps (untested in VirtualBox).
 - [`docs/history.md`](docs/history.md): old-to-new commit ID mapping.
 - [`docs/architecture-decision-0001.md`](docs/architecture-decision-0001.md),
   [`docs/limine-boot-protocol.md`](docs/limine-boot-protocol.md),
