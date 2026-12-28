@@ -503,6 +503,9 @@ pub static M3D_ELF: &[u8] = include_bytes!("../../build/user/m3d.elf");
 /// M3E exec-from-disk gate user program, embedded only in the M3E gate image.
 #[cfg(feature = "m3e-gate-test")]
 pub static M3E_ELF: &[u8] = include_bytes!("../../build/user/m3e.elf");
+/// NVMe gate user program, embedded only in the NVMe gate image.
+#[cfg(feature = "nvme-gate-test")]
+pub static NVME_ELF: &[u8] = include_bytes!("../../build/user/nvme.elf");
 /// M5A FAT32/pipe gate driver, embedded only in the M5A gate image.
 #[cfg(feature = "m5a-gate-test")]
 pub static M5A_ELF: &[u8] = include_bytes!("../../build/user/m5a.elf");
@@ -1163,7 +1166,7 @@ fn blk_error_code(error: crate::virtio_blk::BlkError) -> u64 {
         BlkError::TooLarge => E_BLK_TOO_LARGE,
         BlkError::NotReady => E_BLK_NOT_READY,
         BlkError::Timeout => E_BLK_TIMEOUT,
-        BlkError::DeviceError | BlkError::BadDeviceResponse => E_BLK_DEVICE,
+        BlkError::DeviceError | BlkError::BadDeviceResponse | BlkError::WriteProtected => E_BLK_DEVICE,
     }
 }
 

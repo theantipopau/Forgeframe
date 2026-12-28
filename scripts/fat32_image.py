@@ -22,6 +22,7 @@ import argparse
 import os
 import struct
 import sys
+import zlib
 
 SECTOR = 512
 TOTAL_SECTORS = 131072          # 64 MiB
@@ -43,6 +44,15 @@ FNV_OFFSET = 0xCBF29CE484222325
 FNV_PRIME = 0x100000001B3
 
 FREE_RESERVE_CLUSTERS = 1024    # 512 KiB left free after the filler file
+
+# GPT partition type GUIDs in on-disk mixed-endian byte order.
+GPT_BASIC_DATA_GUID = bytes(
+    [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7]
+)
+# Forgeframe data partition: F08E6A52-4B1D-4C8E-9A37-6D2F1C5B8E40.
+GPT_FORGEFRAME_DATA_GUID = bytes(
+    [0x52, 0x6A, 0x8E, 0xF0, 0x1D, 0x4B, 0x8E, 0x4C, 0x9A, 0x37, 0x6D, 0x2F, 0x1C, 0x5B, 0x8E, 0x40]
+)
 
 
 def fnv1a64(data: bytes) -> int:
@@ -215,13 +225,31 @@ def full_entries(name: str, short11: bytes, attr: int, first_cluster: int, size:
 
 
 class FatBuilder:
-    def __init__(self, total_sectors: int, *, mbr: bool, part_type: int = 0x0C, dirty: bool = False):
+    def __init__(
+        self,
+        total_sectors: int,
+        *,
+        mbr: bool,
+        part_type: int = 0x0C,
+        dirty: bool = False,
+        gpt: bool = False,
+        gpt_read_only: bool = False,
+        gpt_basic_data: bool = False,
+    ):
         self.total_sectors = total_sectors
         self.mbr = mbr
-        self.part_type = part_type
+        self.gpt = gpt
+        self.gpt_read_only = gpt_read_only
+        self.gpt_basic_data = gpt_basic_data
+        self.part_type = 0xEE if gpt else part_type
         self.dirty = dirty
-        self.part_start = MBR_START if mbr else 0
-        self.part_sectors = total_sectors - self.part_start if mbr else total_sectors
+        self.part_start = MBR_START if (mbr or gpt) else 0
+        if gpt:
+            # LBA 1 primary header, LBA 2..33 entries, LBA total-33..total-2
+            # backup entries, LBA total-1 backup header.
+            self.part_sectors = total_sectors - self.part_start - 33
+        else:
+            self.part_sectors = total_sectors - self.part_start if mbr else total_sectors
         self.reserved = RESERVED_SECTORS
         self.fat_size = self._calculate_fat_size()
         self.data_start_rel = self.reserved + NUM_FATS * self.fat_size
@@ -330,7 +358,7 @@ class FatBuilder:
         struct.pack_into("<H", boot, 22, 0)
         struct.pack_into("<H", boot, 24, 63)
         struct.pack_into("<H", boot, 26, 255)
-        struct.pack_into("<I", boot, 28, self.part_start if self.mbr else 0)
+        struct.pack_into("<I", boot, 28, self.part_start if (self.mbr or self.gpt) else 0)
         struct.pack_into("<I", boot, 32, self.part_sectors)
         struct.pack_into("<I", boot, 36, self.fat_size)
         struct.pack_into("<H", boot, 40, 0)
@@ -361,7 +389,50 @@ class FatBuilder:
         self.image[fsi * SECTOR : (fsi + 1) * SECTOR] = fsinfo
         backup_fsi = self.abs_lba(BACKUP_BOOT_SECTOR + 1)
         self.image[backup_fsi * SECTOR : (backup_fsi + 1) * SECTOR] = fsinfo
-        if self.mbr:
+        if self.gpt:
+            mbr = bytearray(SECTOR)
+            entry = 446
+            mbr[entry + 4] = 0xEE
+            struct.pack_into("<II", mbr, entry + 8, 1, min(self.total_sectors - 1, 0xFFFFFFFF))
+            mbr[510:512] = b"\x55\xAA"
+            self.image[0:SECTOR] = mbr
+            entries = bytearray(128 * 128)
+            entries[0:16] = GPT_BASIC_DATA_GUID if self.gpt_basic_data else GPT_FORGEFRAME_DATA_GUID
+            entries[16:32] = bytes(range(0x20, 0x30))
+            struct.pack_into("<Q", entries, 32, self.part_start)
+            struct.pack_into("<Q", entries, 40, self.part_start + self.part_sectors - 1)
+            struct.pack_into("<Q", entries, 48, (1 << 60) if self.gpt_read_only else 0)
+            name = "Forgeframe".encode("utf-16-le")
+            entries[56 : 56 + len(name)] = name
+            entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
+            backup_lba = self.total_sectors - 1
+            backup_entries_lba = backup_lba - 32
+            last_usable = self.part_start + self.part_sectors - 1
+            header = bytearray(SECTOR)
+            header[0:8] = b"EFI PART"
+            struct.pack_into("<I", header, 8, 0x00010000)
+            struct.pack_into("<I", header, 12, 92)
+            struct.pack_into("<Q", header, 24, 1)
+            struct.pack_into("<Q", header, 32, backup_lba)
+            struct.pack_into("<Q", header, 40, 34)
+            struct.pack_into("<Q", header, 48, last_usable)
+            header[56:72] = b"FFGPTDISK0000001"
+            struct.pack_into("<Q", header, 72, 2)
+            struct.pack_into("<I", header, 80, 128)
+            struct.pack_into("<I", header, 84, 128)
+            struct.pack_into("<I", header, 88, entries_crc)
+            struct.pack_into("<I", header, 16, zlib.crc32(header[:92]) & 0xFFFFFFFF)
+            backup_header = bytearray(header)
+            struct.pack_into("<Q", backup_header, 24, backup_lba)
+            struct.pack_into("<Q", backup_header, 32, 1)
+            struct.pack_into("<Q", backup_header, 72, backup_entries_lba)
+            struct.pack_into("<I", backup_header, 16, 0)
+            struct.pack_into("<I", backup_header, 16, zlib.crc32(backup_header[:92]) & 0xFFFFFFFF)
+            self.image[SECTOR : 2 * SECTOR] = header
+            self.image[2 * SECTOR : 34 * SECTOR] = entries
+            self.image[backup_entries_lba * SECTOR : (backup_entries_lba + 32) * SECTOR] = entries
+            self.image[backup_lba * SECTOR : (backup_lba + 1) * SECTOR] = backup_header
+        elif self.mbr:
             mbr = bytearray(SECTOR)
             entry = 446
             mbr[entry + 0] = 0x80
@@ -562,8 +633,18 @@ def build_image(
     extra_dirs: list[str] | None = None,
     fallback_fixtures: bool = True,
     fill_reserve: int = 0,
+    gpt: bool = False,
+    gpt_read_only: bool = False,
+    gpt_basic_data: bool = False,
 ) -> tuple[FatBuilder, dict[str, int], list[tuple[str, bytes]]]:
-    builder = FatBuilder(TOTAL_SECTORS, mbr=args_mbr, dirty=dirty)
+    builder = FatBuilder(
+        TOTAL_SECTORS,
+        mbr=args_mbr,
+        dirty=dirty,
+        gpt=gpt,
+        gpt_read_only=gpt_read_only,
+        gpt_basic_data=gpt_basic_data,
+    )
     files: list[tuple[str, bytes]] = []
     directories: list[str] = []
     if with_known:
@@ -597,7 +678,14 @@ def build_image(
         directories = list(directories)
         if "filler" not in directories:
             directories.append("filler")
-        probe = FatBuilder(TOTAL_SECTORS, mbr=args_mbr, dirty=dirty)
+        probe = FatBuilder(
+            TOTAL_SECTORS,
+            mbr=args_mbr,
+            dirty=dirty,
+            gpt=gpt,
+            gpt_read_only=gpt_read_only,
+            gpt_basic_data=gpt_basic_data,
+        )
         build_tree(probe, files + [("filler/big.bin", b"")], directories)
         used = probe.next_cluster - 2
         free_now = probe.cluster_count - used
@@ -607,7 +695,14 @@ def build_image(
         filler_size = filler_clusters * SPC * SECTOR
         pattern = bytes(((index * 13 + 7) & 0xFF) for index in range(SECTOR))
         filler_files = files + [("filler/big.bin", pattern * (filler_size // SECTOR))]
-        builder = FatBuilder(TOTAL_SECTORS, mbr=args_mbr, dirty=dirty)
+        builder = FatBuilder(
+            TOTAL_SECTORS,
+            mbr=args_mbr,
+            dirty=dirty,
+            gpt=gpt,
+            gpt_read_only=gpt_read_only,
+            gpt_basic_data=gpt_basic_data,
+        )
         info = build_tree(builder, filler_files, directories)
         builder.finalize_layout()
         return builder, info, filler_files
@@ -631,7 +726,9 @@ def build_image(
             start = builder.abs_lba(logical) * SECTOR
             builder.image[start : start + SECTOR] = pattern
         # Rebuild the whole volume cleanly including filler.
-        builder2, info2, _ = build_image_with_filler(args_mbr, dirty, files, directories, filler_size, pattern)
+        builder2, info2, _ = build_image_with_filler(
+            args_mbr, dirty, files, directories, filler_size, pattern, gpt, gpt_read_only, gpt_basic_data
+        )
         return builder2, info2, files
     builder.finalize_layout()
     if with_known:
@@ -647,6 +744,9 @@ def build_image_with_filler(
     directories: list[str],
     filler_size: int,
     pattern: bytes,
+    gpt: bool = False,
+    gpt_read_only: bool = False,
+    gpt_basic_data: bool = False,
 ) -> tuple[FatBuilder, dict[str, int], list[tuple[str, bytes]]]:
     # Build known tree first without filler data, then allocate filler entry
     # explicitly by injecting a zero-length file entry and assigning its first
@@ -656,7 +756,14 @@ def build_image_with_filler(
     filler_data = pattern * (filler_size // SECTOR)
     assert len(filler_data) == filler_size
     all_files = files + [("filler.bin", filler_data)]
-    builder = FatBuilder(TOTAL_SECTORS, mbr=mbr, dirty=dirty)
+    builder = FatBuilder(
+        TOTAL_SECTORS,
+        mbr=mbr,
+        dirty=dirty,
+        gpt=gpt,
+        gpt_read_only=gpt_read_only,
+        gpt_basic_data=gpt_basic_data,
+    )
     info = build_tree(builder, all_files, directories)
     builder.finalize_layout()
     return builder, info, files
@@ -906,7 +1013,7 @@ def write_bad_pack(pack_path: str, manifest_path: str) -> None:
     gpt = bytearray(SECTOR)
     gpt[0:8] = b"EFI PART"
     put_sector(secs, 1, gpt)
-    add("gpt-disk", "unsupported-gpt", secs)
+    add("gpt-disk", "bad-gpt-revision", secs)
 
     # MBR with an unsupported partition type.
     secs = clone()
@@ -970,6 +1077,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", help="write a fresh 64 MiB FAT32 image here")
     parser.add_argument("--whole-disk", action="store_true", help="make --out a whole-disk FAT32 volume with no MBR")
+    parser.add_argument(
+        "--gpt",
+        action="store_true",
+        help="make --out a GPT disk with one Forgeframe-type FAT32 partition",
+    )
+    parser.add_argument(
+        "--gpt-read-only",
+        action="store_true",
+        help="with --gpt, set the partition read-only attribute (bit 60)",
+    )
+    parser.add_argument(
+        "--gpt-basic-data",
+        action="store_true",
+        help="with --gpt, use the Microsoft basic-data type GUID instead of the Forgeframe type GUID",
+    )
     parser.add_argument("--dirty", action="store_true", help="leave the FAT clean-shutdown bit clear")
     parser.add_argument(
         "--minimal",
@@ -1002,6 +1124,12 @@ def main() -> int:
             parser.error("--fill-reserve requires --minimal")
         if args.fill_reserve < 1:
             parser.error("--fill-reserve must be at least 1")
+    if args.gpt_read_only and not args.gpt:
+        parser.error("--gpt-read-only requires --gpt")
+    if args.gpt_basic_data and not args.gpt:
+        parser.error("--gpt-basic-data requires --gpt")
+    if args.gpt and args.whole_disk:
+        parser.error("--gpt cannot be combined with --whole-disk")
 
     if args.out:
         extra_files: list[tuple[str, bytes]] = []
@@ -1024,6 +1152,9 @@ def main() -> int:
             extra_files=extra_files or None,
             extra_dirs=extra_dirs or None,
             fill_reserve=args.fill_reserve if args.minimal else 0,
+            gpt=args.gpt,
+            gpt_read_only=args.gpt_read_only,
+            gpt_basic_data=args.gpt_basic_data,
         )
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         with open(args.out, "wb") as handle:
@@ -1032,6 +1163,7 @@ def main() -> int:
             write_manifest(args.manifest, files, builder)
         print(
             f"wrote {args.out} bytes={len(builder.image)} whole-disk={args.whole_disk} "
+            f"gpt={args.gpt} gpt-read-only={args.gpt_read_only} gpt-basic-data={args.gpt_basic_data} "
             f"clusters={builder.cluster_count} free-clusters={builder.free_count} "
             f"dirty={args.dirty} fixed-timestamp=1980-01-01T00:00:00"
         )

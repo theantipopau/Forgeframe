@@ -76,6 +76,7 @@ for _label, _feature in (
     ("m5b2-gate", "m5b2-gate-test"),
     ("m5c-gate", "m5c-gate-test"),
     ("m5p-gate", "m5p-gate-test"),
+    ("nvme-gate", "nvme-gate-test"),
 ):
     _add_kernel(_label, f"qemu-test-exit,{_feature}")
 _add_kernel("m4f-gate", "qemu-test-exit,framebuffer-console,m4f-gate-test")

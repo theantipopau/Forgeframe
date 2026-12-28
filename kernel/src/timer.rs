@@ -739,9 +739,9 @@ fn apic_dispatch(vector: u64) {
             feature = "m4c-gate-test",
             feature = "m4e-gate-test",
             feature = "m4f-gate-test",
-            feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
+            feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"
         ))]
-        crate::virtio_blk::handle_irq();
+        crate::block::handle_irq();
         #[cfg(any(
             not(feature = "qemu-test-exit"),
             feature = "m3c-gate-test",
@@ -750,7 +750,7 @@ fn apic_dispatch(vector: u64) {
             feature = "m4c-gate-test",
             feature = "m4e-gate-test",
             feature = "m4f-gate-test",
-            feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
+            feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"
         ))]
         if crate::sched::wake_disk_waiters_from_irq() {
             crate::sched::note_irq_wake();

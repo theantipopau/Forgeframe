@@ -596,6 +596,17 @@ pub fn blk_poll_requested() -> bool {
     matches!(cmdline_value(b"forgeframe.blk="), Some(b"poll"))
 }
 
+/// `forgeframe.nvme_write=<serial>` selects the one NVMe device serial that
+/// may be mounted read-write. Returns `Some(serial)` only for a non-empty
+/// token; the caller compares it byte for byte with the controller serial.
+#[allow(dead_code)]
+pub fn nvme_write_serial() -> Option<&'static [u8]> {
+    match cmdline_value(b"forgeframe.nvme_write=") {
+        Some(value) if !value.is_empty() => Some(value),
+        _ => None,
+    }
+}
+
 /// Parse `forgeframe.scale=<percent>` from the captured boot command line.
 /// Returns `Some(value)` for a token-bounded decimal number; the caller
 /// validates that it is one of 100, 125, 150 or 200.

@@ -82,8 +82,9 @@ place; it can be inspected on Windows with 7-Zip:
 ## FAT32 rules and untrusted-volume validation
 
 `fat32.rs` treats the disk as untrusted input. Mount validation checks the
-MBR/whole-disk layout, partition type (`0x0B` or `0x0C` accepted, GPT and other
-types refused), BPB signature/geometry, FAT32 minimum cluster count, two FAT
+MBR/whole-disk layout, MBR partition type `0x0B` or `0x0C`, read-only GPT with
+a protective MBR `0xEE` partition and a Forgeframe or Microsoft basic-data
+type GUID, and other types refused, BPB signature/geometry, FAT32 minimum cluster count, two FAT
 copies, root cluster, FSInfo signatures/hints, directory entry bounds, LFN
 ordering/checksums, short-name validity, cluster-chain loops and bounds,
 cross-linked chains, lost clusters, and `.`/`..` cluster references. FSInfo
@@ -121,7 +122,7 @@ The 34 fixtures in the gate pack (names and expected results in
 - `dirent-high-cluster-out-of-range` -> `dirent-cluster-out-of-range`
 - `directory-loop` -> `cluster-loop`
 - `dotdot-cluster-out-of-range` -> `dirent-cluster-out-of-range`
-- `gpt-disk` -> `unsupported-gpt`
+- `gpt-disk` -> `bad-gpt-revision` (GPT headers are parsed read-only since the NVMe work; see `docs/nvme.md`)
 - `mbr-bad-type` -> `unsupported-partition-type`
 - `mbr-multiple-partitions` -> `mbr-multiple-partitions`
 - `valid-mbr-type-0b` -> `ok` (mounted read-only in the fixture harness)
@@ -281,14 +282,16 @@ preservation, relative paths after `cd`, and a host-visible result file.
 ## Out of scope
 
 M3D deliberately does not implement: FAT12/FAT16, exFAT, NTFS, GPT or
-partition-table editing, `mkfs`/format, fsck repair (malformed volumes are
+partition-table editing (read-only GPT parsing was added with the NVMe work;
+see `docs/nvme.md`), `mkfs`/format, fsck repair (malformed volumes are
 refused; dirty volumes are mounted read-only with no automatic repair),
 journaling, file attributes/timestamps other than the fixed 1980-01-01
 timestamp, permissions/ACLs, symbolic or hard links, sparse files, multiple
 disk devices or multiple FAT volumes, dynamic mount/unmount syscalls, raw block
 access for normal processes, `exec`/argument pages, pipes, redirection,
 environment variables, a GUI file manager/desktop, interrupt-driven virtio-blk
-completion (MSI-X/IOAPIC), multiple virtqueues, AHCI, NVMe, USB, MSI-X, or SMP.
+completion (MSI-X/IOAPIC), multiple virtqueues, AHCI, USB, MSI-X, or SMP.
+NVMe, read-only GPT and mount write rules are covered by `docs/nvme.md`.
 `C:\` drive letters and Windows backslash/drive mapping are **planned only and
 not implemented**; the native namespace is `/`, `/ram` and `/disk`.
 

@@ -56,7 +56,7 @@ Windows-style behaviour are specified in
 | M0 | First boot | **Done** | Freestanding kernel, Limine, UEFI image, serial report, boot screen, smoke test with negative control |
 | M1 | Kernel foundations | **Done** | Exceptions, frames, page tables, timers, guarded stacks, heap |
 | M2 | User mode | **Done** | Ring-3 processes, static ELF64 loader, preemptive scheduler, `yield` and `wait` |
-| M3 | Interactive VM | **Done** | M3A read-only RAM filesystem done (`4bed792`); M3B interrupt routing, console input and built-in shell done (`163e11d`); real-logo boot screen done (`df4cd19`); M3C PCI enumeration and modern virtio-blk done (`975bfa6`); M3D VFS and FAT32 on virtio-blk done (`e09a672`); M3E exec from disk done |
+| M3 | Interactive VM | **Done** | M3A read-only RAM filesystem done (`4bed792`); M3B interrupt routing, console input and built-in shell done (`163e11d`); real-logo boot screen done (`df4cd19`); M3C PCI enumeration and modern virtio-blk done (`975bfa6`); M3D VFS and FAT32 on virtio-blk done (`e09a672`); M3E exec from disk done; NVMe driver, read-only GPT and mount write rules done (see [`docs/nvme.md`](docs/nvme.md)) |
 | M4 | Desktop slice | **Done** | Compositor, input, shell, toolkit, Files, tickless idle and display scaling |
 | M4A | Compositor and window model | **Done** | User-space framebuffer compositor, shared app buffers, window chrome and placement |
 | M4B | Input | **Done** | Mouse pointer, click-to-focus, keyboard focus and Windows-familiar shortcuts |
@@ -81,7 +81,9 @@ committed as its own change (`df4cd19`). M3C (PCI enumeration and modern
 virtio-blk) is committed as `975bfa6`. M3D (VFS and FAT32 on virtio-blk) is
 committed as `e09a672` after verification at 256 and 512 MiB. M3E (exec from
 disk) is implemented, verified at 256 and 512 MiB and committed; **M3 is
-complete**. M4A to M4F are implemented, verified and committed; **M4 is
+complete**. The NVMe block layer, read-only GPT and mount write rules are
+implemented and QEMU-verified at 256 and 512 MiB; real NVMe hardware is
+unverified. M4A to M4F are implemented, verified and committed; **M4 is
 complete**, and M5 is next. M4I adds the Editor app on `design/m4i` with its
 own QMP and host FAT32 gate; see [`docs/specs/editor.md`](docs/specs/editor.md).
 M4J adds desktop usability on `design/m4j`: one shared 4 KiB UTF-8 clipboard
@@ -352,7 +354,10 @@ M4L-3 Terminal programs and network UI screenshots come from `scripts/m4l3_scree
   baseline frames and heap, plus the boot-logo fixture and layout checks; M3C:
   five driver-owned DMA frames freed on teardown and frames/heap equal to
   baseline; M3D: 46/46 gate checks, 34/34 FAT fixtures, 7 process waves and
-  equal baselines with an empty process table).
+  equal baselines with an empty process table; NVMe: 36/36 checks on cold and
+  warm boots, 35/35 polled, 3/3 on each read-only boot, 18 GPT + 5 CQE + 5
+  PRP fixtures, and frames, heap and process table equal to the pre-driver
+  baseline).
 - **Read-only RAM filesystem (M3A, `4bed792`):** a host-generated `FFRAMFS1`
   image is validated at boot as untrusted input, 21 malformed fixtures are
   refused without a fault, user programs read files with `open`/`read`/`close`,
@@ -429,6 +434,24 @@ M4L-3 Terminal programs and network UI screenshots come from `scripts/m4l3_scree
   it even with `relocation-model=static`. The crash check expects the shell to
   print `killed: divide-error` instead of a raw hex status. See
   [`docs/milestone-3e.md`](docs/milestone-3e.md).
+- **NVMe block layer, read-only GPT and mount write protection:** PCI class
+  `01/08/02` NVMe controllers bind to a driver with controller reset/init,
+  admin and one depth-16 I/O queue pair, MSI-X/INTx completion with a
+  `forgeframe.blk=poll` fallback, five bounded DMA frames, Identify Controller
+  serial capture and a two-entry PRP planner. The gate covers cold, warm and
+  polled boots, 18 GPT fixtures, 5 CQE fixtures, 5 PRP fixtures, 4096-byte
+  blocks, last-sector and last-block reads, past-end refusals, injected
+  timeout fail-closed and reset/reinit recovery, user VFS file persistence and
+  on-disk write protection outside the partition at 256 and 512 MiB. GPT is
+  parsed read-only with protective MBR `0xEE`; the Forgeframe type GUID
+  `F08E6A52-4B1D-4C8E-9A37-6D2F1C5B8E40` and Microsoft basic-data GUID are
+  accepted. NVMe mounts are read-only by default and write nothing (no FAT
+  dirty bit, no FSInfo); read-write requires the Forgeframe GUID and an exact
+  `forgeframe.nvme_write=<serial>` match, then clears the FAT clean-shutdown
+  bit in both copies and restores it on clean shutdown. Read-only boots (GPT
+  read-only attribute, mismatched serial, basic-data GUID) leave the scratch
+  image hash unchanged after a full directory walk; an absent controller boots
+  without a fault and gate tests are skipped. See [`docs/nvme.md`](docs/nvme.md).
 - **Real-logo boot screen:** `scripts/logo_asset.py` converts the brand source
   PNGs (`imgs/mark_white_transparent.png`, rendered from
   `assets/brand/src/mark_white.svg` by `scripts/brand_asset.py`, and
@@ -602,6 +625,14 @@ python scripts/m3d_test.py --image build/forgeframe-test-m3d-gate.img \
     --log-prefix build/logs/m3d-gate-256M --memory 256M \
     --scratch build/m3d-scratch.img
 
+# NVMe gate only (fresh 64 MiB GPT scratch disk, cold/warm/polled/read-only/absent boots)
+./scripts/build.sh --nvme-gate
+./scripts/build-user.sh
+for size in 256M 512M; do
+    python scripts/nvme_test.py --image build/forgeframe-test-nvme-gate.img \
+        --log-prefix build/logs/nvme-gate-$size --memory $size --timeout 120
+done
+
 # Capture the boot screen with QEMU screendump
 python scripts/screenshot.py --image build/forgeframe.img --png imgs/boot-screen.png
 
@@ -646,13 +677,16 @@ kernel/                 freestanding no_std Rust kernel crate
   src/ioapic.rs         M3B IOAPIC mapping, masking and IRQ1/IRQ4 routing
   src/pci.rs            M3C PCI enumeration (MCFG ECAM or legacy CF8/CFC), BAR mapping
   src/virtio_blk.rs     M3C modern virtio 1.x virtio-blk driver, polled completion, DMA ownership
+  src/block.rs          block backend dispatch, NVMe write window and read-only protection
+  src/nvme.rs           NVMe driver, Identify serial, PRP planner, completion fixtures and timeout recovery
+  src/nvme_tests.rs     NVMe gate, read-only walk and NO-LEAK check
   src/keyboard.rs       M3B PS/2 scan-code-set-1 keyboard driver
   src/console.rs        M3B 32-byte console input ring and IRQ paths
   src/supervisor.rs     M3B shell restart supervisor and leak checks
   src/font.rs           untrusted Forgeframe Console blob parser and glyph lookup
   src/framebuffer.rs    boot logo decoder/layout, text status block, shell console
   src/ramfs.rs          M3A read-only RAM filesystem image validation and lookup
-  src/fat32.rs          M3D FAT32 volume validation, writes and clean unmount
+  src/fat32.rs          M3D FAT32 validation, read-only GPT, mount write rules and clean unmount
   src/vfs.rs            M3D VFS mounts, paths, descriptors and filesystem syscalls
   src/m2a_tests.rs      M2A gate
   src/m2b_tests.rs      M2B ELF loader gate
@@ -663,7 +697,7 @@ kernel/                 freestanding no_std Rust kernel crate
   src/m3d_tests.rs      M3D VFS/FAT32 gate and NO-LEAK check
   src/m3e_tests.rs      M3E exec-from-disk gate, waves and NO-LEAK check
   src/arch/...          x86_64 primitives
-user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell, m3c gate, m3d gate, m3e gate, disk args/readfile)
+user/                   static non-PIE ELF64 programs (hello, user, m2c, m3a, m3b shell, m3c gate, m3d gate, m3e gate, nvme gate, disk args/readfile)
   ramfs/                M3A read-only source files (image generated by host script)
 boot/limine.conf        Limine configuration
 scripts/                fetch, build, run, test, image, gate, logo_asset.py, font_asset.py, font_gap_check.py and font_nearest_match.py scripts
@@ -696,6 +730,8 @@ Rust toolchain; `alloc` uses the in-tree heap.
 - [`docs/dependencies.md`](docs/dependencies.md): pinned tools and licences.
 - [`docs/boot-screen.md`](docs/boot-screen.md): logo conversion format, dark
   background, integer scaling, fallback reasons and the framebuffer shell console.
+- [`docs/nvme.md`](docs/nvme.md): NVMe driver, read-only GPT, mount write rules
+  and gate.
 - [`docs/history.md`](docs/history.md): old-to-new commit ID mapping.
 - [`docs/architecture-decision-0001.md`](docs/architecture-decision-0001.md),
   [`docs/limine-boot-protocol.md`](docs/limine-boot-protocol.md),

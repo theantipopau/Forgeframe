@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P M6 DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME M6 DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -180,6 +180,7 @@ Gate names in run order:
   M5B2        DHCP, UDP, DNS and network tools
   M5C         FAT32 timestamps, shutdown/restart and process list
   M5P         wait_event readiness and blocking
+  NVME        NVMe block layer, read-only GPT, mount rules and write protection
   M6          xHCI USB input
   DESKTOP     desktop integration
 EOF
@@ -2558,6 +2559,44 @@ echo ""
 echo "M5P GATE: PASS (256 MiB and 512 MiB: message/pipe queues, both ready, timeout, poll/peek, EOF, broken pipe, kill while blocked, 12288-byte child output with 30 messages, 10,000 cycles, tickless deadline, no frame/heap/fd/pipe leaks)"
 echo ""
 echo "M5P: PASS (wait_event syscall 37)"
+echo ""
+
+# ---------------------------------------------------------------------------
+# @@GATE: NVME
+# NVMe: block layer dispatch, NVMe driver (MSI-X/INTx/poll), read-only GPT,
+# mount write rules (Forgeframe GUID plus forgeframe.nvme_write serial),
+# physical-disk write protection, timeout recovery, user VFS persistence,
+# read-only mounts (attribute, mismatched serial, basic-data GUID), absent
+# device at 256M and 512M.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== NVMe gate: build user programs and gate image =="
+if ! ./scripts/build-user.sh; then
+    echo "NVME GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --nvme-gate; then
+    echo "NVME GATE: FAIL (gate image build)"
+    exit 1
+fi
+for size in 256M 512M; do
+    echo ""
+    echo "== NVMe gate ($size): block layer, NVMe driver, GPT, mount rules, write protection, timeout, user persistence =="
+    python -u scripts/nvme_test.py \
+        --image build/forgeframe-test-nvme-gate.img \
+        --memory "$size" \
+        --log-prefix "$RUN_DIR/nvme-gate-$size" \
+        --timeout 300
+    if [[ $? -ne 0 ]]; then
+        echo ""
+        echo "NVME GATE: FAIL at $size (see $RUN_DIR/nvme-gate-$size-*.log)"
+        exit 1
+    fi
+done
+echo ""
+echo "NVME GATE: PASS (256 MiB and 512 MiB: cold/warm/polled read-write boots with Forgeframe GUID and serial match, 18 GPT + 5 CQE + 5 PRP fixtures, 4096-byte blocks, end-of-disk and past-end checks, write protection, timeout fail-closed and recovery, user file persistence across reboot, read-only attribute, serial mismatch and basic-data GUID read-only mounts with unchanged image hash, absent device, no frame/heap/process leaks)"
+echo ""
+echo "NVME: PASS (NVMe block layer, read-only GPT, mount rules and physical-disk write protection)"
 echo ""
 
 # ---------------------------------------------------------------------------

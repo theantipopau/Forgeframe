@@ -63,6 +63,7 @@ def guest_arguments(
     cpu: str | None = None,
     resolution: tuple[int, int] | None = None,
     virtio_blk_disk: str | None = None,
+    nvme_disk: str | None = None,
     machine: str | None = None,
     rtc_base: str | None = None,
     net_socket_port: int | None = None,
@@ -129,6 +130,13 @@ def guest_arguments(
         arguments += [
             "-drive", f"file={virtio_blk_disk},format=raw,if=none,id=m3cscratch",
             "-device", "virtio-blk-pci,drive=m3cscratch,disable-legacy=on",
+        ]
+    if nvme_disk is not None:
+        # Scratch data disk only. The boot image stays on the IDE controller;
+        # this drive is never a boot candidate.
+        arguments += [
+            "-drive", f"file={nvme_disk},format=raw,if=none,id=nvmedisk",
+            "-device", "nvme,drive=nvmedisk,serial=FFNVME01",
         ]
     if net_socket_port is not None or net_pcap is not None or net_socket is not None:
         # M5B/M5B-2: optional user-mode slirp (10.0.2.15, gateway 10.0.2.2)

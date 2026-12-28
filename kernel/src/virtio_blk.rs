@@ -100,6 +100,9 @@ pub enum BlkError {
     DeviceError,
     Timeout,
     BadDeviceResponse,
+    /// Physical-disk write protection (block layer only; never returned by
+    /// the virtio-blk driver itself).
+    WriteProtected,
 }
 
 #[derive(Clone, Copy)]

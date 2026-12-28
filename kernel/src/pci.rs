@@ -23,6 +23,9 @@ pub const PCI_MMIO_VIRT_BASE: u64 = 0xffff_ffff_c000_0000;
 /// virtio-blk and virtio-net never maps two physical BARs at one address.
 #[allow(dead_code)]
 pub const PCI_NET_MMIO_VIRT_BASE: u64 = 0xffff_ffff_e000_0000;
+/// Separate higher-half MMIO window for NVMe BARs so an NVMe controller never
+/// shares a virtual mapping with virtio-blk, virtio-net or the ECAM window.
+pub const PCI_NVME_MMIO_VIRT_BASE: u64 = 0xffff_ffff_f000_0000;
 pub const PCI_BAR_SLOT_BYTES: u64 = 0x0100_0000;
 
 /// Higher-half window for the 256 MiB ECAM configuration space.
@@ -82,6 +85,11 @@ impl PciDevice {
     /// True for a USB xHCI host controller (class 0C/03/30).
     pub fn is_xhci(&self) -> bool {
         self.base_class == 0x0c && self.subclass == 0x03 && self.prog_if == 0x30
+    }
+
+    /// True for an NVMe controller (mass storage 01/08/02).
+    pub fn is_nvme(&self) -> bool {
+        self.base_class == 0x01 && self.subclass == 0x08 && self.prog_if == 0x02
     }
 }
 
@@ -493,6 +501,12 @@ pub fn enumerate(hhdm: u64) {
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
     #[allow(unused_mut)]
     let mut saw_virtio_net = false;
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"))]
+    #[allow(unused_mut)]
+    let mut bound_nvme = false;
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"))]
+    #[allow(unused_mut)]
+    let mut saw_nvme = false;
     for index in 0..count {
         let device = devices[index];
         #[allow(unused_mut)]
@@ -525,7 +539,7 @@ pub fn enumerate(hhdm: u64) {
             }
         }
         let _ = handled;
-        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"))]
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"))]
         if !handled && device.is_modern_virtio_blk() {
             saw_virtio_blk = true;
             if bound_virtio {
@@ -534,8 +548,30 @@ pub fn enumerate(hhdm: u64) {
                 match crate::virtio_blk::probe(&device, &config, hhdm) {
                     Ok(()) => {
                         bound_virtio = true;
+                        crate::block::note_virtio_blk_bound();
                         state = "bound";
                         driver = "virtio-blk";
+                        reason = "ok";
+                    }
+                    Err(probe_reason) => {
+                        state = "failed";
+                        reason = probe_reason;
+                    }
+                }
+            }
+        }
+        #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"))]
+        if !handled && device.is_nvme() {
+            saw_nvme = true;
+            if bound_nvme {
+                reason = "multiple-devices-unsupported";
+            } else {
+                match crate::nvme::probe(&device, &config, hhdm) {
+                    Ok(()) => {
+                        bound_nvme = true;
+                        crate::block::note_nvme_bound();
+                        state = "bound";
+                        driver = "nvme";
                         reason = "ok";
                     }
                     Err(probe_reason) => {
@@ -575,6 +611,18 @@ pub fn enumerate(hhdm: u64) {
             "FORGEFRAME: m3c virtio-blk absent reason=no-device driver=none-first-probe source={}",
             source
         );
+    }
+    #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3c-gate-test", feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test"))]
+    {
+        let _ = saw_nvme;
+        if !bound_nvme && saw_nvme {
+            kprintln!("FORGEFRAME: nvme probe-failed driver=none source={}", source);
+        } else if !bound_nvme {
+            kprintln!(
+                "FORGEFRAME: nvme absent reason=no-device driver=none-first-probe source={}",
+                source
+            );
+        }
     }
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test"))]
     {

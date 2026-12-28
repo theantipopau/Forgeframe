@@ -47,15 +47,6 @@ static mut SPAWN_ARG_PAGE: [u8; process::USER_ARG_PAGE_SIZE] =
 use crate::pipe;
 use crate::ramfs;
 use crate::vfs;
-#[cfg(any(
-    feature = "m2c-gate-test",
-    feature = "m4a-gate-test",
-    feature = "m4a-crash-test",
-    feature = "m4b-gate-test",
-    feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
-))]
-use crate::timer;
 
 /// Documented maximum live/zombie processes in the table.
 pub const MAX_PROCESSES: usize = 8;
@@ -396,50 +387,10 @@ static SLEEP_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
 static STRESS_SLEEP_WAKES: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "m4f-stress-test")]
 static STRESS_SLEEP_MAX_LATE: AtomicU64 = AtomicU64::new(0);
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
 static DISK_BLOCKS: AtomicU64 = AtomicU64::new(0);
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
 static DISK_IRQ_WAKEUPS: AtomicU64 = AtomicU64::new(0);
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
 static DISK_TIMEOUT_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 static DISK_WAIT_HALTS: AtomicU64 = AtomicU64::new(0);
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
 const DISK_WAIT_TIMEOUT_TICKS: u64 = 200;
 static mut FS_LOCK_HELD: bool = false;
 
@@ -560,16 +511,6 @@ extern "C" {
         root: u64,
         kernel_stack_top: u64,
     );
-    #[cfg(any(
-        not(feature = "qemu-test-exit"),
-        feature = "m3c-gate-test",
-        feature = "m3d-gate-test",
-        feature = "m3e-gate-test",
-        feature = "m4c-gate-test",
-        feature = "m4e-gate-test",
-        feature = "m4f-gate-test",
-        feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-    ))]
     fn forgeframe_save_continuation(continuation: *mut KernelContinuation) -> u64;
     fn forgeframe_resume_kernel_continuation(
         continuation: *const KernelContinuation,
@@ -674,16 +615,6 @@ pub fn current_root() -> Option<u64> {
 /// True when the current execution context can block in the scheduler on a
 /// disk completion. Boot/fs-mount code, interrupts and the scheduler idle task
 /// cannot block and therefore use the documented polling fallback.
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
 pub fn can_block_on_disk() -> bool {
     if heap::in_interrupt_context() {
         return false;
@@ -695,16 +626,6 @@ pub fn can_block_on_disk() -> bool {
 /// Block the current process inside a kernel-mode disk wait until the virtio
 /// completion generation changes or the bounded timeout expires. Returns true
 /// when the wait timed out and the caller must fall back to polling.
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
 #[inline(never)]
 pub fn block_current_on_disk(irq_generation: u64) -> bool {
     let slot = current_slot();
@@ -744,34 +665,14 @@ pub fn block_current_on_disk(irq_generation: u64) -> bool {
 /// Wake disk waiters whose completion generation changed or whose bounded
 /// timeout elapsed. Runs in the scheduler loop outside interrupt context; the
 /// interrupt handler itself only advances atomics.
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
 fn complete_disk_waits() {
     let _ = complete_disk_waits_at(crate::timer::ticks());
 }
 
 /// Wake disk waiters whose completion generation changed or whose bounded
 /// timeout elapsed. Returns true when a completion IRQ readied a waiter.
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
 fn complete_disk_waits_at(now: u64) -> bool {
-    let generation = crate::virtio_blk::irq_generation();
+    let generation = crate::block::irq_generation();
     let mut irq_woke = false;
     for slot in 0..MAX_PROCESSES {
         let (blocked, wait_gen, deadline) = {
@@ -806,72 +707,27 @@ fn complete_disk_waits_at(now: u64) -> bool {
 /// M5A: complete disk waiters from the completion IRQ path so a waiter becomes
 /// runnable as soon as its interrupt arrives. Returns true when an IRQ readied
 /// a process. No allocation, lock or printing runs here.
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
+#[allow(dead_code)]
 pub fn wake_disk_waiters_from_irq() -> bool {
     complete_disk_waits_at(crate::timer::ticks())
 }
 
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
+#[allow(dead_code)]
 pub fn disk_block_count() -> u64 {
     DISK_BLOCKS.load(Ordering::Relaxed)
 }
 
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
+#[allow(dead_code)]
 pub fn disk_irq_wakeup_count() -> u64 {
     DISK_IRQ_WAKEUPS.load(Ordering::Relaxed)
 }
 
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
+#[allow(dead_code)]
 pub fn disk_timeout_wakeup_count() -> u64 {
     DISK_TIMEOUT_WAKEUPS.load(Ordering::Relaxed)
 }
 
-#[cfg(any(
-    not(feature = "qemu-test-exit"),
-    feature = "m3c-gate-test",
-    feature = "m3d-gate-test",
-    feature = "m3e-gate-test",
-    feature = "m4c-gate-test",
-    feature = "m4e-gate-test",
-    feature = "m4f-gate-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-))]
+#[allow(dead_code)]
 pub fn disk_idle_halt_count() -> u64 {
     DISK_WAIT_HALTS.load(Ordering::Relaxed)
 }
@@ -936,7 +792,7 @@ pub fn zombie_count() -> u64 {
 }
 
 /// Number of runnable processes (excludes the halt-only idle task).
-#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"))]
+#[cfg(any(feature = "m4b-gate-test", feature = "m4d-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "m6-usb-gate-test"))]
 pub fn ready_count() -> u64 {
     let mut count = 0;
     for slot in 0..MAX_PROCESSES {
@@ -988,7 +844,7 @@ pub fn init() -> bool {
         feature = "m4a-crash-test",
         feature = "m4b-gate-test",
         feature = "m4d-gate-test",
-        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4-enablers-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test",
+        feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m4-enablers-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test",
         feature = "m6-usb-gate-test"
     ))]
     crate::ipc::init();
@@ -4827,16 +4683,6 @@ fn scheduler_loop(
         complete_sleeps();
         complete_input_reads();
         complete_input_timeouts();
-        #[cfg(any(
-            not(feature = "qemu-test-exit"),
-            feature = "m3c-gate-test",
-            feature = "m3d-gate-test",
-            feature = "m3e-gate-test",
-            feature = "m4c-gate-test",
-            feature = "m4e-gate-test",
-            feature = "m4f-gate-test",
-            feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test"
-        ))]
         complete_disk_waits();
         if let Some(pid) = stop_pid {
             if slot_for_pid(pid).is_none() {
@@ -4936,7 +4782,7 @@ pub fn run_for_ticks(ticks: u64) {
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
     feature = "m4-enablers-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "m6-usb-gate-test"
 ))]
 pub fn run_until_all_blocked() {
     scheduler_loop(None, false, None, None, true);
@@ -4953,7 +4799,7 @@ pub fn run_until_all_blocked() {
     feature = "m4e-gate-test",
     feature = "m4f-gate-test",
     feature = "m4-enablers-test",
-    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
+    feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "m6-usb-gate-test"
 ))]
 pub fn gate_terminate_all() {
     for slot in 0..MAX_PROCESSES {
@@ -5069,14 +4915,14 @@ pub fn idle_forever() -> ! {
     feature = "m4a-crash-test",
     feature = "m4b-gate-test",
     feature = "m4d-gate-test",
-    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "m6-usb-gate-test"
+    feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "m6-usb-gate-test"
 ))]
 pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
     cpu::disable_interrupts();
-    let before = timer::ticks();
+    let before = crate::timer::ticks();
     let target = before.saturating_add(min_ticks);
     let mut halts = 0u64;
-    while timer::ticks() < target {
+    while crate::timer::ticks() < target {
         // Treat the probe target as a deadline so one shot covers the gap.
         let deadline = combine_deadline(
             combine_deadline(Some(target), next_sleep_deadline()),
@@ -5091,7 +4937,7 @@ pub fn idle_task_until_ticks(min_ticks: u64) -> (u64, u64, u64) {
         idle_halt_once();
         halts += 1;
     }
-    (before, timer::ticks(), halts)
+    (before, crate::timer::ticks(), halts)
 }
 
 /// M4F stress gate: completed sleep deadline wakes and worst lateness in ticks.

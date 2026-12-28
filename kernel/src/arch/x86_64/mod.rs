@@ -131,6 +131,12 @@ pub const QEMU_M6_EXIT_CODE: u32 = 0x31;
 /// (0x40 << 1) | 1 = 129.
 #[cfg(feature = "m4-enablers-test")]
 pub const QEMU_M4V_ENABLERS_EXIT_CODE: u32 = 0x40;
+/// Exit value for the NVMe gate (bound device path). QEMU reports 131.
+#[cfg(feature = "nvme-gate-test")]
+pub const QEMU_NVME_EXIT_CODE: u32 = 0x41;
+/// Exit value for the NVMe gate absent-device boot. QEMU reports 133.
+#[cfg(feature = "nvme-gate-test")]
+pub const QEMU_NVME_ABSENT_EXIT_CODE: u32 = 0x42;
 
 /// Write one byte to an I/O port.
 ///
