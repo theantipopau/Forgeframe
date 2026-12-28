@@ -592,7 +592,7 @@ def main() -> int:
         width,
         height,
         "nolink",
-        None,
+        {"net_none": True},
         "no-link",
         False,
     )

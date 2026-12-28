@@ -1026,9 +1026,11 @@ fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
 }
 
 /// Read-only GPT parse of the primary header at LBA 1. Every field is bounded
-/// and both CRCs are checked before the single supported basic-data partition
-/// is selected. The read-only attribute bit (bit 60) makes the mount
-/// read-only. No sector is ever written here.
+/// and both CRCs are checked before the single supported data partition
+/// (Forgeframe or Microsoft basic-data GUID) is selected. Other entries, such
+/// as an EFI System Partition on the release disk, are ignored. The read-only
+/// attribute bit (bit 60) makes the mount read-only. No sector is ever written
+/// here.
 fn parse_gpt(
     io: &mut dyn BlockIo,
     capacity: u64,
@@ -1100,7 +1102,7 @@ fn parse_gpt(
 
     let mut crc = 0xffff_ffffu32;
     let mut used_count = 0u32;
-    let mut chosen_type_ok = false;
+    let mut data_count = 0u32;
     let mut chosen_forgeframe = false;
     let mut chosen_first = 0u64;
     let mut chosen_last = 0u64;
@@ -1125,13 +1127,15 @@ fn parse_gpt(
             let unused = entry[0..16].iter().all(|&byte| byte == 0);
             if !unused {
                 used_count += 1;
-                if used_count == 1 {
-                    let forgeframe = entry[0..16] == GPT_FORGEFRAME_DATA_GUID;
-                    chosen_type_ok = forgeframe || entry[0..16] == GPT_BASIC_DATA_GUID;
-                    chosen_forgeframe = forgeframe;
-                    chosen_first = read_u64_le(entry, 32);
-                    chosen_last = read_u64_le(entry, 40);
-                    chosen_attrs = read_u64_le(entry, 48);
+                let forgeframe = entry[0..16] == GPT_FORGEFRAME_DATA_GUID;
+                if forgeframe || entry[0..16] == GPT_BASIC_DATA_GUID {
+                    data_count += 1;
+                    if data_count == 1 {
+                        chosen_forgeframe = forgeframe;
+                        chosen_first = read_u64_le(entry, 32);
+                        chosen_last = read_u64_le(entry, 40);
+                        chosen_attrs = read_u64_le(entry, 48);
+                    }
                 }
             }
             slot += 1;
@@ -1144,11 +1148,11 @@ fn parse_gpt(
     if used_count == 0 {
         return Err("gpt-no-partition");
     }
-    if used_count > 1 {
-        return Err("gpt-multiple-partitions");
-    }
-    if !chosen_type_ok {
+    if data_count == 0 {
         return Err("gpt-unsupported-partition-type");
+    }
+    if data_count > 1 {
+        return Err("gpt-multiple-partitions");
     }
     if chosen_first < first_usable
         || chosen_last > last_usable

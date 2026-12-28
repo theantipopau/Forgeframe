@@ -55,6 +55,8 @@ header size, CRCs, reserved field, current/backup LBAs, usable range, entry
 LBA, entry count, entry size and partition range. Partition attribute bit 60
 marks the partition read-only.
 
+Entries whose type GUID is neither of the two data GUIDs below are ignored, so a release disk can hold an EFI System Partition followed by the data partition. More than one data partition is refused with `gpt-multiple-partitions`.
+
 Two partition type GUIDs are accepted:
 
 | Type | GUID (mixed endian text form) | On-disk bytes 0..16 |

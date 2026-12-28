@@ -74,6 +74,7 @@ def guest_arguments(
     net_device: str = "virtio",
     net_user: bool = True,
     net_socket: bool | None = None,
+    net_none: bool = False,
     no_reboot: bool = True,
     machine_options: str | None = None,
     usb_devices: list[str] | None = None,
@@ -150,7 +151,10 @@ def guest_arguments(
             "-drive", f"file={ahci_disk},format=raw,if=none,id=ahciscratch",
             "-device", f"ide-hd,drive=ahciscratch,bus=ahci0.0,serial={ahci_serial}",
         ]
-    if net_socket_port is not None or net_pcap is not None or net_socket is not None:
+    has_network = net_socket_port is not None or net_pcap is not None or net_socket is not None
+    if net_none and has_network:
+        raise ValueError("net_none cannot be combined with other network options")
+    if has_network:
         # M5B/M5B-2: optional user-mode slirp (10.0.2.15, gateway 10.0.2.2)
         # and/or a localhost socket peer share a hub with the modern virtio-net
         # device. The pcap filter-dump sits on the device port so it records
@@ -188,4 +192,9 @@ def guest_arguments(
         arguments += [
             "-device", f"{device},netdev=hp2,mac={net_mac}",
         ]
+    elif net_none:
+        # QEMU adds a default user-mode e1000 NIC when no network option is
+        # given. The e1000 driver binds it, so a boot that must have no NIC
+        # needs an explicit `-nic none`.
+        arguments += ["-nic", "none"]
     return arguments

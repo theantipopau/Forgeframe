@@ -688,6 +688,7 @@ the copy helpers before use.
 | `0x800F` | 32783 | `MSG_POPUP_DISMISS` | Comp -> C | Close transient popups (context menus): `arg0 = window id` |
 | `0x8010` | 32784 | `MSG_THEME` | Comp -> C/S | Desktop theme changed: `arg0 = 0` dark, `1` light, `2` high-contrast, `arg1 = accent index 0..7`, `arg2 = wallpaper mode (0 default, 1 solid)`, `arg3 = solid colour 0xRRGGBB` |
 | `0x8011` | 32785 | `MSG_FONT` | Comp -> C/S | Shared UI font handle (M4V-1): after window-create ACK and on scale-change broadcast, sent with `MSG_FLAG_PASS_HANDLE` and the font `handle`; `arg0 = display scale percent`, `arg1 = font generation`, `arg2 = fallback reason code (0 = ok)`, `arg3 = bytes`, `arg4 = pages`; no pass flag or handle means fallback |
+| `0x8012` | 32786 | `MSG_ICONS` | Comp -> C/S | Shared read-only FFICON2 icon blob handle (M4V-2, `design/m4v1`): after window-create ACK and on scale-change broadcast, sent with `MSG_FLAG_PASS_HANDLE` and the icon blob `handle`; `arg0 = display scale percent`, `arg1 = icon generation`, `arg2 = fallback reason code (0 = ok)`, `arg3 = bytes`, `arg4 = pages`; no pass flag or handle means the app keeps its embedded FFICON1 icons |
 
 ### M4B input, focus and window buffer limits
 
