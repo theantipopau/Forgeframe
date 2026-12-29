@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 BOOTLOG DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -184,6 +184,7 @@ Gate names in run order:
   AHCI        AHCI (SATA) block driver, MBR/GPT mounts and write protection
   E1000       Intel e1000/e1000e NIC: DHCP, ping, DNS, flood and fixtures
   M6          xHCI USB input
+  BOOTLOG     on-screen boot log (forgeframe.bootlog=screen)
   DESKTOP     desktop integration
 EOF
 }
@@ -2788,6 +2789,44 @@ echo ""
 echo "M6 GATE: PASS (256 MiB and 512 MiB: USB 2.0 hub enumeration with port power and reset, keyboard and mouse behind the hub, 2,000 characters with mouse motion, Caps Lock LED, typematic repeat, modifiers and shortcuts, desktop focus/drag/right-click, keyboard and mouse hot-plug behind the hub, tickless idle, malformed and hub fixtures rejected, no frame/heap/DMA leaks)"
 echo ""
 echo "M6: PASS (xHCI USB keyboard and mouse input through a USB 2.0 hub, PS/2-only and USB-only desktops)"
+echo ""
+
+# ---------------------------------------------------------------------------
+# @@GATE: BOOTLOG
+# On-screen boot log (`forgeframe.bootlog=screen`): a dedicated gate image
+# carries the option on its cmdline and halts after the display stage; every
+# boot stage must be printed on the framebuffer with the console font and
+# logged on serial, the logo boot screen must be skipped, and a real QMP
+# screendump at 1280x800 must show the log text pixels on the documented
+# background. It also checks that boot/limine-desktop.conf has the second
+# menu entry with forgeframe.bootlog=screen.
+# ---------------------------------------------------------------------------
+echo ""
+echo "== BOOTLOG gate: build gate image and boot with forgeframe.bootlog=screen =="
+if ! ./scripts/build.sh --bootlog-gate; then
+    echo "BOOTLOG GATE: FAIL (gate image build)"
+    exit 1
+fi
+if ! grep -q 'forgeframe.bootlog=screen' boot/limine-bootlog-gate.conf; then
+    echo "BOOTLOG GATE: FAIL (gate config has no boot log option)"
+    exit 1
+fi
+if ! grep -q 'forgeframe.bootlog=screen' boot/limine-desktop.conf; then
+    echo "BOOTLOG GATE: FAIL (limine-desktop.conf has no boot log entry)"
+    exit 1
+fi
+python -u scripts/bootlog_test.py \
+    --image build/forgeframe-test-bootlog-gate.img \
+    --log-prefix "$RUN_DIR/bootlog-gate" \
+    --png "$RUN_DIR/screenshots/bootlog-gate.png" \
+    --timeout 120
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "BOOTLOG GATE: FAIL (see $RUN_DIR/bootlog-gate.log and $RUN_DIR/screenshots/bootlog-gate.png)"
+    exit 1
+fi
+echo ""
+echo "BOOTLOG GATE: PASS (forgeframe.bootlog=screen draws boot stages on the framebuffer in order, skips the logo boot screen and leaves the log visible in the real QEMU screendump)"
 echo ""
 
 # ---------------------------------------------------------------------------

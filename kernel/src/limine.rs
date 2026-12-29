@@ -596,6 +596,13 @@ pub fn blk_poll_requested() -> bool {
     matches!(cmdline_value(b"forgeframe.blk="), Some(b"poll"))
 }
 
+/// `forgeframe.bootlog=screen` draws each boot stage on the framebuffer so a
+/// stuck boot shows where it stopped.
+#[allow(dead_code)]
+pub fn bootlog_screen_requested() -> bool {
+    matches!(cmdline_value(b"forgeframe.bootlog="), Some(b"screen"))
+}
+
 /// `forgeframe.nvme_write=<serial>` selects the one protected disk serial
 /// (NVMe controller or AHCI ATA disk) that may be mounted read-write. Returns
 /// `Some(serial)` only for a non-empty token; the caller compares it byte for

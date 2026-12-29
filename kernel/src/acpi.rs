@@ -294,10 +294,11 @@ fn decode_s5_integer(aml: &[u8], cursor: usize, end: usize) -> Result<(u16, usiz
     }
 }
 
-/// Scan a validated DSDT for the `_S5_` name and decode the package directly
-/// after it (`SLP_TYPa`, `SLP_TYPb`). Every byte index is bounds-checked against
-/// the table length; the AML is treated as untrusted and no interpreter is
-/// used. Returns a reason code when the name is absent or the package is bad.
+/// Scan a validated DSDT or SSDT for the `_S5_` name and decode the package
+/// directly after it (`SLP_TYPa`, `SLP_TYPb`). Every byte index is
+/// bounds-checked against the table length; the AML is treated as untrusted and
+/// no interpreter is used. Returns a reason code when the name is absent or the
+/// package is bad.
 fn scan_s5_aml(table: &[u8]) -> Result<(u16, u16), &'static str> {
     let mut search = 36usize;
     while search + 4 <= table.len() {
@@ -351,6 +352,63 @@ pub fn parse_s5_from_aml(dsdt: &[u8]) -> Result<(u16, u16), &'static str> {
     scan_s5_aml(&dsdt[..length])
 }
 
+/// Validate an SSDT byte slice (header, declared length, full checksum) and
+/// parse `\_S5` SLP_TYPa/SLP_TYPb with the same bounds-checked, untrusted scan
+/// used for the DSDT. A valid table with no `\_S5` returns `s5-absent`.
+pub fn parse_s5_from_ssdt(ssdt: &[u8]) -> Result<(u16, u16), &'static str> {
+    if ssdt.len() < 36 {
+        return Err("sdt-truncated");
+    }
+    if &ssdt[0..4] != b"SSDT" {
+        return Err("ssdt-bad-signature");
+    }
+    let length = validate_table_bytes(ssdt)?;
+    scan_s5_aml(&ssdt[..length])
+}
+
+/// Which ACPI table supplied `_S5`: the DSDT, an SSDT at its index among the
+/// SSDTs listed by the SDT, or none (QEMU fallback).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum S5Origin {
+    Dsdt,
+    Ssdt(usize),
+    None,
+}
+
+/// Choose `_S5`: the DSDT result first, then each SSDT result in SDT order. A
+/// malformed SSDT is skipped; its reason is kept when no table supplies `_S5`.
+#[cfg(feature = "m5p-gate-test")]
+fn select_s5(
+    dsdt: Result<(u16, u16), &'static str>,
+    ssdts: &[Result<(u16, u16), &'static str>],
+) -> (Result<(u16, u16), &'static str>, S5Origin) {
+    match dsdt {
+        Ok(value) => return (Ok(value), S5Origin::Dsdt),
+        Err(dsdt_reason) => {
+            let mut fallback_reason = dsdt_reason;
+            for (index, result) in ssdts.iter().enumerate() {
+                match result {
+                    Ok(value) => return (Ok(*value), S5Origin::Ssdt(index)),
+                    Err("s5-absent") => {}
+                    Err(reason) => fallback_reason = *reason,
+                }
+            }
+            (Err(fallback_reason), S5Origin::None)
+        }
+    }
+}
+
+#[cfg(feature = "m5p-gate-test")]
+fn s5_origin_label(origin: S5Origin) -> &'static str {
+    match origin {
+        S5Origin::Dsdt => "dsdt",
+        S5Origin::Ssdt(0) => "ssdt-0",
+        S5Origin::Ssdt(1) => "ssdt-1",
+        S5Origin::Ssdt(_) => "ssdt-other",
+        S5Origin::None => "none",
+    }
+}
+
 static POWER_VALID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static PM1A_CNT: AtomicU64 = AtomicU64::new(0);
 static PM1B_CNT: AtomicU64 = AtomicU64::new(0);
@@ -359,6 +417,12 @@ static SLP_TYPB: AtomicU64 = AtomicU64::new(0);
 static RESET_ADDR: AtomicU64 = AtomicU64::new(0);
 static RESET_VALUE: AtomicU64 = AtomicU64::new(0);
 static RESET_VALID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+const S5_SOURCE_NONE: u64 = 0;
+const S5_SOURCE_DSDT: u64 = 1;
+const S5_SOURCE_SSDT: u64 = 2;
+static S5_SOURCE: AtomicU64 = AtomicU64::new(S5_SOURCE_NONE);
+static S5_SSDT_INDEX: AtomicU64 = AtomicU64::new(0);
+static S5_SSDT_ADDRESS: AtomicU64 = AtomicU64::new(0);
 static mut FALLBACK_REASON: &str = "fadt-or-s5-unavailable";
 
 fn set_fallback_reason(reason: &'static str) {
@@ -553,7 +617,97 @@ pub fn dsdt_selfcheck() -> u64 {
     passed
 }
 
-fn publish_power(facp: &Facp, s5: Result<(u16, u16), &'static str>) {
+/// M5P gate: SSDT `_S5` fixtures. Uses the pure selection and parsing paths
+/// with valid minimal DSDT/SSDT tables: `_S5` only in an SSDT, in a later SSDT,
+/// in neither (falls back with a reason), malformed SSDT, malformed SSDT then
+/// a valid one, malformed package, and DSDT precedence over an SSDT.
+#[cfg(feature = "m5p-gate-test")]
+fn fixture_table(table: &mut [u8], signature: &[u8; 4], with_s5: bool) {
+    for byte in table.iter_mut() {
+        *byte = 0;
+    }
+    let length = table.len();
+    table[0..4].copy_from_slice(signature);
+    table[4..8].copy_from_slice(&(length as u32).to_le_bytes());
+    table[8] = 2;
+    if with_s5 {
+        let offset = length - 16;
+        let seq = [
+            0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x02, 0x0A, 0x05, 0x0A, 0x07,
+        ];
+        table[offset..offset + seq.len()].copy_from_slice(&seq);
+    }
+    table[9] = 0;
+    table[9] = 0u8.wrapping_sub(byte_sum(table));
+}
+
+#[cfg(feature = "m5p-gate-test")]
+pub fn ssdt_selfcheck() -> u64 {
+    let mut dsdt_no = [0u8; 64];
+    let mut dsdt_yes = [0u8; 64];
+    let mut ssdt_none_buf = [0u8; 64];
+    let mut ssdt_s5_buf = [0u8; 64];
+    let mut ssdt_bad_buf = [0u8; 64];
+    let mut ssdt_pkg_buf = [0u8; 64];
+    fixture_table(&mut dsdt_no, b"DSDT", false);
+    fixture_table(&mut dsdt_yes, b"DSDT", true);
+    fixture_table(&mut ssdt_none_buf, b"SSDT", false);
+    fixture_table(&mut ssdt_s5_buf, b"SSDT", true);
+    fixture_table(&mut ssdt_bad_buf, b"SSDT", true);
+    ssdt_bad_buf[9] = ssdt_bad_buf[9].wrapping_add(1);
+    fixture_table(&mut ssdt_pkg_buf, b"SSDT", false);
+    // NameOp + _S5_ + PackageOp + PkgLength(4) + NumElements(2) + one integer.
+    let offset = 48;
+    let seq = [0x08, b'_', b'S', b'5', b'_', 0x12, 0x04, 0x02, 0x0A, 0x05];
+    ssdt_pkg_buf[offset..offset + seq.len()].copy_from_slice(&seq);
+    ssdt_pkg_buf[9] = 0;
+    ssdt_pkg_buf[9] = 0u8.wrapping_sub(byte_sum(&ssdt_pkg_buf));
+
+    let dsdt_absent = parse_s5_from_aml(&dsdt_no);
+    let dsdt_present = parse_s5_from_aml(&dsdt_yes);
+    let ssdt_absent = parse_s5_from_ssdt(&ssdt_none_buf);
+    let ssdt_present = parse_s5_from_ssdt(&ssdt_s5_buf);
+    let ssdt_bad = parse_s5_from_ssdt(&ssdt_bad_buf);
+    let ssdt_pkg = parse_s5_from_ssdt(&ssdt_pkg_buf);
+    let cases: [(&str, Result<(u16, u16), &'static str>, &[Result<(u16, u16), &'static str>], &str, &str); 7] = [
+        ("ssdt-only", dsdt_absent, &[ssdt_present], "accept", "ssdt-0"),
+        ("ssdt-second", dsdt_absent, &[ssdt_absent, ssdt_present], "accept", "ssdt-1"),
+        ("neither", dsdt_absent, &[ssdt_absent], "s5-absent", "none"),
+        ("malformed-ssdt", dsdt_absent, &[ssdt_bad], "sdt-bad-checksum", "none"),
+        ("malformed-then-valid", dsdt_absent, &[ssdt_bad, ssdt_present], "accept", "ssdt-1"),
+        ("malformed-package", dsdt_absent, &[ssdt_pkg], "s5-truncated", "none"),
+        ("dsdt-wins", dsdt_present, &[ssdt_present], "accept", "dsdt"),
+    ];
+    let mut passed = 0u64;
+    for (name, dsdt_result, ssdt_results, expect_result, expect_origin) in cases.iter() {
+        let (result, origin) = select_s5(*dsdt_result, *ssdt_results);
+        let result_text = match result {
+            Ok(_) => "accept",
+            Err(reason) => reason,
+        };
+        let origin_text = s5_origin_label(origin);
+        let ok = result_text == *expect_result && origin_text == *expect_origin;
+        if ok {
+            passed += 1;
+        }
+        kprintln!(
+            "FORGEFRAME: m5p acpi ssdt-fixture case={} expect={} result={} origin={} pass={}",
+            name,
+            expect_result,
+            result_text,
+            origin_text,
+            yes_no(ok)
+        );
+    }
+    passed
+}
+
+fn publish_power(
+    facp: &Facp,
+    s5: Result<(u16, u16), &'static str>,
+    origin: S5Origin,
+    ssdt_address: u64,
+) {
     let mut slp_valid = false;
     let mut slp_a = 0u16;
     let mut slp_b = 0u16;
@@ -584,8 +738,26 @@ fn publish_power(facp: &Facp, s5: Result<(u16, u16), &'static str>) {
     RESET_VALID.store(reset_ok, Ordering::SeqCst);
     let shutdown_ok = pm1a != 0 && slp_valid;
     POWER_VALID.store(shutdown_ok, Ordering::SeqCst);
+    let (kind, source, table) = match origin {
+        S5Origin::Dsdt => (
+            S5_SOURCE_DSDT,
+            if shutdown_ok { "dsdt-s5" } else { "qemu-fallback" },
+            "dsdt",
+        ),
+        S5Origin::Ssdt(_) => (
+            S5_SOURCE_SSDT,
+            if shutdown_ok { "ssdt-s5" } else { "qemu-fallback" },
+            "ssdt",
+        ),
+        S5Origin::None => (S5_SOURCE_NONE, "qemu-fallback", "none"),
+    };
+    S5_SOURCE.store(if shutdown_ok { kind } else { S5_SOURCE_NONE }, Ordering::SeqCst);
+    if let S5Origin::Ssdt(index) = origin {
+        S5_SSDT_INDEX.store(index as u64, Ordering::SeqCst);
+        S5_SSDT_ADDRESS.store(ssdt_address, Ordering::SeqCst);
+    }
     kprintln!(
-        "FORGEFRAME: m5c acpi fadt revision={} pm1a-cnt=0x{:04x} pm1b-cnt=0x{:04x} pm1-cnt-len={} s5={} s5-reason={} slp-typa=0x{:04x} slp-typb=0x{:04x} reset-reg=0x{:04x} reset-valid={} reset-value=0x{:02x} shutdown-path={} source={}",
+        "FORGEFRAME: m5c acpi fadt revision={} pm1a-cnt=0x{:04x} pm1b-cnt=0x{:04x} pm1-cnt-len={} s5={} s5-reason={} slp-typa=0x{:04x} slp-typb=0x{:04x} reset-reg=0x{:04x} reset-valid={} reset-value=0x{:02x} shutdown-path={} source={} s5-table={}",
         facp.revision,
         facp.pm1a_cnt,
         facp.pm1b_cnt,
@@ -598,22 +770,42 @@ fn publish_power(facp: &Facp, s5: Result<(u16, u16), &'static str>) {
         yes_no(reset_ok),
         facp.reset_value,
         if shutdown_ok { "pm1" } else { "qemu-fallback" },
-        if shutdown_ok { "dsdt-s5" } else { "qemu-fallback" }
+        source,
+        table
     );
+    if let S5Origin::Ssdt(index) = origin {
+        kprintln!(
+            "FORGEFRAME: m5p acpi s5-supplier source=ssdt index={} address=0x{:x} slp-typa=0x{:04x} slp-typb=0x{:04x}",
+            index, ssdt_address, slp_a, slp_b
+        );
+    }
 }
 
-/// M5C power off: ACPI PM1a/PM1b with SLP_TYPa/b from DSDT; if that is not
-/// available, use the documented QEMU shutdown port (0x604, value 0x2000).
+/// M5C power off: ACPI PM1a/PM1b with SLP_TYPa/b from the DSDT or an SSDT; if
+/// that is not available, use the documented QEMU shutdown port (0x604, value
+/// 0x2000).
 pub fn power_off() -> ! {
     if POWER_VALID.load(Ordering::SeqCst) {
         let pm1a = PM1A_CNT.load(Ordering::SeqCst) as u16;
         let pm1b = PM1B_CNT.load(Ordering::SeqCst) as u16;
         let slp_a = (SLP_TYPA.load(Ordering::SeqCst) as u16) << 10;
         let slp_b = (SLP_TYPB.load(Ordering::SeqCst) as u16) << 10;
-        kprintln!(
-            "FORGEFRAME: m5c shutdown acpi path=pm1 source=dsdt-s5 port-a=0x{:04x} port-b=0x{:04x} value-a=0x{:04x} value-b=0x{:04x}",
-            pm1a, pm1b, slp_a | 0x2000, slp_b | 0x2000
-        );
+        if S5_SOURCE.load(Ordering::SeqCst) == S5_SOURCE_SSDT {
+            kprintln!(
+                "FORGEFRAME: m5c shutdown acpi path=pm1 source=ssdt-s5 port-a=0x{:04x} port-b=0x{:04x} value-a=0x{:04x} value-b=0x{:04x} s5-table=ssdt index={} address=0x{:x}",
+                pm1a,
+                pm1b,
+                slp_a | 0x2000,
+                slp_b | 0x2000,
+                S5_SSDT_INDEX.load(Ordering::SeqCst),
+                S5_SSDT_ADDRESS.load(Ordering::SeqCst)
+            );
+        } else {
+            kprintln!(
+                "FORGEFRAME: m5c shutdown acpi path=pm1 source=dsdt-s5 port-a=0x{:04x} port-b=0x{:04x} value-a=0x{:04x} value-b=0x{:04x}",
+                pm1a, pm1b, slp_a | 0x2000, slp_b | 0x2000
+            );
+        }
         // SAFETY: PM1 control block ports come from the validated FADT.
         unsafe {
             crate::arch::x86_64::outw(pm1a, slp_a | 0x2000);
@@ -1206,6 +1398,96 @@ fn load_table(physical: u64, buffer: &mut [u8], hhdm: u64) -> Result<usize, &'st
     Ok(length)
 }
 
+/// Scan every SSDT listed by the SDT for `_S5`, using the bounded loader and
+/// the same untrusted AML scan as the DSDT. A malformed table is logged and
+/// skipped; scanning stops at the first SSDT that supplies `_S5`. Returns the
+/// result, plus the SSDT index and physical address when one supplied it.
+fn scan_s5_ssdts(
+    use_xsdt: bool,
+    sdt_buffer: &[u8],
+    sdt_length: usize,
+    entry_size: usize,
+    table_buffer: &mut [u8],
+    hhdm: u64,
+) -> (Result<(u16, u16), &'static str>, Option<(u64, u64)>) {
+    let mut table_index = 0u64;
+    let mut malformed_reason: Option<&'static str> = None;
+    let mut offset = 36usize;
+    while offset + entry_size <= sdt_length {
+        let Some(entry_physical) = sdt_entry(use_xsdt, sdt_buffer, offset) else {
+            break;
+        };
+        offset += entry_size;
+        if entry_physical == 0 {
+            continue;
+        }
+        let mut signature = [0u8; 4];
+        if read_phys_into(entry_physical, &mut signature, hhdm).is_err() {
+            kprintln!(
+                "FORGEFRAME: m5c acpi sdt-entry-invalid address=0x{:x} action=continue",
+                entry_physical
+            );
+            continue;
+        }
+        if &signature != b"SSDT" {
+            continue;
+        }
+        let index = table_index;
+        table_index += 1;
+        match load_table(entry_physical, table_buffer, hhdm) {
+            Ok(length) if &table_buffer[0..4] == b"SSDT" => {
+                match parse_s5_from_ssdt(&table_buffer[..length]) {
+                    Ok((a, b)) => {
+                        kprintln!(
+                            "FORGEFRAME: m5p acpi ssdt index={} address=0x{:x} length={} max-bytes={} checksum=ok s5=parsed slp-typa=0x{:04x} slp-typb=0x{:04x} pass=yes source=ssdt-s5",
+                            index,
+                            entry_physical,
+                            length,
+                            MAX_ACPI_TABLE_BYTES,
+                            a,
+                            b
+                        );
+                        return (Ok((a, b)), Some((index, entry_physical)));
+                    }
+                    Err("s5-absent") => {
+                        kprintln!(
+                            "FORGEFRAME: m5p acpi ssdt index={} address=0x{:x} length={} checksum=ok s5=absent action=continue",
+                            index, entry_physical, length
+                        );
+                    }
+                    Err(reason) => {
+                        kprintln!(
+                            "FORGEFRAME: m5c acpi ssdt-invalid index={} address=0x{:x} length={} reason={} action=continue",
+                            index, entry_physical, length, reason
+                        );
+                        malformed_reason = Some(reason);
+                    }
+                }
+            }
+            Ok(length) => {
+                kprintln!(
+                    "FORGEFRAME: m5c acpi ssdt-invalid index={} address=0x{:x} length={} reason=ssdt-bad-signature action=continue",
+                    index, entry_physical, length
+                );
+                malformed_reason = Some("ssdt-bad-signature");
+            }
+            Err(reason) => {
+                kprintln!(
+                    "FORGEFRAME: m5c acpi ssdt-invalid index={} address=0x{:x} reason={} action=continue",
+                    index, entry_physical, reason
+                );
+                malformed_reason = Some(reason);
+            }
+        }
+    }
+    let reason = malformed_reason.unwrap_or("s5-absent");
+    kprintln!(
+        "FORGEFRAME: m5c acpi ssdt-scan tables={} result=absent reason={}",
+        table_index, reason
+    );
+    (Err(reason), None)
+}
+
 /// Find the RSDP through Limine, walk XSDT (or RSDT if XSDT is absent), and
 /// return the parsed MADT. All physical reads go through `read_phys_into`.
 pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
@@ -1369,7 +1651,34 @@ pub fn discover(hhdm: u64) -> Result<Madt, &'static str> {
                 }
             }
         }
-        publish_power(&facp, dsdt_result);
+        let mut s5_result = dsdt_result;
+        let mut s5_origin = if s5_result.is_ok() {
+            S5Origin::Dsdt
+        } else {
+            S5Origin::None
+        };
+        let mut ssdt_address = 0u64;
+        if s5_result.is_err() {
+            let (ssdt_result, located) = scan_s5_ssdts(
+                use_xsdt,
+                sdt_buffer,
+                sdt_length,
+                entry_size,
+                table_buffer,
+                hhdm,
+            );
+            match ssdt_result {
+                Ok(value) => {
+                    s5_result = Ok(value);
+                    if let Some((index, address)) = located {
+                        s5_origin = S5Origin::Ssdt(index as usize);
+                        ssdt_address = address;
+                    }
+                }
+                Err(reason) => s5_result = Err(reason),
+            }
+        }
+        publish_power(&facp, s5_result, s5_origin, ssdt_address);
     } else {
         let reason = facp_error.unwrap_or("fadt-absent");
         set_fallback_reason(reason);

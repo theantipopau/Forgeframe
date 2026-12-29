@@ -16,6 +16,7 @@
 //! documented dark background colour [`BACKGROUND`].
 
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::limine::Framebuffer;
 
@@ -687,6 +688,102 @@ pub fn draw_boot_screen(fb: &Framebuffer, usable_mib: u64) -> BootScreenOutcome 
         usable_mib,
         BOOT_LOGO,
     )
+}
+
+/// On-screen boot log (`forgeframe.bootlog=screen`): text lines drawn with the
+/// console font on the validated framebuffer, no allocator. When the option is
+/// absent every function returns at once and the normal boot screen is used.
+const BOOTLOG_MAX_LINES: usize = 48;
+const BOOTLOG_LINE_BYTES: usize = 80;
+const BOOTLOG_TEXT: Rgb = Rgb { r: 0xe8, g: 0xeb, b: 0xf1 };
+const BOOTLOG_HEADER: &str = "FORGEFRAME BOOT LOG - forgeframe.bootlog=screen";
+
+struct BootLog {
+    count: usize,
+    lines: [[u8; BOOTLOG_LINE_BYTES]; BOOTLOG_MAX_LINES],
+    lengths: [usize; BOOTLOG_MAX_LINES],
+}
+
+impl BootLog {
+    const fn new() -> Self {
+        Self {
+            count: 0,
+            lines: [[0; BOOTLOG_LINE_BYTES]; BOOTLOG_MAX_LINES],
+            lengths: [0; BOOTLOG_MAX_LINES],
+        }
+    }
+}
+
+static BOOTLOG_ENABLED: AtomicBool = AtomicBool::new(false);
+static mut BOOTLOG: BootLog = BootLog::new();
+
+/// True when the on-screen boot log is enabled for this boot.
+pub fn bootlog_active() -> bool {
+    BOOTLOG_ENABLED.load(Ordering::Acquire)
+}
+
+fn bootlog_redraw() {
+    let Some(fb) = crate::limine::framebuffer() else {
+        return;
+    };
+    let Some(canvas) = Canvas::new(fb) else {
+        return;
+    };
+    canvas.clear(BACKGROUND);
+    let font = font::console_font();
+    let cell_h = font::CELL_HEIGHT;
+    let margin = cell_h;
+    canvas.draw_text(&font, margin, margin, BOOTLOG_HEADER, 1, MUTED);
+    // SAFETY: single-threaded early boot; bootlog_stage and bootlog_redraw
+    // only run with interrupts disabled on the boot path.
+    let log = unsafe { &*core::ptr::addr_of!(BOOTLOG) };
+    let max_rows = (((canvas.height - 2 * margin).max(cell_h)) / cell_h) as usize;
+    let visible = max_rows.saturating_sub(1).min(BOOTLOG_MAX_LINES);
+    let total = log.count.min(visible);
+    let start = log.count - total;
+    for row in 0..total {
+        let index = (start + row) % BOOTLOG_MAX_LINES;
+        let len = log.lengths[index].min(BOOTLOG_LINE_BYTES);
+        if let Ok(text) = core::str::from_utf8(&log.lines[index][..len]) {
+            let y = margin + (row as i64 + 1) * cell_h;
+            canvas.draw_text(&font, margin, y, text, 1, BOOTLOG_TEXT);
+        }
+    }
+}
+
+/// Enable the on-screen log when the command line asks for it and draw the
+/// header. The owned boot screen is skipped later while this is active.
+pub fn bootlog_begin() {
+    if !crate::limine::bootlog_screen_requested() {
+        return;
+    }
+    // SAFETY: single-threaded early boot; reset before any stage is added.
+    unsafe {
+        *core::ptr::addr_of_mut!(BOOTLOG) = BootLog::new();
+    }
+    BOOTLOG_ENABLED.store(true, Ordering::Release);
+    bootlog_redraw();
+    crate::kprintln!("FORGEFRAME: bootlog enabled mode=screen source=cmdline target=framebuffer");
+}
+
+/// Add one `> stage` line to the on-screen log and redraw the visible lines.
+pub fn bootlog_stage(stage: &str) {
+    if !bootlog_active() {
+        return;
+    }
+    let bytes = stage.as_bytes();
+    // SAFETY: single-threaded early boot; BOOTLOG was reset by bootlog_begin.
+    unsafe {
+        let log = &mut *core::ptr::addr_of_mut!(BOOTLOG);
+        let slot = log.count % BOOTLOG_MAX_LINES;
+        log.lines[slot][0] = b'>';
+        log.lines[slot][1] = b' ';
+        let copy_len = bytes.len().min(BOOTLOG_LINE_BYTES - 2);
+        log.lines[slot][2..2 + copy_len].copy_from_slice(&bytes[..copy_len]);
+        log.lengths[slot] = 2 + copy_len;
+        log.count = log.count.wrapping_add(1);
+    }
+    bootlog_redraw();
 }
 
 /// Malformed-data fixtures and layout checks for the M3B gate. Each malformed

@@ -86,6 +86,7 @@ _add_kernel("m4f-gate", "qemu-test-exit,framebuffer-console,m4f-gate-test")
 _add_kernel("m4f-stress", "qemu-test-exit,framebuffer-console,m4f-stress-test")
 _add_kernel("m4-enablers-gate", "qemu-test-exit,framebuffer-console,m4-enablers-test")
 _add_kernel("m6-usb-gate", "qemu-test-exit,framebuffer-console,m6-usb-gate-test")
+_add_kernel("bootlog-gate", "qemu-test-exit,bootlog-gate-test")
 _add_kernel("desktop", "m4a-desktop")
 _add_kernel("serial-drop-test", "serial-drop-test")
 KERNEL_CONFIGS.append(

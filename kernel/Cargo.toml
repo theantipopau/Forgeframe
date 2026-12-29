@@ -134,6 +134,9 @@ m5b2-gate-test = ["qemu-test-exit"]
 # M5C gate: FAT32 timestamps/stat, ACPI shutdown/restart, process list and kill.
 m5c-gate-test = ["qemu-test-exit"]
 m5p-gate-test = ["qemu-test-exit"]
+# On-screen boot log gate: halt after the display stage so QEMU can capture a
+# still framebuffer. Never enable this for an image meant for hardware.
+bootlog-gate-test = ["qemu-test-exit"]
 # NVMe gate: block layer, NVMe driver, read-only GPT and write protection.
 # Serial-only; never enable this for an image meant for hardware.
 nvme-gate-test = ["qemu-test-exit"]

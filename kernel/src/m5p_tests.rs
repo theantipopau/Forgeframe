@@ -74,6 +74,17 @@ pub fn run_gate() -> ! {
         yes_no(acpi_passed == 7)
     );
 
+    // SSDT `_S5` fixtures: `_S5` only in an SSDT, in a later SSDT, in neither
+    // (falls back with a reason), a malformed SSDT, a malformed SSDT before a
+    // valid one, a malformed package and DSDT precedence over an SSDT.
+    let ssdt_passed = crate::acpi::ssdt_selfcheck();
+    require(ssdt_passed == 7, "acpi-ssdt-fixtures", &mut passed, &mut total);
+    kprintln!(
+        "FORGEFRAME: m5p gate acpi-ssdt-fixtures passed={}/7 pass={}",
+        ssdt_passed,
+        yes_no(ssdt_passed == 7)
+    );
+
     let Some(stats) = frames::stats() else {
         fail("baseline-frame-stats");
     };

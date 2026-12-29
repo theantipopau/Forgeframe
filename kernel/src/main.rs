@@ -352,6 +352,21 @@ _start:
     "#
 );
 
+/// Draw one boot stage on the on-screen log and write the matching serial
+/// marker. Does nothing unless `forgeframe.bootlog=screen` is on the command
+/// line.
+fn boot_stage(stage: &str) {
+    if framebuffer::bootlog_active() {
+        framebuffer::bootlog_stage(stage);
+        kprintln!("FORGEFRAME: bootlog stage={}", stage);
+    }
+    #[cfg(feature = "bootlog-gate-test")]
+    if stage == "display" {
+        kprintln!("FORGEFRAME: bootlog gate halt stage=display action=halt");
+        halt_forever();
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
     let serial_ok = serial::init();
@@ -365,12 +380,20 @@ pub extern "C" fn kernel_main() -> ! {
         kprintln!("FORGEFRAME: serial COM1 initialised (loopback self-test FAILED)");
     }
 
+    // Copy the executable command line while the bootloader response is still
+    // mapped, before the M1C CR3 switch. The M4A desktop profile and the
+    // on-screen boot log (`forgeframe.bootlog=screen`) are selected from it.
+    limine::capture_cmdline();
+    framebuffer::bootlog_begin();
+    boot_stage("limine-handoff");
+
     let (honoured, reported_revision) = limine::base_revision();
     if honoured {
         kprintln!(
             "FORGEFRAME: limine base revision {} requested, honoured",
             limine::BASE_REVISION
         );
+        boot_stage("base-revision-ok");
     } else {
         // The protocol requires the executable to refuse this case.
         kprintln!(
@@ -380,11 +403,6 @@ pub extern "C" fn kernel_main() -> ! {
         );
         halt_forever();
     }
-
-    // Copy the executable command line while the bootloader response is still
-    // mapped, before the M1C CR3 switch. The M4A desktop profile is selected
-    // by `forgeframe.profile=desktop` in this string.
-    limine::capture_cmdline();
     #[cfg(any(
         not(feature = "qemu-test-exit"),
         feature = "m4a-gate-test",
@@ -444,6 +462,7 @@ pub extern "C" fn kernel_main() -> ! {
         "FORGEFRAME: EXCEPTION READY (vectors 0..31, double fault on ist{}, interrupts disabled)",
         gdt::DOUBLE_FAULT_IST_INDEX
     );
+    boot_stage("exception-tables-ready");
 
     let usable_bytes = match memory::report() {
         Some(bytes) => bytes,
@@ -455,6 +474,7 @@ pub extern "C" fn kernel_main() -> ! {
     // Read by the continuation after the M1F stack switch. The boot screen
     // needs the same number, and the report must not run twice.
     USABLE_BYTES.store(usable_bytes, Ordering::Relaxed);
+    boot_stage("memory-map");
 
     // SAFETY: single-threaded boot, at CPL0, interrupts disabled, after the
     // GDT/IDT are installed and before any allocation or framebuffer access.
@@ -463,6 +483,7 @@ pub extern "C" fn kernel_main() -> ! {
         kprintln!("FORGEFRAME: FATAL: physical frame allocator did not initialise");
         halt_forever();
     }
+    boot_stage("frames");
 
     // M1C: build kernel-owned page tables, verify every mapping, then switch
     // CR3. The framebuffer is drawn after the switch, so its mapping is proved
@@ -475,6 +496,7 @@ pub extern "C" fn kernel_main() -> ! {
         kprintln!("FORGEFRAME: FATAL: kernel page tables did not install");
         halt_forever();
     }
+    boot_stage("page-tables");
 
     // M1F: the guarded kernel stack is mapped and verified. Leave the Limine
     // boot stack for good: the trampoline sets RSP to the new top and calls the
@@ -497,11 +519,13 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     if !stack::report_switch(old_rsp, entry_rsp) {
         halt_forever();
     }
+    boot_stage("stack");
     // M1G: prove the heap guard and window absent through the active page
     // tables, then publish the heap. Interrupts are still disabled.
     if !heap::init() {
         halt_forever();
     }
+    boot_stage("heap");
     let usable_mib = USABLE_BYTES.load(Ordering::Relaxed) / (1024 * 1024);
 
     // M3B: parse ACPI MADT as untrusted input, install the IOAPIC vectors,
@@ -513,6 +537,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
             halt_forever();
         }
     }
+    boot_stage("acpi");
 
     // M3C: enumerate PCI (MCFG ECAM when a valid table is present, otherwise
     // legacy 0xCF8/0xCFC), log every device, probe the modern virtio-blk
@@ -522,23 +547,27 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
         kprintln!("FORGEFRAME: FATAL: m3c init failed reason={}", reason);
         halt_forever();
     }
+    boot_stage("pci");
 
     // M3D: initialise the bound virtio-blk device and mount the FAT32 scratch
     // disk at /disk. A missing or malformed disk is logged and leaves /disk
     // unmounted; boot continues.
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test"))]
     m3d_boot();
+    boot_stage("disk");
 
     // M5B: initialise the bound virtio-net device and log the static network
     // configuration. A missing device is logged and boot continues.
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m5b-gate-test", feature = "m5b2-gate-test", feature = "e1000-gate-test"))]
     m5b_boot();
+    boot_stage("net");
 
     // M6: bring up the xHCI USB controller (when present) and enumerate root
     // ports. Runs before interrupts are enabled; control transfers poll the
     // event ring. Absent controllers and devices are logged and boot continues.
     #[cfg(any(not(feature = "qemu-test-exit"), feature = "m6-usb-gate-test"))]
     usb_boot();
+    boot_stage("usb");
 
     // M1D/M1E: the first hardware interrupts. The default build uses the local
     // APIC timer; `legacy-pic-timer` keeps the 8259 path as the fallback. The
@@ -560,9 +589,11 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
         kprintln!("FORGEFRAME: FATAL: the timer did not start");
         halt_forever();
     }
+    boot_stage("timer");
     // M5A: read the CMOS RTC once the tick source is anchored. Untrusted or
     // invalid values fall back to the fixed start time with a log line.
     rtc::init();
+    boot_stage("rtc");
 
     // M4V visual enabler: program PAT entry 4 as write-combining when the CPU
     // reports PAT. Other PAT entries stay as the firmware left them.
@@ -618,35 +649,41 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
             if M3B_BOOT {
                 pat::benchmark_full_frame(fb);
             }
-            match framebuffer::draw_boot_screen(fb, usable_mib) {
-                framebuffer::BootScreenOutcome::Logo {
-                    divisor,
-                    mark_width,
-                    mark_height,
-                    wordmark_width,
-                    wordmark_height,
-                    status_scale,
-                } => kprintln!(
-                    "FORGEFRAME: boot screen rendered logo=yes downscale={} mark={}x{} wordmark={}x{} status-scale={} background=0x0c0f14 alpha=blended frame={}x{}",
-                    divisor,
-                    mark_width,
-                    mark_height,
-                    wordmark_width,
-                    wordmark_height,
-                    status_scale,
-                    fb.width,
-                    fb.height
-                ),
-                framebuffer::BootScreenOutcome::TextFallback { reason } => kprintln!(
-                    "FORGEFRAME: boot screen fallback logo=no reason={} action=text-status memory-mib={} frame={}x{}",
-                    reason,
-                    usable_mib,
-                    fb.width,
-                    fb.height
-                ),
-                framebuffer::BootScreenOutcome::Unsupported => kprintln!(
-                    "FORGEFRAME: boot screen skipped reason=unsupported-framebuffer action=serial-only"
-                ),
+            if framebuffer::bootlog_active() {
+                kprintln!(
+                    "FORGEFRAME: boot screen skipped reason=bootlog-screen action=keep-boot-log"
+                );
+            } else {
+                match framebuffer::draw_boot_screen(fb, usable_mib) {
+                    framebuffer::BootScreenOutcome::Logo {
+                        divisor,
+                        mark_width,
+                        mark_height,
+                        wordmark_width,
+                        wordmark_height,
+                        status_scale,
+                    } => kprintln!(
+                        "FORGEFRAME: boot screen rendered logo=yes downscale={} mark={}x{} wordmark={}x{} status-scale={} background=0x0c0f14 alpha=blended frame={}x{}",
+                        divisor,
+                        mark_width,
+                        mark_height,
+                        wordmark_width,
+                        wordmark_height,
+                        status_scale,
+                        fb.width,
+                        fb.height
+                    ),
+                    framebuffer::BootScreenOutcome::TextFallback { reason } => kprintln!(
+                        "FORGEFRAME: boot screen fallback logo=no reason={} action=text-status memory-mib={} frame={}x{}",
+                        reason,
+                        usable_mib,
+                        fb.width,
+                        fb.height
+                    ),
+                    framebuffer::BootScreenOutcome::Unsupported => kprintln!(
+                        "FORGEFRAME: boot screen skipped reason=unsupported-framebuffer action=serial-only"
+                    ),
+                }
             }
         }
         None => {
@@ -657,6 +694,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
             );
         }
     }
+    boot_stage("display");
 
     // M2A: enable SMEP/SMAP and the syscall MSRs before the first process. The
     // embedded hello program runs once on every boot, exits with status 0, and
@@ -693,7 +731,9 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
     m2a_tests::record_baseline();
     #[cfg(feature = "m2b-gate-test")]
     m2b_tests::record_baseline();
+    boot_stage("scheduler");
     process::run_hello();
+    boot_stage("hello");
     #[cfg(feature = "m2a-gate-test")]
     m2a_tests::run_gate();
     #[cfg(feature = "m2b-gate-test")]
@@ -731,6 +771,7 @@ pub extern "C" fn kernel_main_after_stack_switch(old_rsp: u64, entry_rsp: u64) -
         );
     }
     kprintln!("FORGEFRAME: BOOT COMPLETE");
+    boot_stage("boot-complete");
     run_exception_test();
     finish()
 }
@@ -750,6 +791,7 @@ fn finish() -> ! {
         "FORGEFRAME: m3b shell supervisor starting; max-restarts={}",
         supervisor::MAX_SHELL_RESTARTS
     );
+    boot_stage("supervisor");
     let _ = supervisor::supervise();
     kprintln!("FORGEFRAME: idle (shell supervisor stopped; scheduler idle task: hlt with interrupts enabled until the next deadline or interrupt)");
     crate::sched::idle_forever()

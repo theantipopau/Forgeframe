@@ -137,6 +137,29 @@ def main() -> int:
         re.search(r"FORGEFRAME: m5p gate acpi-dsdt-fixtures passed=7/7 pass=yes", text) is not None,
         "kernel ACPI DSDT fixture selfcheck 7/7",
     )
+    ssdt_fixtures = (
+        ("ssdt-only", "accept", "ssdt-0"),
+        ("ssdt-second", "accept", "ssdt-1"),
+        ("neither", "s5-absent", "none"),
+        ("malformed-ssdt", "sdt-bad-checksum", "none"),
+        ("malformed-then-valid", "accept", "ssdt-1"),
+        ("malformed-package", "s5-truncated", "none"),
+        ("dsdt-wins", "accept", "dsdt"),
+    )
+    for name, result, origin in ssdt_fixtures:
+        pattern = (
+            rf"FORGEFRAME: m5p acpi ssdt-fixture case={re.escape(name)} "
+            rf"expect={re.escape(result)} result={re.escape(result)} "
+            rf"origin={re.escape(origin)} pass=yes"
+        )
+        checks.ok(
+            re.search(pattern, text) is not None,
+            f"ACPI SSDT fixture {name}: {result} (origin={origin})",
+        )
+    checks.ok(
+        re.search(r"FORGEFRAME: m5p gate acpi-ssdt-fixtures passed=7/7 pass=yes", text) is not None,
+        "kernel ACPI SSDT fixture selfcheck 7/7",
+    )
 
     channel = re.search(r"FORGEFRAME: m5p user channel-open ret=0 pass=yes", text)
     checks.ok(channel is not None, "user opened a compositor channel")
