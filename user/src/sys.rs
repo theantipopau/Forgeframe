@@ -173,6 +173,21 @@ pub const MSG_POPUP_DISMISS: u32 = 0x800F;
 /// (0 = dark, 1 = light, 2 = high-contrast), arg1 = accent index,
 /// arg2 = wallpaper mode (0 default, 1 solid), arg3 = solid colour 0xRRGGBB.
 pub const MSG_THEME: u32 = 0x8010;
+/// Compositor -> client: shared read-only UI font. flags has
+/// MSG_FLAG_PASS_HANDLE when handle is a valid FFFONT2 shared object
+/// (map it with SHM_MAP_FLAG_READ_ONLY). arg0 = display scale percent,
+/// arg1 = font generation, arg2 = fallback reason code (0 = ok).
+pub const MSG_FONT: u32 = 0x8011;
+/// M4V-2 compositor -> client: shared read-only FFICON2 icon handle. Sent
+/// after window-create ACK and on scale change. arg0 = display scale percent,
+/// arg1 = icon generation, arg2 = fallback reason code (0 = ok), arg3 = bytes,
+/// arg4 = pages, passed handle = shared blob.
+pub const MSG_ICONS: u32 = 0x8012;
+/// App query for the work area and cascade slot before creating a default window.
+pub const MSG_SCREEN_QUERY: u32 = 0x8013;
+/// Compositor reply to MSG_SCREEN_QUERY: arg0=width, arg1=work height,
+/// arg2=scale percent, arg3=cascade slot.
+pub const MSG_SCREEN_INFO: u32 = 0x8014;
 /// M4J desktop clipboard service messages (client -> compositor).
 /// SET: arg0 = length, passed handle = shared buffer with the text.
 /// GET: arg0 = maximum length, passed handle = shared buffer to fill.

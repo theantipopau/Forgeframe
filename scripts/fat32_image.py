@@ -22,6 +22,7 @@ import argparse
 import os
 import struct
 import sys
+import time
 import zlib
 
 SECTOR = 512
@@ -36,6 +37,19 @@ MEDIA = 0xF8
 ROOT_CLUSTER = 2
 FIXED_DATE = 0x0021             # 1980-01-01
 FIXED_TIME = 0x0000
+ENTRY_DATE = FIXED_DATE
+ENTRY_TIME = FIXED_TIME
+TIMESTAMP_TEXT = "1980-01-01T00:00:00"
+
+
+def set_build_timestamp() -> None:
+    """Use the host build wall clock for every FAT entry timestamp."""
+    global ENTRY_DATE, ENTRY_TIME, TIMESTAMP_TEXT
+    now = time.localtime()
+    year = max(1980, now.tm_year)
+    ENTRY_DATE = ((year - 1980) << 9) | (now.tm_mon << 5) | now.tm_mday
+    ENTRY_TIME = (now.tm_hour << 11) | (now.tm_min << 5) | (now.tm_sec // 2)
+    TIMESTAMP_TEXT = time.strftime("%Y-%m-%dT%H:%M:%S", now)
 CLEAN_SHUTDOWN_MASK = 0x08000000
 FAT_EOC = 0x0FFFFFFF
 FAT_DIRTY_CLEAN = 0x0FFFFFFF & ~CLEAN_SHUTDOWN_MASK
@@ -231,10 +245,10 @@ def short_entry(
     entry[11] = attr
     entry[12] = ntres
     entry[13] = 0                       # creation tenths = 0
-    struct.pack_into("<HH", entry, 14, FIXED_TIME, FIXED_DATE)
-    struct.pack_into("<H", entry, 18, FIXED_DATE)  # last access date
+    struct.pack_into("<HH", entry, 14, ENTRY_TIME, ENTRY_DATE)
+    struct.pack_into("<H", entry, 18, ENTRY_DATE)  # last access date
     struct.pack_into("<H", entry, 20, 0)           # high cluster
-    struct.pack_into("<HH", entry, 22, FIXED_TIME, FIXED_DATE)
+    struct.pack_into("<HH", entry, 22, ENTRY_TIME, ENTRY_DATE)
     struct.pack_into("<H", entry, 26, first_cluster & 0xFFFF)
     struct.pack_into("<I", entry, 28, size)
     return bytes(entry)
@@ -1150,6 +1164,11 @@ def main() -> int:
     )
     parser.add_argument("--dirty", action="store_true", help="leave the FAT clean-shutdown bit clear")
     parser.add_argument(
+        "--timestamp-now",
+        action="store_true",
+        help="stamp every entry with the build wall clock instead of 1980-01-01",
+    )
+    parser.add_argument(
         "--minimal",
         action="store_true",
         help="omit the built-in and filler files; with --add-dir the image holds only that content",
@@ -1171,6 +1190,8 @@ def main() -> int:
     parser.add_argument("--bad-pack", help="write the sparse malformed-fixture pack here")
     parser.add_argument("--bad-manifest", help="write the bad-fixture manifest here")
     args = parser.parse_args()
+    if args.timestamp_now:
+        set_build_timestamp()
 
     if not args.out and not args.bad_pack:
         parser.error("nothing to do: give --out and/or --bad-pack")
@@ -1227,7 +1248,7 @@ def main() -> int:
             f"gpt={args.gpt} gpt-read-only={args.gpt_read_only} gpt-basic-data={args.gpt_basic_data} "
             f"gpt-windows-layout={args.gpt_windows_layout} "
             f"clusters={builder.cluster_count} free-clusters={builder.free_count} "
-            f"dirty={args.dirty} fixed-timestamp=1980-01-01T00:00:00"
+            f"dirty={args.dirty} timestamp={TIMESTAMP_TEXT}"
         )
     if args.bad_pack:
         if not args.bad_manifest:

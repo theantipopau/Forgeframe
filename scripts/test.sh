@@ -131,7 +131,7 @@ else
 fi
 cd "$ROOT"
 
-GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 BOOTLOG DESKTOP)
+GATE_ORDER=(SERIAL M1A M1B M1D M1E M1F M1G M2A M2B M2C M3A M3B ASSETS M3C M3D M3E M4A M4B M4D M4C M4E M4F M4F-STRESS ENABLERS M4V1 M4V1C M4V2 M4I M4J M4K M4L M4L2 M4L3 M4H M5A M5B M5B2 M5C M5P NVME AHCI E1000 M6 BOOTLOG DESKTOP)
 FROM_GATE=""
 ONLY_GATE=""
 
@@ -168,6 +168,9 @@ Gate names in run order:
   M4F         tickless idle and display scaling
   M4F-STRESS  tickless idle and input/wake stress
   ENABLERS    M4V visual enablers: PAT WC, clock/pacing, anon memory, resolution profiles
+  M4V1        Shared read-only UI font, write probe and console fallback
+  M4V1C       Visual renderer, 9-slice shadows, mica/acrylic and idle
+  M4V2       Motion, FFICON2 icons, AA cursor and native wallpapers
   M4I         Editor app
   M4J         desktop usability
   M4K         Settings app
@@ -2365,6 +2368,97 @@ echo ""
 echo "M4L3 GATE: PASS (Terminal runs /disk/bin programs over pipes, Ctrl+C kills ping -t, close kills and reaps the child with no leaks, failing spawn closes four pipe ends, and the network tray icon, tooltip and Quick Settings tile show connected/no-link/no-IP states)"
 echo ""
 echo "M4L2: PASS (input coalescing and Files parity fixes)"
+
+# @@GATE: M4V1
+# M4V-1 UI font: FFFONT2 host parser/fixtures/scales, shared read-only
+# compositor font, write probe and missing/invalid font fallback.
+echo ""
+echo "== M4V-1 UI font gate: host parser, malformed fixtures and specimen =="
+if ! python scripts/ui_font_check.py; then
+    echo "M4V1 GATE: FAIL (ui_font_check.py)"
+    exit 1
+fi
+echo ""
+echo "== M4V-1 UI font gate: build user programs and desktop image =="
+if ! ./scripts/build-user.sh; then
+    echo "M4V1 GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4V1 GATE: FAIL (desktop image build)"
+    exit 1
+fi
+for mode in valid missing invalid; do
+    echo ""
+    echo "== M4V-1 UI font gate: runtime mode=$mode =="
+    python -u scripts/m4v1_test.py         --mode "$mode"         --image build/forgeframe-desktop.img         --memory 256M         --resolution 1280x800         --log-prefix "$RUN_DIR/m4v1-gate"         --png-prefix "$RUN_DIR/screenshots/m4v1-gate"         --scratch "$RUN_DIR/m4v1-gate-$mode.img"         --capture "$RUN_DIR/screenshots/m4v1-gate/files-$mode.png"         --timeout 300
+    if [[ $? -ne 0 ]]; then
+        echo ""
+        echo "M4V1 GATE: FAIL in mode=$mode (see $RUN_DIR/m4v1-gate-$mode.log and $RUN_DIR/screenshots/m4v1-gate/)"
+        exit 1
+    fi
+done
+echo ""
+echo "M4V1 GATE: PASS (FFFONT2 parser, 25 malformed fixtures and four per-scale blobs; compositor builds one shared read-only object for the active scale (100%=307,975 bytes/76 pages), unmaps its writable map and seals it with shm_seal_ro (seal=ok); shell, Files, Editor and Settings map it read-only and log source=shm-ro; Files and m4v1-probe render the same text (bin docs system) from the same object with anti-aliased pixels; a writable shm_map of the font handle is refused with -3; system-wide font memory 311,296 bytes shared vs 2,093,056 bytes per app before; /disk/bin/m4v1-probe write to the read-only mapping faults with user-write-denied and kills only the probe while Terminal keeps running commands; missing font logs ui-font-missing and invalid font logs font2-bad-magic/ui-font-invalid, both fall back to console-font; Files /disk has bin, docs, system)"
+echo "M4V1: PASS (shared read-only UI font build, parser, scales, probe and fallback)"
+echo ""
+
+# @@GATE: M4V1C
+# M4V-1 Part C Stage 1: premultiplied AA renderer, 1 px alpha strokes,
+# gradients, 9-slice shadows, mica/acrylic backgrounds, surface tokens and
+# idle zero-copy pixel checks in dark, light and high contrast.
+echo ""
+echo "== M4V-1 Part C gate: build user programs and desktop image =="
+if ! ./scripts/build-user.sh; then
+    echo "M4V1C GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4V1C GATE: FAIL (desktop image build)"
+    exit 1
+fi
+echo ""
+echo "== M4V-1 Part C gate: settled pixel checks at 1920x1080 125% =="
+python -u scripts/m4v1c_test.py \
+    --image build/forgeframe-desktop.img \
+    --memory 256M \
+    --log-prefix "$RUN_DIR/m4v1c-gate" \
+    --png-prefix "$RUN_DIR/screenshots/m4v1c-gate" \
+    --capture "$RUN_DIR/screenshots/m4v1c-gate/files-dark.png" \
+    --timeout 300
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4V1C GATE: FAIL (see $RUN_DIR/m4v1c-gate-*.log and $RUN_DIR/screenshots/m4v1c-gate/)"
+    exit 1
+fi
+echo ""
+echo "M4V1C GATE: PASS (premultiplied AA renderer, 1 px alpha strokes, gradients, four precomputed 9-slice shadow levels, mica window title bars and acrylic Start flyouts with fine noise in dark/light, high contrast with no blur/tint/shadow, focused accent stroke and stronger shadow, taskbar surface layers, idle copies 0 pixels, ELF headroom and cache bytes reported)"
+echo "M4V1C: PASS (visual renderer, shadows, mica/acrylic and idle)"
+echo ""
+
+# @@GATE: M4V2
+# M4V-2: motion on clock_ns/wait_event_ns with snap on input and reduced
+# motion, FFICON2 full-colour AA icons (sealed read-only shared blob), AA
+# cursor with soft shadow, bilinear+dither blur report, native wallpapers
+# for 1920x1080 and 2560x1440, idle zero-copy and 1 timer IRQ per 10 s.
+echo ""
+echo "== M4V-2 gate: motion, FFICON2 icons, cursor and native wallpapers =="
+if ! ./scripts/build-user.sh; then
+    echo "M4V2 GATE: FAIL (user build)"
+    exit 1
+fi
+if ! ./scripts/build.sh --desktop; then
+    echo "M4V2 GATE: FAIL (desktop image build)"
+    exit 1
+fi
+python -u scripts/m4v2_test.py
+if [[ $? -ne 0 ]]; then
+    echo ""
+    echo "M4V2 GATE: FAIL (see build/logs/m4v2-gate/)"
+    exit 1
+fi
+echo "M4V2: PASS (motion, FFICON2 icons, cursor, blur report, native wallpapers, idle)"
+echo ""
 
 # @@GATE: M4H
 # M4H: window close protocol, Terminal app, Files close confirmation and the

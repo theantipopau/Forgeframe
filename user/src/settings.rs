@@ -26,7 +26,10 @@ use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::scale;
+use ui::text;
 use ui::theme::{self, AccentToken, Theme, ACCENT_COUNT, SOLID_PALETTE};
+use ui::ui_font_loader;
+use ui::icon_loader;
 use ui::widgets::{Button, ButtonState};
 
 global_asm!(
@@ -44,8 +47,6 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 const WINDOW_ID: u64 = 1;
-const WIN_X: i64 = 660;
-const WIN_Y: i64 = 40;
 const WIN_W: i64 = 600;
 const WIN_H: i64 = 480;
 const TITLE: &[u8] = b"Settings";
@@ -113,6 +114,32 @@ fn put_i64(value: i64) {
     } else {
         put_u64(value as u64);
     }
+}
+
+fn log_ui_font(info: text::LoadInfo) {
+    let mut path_buf = [0u8; 64];
+    let path_len = ui_font_loader::path_for_scale(info.scale, &mut path_buf);
+    put(b"FORGEFRAME: m4k settings ui-font path=");
+    put(&path_buf[..path_len]);
+    put(b" scale=");
+    put_i64(info.scale);
+    put(b" status=");
+    put(info.status.as_bytes());
+    put(b" reason=");
+    put(info.reason.as_bytes());
+    put(b" source=");
+    put(info.source.as_bytes());
+    put(b" bytes=");
+    put_u64(info.bytes as u64);
+    put(b" atlases=");
+    put_u64(info.atlases as u64);
+    put(b" glyphs=");
+    put_u64(info.glyphs as u64);
+    put(b" pages=");
+    put_u64(info.pages as u64);
+    put(b" load-us=");
+    put_u64(info.load_us);
+    put(b"\r\n");
 }
 
 fn log_settings(prefix: &[u8], s: &Settings) {
@@ -211,24 +238,45 @@ fn p(value: i64) -> i64 {
     scale::px(value)
 }
 
+static mut WIN_W_PX: i64 = 0;
+static mut WIN_H_PX: i64 = 0;
+
+fn win_w() -> i64 {
+    let runtime = unsafe { *core::ptr::addr_of!(WIN_W_PX) };
+    if runtime > 0 { runtime } else { p(WIN_W) }
+}
+
+fn win_h() -> i64 {
+    let runtime = unsafe { *core::ptr::addr_of!(WIN_H_PX) };
+    if runtime > 0 { runtime } else { p(WIN_H) }
+}
+
+fn ox() -> i64 {
+    ((win_w() - p(WIN_W)) / 2).max(0)
+}
+
+fn oy() -> i64 {
+    ((win_h() - p(WIN_H)) / 2).max(0)
+}
+
 fn theme_rect(index: usize) -> Rect {
     match index {
-        0 => Rect::new(p(96), p(44), p(84), p(28)),
-        1 => Rect::new(p(188), p(44), p(84), p(28)),
-        _ => Rect::new(p(280), p(44), p(120), p(28)),
+        0 => Rect::new(ox() + p(96), oy() + p(44), p(84), p(28)),
+        1 => Rect::new(ox() + p(188), oy() + p(44), p(84), p(28)),
+        _ => Rect::new(ox() + p(280), oy() + p(44), p(120), p(28)),
     }
 }
 
 fn accent_rect(index: usize) -> Rect {
-    Rect::new(p(96 + index as i64 * 44), p(80), p(36), p(28))
+    Rect::new(ox() + p(96 + index as i64 * 44), oy() + p(80), p(36), p(28))
 }
 
 fn wallpaper_default_rect() -> Rect {
-    Rect::new(p(96), p(148), p(88), p(28))
+    Rect::new(ox() + p(96), oy() + p(148), p(88), p(28))
 }
 
 fn solid_rect(index: usize) -> Rect {
-    Rect::new(p(192 + index as i64 * 44), p(148), p(36), p(28))
+    Rect::new(ox() + p(192 + index as i64 * 44), oy() + p(148), p(36), p(28))
 }
 
 fn control_rect(control: usize) -> Rect {
@@ -299,10 +347,10 @@ fn draw_swatch(
     }
     if !glyph.is_empty() {
         let scale_body = theme.font_scale_body;
-        let text_w = font::text_width(font, glyph, scale_body);
+        let text_w = text::text_width(font, glyph, scale_body);
         let tx = rect.x + (rect.w - text_w) / 2;
-        let ty = rect.y + (rect.h - font::CELL_HEIGHT * scale_body) / 2;
-        font::draw_text(canvas, font, tx, ty, glyph, scale_body, text_color);
+        let ty = rect.y + (rect.h - text::role_height(text::Role::Body)) / 2;
+        text::draw_text(canvas, font, tx, ty, glyph, scale_body, text_color);
     }
     if focused {
         draw_focus_ring(canvas, rect, theme.radius_md, theme);
@@ -408,12 +456,14 @@ fn draw_system_lines(canvas: &mut Canvas, font: &Font, theme: &Theme) {
     };
     b.u64(scale_pct);
     b.push(b"% (boot option forgeframe.scale)");
-    font::draw_text(canvas, font, p(16), p(244), b.as_bytes(), body, color);
-    font::draw_text(
+    let tx = ox() + p(16);
+    let ty = oy() + p(244);
+    text::draw_text(canvas, font, tx, ty, b.as_bytes(), body, color);
+    text::draw_text(
         canvas,
         font,
-        p(16),
-        p(244) + line_h,
+        tx,
+        ty + line_h,
         b"  Change at boot: add forgeframe.scale=125 (100,125,150,200).",
         body,
         muted,
@@ -441,12 +491,12 @@ fn draw_system_lines(canvas: &mut Canvas, font: &Font, theme: &Theme) {
         b.two(abs % 60);
         b.push(b" (boot option forgeframe.tz)");
     }
-    font::draw_text(canvas, font, p(16), p(244) + 2 * line_h, b.as_bytes(), body, color);
-    font::draw_text(
+    text::draw_text(canvas, font, tx, ty + 2 * line_h, b.as_bytes(), body, color);
+    text::draw_text(
         canvas,
         font,
-        p(16),
-        p(244) + 3 * line_h,
+        tx,
+        ty + 3 * line_h,
         b"  Change at boot: add forgeframe.tz=+HH:MM (or UTC, -HH:MM).",
         body,
         muted,
@@ -467,7 +517,7 @@ fn draw_system_lines(canvas: &mut Canvas, font: &Font, theme: &Theme) {
     b.push(b" MiB free of ");
     b.u64(total);
     b.push(b" MiB");
-    font::draw_text(canvas, font, p(16), p(244) + 4 * line_h, b.as_bytes(), body, color);
+    text::draw_text(canvas, font, tx, ty + 4 * line_h, b.as_bytes(), body, color);
 
     // Uptime from ticks.
     let mut b = Buf::new();
@@ -482,13 +532,13 @@ fn draw_system_lines(canvas: &mut Canvas, font: &Font, theme: &Theme) {
         .unwrap_or(0);
     b.u64(secs);
     b.push(b" s");
-    font::draw_text(canvas, font, p(16), p(244) + 5 * line_h, b.as_bytes(), body, color);
+    text::draw_text(canvas, font, tx, ty + 5 * line_h, b.as_bytes(), body, color);
 
-    font::draw_text(
+    text::draw_text(
         canvas,
         font,
-        p(16),
-        p(244) + 6 * line_h,
+        tx,
+        ty + 6 * line_h,
         b"OS version: Forgeframe OS (M4K)",
         body,
         color,
@@ -509,15 +559,29 @@ struct App {
 impl App {
     fn draw(&self, canvas: &mut Canvas, font: &Font) {
         let theme = self.theme;
-        canvas.fill_rect(0, 0, p(WIN_W), p(WIN_H), theme.color_bg);
+        canvas.fill_rect(0, 0, win_w(), win_h(), theme.color_bg);
+        let card = Rect::new(p(8), p(8), (win_w() - p(16)).max(p(32)), (win_h() - p(16)).max(p(32)));
+        canvas.fill_rounded_rect(card.x, card.y, card.w, card.h, theme.radius_lg, theme.surface_card);
+        canvas.stroke_rounded_rect_alpha(
+            card.x,
+            card.y,
+            card.w,
+            card.h,
+            theme.radius_lg,
+            theme.stroke_subtle.rgb,
+            theme.stroke_subtle.alpha,
+            theme.stroke_width.max(1),
+        );
         let body = theme.font_scale_body;
         let text = theme.color_text;
         let muted = theme.color_text_muted;
+        let tx = ox() + p(16);
+        let col_w = (win_w() - 2 * tx).max(p(568));
 
-        font::draw_text(canvas, font, p(16), p(14), b"Personalisation", body, text);
-        canvas.fill_rect(p(16), p(36), p(568), p(1), theme.color_border);
+        text::draw_text(canvas, font, tx, oy() + p(14), b"Personalisation", body, text);
+        canvas.fill_rect(tx, oy() + p(36), col_w, p(1), theme.color_border);
 
-        font::draw_text(canvas, font, p(16), p(50), b"Theme", body, muted);
+        text::draw_text(canvas, font, tx, oy() + p(50), b"Theme", body, muted);
         let labels: [&[u8]; 3] = [b"Dark", b"Light", b"High contrast"];
         let mut i = 0usize;
         while i < 3 {
@@ -535,7 +599,7 @@ impl App {
             i += 1;
         }
 
-        font::draw_text(canvas, font, p(16), p(86), b"Accent", body, muted);
+        text::draw_text(canvas, font, tx, oy() + p(86), b"Accent", body, muted);
         let mut i = 0usize;
         while i < ACCENT_COUNT {
             let token = theme::accent_token(i);
@@ -557,9 +621,9 @@ impl App {
         let mut b = Buf::new();
         b.push(b"Accent: ");
         b.push(token.name.as_bytes());
-        font::draw_text(canvas, font, p(16), p(114), b.as_bytes(), body, muted);
+        text::draw_text(canvas, font, tx, oy() + p(114), b.as_bytes(), body, muted);
 
-        font::draw_text(canvas, font, p(16), p(154), b"Wallpaper", body, muted);
+        text::draw_text(canvas, font, tx, oy() + p(154), b"Wallpaper", body, muted);
         let default_rect = wallpaper_default_rect();
         draw_button(
             canvas,
@@ -596,19 +660,19 @@ impl App {
             let n = settings_core::write_hex(&mut hex, 0, self.current.wallpaper);
             b.push(&hex[..n]);
         }
-        font::draw_text(canvas, font, p(16), p(182), b.as_bytes(), body, muted);
+        text::draw_text(canvas, font, tx, oy() + p(182), b.as_bytes(), body, muted);
 
-        canvas.fill_rect(p(16), p(204), p(568), p(1), theme.color_border);
-        font::draw_text(canvas, font, p(16), p(214), b"System", body, text);
-        canvas.fill_rect(p(16), p(236), p(568), p(1), theme.color_border);
+        canvas.fill_rect(tx, oy() + p(204), col_w, p(1), theme.color_border);
+        text::draw_text(canvas, font, tx, oy() + p(214), b"System", body, text);
+        canvas.fill_rect(tx, oy() + p(236), col_w, p(1), theme.color_border);
         draw_system_lines(canvas, font, &theme);
 
         if self.warning_len > 0 {
-            font::draw_text(
+            text::draw_text(
                 canvas,
                 font,
-                p(16),
-                p(444),
+                tx,
+                oy() + p(420),
                 &self.warning[..self.warning_len],
                 body,
                 theme.color_text,
@@ -708,6 +772,7 @@ impl App {
             } else {
                 WALLPAPER_DEFAULT
             },
+            reduced_motion: self.current.reduced_motion,
         };
         self.current = next;
         self.theme = next.resolved_theme().scaled(scale::percent());
@@ -769,22 +834,14 @@ fn redraw(client: &mut WindowClient, font: &Font, app: &App) -> i64 {
         app.draw(&mut canvas, font);
     }
     let mut damage = DamageList::new();
-    damage.add(Rect::new(0, 0, p(WIN_W), p(WIN_H)));
+    damage.add(Rect::new(0, 0, win_w(), win_h()));
     client.flush_merged(&damage)
 }
 
 #[no_mangle]
 pub extern "C" fn user_main() -> ! {
     scale::set_percent(scale::from_sysinfo());
-    let mut client = match WindowClient::create(
-        WINDOW_ID,
-        p(WIN_X),
-        p(WIN_Y),
-        p(WIN_W),
-        p(WIN_H),
-        TITLE,
-        true,
-    ) {
+    let mut client = match WindowClient::create_default(WINDOW_ID, TITLE, true) {
         Ok(client) => client,
         Err(code) => {
             put(b"FORGEFRAME: m4k settings create-failed ret=");
@@ -793,6 +850,10 @@ pub extern "C" fn user_main() -> ! {
             sys::exit(2);
         }
     };
+    unsafe {
+        *core::ptr::addr_of_mut!(WIN_W_PX) = client.width;
+        *core::ptr::addr_of_mut!(WIN_H_PX) = client.height;
+    }
     let font = font::embedded_font();
     let mut app = App {
         current: Settings::DEFAULT,
@@ -837,6 +898,15 @@ pub extern "C" fn user_main() -> ! {
                 let (redraw_needed, _requested) = app.handle_input(message);
                 if redraw_needed {
                     dirty = true;
+                }
+            } else if message.kind == sys::MSG_FONT {
+                if let Some(info) = ui_font_loader::on_message(message) {
+                    log_ui_font(info);
+                    dirty = true;
+                }
+            } else if message.kind == sys::MSG_ICONS {
+                if let Some(info) = icon_loader::on_message(message) {
+                    icon_loader::log(info, put);
                 }
             } else if message.kind == sys::MSG_THEME {
                 if app.apply_theme_message(message) {

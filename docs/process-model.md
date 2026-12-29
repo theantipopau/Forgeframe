@@ -613,6 +613,31 @@ the copy helpers before use.
   after the probe exits, which are the five remaining shell surface objects. The round trip is logged
   in the IPC init line as `max-windows=64 max-compositor-handles=72
   max-compositor-mappings=72`.
+- **Close and minimise animations during the window cap (M4V-2):** a closing
+  window is removed from the window table, and its buffer handle and mapping
+  are closed and unmapped, as soon as `MSG_WINDOW_DESTROY` is handled; the
+  destroy ACK does not wait for the leave motion. The close animation plays
+  from a compositor-owned snapshot in anonymous memory (a native-size RGBA
+  layer) that does not use a window slot, client handle or client mapping, so
+  it does not count toward the 64-window cap or the client's handle, mapping,
+  shm or page quota. The snapshot pool is bounded: at most **4** concurrent
+  close snapshots (`MAX_CLOSE_SNAPSHOTS = 4`), one anonymous mapping of at
+  most 1024 pages each; a close that arrives with all 4 slots busy, with an
+  oversized layer or when the anonymous map fails skips the animation and
+  completes immediately. Reduced-motion mode starts no snapshot and completes
+  immediately. A minimised window is not destroyed: it keeps its slot, handle
+  and mapping because the app window still exists, and its minimise animation
+  uses the compositor's single window-animation cache with no extra client
+  resource.
+- **Compositor cull boxes:** each present computes the bounding box of the
+  fully opaque app windows and the bounding box of all visible app windows
+  plus the largest shadow reach. Pixels outside the opaque box skip the
+  top-opaque pre-scan, and pixels outside the reach box skip the app window
+  loop; the shell taskbar and flyouts still draw on top. The boxes only cull
+  work (a stale or missing box draws every window in order), so pixel output
+  is unchanged; the M4E final wallpaper check and the M4C/M4V1C pixel checks
+  cover pixels outside app-window reach. Coincident stacked windows with the
+  same rect, fade and focus combine their identical shadows in one blend.
 - A shared-memory object is freed when its last handle and its last mapping
   are gone. Mappings are read/write, NX and user; the writable+executable
   combination is refused. `shm_map(handle, 1)` (`SHM_MAP_FLAG_READ_ONLY`)
@@ -688,7 +713,67 @@ the copy helpers before use.
 | `0x800F` | 32783 | `MSG_POPUP_DISMISS` | Comp -> C | Close transient popups (context menus): `arg0 = window id` |
 | `0x8010` | 32784 | `MSG_THEME` | Comp -> C/S | Desktop theme changed: `arg0 = 0` dark, `1` light, `2` high-contrast, `arg1 = accent index 0..7`, `arg2 = wallpaper mode (0 default, 1 solid)`, `arg3 = solid colour 0xRRGGBB` |
 | `0x8011` | 32785 | `MSG_FONT` | Comp -> C/S | Shared UI font handle (M4V-1): after window-create ACK and on scale-change broadcast, sent with `MSG_FLAG_PASS_HANDLE` and the font `handle`; `arg0 = display scale percent`, `arg1 = font generation`, `arg2 = fallback reason code (0 = ok)`, `arg3 = bytes`, `arg4 = pages`; no pass flag or handle means fallback |
-| `0x8012` | 32786 | `MSG_ICONS` | Comp -> C/S | Shared read-only FFICON2 icon blob handle (M4V-2, `design/m4v1`): after window-create ACK and on scale-change broadcast, sent with `MSG_FLAG_PASS_HANDLE` and the icon blob `handle`; `arg0 = display scale percent`, `arg1 = icon generation`, `arg2 = fallback reason code (0 = ok)`, `arg3 = bytes`, `arg4 = pages`; no pass flag or handle means the app keeps its embedded FFICON1 icons |
+| `0x8012` | 32786 | `MSG_ICONS` | Comp -> C/S | Shared read-only FFICON2 icon handle (M4V-2): after the window-create ACK and on a scale-change broadcast, sent with `MSG_FLAG_PASS_HANDLE` and the icon `handle`; `arg0 = display scale percent`, `arg1 = icon generation`, `arg2 = fallback reason code (0 = ok, then the codes in [M4V-2 shared read-only icons](#m4v-2-shared-read-only-icons-msg_icons))`, `arg3 = blob bytes`, `arg4 = 4 KiB pages`; no pass flag or handle means the embedded FFICON1 masks stay in use |
+| `0x8013` | 32787 | `MSG_SCREEN_QUERY` | C -> Comp | Ask for the work area and cascade slot before a default window is created (M4V-1 polish): `arg0 = future window id`; the compositor replies to the sender with `MSG_SCREEN_INFO` |
+| `0x8014` | 32788 | `MSG_SCREEN_INFO` | Comp -> C | Reply to `MSG_SCREEN_QUERY`: `arg0 = screen width`, `arg1 = work height` (screen height minus the taskbar), `arg2 = display scale percent`, `arg3 = cascade slot` (number of current non-shell windows) |
+
+### M4V-2 shared read-only icons (`MSG_ICONS`)
+
+Handoff note for Agent 1: `MSG_ICONS` is `0x8012` (32786), constant
+`sys::MSG_ICONS` in `user/src/sys.rs`. It is a compositor-to-client message
+only (`Comp -> C/S`). The kernel does not inspect or route it by name; it
+travels over the existing channel with an optional passed handle. No kernel
+change is needed for it.
+
+- **Direction and timing.** The compositor sends `MSG_ICONS` to a window
+  owner after the `MSG_WINDOW_CREATE` ACK, and broadcasts it to every current
+  window owner when the display scale changes and the shared icon object is
+  rebuilt. Shell, Files, Editor and Settings consume it through
+  `ui::icon_loader::on_message`.
+- **Message layout** (the standard 64-byte message from this document):
+  `flags` has `MSG_FLAG_PASS_HANDLE` when `handle` is a valid sealed
+  read-only shared-memory object; `arg0 = display scale percent` (100, 125,
+  150, 200); `arg1 = icon generation` (increments on each rebuild, 0 before
+  the first load); `arg2 = fallback reason code`; `arg3 = blob bytes`;
+  `arg4 = blob pages` (4 KiB pages, the object size is `pages * 4096`);
+  `handle = shared object handle`. Without the pass flag the receiver keeps
+  the embedded FFICON1 masks.
+- **Fallback reason codes** (compositor side): `0` ok, `1` missing blob
+  (`ui-icons-missing`), `2` bad file size (`ui-icons-bad-size`), `3` open
+  failed, `4` create failed, `5` map failed, `6` read failed, `7` invalid
+  FFICON2 (`ui-icons-invalid`, the parser reason is logged), `8` unmap
+  failed, `9` seal failed.
+- **Blob source and object.** Scale `S` loads
+  `/disk/system/icons/forgeframe-icons-<S>.fficon`. The compositor reads it
+  into a shared object of `ceil(size / 4096)` pages, validates it with the
+  untrusted FFICON2 parser, unmaps its writable mapping and seals the object
+  with `shm_seal_ro` (syscall 47) before sending. The receiver maps the
+  handle with `SHM_MAP_FLAG_READ_ONLY` (flags `1`), validates the bytes with
+  the same parser, keeps the read-only mapping for the process life, and
+  unmaps and closes the old object when generation or scale changes. A
+  writable map of the sealed object returns `-3`; a write to the read-only
+  mapping faults with `user-write-denied` and kills only that process.
+- **FFICON2 layout.** Header 32 bytes: magic `FFICON2\0` (8 bytes), `version
+  u8` (2), `icon_count u8`, `size_count u8`, `theme_count u8` (3),
+  `glyph_count u16`, `reserved u16` (0), `total_bytes u32`, `sizes_offset
+  u32` (32), `table_offset u32`, `body_offset u32`. Then `size_count`
+  little-endian `u16` pixel sizes (ascending, 8..128). Then `glyph_count =
+  icon_count * size_count * theme_count` entries of 12 bytes: `icon_id u8`,
+  `size_index u8`, `theme u8` (0 dark, 1 light, 2 high contrast), `reserved
+  u8` (0), `offset u32`, `length u32`; entries are in icon, size, theme
+  order and the streams are contiguous from `body_offset`. Each stream is
+  RLE pixels for one `size x size` glyph, row major: a run is `count u8`
+  (1..254) + `value u32`, or `0xFF` + `count u16` (>=255) + `value u32`;
+  `value = 0` or `(r << 24) | (g << 16) | (b << 8) | a` (straight,
+  non-premultiplied channels). Theme 2 allows only alpha 0 or 255.
+- **Log lines.** Compositor: `FORGEFRAME: m4v2 compositor ui-icons
+  path=/disk/system/icons/forgeframe-icons-<S>.fficon scale=<S> status=ok
+  reason=ok source=shm bytes=<n> icons=29 glyphs=<n> pages=<n>
+  shm-handle=<h> seal=ok writable-map=unmapped load-us=<n>`, or `status=fallback
+  reason=<code> source=embedded-ff1 ... seal=none`. App: `FORGEFRAME: m4v2
+  ui-icons path=... scale=<S> status=ok reason=ok source=shm-ro bytes=<n>
+  icons=<n> glyphs=<n> pages=<n> handle=<h>`, or `status=fallback
+  reason=<code> source=embedded-ff1`.
 
 ### M4B input, focus and window buffer limits
 

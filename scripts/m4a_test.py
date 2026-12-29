@@ -42,8 +42,9 @@ CRASH_EXIT = 75  # (0x25 << 1) | 1
 PROMPT = b"forgeframe> "
 
 DESKTOP = (0x1B, 0x24, 0x30)
-WALLPAPER_TOP = (0x1B, 0x24, 0x30)
-WALLPAPER_BOTTOM = (0x10, 0x18, 0x22)
+# M4V-1D calm native wallpaper dark gradient (bg_top, bg_bottom).
+WALLPAPER_TOP = (0x0D, 0x16, 0x24)
+WALLPAPER_BOTTOM = (0x1A, 0x2A, 0x3F)
 BORDER = (0x3A, 0x4A, 0x5E)
 FOCUS_ACCENT = (0x4C, 0x9A, 0xFF)
 TITLE = (0x2B, 0x3A, 0x4D)
@@ -110,12 +111,145 @@ def pixel_at(pixels: bytes, width: int, x: int, y: int) -> tuple[int, int, int]:
     return pixels[offset], pixels[offset + 1], pixels[offset + 2]
 
 
-def wallpaper_colour(y: int, height: int) -> tuple[int, int, int]:
-    """Match the compositor's integer gradient at row y of a dark wallpaper."""
-    t = (y * 255) // (height - 1) if height > 1 else 0
-    return tuple(
-        a + int((b - a) * t / 255) for a, b in zip(WALLPAPER_TOP, WALLPAPER_BOTTOM)
+_WALLPAPER_TABLES: dict[str, tuple[int, int, int, int, list[tuple[int, ...]]]] = {}
+
+
+def _tdiv(a: int, b: int) -> int:
+    """Integer division that truncates toward zero, like Rust."""
+    q = abs(a) // b
+    return q if a >= 0 else -q
+
+
+def _wallpaper_tables() -> dict[str, tuple[int, int, int, int, list[tuple[int, ...]]]]:
+    if _WALLPAPER_TABLES:
+        return _WALLPAPER_TABLES
+    path = os.path.join(ROOT, "user", "src", "wallpaper_data.rs")
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    shape_re = re.compile(
+        r"Shape \{ x: (-?\d+), y: (-?\d+), w: (-?\d+), h: (-?\d+), rx: (-?\d+), "
+        r"color: 0x([0-9a-fA-F]+), alpha: (\d+), stroke: (-?\d+) \}"
     )
+    for name in ("DARK_1920", "DARK_2560", "LIGHT_1920", "LIGHT_2560"):
+        shapes_m = re.search(
+            rf"static {name}_SHAPES: \[Shape; \d+\] = \[(.*?)\n\];", text, re.S
+        )
+        meta_m = re.search(
+            rf"pub static {name}: Wallpaper = Wallpaper \{{ view_w: (\d+), view_h: (\d+), "
+            r"bg_top: 0x([0-9a-fA-F]+), bg_bottom: 0x([0-9a-fA-F]+),",
+            text,
+        )
+        if not shapes_m or not meta_m:
+            raise RuntimeError(f"wallpaper table {name} missing from wallpaper_data.rs")
+        shapes = [
+            (int(a), int(b), int(c), int(d), int(e), int(f, 16), int(g), int(h))
+            for a, b, c, d, e, f, g, h in shape_re.findall(shapes_m.group(1))
+        ]
+        _WALLPAPER_TABLES[name] = (
+            int(meta_m.group(1)),
+            int(meta_m.group(2)),
+            int(meta_m.group(3), 16),
+            int(meta_m.group(4), 16),
+            shapes,
+        )
+    return _WALLPAPER_TABLES
+
+
+def _in_rounded_r(lx: int, ly: int, w: int, h: int, radius: int) -> bool:
+    if radius <= 0:
+        return True
+    r = radius
+
+    def check(dx: int, dy: int) -> bool:
+        return dx * dx + dy * dy <= r * r
+
+    if lx < r and ly < r:
+        return check(r - 1 - lx, r - 1 - ly)
+    if lx >= w - r and ly < r:
+        return check(lx - (w - r), r - 1 - ly)
+    if lx < r and ly >= h - r:
+        return check(r - 1 - lx, ly - (h - r))
+    if lx >= w - r and ly >= h - r:
+        return check(lx - (w - r), ly - (h - r))
+    return True
+
+
+def wallpaper_pixel(
+    x: int, y: int, width: int, height: int, theme: int = 0
+) -> tuple[int, int, int]:
+    """Match the compositor's native wallpaper pixel (gradient plus shapes)."""
+    tables = _wallpaper_tables()
+    if theme == 1:
+        name = "LIGHT_2560" if (width == 2560 and height == 1440) else "LIGHT_1920"
+    else:
+        name = "DARK_2560" if (width == 2560 and height == 1440) else "DARK_1920"
+    view_w, view_h, bg_top, bg_bottom, shapes = tables[name]
+    cw = max(1, min(width, 2560))
+    ch = max(1, min(height, 1440))
+    px = max(0, min(x, cw - 1))
+    py = max(0, min(y, ch - 1))
+    t = _tdiv(py * 255, ch - 1) if ch > 1 else 0
+    top = ((bg_top >> 16) & 0xFF, (bg_top >> 8) & 0xFF, bg_top & 0xFF)
+    bottom = ((bg_bottom >> 16) & 0xFF, (bg_bottom >> 8) & 0xFF, bg_bottom & 0xFF)
+    colour = [
+        max(0, min(255, a + _tdiv((b - a) * t, 255)))
+        for a, b in zip(top, bottom)
+    ]
+    for sx, sy, sw, sh, srx, scolour, salpha, sstroke in shapes:
+        x0 = _tdiv(sx * cw, view_w)
+        y0 = _tdiv(sy * ch, view_h)
+        x1 = _tdiv((sx + sw) * cw, view_w)
+        y1 = _tdiv((sy + sh) * ch, view_h)
+        rw = x1 - x0
+        rh = y1 - y0
+        if rw <= 0 or rh <= 0:
+            continue
+        if not (x0 <= px < x0 + rw and y0 <= py < y0 + rh):
+            continue
+        r = _tdiv(srx * cw, view_w) if srx > 0 else 0
+        r = min(r, min(rw, rh) // 2)
+        swidth = (
+            max(1, _tdiv(sstroke * cw + view_w // 2, view_w)) if sstroke > 0 else 0
+        )
+        lx = px - x0
+        ly = py - y0
+        inside = _in_rounded_r(lx, ly, rw, rh, r)
+        if swidth > 0:
+            if rw <= 2 * swidth or rh <= 2 * swidth:
+                ink = False
+            elif (
+                lx >= swidth
+                and ly >= swidth
+                and lx < rw - swidth
+                and ly < rh - swidth
+            ):
+                ink = not _in_rounded_r(
+                    lx - swidth,
+                    ly - swidth,
+                    rw - 2 * swidth,
+                    rh - 2 * swidth,
+                    max(0, r - swidth),
+                )
+            else:
+                ink = inside
+        else:
+            ink = inside
+        if ink:
+            fg = ((scolour >> 16) & 0xFF, (scolour >> 8) & 0xFF, scolour & 0xFF)
+            colour = [
+                (f * salpha + bg * (255 - salpha) + 127) // 255
+                for f, bg in zip(fg, colour)
+            ]
+    return (colour[0], colour[1], colour[2])
+
+
+def wallpaper_colour(
+    y: int, height: int, x: int = 0, width: int | None = None, theme: int = 0
+) -> tuple[int, int, int]:
+    """Match the compositor's native wallpaper at (x, y) of a screen."""
+    if width is None:
+        width = height * 16 // 10
+    return wallpaper_pixel(x, y, width, height, theme)
 
 
 def count_colour(pixels: bytes, width: int, height: int, colour: tuple[int, int, int]) -> int:

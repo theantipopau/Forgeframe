@@ -2,9 +2,6 @@
 // Do not edit by hand; run the script to regenerate.
 #![allow(dead_code)]
 
-pub const VIEW_W: i64 = 1600;
-pub const VIEW_H: i64 = 1000;
-
 #[derive(Clone, Copy)]
 pub struct Shape {
     pub x: i64,
@@ -18,33 +15,74 @@ pub struct Shape {
 }
 
 pub struct Wallpaper {
+    pub view_w: i64,
+    pub view_h: i64,
     pub bg_top: u32,
     pub bg_bottom: u32,
     pub shapes: &'static [Shape],
 }
 
-static DARK_SHAPES: [Shape; 8] = [
-    Shape { x: 96, y: 120, w: 4, h: 200, rx: 0, color: 0x4c9aff, alpha: 140, stroke: 0 },
-    Shape { x: 96, y: 120, w: 140, h: 4, rx: 0, color: 0xff8a3d, alpha: 166, stroke: 0 },
-    Shape { x: 96, y: 316, w: 40, h: 4, rx: 0, color: 0xff8a3d, alpha: 115, stroke: 0 },
-    Shape { x: 860, y: 150, w: 600, h: 600, rx: 64, color: 0x2b3a4d, alpha: 178, stroke: 3 },
-    Shape { x: 920, y: 210, w: 480, h: 480, rx: 52, color: 0x34465c, alpha: 178, stroke: 3 },
-    Shape { x: 980, y: 270, w: 360, h: 360, rx: 40, color: 0x4c9aff, alpha: 89, stroke: 4 },
-    Shape { x: 1040, y: 330, w: 240, h: 240, rx: 30, color: 0xff8a3d, alpha: 76, stroke: 5 },
-    Shape { x: 1110, y: 400, w: 100, h: 100, rx: 22, color: 0x4c9aff, alpha: 46, stroke: 0 },
+static DARK_1920_SHAPES: [Shape; 7] = [
+    Shape { x: 1411, y: 82, w: 893, h: 723, rx: 362, color: 0x3d6fa8, alpha: 51, stroke: 0 },
+    Shape { x: 1771, y: 350, w: 605, h: 490, rx: 245, color: 0x6f9fd8, alpha: 26, stroke: 0 },
+    Shape { x: 1037, y: 607, w: 1094, h: 886, rx: 443, color: 0x2b4a70, alpha: 56, stroke: 0 },
+    Shape { x: -317, y: 863, w: 893, h: 723, rx: 362, color: 0x223b59, alpha: 92, stroke: 0 },
+    Shape { x: 302, y: 175, w: 432, h: 350, rx: 175, color: 0x4c9aff, alpha: 18, stroke: 0 },
+    Shape { x: 1872, y: 921, w: 202, h: 163, rx: 82, color: 0x8bb4ff, alpha: 28, stroke: 0 },
+    Shape { x: 1483, y: 1026, w: 86, h: 70, rx: 35, color: 0xdbe7f7, alpha: 26, stroke: 0 },
 ];
 
-pub static DARK: Wallpaper = Wallpaper { bg_top: 0x1b2430, bg_bottom: 0x101822, shapes: &DARK_SHAPES };
+pub static DARK_1920: Wallpaper = Wallpaper { view_w: 1920, view_h: 1080, bg_top: 0x0d1624, bg_bottom: 0x1a2a3f, shapes: &DARK_1920_SHAPES };
 
-static LIGHT_SHAPES: [Shape; 8] = [
-    Shape { x: 96, y: 120, w: 4, h: 200, rx: 0, color: 0x4c9aff, alpha: 140, stroke: 0 },
-    Shape { x: 96, y: 120, w: 140, h: 4, rx: 0, color: 0xff8a3d, alpha: 178, stroke: 0 },
-    Shape { x: 96, y: 316, w: 40, h: 4, rx: 0, color: 0xff8a3d, alpha: 128, stroke: 0 },
-    Shape { x: 860, y: 150, w: 600, h: 600, rx: 64, color: 0xc5cdeb, alpha: 230, stroke: 3 },
-    Shape { x: 920, y: 210, w: 480, h: 480, rx: 52, color: 0xa9bcd8, alpha: 217, stroke: 3 },
-    Shape { x: 980, y: 270, w: 360, h: 360, rx: 40, color: 0x4c9aff, alpha: 102, stroke: 4 },
-    Shape { x: 1040, y: 330, w: 240, h: 240, rx: 30, color: 0xff8a3d, alpha: 102, stroke: 5 },
-    Shape { x: 1110, y: 400, w: 100, h: 100, rx: 22, color: 0x4c9aff, alpha: 36, stroke: 0 },
+static DARK_2560_SHAPES: [Shape; 7] = [
+    Shape { x: 2509, y: 145, w: 1587, h: 1286, rx: 643, color: 0x3d6fa8, alpha: 51, stroke: 0 },
+    Shape { x: 3149, y: 622, w: 1075, h: 871, rx: 435, color: 0x6f9fd8, alpha: 26, stroke: 0 },
+    Shape { x: 1843, y: 1078, w: 1946, h: 1576, rx: 788, color: 0x2b4a70, alpha: 56, stroke: 0 },
+    Shape { x: -563, y: 1534, w: 1587, h: 1286, rx: 643, color: 0x223b59, alpha: 92, stroke: 0 },
+    Shape { x: 538, y: 311, w: 768, h: 622, rx: 311, color: 0x4c9aff, alpha: 18, stroke: 0 },
+    Shape { x: 3328, y: 1638, w: 358, h: 290, rx: 145, color: 0x8bb4ff, alpha: 28, stroke: 0 },
+    Shape { x: 2637, y: 1825, w: 154, h: 124, rx: 62, color: 0xdbe7f7, alpha: 26, stroke: 0 },
 ];
 
-pub static LIGHT: Wallpaper = Wallpaper { bg_top: 0xf3f5f8, bg_bottom: 0xdde7f3, shapes: &LIGHT_SHAPES };
+pub static DARK_2560: Wallpaper = Wallpaper { view_w: 2560, view_h: 1440, bg_top: 0x0d1624, bg_bottom: 0x1a2a3f, shapes: &DARK_2560_SHAPES };
+
+static LIGHT_1920_SHAPES: [Shape; 7] = [
+    Shape { x: 1411, y: 82, w: 893, h: 723, rx: 362, color: 0xffffff, alpha: 148, stroke: 0 },
+    Shape { x: 1771, y: 350, w: 605, h: 490, rx: 245, color: 0xb9d0ea, alpha: 97, stroke: 0 },
+    Shape { x: 1037, y: 607, w: 1094, h: 886, rx: 443, color: 0xc6d8ec, alpha: 92, stroke: 0 },
+    Shape { x: -317, y: 863, w: 893, h: 723, rx: 362, color: 0xd2e0f0, alpha: 140, stroke: 0 },
+    Shape { x: 302, y: 175, w: 432, h: 350, rx: 175, color: 0x8fb8ff, alpha: 33, stroke: 0 },
+    Shape { x: 1872, y: 921, w: 202, h: 163, rx: 82, color: 0x7ea6dd, alpha: 36, stroke: 0 },
+    Shape { x: 1483, y: 1026, w: 86, h: 70, rx: 35, color: 0xffffff, alpha: 140, stroke: 0 },
+];
+
+pub static LIGHT_1920: Wallpaper = Wallpaper { view_w: 1920, view_h: 1080, bg_top: 0xf4f7fb, bg_bottom: 0xd9e5f2, shapes: &LIGHT_1920_SHAPES };
+
+static LIGHT_2560_SHAPES: [Shape; 7] = [
+    Shape { x: 2509, y: 145, w: 1587, h: 1286, rx: 643, color: 0xffffff, alpha: 148, stroke: 0 },
+    Shape { x: 3149, y: 622, w: 1075, h: 871, rx: 435, color: 0xb9d0ea, alpha: 97, stroke: 0 },
+    Shape { x: 1843, y: 1078, w: 1946, h: 1576, rx: 788, color: 0xc6d8ec, alpha: 92, stroke: 0 },
+    Shape { x: -563, y: 1534, w: 1587, h: 1286, rx: 643, color: 0xd2e0f0, alpha: 140, stroke: 0 },
+    Shape { x: 538, y: 311, w: 768, h: 622, rx: 311, color: 0x8fb8ff, alpha: 33, stroke: 0 },
+    Shape { x: 3328, y: 1638, w: 358, h: 290, rx: 145, color: 0x7ea6dd, alpha: 36, stroke: 0 },
+    Shape { x: 2637, y: 1825, w: 154, h: 124, rx: 62, color: 0xffffff, alpha: 140, stroke: 0 },
+];
+
+pub static LIGHT_2560: Wallpaper = Wallpaper { view_w: 2560, view_h: 1440, bg_top: 0xf4f7fb, bg_bottom: 0xd9e5f2, shapes: &LIGHT_2560_SHAPES };
+
+/// Select the native-resolution shape set for the active screen.
+/// 2560x1440 uses its own source; all other screens use the
+/// native 1920x1080 source scaled to the screen.
+pub fn select(theme_index: u64, width: i64, height: i64) -> &'static Wallpaper {
+    if theme_index == 1 {
+        if width == 2560 && height == 1440 {
+            &LIGHT_2560
+        } else {
+            &LIGHT_1920
+        }
+    } else if width == 2560 && height == 1440 {
+        &DARK_2560
+    } else {
+        &DARK_1920
+    }
+}

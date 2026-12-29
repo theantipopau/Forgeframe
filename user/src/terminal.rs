@@ -584,28 +584,17 @@ fn font_scale() -> i64 {
     scale::font_scale_at(1, scale::percent())
 }
 
+static mut WIN_W_PX: i64 = 0;
+static mut WIN_H_PX: i64 = 0;
+
 fn win_w() -> i64 {
-    p(560)
+    let runtime = unsafe { *core::ptr::addr_of!(WIN_W_PX) };
+    if runtime > 0 { runtime } else { p(560) }
 }
 
 fn win_h() -> i64 {
-    if scale::percent() >= 200 {
-        p(280)
-    } else {
-        p(360)
-    }
-}
-
-fn win_x() -> i64 {
-    p(80)
-}
-
-fn win_y() -> i64 {
-    if scale::percent() >= 200 {
-        p(16)
-    } else {
-        p(80)
-    }
+    let runtime = unsafe { *core::ptr::addr_of!(WIN_H_PX) };
+    if runtime > 0 { runtime } else { if scale::percent() >= 200 { p(280) } else { p(360) } }
 }
 
 fn pad() -> i64 {
@@ -1601,15 +1590,7 @@ fn log_ready(font: &Font) {
 
 fn run_terminal() -> ! {
     scale::set_percent(scale::from_sysinfo());
-    let mut client = match WindowClient::create(
-        WINDOW_ID,
-        win_x(),
-        win_y(),
-        win_w(),
-        win_h(),
-        TITLE,
-        true,
-    ) {
+    let mut client = match WindowClient::create_default(WINDOW_ID, TITLE, true) {
         Ok(client) => client,
         Err(code) => {
             put(b"FORGEFRAME: m4h terminal create-failed ret=");
@@ -1618,6 +1599,10 @@ fn run_terminal() -> ! {
             sys::exit(2);
         }
     };
+    unsafe {
+        *core::ptr::addr_of_mut!(WIN_W_PX) = client.width;
+        *core::ptr::addr_of_mut!(WIN_H_PX) = client.height;
+    }
     let font = font::embedded_font();
     let mut theme = theme::DARK.scaled(scale::percent());
     let _ = clipboard::init();
@@ -1643,8 +1628,18 @@ fn run_terminal() -> ! {
                 nfds += 1;
             }
         }
-        let timeout = if job().active { 5 } else { u64::MAX };
-        let result = sys::wait_event(Some(&mut first), &fds[..nfds], timeout);
+        let fade_active = menu().fade_active(&theme, sys::clock_ns());
+        let fade_timeout = fade_active;
+        let result = if fade_active {
+            let deadline = sys::clock_ns().saturating_add(ui::motion::FRAME_NS);
+            sys::wait_event_ns(Some(&mut first), &fds[..nfds], deadline)
+        } else {
+            let timeout = if job().active { 5 } else { u64::MAX };
+            sys::wait_event(Some(&mut first), &fds[..nfds], timeout)
+        };
+        if fade_timeout && result == 0 {
+            dirty = true;
+        }
         if result < 0 {
             put(b"FORGEFRAME: m4h terminal recv-error ret=");
             put_i64(result);

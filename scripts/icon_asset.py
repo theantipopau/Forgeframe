@@ -421,11 +421,12 @@ def _rounded_rect_subpath(
 
 
 class Shape:
-    __slots__ = ("subpaths", "rule")
+    __slots__ = ("subpaths", "rule", "fill")
 
-    def __init__(self, subpaths: list[list[tuple[float, float]]], rule: str) -> None:
+    def __init__(self, subpaths: list[list[tuple[float, float]]], rule: str, fill: str = "currentColor") -> None:
         self.subpaths = subpaths
         self.rule = rule
+        self.fill = fill
 
 
 def parse_svg(path: str, where: str) -> list[Shape]:
@@ -549,7 +550,7 @@ def parse_svg(path: str, where: str) -> list[Shape]:
                     raise IconError(f"{where}: non-finite coordinate")
                 if px < -1e-6 or py < -1e-6 or px > VIEWBOX + 1e-6 or py > VIEWBOX + 1e-6:
                     raise IconError(f"{where}: shape leaves the 24x24 viewBox at ({px:.2f},{py:.2f})")
-        shapes.append(Shape(subpaths, rule))
+        shapes.append(Shape(subpaths, rule, fill))
     if titles != 1:
         raise IconError(f"{where}: exactly one <title> is required")
     if not shapes:

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2560 1440" preserveAspectRatio="none">
+  <title>Forgeframe wallpaper (light) - 2560x1440 native</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f7fb"/>
+      <stop offset="0.55" stop-color="#e8eff7"/>
+      <stop offset="1" stop-color="#d9e5f2"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="2560" height="1440" fill="url(#bg)"/>
+  <rect x="1568" y="100.8" width="992" height="892.8" rx="446.4" fill="#ffffff" opacity="0.58"/>
+  <rect x="1968" y="432" width="672" height="604.8" rx="302.4" fill="#b9d0ea" opacity="0.38"/>
+  <rect x="1152" y="748.8" width="1216" height="1094.4" rx="547.2" fill="#c6d8ec" opacity="0.36"/>
+  <rect x="-352" y="1065.6" width="992" height="892.8" rx="446.4" fill="#d2e0f0" opacity="0.55"/>
+  <rect x="336" y="216" width="480" height="432" rx="216" fill="#8fb8ff" opacity="0.13"/>
+  <rect x="2080" y="1137.6" width="224" height="201.6" rx="100.8" fill="#7ea6dd" opacity="0.14"/>
+  <rect x="1648" y="1267.2" width="96" height="86.4" rx="43.2" fill="#ffffff" opacity="0.55"/>
+</svg>

@@ -1,0 +1,31 @@
+# file | expected reason | note
+short-header.bin | short-header | blob shorter than header
+bad-magic.bin | bad-magic | magic changed
+bad-version.bin | bad-version | version bumped
+bad-icon-count.bin | bad-icon-count | icon count 0
+bad-size-count.bin | bad-size-count | size count 0
+bad-theme-count.bin | bad-theme-count | theme count 2
+bad-reserved.bin | bad-reserved | reserved set
+bad-glyph-count.bin | bad-glyph-count | glyph count 0
+bad-total-bytes.bin | bad-total-bytes | total bytes +1
+bad-sizes-offset.bin | bad-sizes-offset | sizes offset +1
+bad-table-offset.bin | bad-table-offset | table offset +1
+bad-body-offset.bin | bad-body-offset | body offset +1
+bad-size-value.bin | bad-size-value | size 0
+bad-size-order.bin | bad-size-order | sizes not ascending
+bad-glyph-id.bin | bad-glyph-id | icon id past count
+bad-glyph-size.bin | bad-glyph-size | size index past count
+bad-glyph-theme.bin | bad-glyph-theme | theme past count
+bad-glyph-reserved.bin | bad-glyph-reserved | entry reserved set
+bad-glyph-order.bin | bad-glyph-order | first entry claims icon 1
+bad-stream-offset.bin | bad-stream-offset | first stream offset +1
+bad-stream-length.bin | bad-stream-length | first stream length 1
+bad-stream-overrun.bin | bad-stream-length | stream runs past blob
+bad-run-count.bin | bad-run-count | first run count 0
+bad-long-run-count.bin | bad-run-count | long run count < 255
+truncated-run.bin | truncated-run | long run cut short
+run-past-end.bin | run-past-end | run longer than glyph
+short-stream.bin | short-stream | stream ends before pixel count
+empty-glyph.bin | empty-glyph | all transparent
+bad-alpha.bin | bad-alpha | high contrast partial alpha
+bad-zero-value.bin | bad-zero-value | alpha 0 with RGB

@@ -435,8 +435,10 @@ def run_desktop(
             f"FORGEFRAME: m4c shell taskbar shown w={width} h={taskbar_height}" in log,
             f"{resolution}: shell drew the scaled taskbar w={width} h={taskbar_height}",
         )
-    cached_w = min(width, 1600)
-    cached_h = min(height, 1200)
+    # M4V-2 native wallpapers fill the fitted screen resolution (2560x1440
+    # and 1920x1080 assets), so the cache is the full native size.
+    cached_w = width
+    cached_h = height
     checks.ok(
         f"FORGEFRAME: m4g compositor wallpaper source=svg theme=dark "
         f"size={cached_w}x{cached_h} cached=yes" in log,

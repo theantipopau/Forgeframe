@@ -102,11 +102,155 @@ pub fn inside_rounded(lx: i64, ly: i64, w: i64, h: i64, radius: i64) -> bool {
     dx * dx + dy * dy <= r * r
 }
 
+/// Premultiplied alpha blend of `src` over `dst` with 8-bit coverage. The
+/// source is premultiplied before the add so every blend path uses one
+/// arithmetic rule and stays inside 0..255.
+#[inline]
+pub fn blend_over(dst: Color, src: Color, alpha: u8) -> Color {
+    let a = alpha as u32;
+    let inv = 255 - a;
+    let blend = |s: u32, d: u32| -> u32 {
+        // Premultiplied source over destination: (src*a + dst*(255-a))/255.
+        let out = (s * a + d * inv + 127) / 255;
+        out.min(255)
+    };
+    let r = blend((src >> 16) & 0xff, (dst >> 16) & 0xff);
+    let g = blend((src >> 8) & 0xff, (dst >> 8) & 0xff);
+    let b = blend(src & 0xff, dst & 0xff);
+    (r << 16) | (g << 8) | b
+}
+
+/// Integer square root for the shadow falloff profile.
+pub fn isqrt(value: u32) -> u32 {
+    let mut op = value;
+    let mut res = 0u32;
+    let mut one = 1u32 << 30;
+    while one > op {
+        one >>= 2;
+    }
+    while one != 0 {
+        if op >= res + one {
+            op -= res + one;
+            res = (res >> 1) + one;
+        } else {
+            res >>= 1;
+        }
+        one >>= 2;
+    }
+    res
+}
+
+fn inside_rounded16(lx: i64, ly: i64, w: i64, h: i64, radius: i64) -> bool {
+    if lx < 0 || ly < 0 || lx >= w || ly >= h {
+        return false;
+    }
+    let r = radius.max(0).min(w / 2).min(h / 2);
+    if r <= 0 {
+        return true;
+    }
+    let cx = if lx < r {
+        r - 1 - lx
+    } else if lx >= w - r {
+        lx - (w - r)
+    } else {
+        0
+    };
+    let cy = if ly < r {
+        r - 1 - ly
+    } else if ly >= h - r {
+        ly - (h - r)
+    } else {
+        0
+    };
+    if cx == 0 || cy == 0 {
+        return true;
+    }
+    cx * cx + cy * cy <= r * r
+}
+
+/// Anti-aliased coverage (0..16) of an integer rounded rectangle pixel.
+/// Straight interior and exterior pixels use the exact fast path; corner
+/// pixels take a 4x4 sub-pixel sample so the curve is smooth.
+pub fn rounded_coverage(lx: i64, ly: i64, w: i64, h: i64, radius: i64) -> u32 {
+    if w <= 0 || h <= 0 || lx < -1 || ly < -1 || lx > w || ly > h {
+        return 0;
+    }
+    let r = radius.max(0).min(w / 2).min(h / 2);
+    let near = r > 0
+        && ((lx < r + 1 && ly < r + 1)
+            || (lx >= w - r - 1 && ly < r + 1)
+            || (lx < r + 1 && ly >= h - r - 1)
+            || (lx >= w - r - 1 && ly >= h - r - 1));
+    if !near {
+        return if inside_rounded(lx, ly, w, h, r) { 16 } else { 0 };
+    }
+    let w4 = w * 16;
+    let h4 = h * 16;
+    let r4 = r * 16;
+    let mut hits = 0u32;
+    let offsets = [2i64, 6, 10, 14];
+    let mut sy = 0usize;
+    while sy < 4 {
+        let py = ly * 16 + offsets[sy];
+        let mut sx = 0usize;
+        while sx < 4 {
+            let px = lx * 16 + offsets[sx];
+            if inside_rounded16(px, py, w4, h4, r4) {
+                hits += 1;
+            }
+            sx += 1;
+        }
+        sy += 1;
+    }
+    hits
+}
+
+/// Anti-aliased coverage (0..16) of a rounded stroke of `width` pixels
+/// drawn inside the rectangle bounds.
+pub fn stroke_coverage(lx: i64, ly: i64, w: i64, h: i64, radius: i64, width: i64) -> u32 {
+    let outer = rounded_coverage(lx, ly, w, h, radius);
+    if outer == 0 || width <= 0 {
+        return outer;
+    }
+    let inner = rounded_coverage(
+        lx - width,
+        ly - width,
+        w - 2 * width,
+        h - 2 * width,
+        (radius - width).max(0),
+    );
+    outer.saturating_sub(inner)
+}
+
+/// Deterministic fine noise in -amp..=amp for acrylic textures.
+pub fn noise(x: i64, y: i64, seed: u32) -> i32 {
+    let mut h = (x as u64)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (y as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ (seed as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 32;
+    (h & 7) as i32 - 3
+}
+
+fn perturb(color: Color, delta: i32) -> Color {
+    let clamp = |v: u32| -> u32 {
+        let n = v as i32 + delta;
+        n.clamp(0, 255) as u32
+    };
+    let r = clamp((color >> 16) & 0xff);
+    let g = clamp((color >> 8) & 0xff);
+    let b = clamp(color & 0xff);
+    (r << 16) | (g << 8) | b
+}
+
 pub struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: i64,
     height: i64,
     clip: Rect,
+    opacity: u8,
 }
 
 impl<'a> Canvas<'a> {
@@ -118,7 +262,18 @@ impl<'a> Canvas<'a> {
             width: w,
             height: h,
             clip: Rect::new(0, 0, w, h),
+            opacity: 255,
         }
+    }
+
+    /// Set a whole-canvas opacity in 0..=255. Writes blend over the pixels
+    /// already in the buffer; used for short menu fades. 255 is opaque.
+    pub fn set_opacity(&mut self, opacity: u8) {
+        self.opacity = opacity;
+    }
+
+    pub fn opacity(&self) -> u8 {
+        self.opacity
     }
 
     pub fn width(&self) -> i64 {
@@ -161,7 +316,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Write one pixel if it is inside the clip and the backing buffer.
-    pub fn pixel(&mut self, x: i64, y: i64, color: Color) {
+    fn write_raw(&mut self, x: i64, y: i64, color: Color) {
         if x < self.clip.x
             || y < self.clip.y
             || x >= self.clip.right()
@@ -175,10 +330,22 @@ impl<'a> Canvas<'a> {
         }
         let index = (y as usize)
             .saturating_mul(self.width as usize)
-            .saturating_add(x as usize);
+            .saturating_add((x as usize).min(self.width as usize - 1));
         if let Some(slot) = self.pixels.get_mut(index) {
             *slot = color;
         }
+    }
+
+    pub fn pixel(&mut self, x: i64, y: i64, color: Color) {
+        if self.opacity == 255 {
+            self.write_raw(x, y, color);
+            return;
+        }
+        let Some(dst) = self.pixel_at(x, y) else {
+            return;
+        };
+        let out = blend_over(dst & 0x00ff_ffff, color & 0x00ff_ffff, self.opacity);
+        self.write_raw(x, y, out);
     }
 
     pub fn fill_rect(&mut self, x: i64, y: i64, w: i64, h: i64, color: Color) {
@@ -196,8 +363,12 @@ impl<'a> Canvas<'a> {
             let mut px = area.x;
             while px < area.right() {
                 let index = row.saturating_add(px as usize);
-                if let Some(slot) = self.pixels.get_mut(index) {
-                    *slot = color;
+                if self.opacity == 255 {
+                    if let Some(slot) = self.pixels.get_mut(index) {
+                        *slot = color;
+                    }
+                } else {
+                    self.pixel(px, py, color);
                 }
                 px += 1;
             }
@@ -320,6 +491,194 @@ impl<'a> Canvas<'a> {
                         self.pixel(px, py, value);
                     }
                 }
+                px += 1;
+            }
+            py += 1;
+        }
+    }
+
+    /// Blend one pixel with premultiplied alpha. The destination pixel is
+    /// read through the same clip/bounds checks as every other write.
+    pub fn blend_pixel(&mut self, x: i64, y: i64, color: Color, alpha: u8) {
+        let alpha = ((alpha as u32 * self.opacity as u32 + 127) / 255).min(255) as u8;
+        if alpha == 0 {
+            return;
+        }
+        let dst = match self.pixel_at(x, y) {
+            Some(value) => value,
+            None => return,
+        };
+        let out = if (dst >> 24) == 0xFF {
+            // Shell flyout sentinel: the compositor supplies the acrylic
+            // backdrop behind this pixel, so keep it opaque here.
+            color & 0x00FF_FFFF
+        } else {
+            blend_over(dst, color, alpha)
+        };
+        self.write_raw(x, y, out);
+    }
+
+    pub fn fill_rect_alpha(
+        &mut self,
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+        color: Color,
+        alpha: u8,
+    ) {
+        if w <= 0 || h <= 0 || alpha == 0 {
+            return;
+        }
+        let area = Rect::new(x, y, w, h).intersect(self.clip);
+        if area.is_empty() {
+            return;
+        }
+        let mut py = area.y;
+        while py < area.bottom() {
+            let mut px = area.x;
+            while px < area.right() {
+                self.blend_pixel(px, py, color, alpha);
+                px += 1;
+            }
+            py += 1;
+        }
+    }
+
+    /// Anti-aliased rounded rectangle fill with alpha coverage.
+    pub fn fill_rounded_rect_aa(
+        &mut self,
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+        radius: i64,
+        color: Color,
+        alpha: u8,
+    ) {
+        if w <= 0 || h <= 0 || alpha == 0 {
+            return;
+        }
+        let area = Rect::new(x, y, w, h).intersect(self.clip);
+        if area.is_empty() {
+            return;
+        }
+        let mut py = area.y;
+        while py < area.bottom() {
+            let mut px = area.x;
+            while px < area.right() {
+                let cov = rounded_coverage(px - x, py - y, w, h, radius);
+                if cov != 0 {
+                    let a = ((alpha as u32 * cov + 8) / 16).min(255) as u8;
+                    self.blend_pixel(px, py, color, a);
+                }
+                px += 1;
+            }
+            py += 1;
+        }
+    }
+
+    /// Anti-aliased rounded rectangle fill with fine noise (acrylic menus).
+    pub fn fill_rounded_rect_noise(
+        &mut self,
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+        radius: i64,
+        color: Color,
+        alpha: u8,
+        seed: u32,
+    ) {
+        if w <= 0 || h <= 0 || alpha == 0 {
+            return;
+        }
+        let area = Rect::new(x, y, w, h).intersect(self.clip);
+        if area.is_empty() {
+            return;
+        }
+        let mut py = area.y;
+        while py < area.bottom() {
+            let mut px = area.x;
+            while px < area.right() {
+                let cov = rounded_coverage(px - x, py - y, w, h, radius);
+                if cov != 0 {
+                    let a = ((alpha as u32 * cov + 8) / 16).min(255) as u8;
+                    let tinted = perturb(color, noise(px, py, seed));
+                    self.blend_pixel(px, py, tinted, a);
+                }
+                px += 1;
+            }
+            py += 1;
+        }
+    }
+
+    /// Anti-aliased rounded border of `width` pixels with 8-bit alpha.
+    pub fn stroke_rounded_rect_alpha(
+        &mut self,
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+        radius: i64,
+        color: Color,
+        alpha: u8,
+        width: i64,
+    ) {
+        if w <= 0 || h <= 0 || alpha == 0 || width <= 0 {
+            return;
+        }
+        let area = Rect::new(x, y, w, h).intersect(self.clip);
+        if area.is_empty() {
+            return;
+        }
+        let mut py = area.y;
+        while py < area.bottom() {
+            let mut px = area.x;
+            while px < area.right() {
+                let cov = stroke_coverage(px - x, py - y, w, h, radius, width);
+                if cov != 0 {
+                    let a = ((alpha as u32 * cov + 8) / 16).min(255) as u8;
+                    self.blend_pixel(px, py, color, a);
+                }
+                px += 1;
+            }
+            py += 1;
+        }
+    }
+
+    /// Vertical gradient fill with premultiplied alpha blending.
+    pub fn fill_gradient_v(
+        &mut self,
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+        top: Color,
+        bottom: Color,
+        alpha: u8,
+    ) {
+        if w <= 0 || h <= 0 || alpha == 0 {
+            return;
+        }
+        let area = Rect::new(x, y, w, h).intersect(self.clip);
+        if area.is_empty() {
+            return;
+        }
+        let denom = (h - 1).max(1);
+        let mix = |a: u32, b: u32, t: i64| -> u32 {
+            (a as i64 + ((b as i64 - a as i64) * t) / 255).clamp(0, 255) as u32
+        };
+        let mut py = area.y;
+        while py < area.bottom() {
+            let t = ((py - y) * 255) / denom;
+            let r = mix((top >> 16) & 0xff, (bottom >> 16) & 0xff, t);
+            let g = mix((top >> 8) & 0xff, (bottom >> 8) & 0xff, t);
+            let b = mix(top & 0xff, bottom & 0xff, t);
+            let color = (r << 16) | (g << 8) | b;
+            let mut px = area.x;
+            while px < area.right() {
+                self.blend_pixel(px, py, color, alpha);
                 px += 1;
             }
             py += 1;

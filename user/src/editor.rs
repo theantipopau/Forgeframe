@@ -31,7 +31,11 @@ use ui::app::{DamageList, WindowClient};
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::scale;
+use ui::text;
 use ui::theme::{self, Theme};
+use ui::ui_font_loader;
+use ui::icon_loader;
+use ui::motion;
 use ui::widgets::{ContextMenu, TextField, MENU_KEY_ACTIVATE, MENU_KEY_CONSUMED};
 
 global_asm!(
@@ -61,14 +65,10 @@ const PICKER_MAX: usize = 16;
 
 const WIDTH: i64 = 720;
 const HEIGHT: i64 = 480;
-const WIN_X: i64 = 60;
-const WIN_Y: i64 = 30;
 const MENU_H: i64 = 28;
 const STATUS_H: i64 = 24;
 const TEXT_X: i64 = 8;
 const TEXT_Y: i64 = 34;
-const TEXT_W: i64 = 704;
-const TEXT_H: i64 = 422;
 
 const FILE_BTN: Rect = Rect::new(4, 2, 44, 24);
 const EDIT_BTN: Rect = Rect::new(52, 2, 44, 24);
@@ -255,7 +255,7 @@ impl State {
     }
 }
 
-static mut STATE: State = State::empty();
+static mut STATE: core::mem::MaybeUninit<State> = core::mem::MaybeUninit::uninit();
 static mut UNDO_OPS: [UndoOp; MAX_UNDO] = [UndoOp::EMPTY; MAX_UNDO];
 static mut REDO_OPS: [UndoOp; MAX_UNDO] = [UndoOp::EMPTY; MAX_UNDO];
 static mut UNDO_DATA: [u8; UNDO_SLAB] = [0; UNDO_SLAB];
@@ -265,8 +265,10 @@ static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
 
 fn st() -> &'static mut State {
-    // SAFETY: single-threaded user process; borrows stay short.
-    unsafe { &mut *core::ptr::addr_of_mut!(STATE) }
+    // SAFETY: single-threaded user process; run_editor initialises STATE once
+    // before any access and borrows stay short. Keeping STATE uninitialised in
+    // the image lets it live in .bss, below the kernel 256 KiB spawn limit.
+    unsafe { &mut *core::ptr::addr_of_mut!(STATE).cast::<State>() }
 }
 
 // ---------------------------------------------------------------------------
@@ -382,6 +384,33 @@ fn log_begin() {
     put(b"FORGEFRAME: m4i editor ");
 }
 
+fn log_ui_font(info: text::LoadInfo) {
+    let mut path_buf = [0u8; 64];
+    let path_len = ui_font_loader::path_for_scale(info.scale, &mut path_buf);
+    log_begin();
+    put(b"ui-font path=");
+    put(&path_buf[..path_len]);
+    put(b" scale=");
+    put_i64(info.scale);
+    put(b" status=");
+    put(info.status.as_bytes());
+    put(b" reason=");
+    put(info.reason.as_bytes());
+    put(b" source=");
+    put(info.source.as_bytes());
+    put(b" bytes=");
+    put_u64(info.bytes as u64);
+    put(b" atlases=");
+    put_u64(info.atlases as u64);
+    put(b" glyphs=");
+    put_u64(info.glyphs as u64);
+    put(b" pages=");
+    put_u64(info.pages as u64);
+    put(b" load-us=");
+    put_u64(info.load_us);
+    put(b"\n");
+}
+
 fn log_title(s: &State) {
     log_begin();
     put(b"title name=");
@@ -435,40 +464,34 @@ fn cell_h() -> i64 {
     font::CELL_HEIGHT * font_scale()
 }
 
+static mut WIN_W_PX: i64 = 0;
+static mut WIN_H_PX: i64 = 0;
+
 fn win_w() -> i64 {
-    p(WIDTH)
+    let runtime = unsafe { *core::ptr::addr_of!(WIN_W_PX) };
+    if runtime > 0 { runtime } else { p(WIDTH) }
 }
 
 fn win_h() -> i64 {
-    if scale::percent() >= 200 {
-        p(400)
-    } else {
-        p(HEIGHT)
-    }
-}
-
-fn win_x() -> i64 {
-    p(WIN_X)
-}
-
-fn win_y() -> i64 {
-    if scale::percent() >= 200 {
-        p(16)
-    } else {
-        p(WIN_Y)
-    }
+    let runtime = unsafe { *core::ptr::addr_of!(WIN_H_PX) };
+    if runtime > 0 { runtime } else { p(HEIGHT) }
 }
 
 fn text_rect() -> Rect {
-    sr(Rect::new(TEXT_X, TEXT_Y, TEXT_W, TEXT_H))
+    Rect::new(
+        p(TEXT_X),
+        p(TEXT_Y),
+        (win_w() - 2 * p(TEXT_X)).max(p(160)),
+        (win_h() - p(TEXT_Y) - p(STATUS_H) - p(2)).max(p(120)),
+    )
 }
 
 fn cols_wrap() -> usize {
-    (p(TEXT_W) / cell_w().max(1)).max(1) as usize
+    (text_rect().w / cell_w().max(1)).max(1) as usize
 }
 
 fn visible_rows() -> usize {
-    (p(TEXT_H) / cell_h().max(1)).max(1) as usize
+    (text_rect().h / cell_h().max(1)).max(1) as usize
 }
 
 fn set_status(bytes: &[u8]) {
@@ -2792,8 +2815,8 @@ fn draw_button(
     };
     canvas.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, fill);
     canvas.stroke_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.color_border);
-    let ty = r.y + (r.h - font::CELL_HEIGHT * font_scale()).max(0) / 2;
-    font::draw_text_clipped(
+    let ty = r.y + (r.h - text::role_height(text::Role::Body)).max(0) / 2;
+    text::draw_text_clipped(
         canvas,
         font,
         r.x + p(6),
@@ -2948,7 +2971,7 @@ fn draw_text_area(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
 
 fn draw_menus(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
     // Menu bar background.
-    let bar = sr(Rect::new(0, 0, WIDTH, MENU_H));
+    let bar = Rect::new(0, 0, win_w(), p(MENU_H));
     canvas.fill_rect(bar.x, bar.y, bar.w, bar.h, theme.color_surface_alt);
     canvas.fill_rect(bar.x, bar.y + bar.h - 1, bar.w, 1, theme.color_border);
     draw_button(canvas, font, theme, FILE_BTN, b"File", s.menu_open == MENU_FILE);
@@ -2964,11 +2987,11 @@ fn draw_menus(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
         let mut index = 0usize;
         while index < items.len() {
             let y = r.y + index as i64 * row_h;
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 r.x + p(12),
-                y + (row_h - font::CELL_HEIGHT * font_scale()).max(0) / 2,
+                y + (row_h - text::role_height(text::Role::Body)).max(0) / 2,
                 items[index],
                 font_scale(),
                 theme.color_text,
@@ -2985,11 +3008,11 @@ fn draw_menus(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
         let mut index = 0usize;
         while index < items.len() {
             let y = r.y + index as i64 * row_h;
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 r.x + p(12),
-                y + (row_h - font::CELL_HEIGHT * font_scale()).max(0) / 2,
+                y + (row_h - text::role_height(text::Role::Body)).max(0) / 2,
                 items[index],
                 font_scale(),
                 theme.color_text,
@@ -3001,7 +3024,7 @@ fn draw_menus(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
 }
 
 fn draw_status_bar(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
-    let bar = sr(Rect::new(0, HEIGHT - STATUS_H, WIDTH, STATUS_H));
+    let bar = Rect::new(0, win_h() - p(STATUS_H), win_w(), p(STATUS_H));
     canvas.fill_rect(bar.x, bar.y, bar.w, bar.h, theme.color_surface_alt);
     canvas.fill_rect(bar.x, bar.y, bar.w, 1, theme.color_border);
     let (line, col) = line_col(s, s.cursor);
@@ -3019,8 +3042,8 @@ fn draw_status_bar(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
     if s.readonly {
         append_bytes(&mut text, &mut len, b"   Read-only");
     }
-    let ty = bar.y + (bar.h - font::CELL_HEIGHT * font_scale()).max(0) / 2;
-    font::draw_text_clipped(
+    let ty = bar.y + (bar.h - text::role_height(text::Role::Body)).max(0) / 2;
+    text::draw_text_clipped(
         canvas,
         font,
         bar.x + p(8),
@@ -3045,7 +3068,7 @@ fn draw_picker(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
     } else {
         b"Save As"
     };
-    font::draw_text_clipped(
+    text::draw_text_clipped(
         canvas,
         font,
         r.x + p(16),
@@ -3059,11 +3082,11 @@ fn draw_picker(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
     canvas.fill_rounded_rect(list.x, list.y, list.w, list.h, theme.radius_sm, theme.color_list_bg);
     canvas.stroke_rounded_rect(list.x, list.y, list.w, list.h, theme.radius_sm, theme.color_border);
     let header_h = p(PICKER_HEADER_H);
-    font::draw_text_clipped(
+    text::draw_text_clipped(
         canvas,
         font,
         list.x + p(12),
-        list.y + (header_h - font::CELL_HEIGHT * font_scale()).max(0) / 2,
+        list.y + (header_h - text::role_height(text::Role::Body)).max(0) / 2,
         b"Name",
         font_scale(),
         theme.color_text_muted,
@@ -3094,14 +3117,14 @@ fn draw_picker(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
         } else {
             theme.color_text
         };
-        let ty = row_y + (row_h - font::CELL_HEIGHT * font_scale()).max(0) / 2;
+        let ty = row_y + (row_h - text::role_height(text::Role::Body)).max(0) / 2;
         let name = entry.name_bytes();
         if entry.is_dir && name != b".." {
             let mut label = [0u8; NAME_MAX + 1];
             let count = name.len().min(NAME_MAX);
             label[..count].copy_from_slice(&name[..count]);
             label[count] = b'/';
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 list.x + pad + p(12),
@@ -3112,7 +3135,7 @@ fn draw_picker(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
                 list,
             );
         } else {
-            font::draw_text_clipped(
+            text::draw_text_clipped(
                 canvas,
                 font,
                 list.x + pad + p(12),
@@ -3152,7 +3175,7 @@ fn draw_prompt(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
     let r = sr(PROMPT_RECT);
     canvas.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_md, theme.color_surface);
     canvas.stroke_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_md, theme.color_accent);
-    font::draw_text_clipped(
+    text::draw_text_clipped(
         canvas,
         font,
         r.x + p(20),
@@ -3167,7 +3190,7 @@ fn draw_prompt(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
     append_bytes(&mut body, &mut len, b"Save changes to ");
     append_bytes(&mut body, &mut len, s.filename_bytes());
     append_bytes(&mut body, &mut len, b"?");
-    font::draw_text_clipped(
+    text::draw_text_clipped(
         canvas,
         font,
         r.x + p(20),
@@ -3177,7 +3200,7 @@ fn draw_prompt(canvas: &mut Canvas, font: &Font, theme: &Theme, s: &State) {
         theme.color_text,
         r,
     );
-    font::draw_text_clipped(
+    text::draw_text_clipped(
         canvas,
         font,
         r.x + p(20),
@@ -3203,13 +3226,13 @@ fn draw_all(canvas: &mut Canvas, font: &Font, theme: &Theme) {
         let mut msg = [0u8; 160];
         let count = s.status_len.min(msg.len());
         msg[..count].copy_from_slice(&s.status[..count]);
-        let rect = sr(Rect::new(0, HEIGHT - STATUS_H - 20, WIDTH, 20));
+        let rect = Rect::new(0, win_h() - p(STATUS_H) - p(20), win_w(), p(20));
         canvas.fill_rect(rect.x, rect.y, rect.w, rect.h, theme.color_surface_alt);
-        font::draw_text_clipped(
+        text::draw_text_clipped(
             canvas,
             font,
             rect.x + p(8),
-            rect.y + (rect.h - font::CELL_HEIGHT * font_scale()).max(0) / 2,
+            rect.y + (rect.h - text::role_height(text::Role::Body)).max(0) / 2,
             &msg[..count],
             font_scale(),
             theme.color_text,
@@ -3297,6 +3320,10 @@ fn close_now(client: &mut WindowClient) -> ! {
 
 fn run_editor(arg_path: &[u8]) -> ! {
     scale::set_percent(scale::from_sysinfo());
+    // SAFETY: single-threaded process; first write to the uninitialised slot.
+    unsafe {
+        core::ptr::addr_of_mut!(STATE).write(core::mem::MaybeUninit::new(State::empty()));
+    }
     {
         let s = st();
         s.filename[..8].copy_from_slice(b"Untitled");
@@ -3304,15 +3331,7 @@ fn run_editor(arg_path: &[u8]) -> ! {
         s.saved_hash = hash_bytes(&[]);
         s.wrap = true;
     }
-    let mut client = match WindowClient::create(
-        WINDOW_ID,
-        win_x(),
-        win_y(),
-        win_w(),
-        win_h(),
-        TITLE,
-        true,
-    ) {
+    let mut client = match WindowClient::create_default(WINDOW_ID, TITLE, true) {
         Ok(client) => client,
         Err(code) => {
             log_begin();
@@ -3322,6 +3341,10 @@ fn run_editor(arg_path: &[u8]) -> ! {
             sys::exit(2);
         }
     };
+    unsafe {
+        *core::ptr::addr_of_mut!(WIN_W_PX) = client.width;
+        *core::ptr::addr_of_mut!(WIN_H_PX) = client.height;
+    }
     let font = font::embedded_font();
     let mut theme = theme::DARK.scaled(scale::percent());
     let _ = clipboard::init();
@@ -3355,13 +3378,29 @@ fn run_editor(arg_path: &[u8]) -> ! {
             close_now(&mut client);
         }
         let mut first = sys::Message::EMPTY;
-        let result = client.recv(&mut first);
+        let mut fade_timeout = false;
+        let result = if st().context.fade_active(&theme, sys::clock_ns()) {
+            let deadline = sys::clock_ns().saturating_add(motion::FRAME_NS);
+            let r = client.recv_until_ns(&mut first, deadline);
+            if r == ui::app::RECV_TIMEOUT {
+                fade_timeout = true;
+                0
+            } else {
+                r
+            }
+        } else {
+            client.recv(&mut first)
+        };
         if result != 0 {
             log_begin();
             put(b"recv-error ret=");
             put_i64(result);
             put(b"\n");
             sys::exit(4);
+        }
+        if fade_timeout {
+            redraw(&mut client, &font, &theme);
+            continue;
         }
         // Drain every pending message first, then redraw once for the whole
         // burst and send a single merged damage rectangle.
@@ -3401,6 +3440,15 @@ fn run_editor(arg_path: &[u8]) -> ! {
             } else if message.kind == sys::MSG_CLIPBOARD_DATA {
                 if apply_clipboard_data(st(), message) {
                     dirty = true;
+                }
+            } else if message.kind == sys::MSG_FONT {
+                if let Some(info) = ui_font_loader::on_message(message) {
+                    log_ui_font(info);
+                    dirty = true;
+                }
+            } else if message.kind == sys::MSG_ICONS {
+                if let Some(info) = icon_loader::on_message(message) {
+                    icon_loader::log(info, put);
                 }
             } else if message.kind == sys::MSG_THEME {
                 theme = theme::resolved(message.arg0, message.arg1 as usize).scaled(scale::percent());

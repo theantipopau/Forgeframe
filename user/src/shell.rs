@@ -23,8 +23,12 @@ use core::arch::global_asm;
 use ui::draw::{Canvas, Rect};
 use ui::font::{self, Font};
 use ui::icons;
+use ui::motion;
 use ui::scale;
+use ui::text;
 use ui::theme::{self, Theme};
+use ui::ui_font_loader;
+use ui::icon_loader;
 
 global_asm!(
     r#"
@@ -89,10 +93,26 @@ const CTRL_TASKBAR_NOTIF: i32 = 231;
 const CTRL_TASKBAR_CLOCK: i32 = 232;
 const CTRL_QS_DND: i32 = 303;
 const CTRL_QS_SETTINGS: i32 = 304;
+const CTRL_START_POWER: i32 = 36;
+const CTRL_START_SHUTDOWN: i32 = 37;
+const CTRL_START_RESTART: i32 = 38;
 const CTRL_NOTIF_CLEAR: i32 = 320;
 const CTRL_NOTIF_ROW_BASE: i32 = 340;
 
+const START_W: i64 = 640;
+const START_H: i64 = 480;
 const PIN_COUNT: usize = 6;
+
+#[derive(Clone, Copy)]
+struct DiskRecent {
+    name: [u8; 32],
+    name_len: u8,
+    modified: u32,
+}
+
+impl DiskRecent {
+    const EMPTY: Self = Self { name: [0; 32], name_len: 0, modified: 0 };
+}
 const PINNED: [AppDef; 6] = [
     AppDef { label: b"Files", path: b"/disk/bin/files", icon: 0 },
     AppDef { label: b"Terminal", path: b"/disk/bin/terminal", icon: 1 },
@@ -226,6 +246,9 @@ struct State {
     start_scroll: u8,
     recent: [u8; 3],
     recent_count: u8,
+    disk_recent: [DiskRecent; 3],
+    disk_recent_count: u8,
+    power_menu: bool,
     results: [u8; 9],
     result_count: u8,
     qs_focus: i32,
@@ -274,6 +297,9 @@ impl State {
         start_scroll: 0,
         recent: [0; 3],
         recent_count: 0,
+        disk_recent: [DiskRecent::EMPTY; 3],
+        disk_recent_count: 0,
+        power_menu: false,
         results: [0; 9],
         result_count: 0,
         qs_focus: CTRL_QS_DND,
@@ -315,7 +341,6 @@ impl State {
 
 static mut STATE: State = State::EMPTY;
 static mut FONT: Font<'static> = Font::fallback("uninit");
-static mut ICONS: icons::IconSet<'static> = icons::IconSet::empty("uninit");
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
 static mut PENDING: [sys::Message; 16] = [sys::Message::EMPTY; 16];
@@ -352,14 +377,8 @@ fn font_mut() -> &'static mut Font<'static> {
     unsafe { &mut *core::ptr::addr_of_mut!(FONT) }
 }
 
-fn shell_icons() -> &'static icons::IconSet<'static> {
-    // SAFETY: written once in user_main before any drawing.
-    unsafe { &*core::ptr::addr_of!(ICONS) }
-}
-
-fn shell_icons_mut() -> &'static mut icons::IconSet<'static> {
-    // SAFETY: written once in user_main.
-    unsafe { &mut *core::ptr::addr_of_mut!(ICONS) }
+fn shell_icons() -> &'static icons::IconAtlas {
+    icons::active()
 }
 
 fn put(bytes: &[u8]) {
@@ -425,6 +444,46 @@ fn put_i64(value: i64) {
 
 fn log_begin() {
     put(b"FORGEFRAME: m4c shell ");
+}
+
+fn log_shell_ui_font(info: text::LoadInfo) {
+    let mut path_buf = [0u8; 64];
+    let path_len = ui_font_loader::path_for_scale(info.scale, &mut path_buf);
+    log_begin();
+    put(b"ui-font path=");
+    put(&path_buf[..path_len]);
+    put(b" scale=");
+    put_i64(info.scale);
+    put(b" status=");
+    put(info.status.as_bytes());
+    put(b" reason=");
+    put(info.reason.as_bytes());
+    put(b" source=");
+    put(info.source.as_bytes());
+    put(b" bytes=");
+    put_u64(info.bytes as u64);
+    put(b" atlases=");
+    put_u64(info.atlases as u64);
+    put(b" glyphs=");
+    put_u64(info.glyphs as u64);
+    put(b" pages=");
+    put_u64(info.pages as u64);
+    put(b" load-us=");
+    put_u64(info.load_us);
+    put(b"\r\n");
+}
+
+fn redraw_all_surfaces() {
+    let mut i = 0usize;
+    while i < SURF_COUNT {
+        let id = (i + 1) as u8;
+        redraw_surface(id);
+        let surface = st().surfaces[i];
+        if surface.w > 0 && surface.h > 0 {
+            let _ = send_update_rect(id, Rect::new(0, 0, surface.w, surface.h));
+        }
+        i += 1;
+    }
 }
 
 fn log_ready(pid: u64) {
@@ -520,6 +579,8 @@ fn log_layout(screen_w: i64, screen_h: i64) {
     put_u64(screen_h.max(0) as u64);
     put(b" taskbar-h=");
     put_u64(taskbar.h.max(0) as u64);
+    put(b" label-cap=");
+    put_u64(text::role_cap_height(text::Role::Body).max(0) as u64);
     put(b" start=");
     put_u64(start.w.max(0) as u64);
     put(b"x");
@@ -539,6 +600,31 @@ fn log_layout(screen_w: i64, screen_h: i64) {
     put(b" clipped=");
     put(if clipped { b"yes" } else { b"no" });
     put(b"\r\n");
+}
+
+fn log_metrics() {
+    let start = start_surface();
+    let taskbar = taskbar_surface();
+    if start.w <= 0 || taskbar.h <= 0 {
+        return;
+    }
+    log_begin();
+    put(b"metrics scale=");
+    put_u64(scale::percent() as u64);
+    put(b" taskbar-h=");
+    put_u64(taskbar.h as u64);
+    put(b" start-w=");
+    put_u64(start.w as u64);
+    put(b" label-cap=");
+    put_u64(text::role_cap_height(text::Role::Body).max(0) as u64);
+    put(b"\r\n");
+}
+
+fn log_start_recent() {
+    log_begin();
+    put(b"start-recent count=");
+    put_u64(st().disk_recent_count as u64);
+    put(b" source=/disk\r\n");
 }
 
 fn log_clock_source(clock: &Clock, valid: bool, offset_minutes: i64) {
@@ -844,9 +930,9 @@ fn tooltip_surface() -> Surface {
 }
 
 fn draw_tooltip(canvas: &mut Canvas) {
-    let surf = tooltip_surface();
-    canvas.fill_rounded_rect(0, 0, surf.w, surf.h, th().radius_md, th().color_surface);
-    canvas.stroke_rounded_rect(0, 0, surf.w, surf.h, th().radius_md, th().color_border);
+    // Transparent sentinel: the compositor draws the acrylic backdrop, rounded
+    // corners, edge stroke and flyout shadow behind this content.
+    canvas.clear(0xFF00_0000);
     draw_text_at(canvas, p(10), p(7), NET_NAME, th().font_scale_body, th().color_text);
     draw_text_at(
         canvas,
@@ -884,8 +970,8 @@ fn hide_tooltip(reason: &[u8]) {
 
 fn draw_qs_network(canvas: &mut Canvas) {
     let rect = qs_tile_rect(0);
-    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_list_bg);
-    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().surface_card);
+    stroke_subtle_rounded(canvas, rect, th().radius_md);
     draw_icon(canvas, network_icon_kind(), rect.x + p(12), rect.y + p(12), 24, th().color_button_text, false);
     draw_text_at(canvas, rect.x + p(44), rect.y + p(12), NET_NAME, th().font_scale_body, th().color_button_text);
     draw_text_at(
@@ -1410,6 +1496,21 @@ fn with_canvas<F: FnOnce(&mut Canvas)>(surface_id: u8, func: F) {
 // Drawing helpers
 // ---------------------------------------------------------------------------
 
+/// Draw a 1 px theme stroke token over an already filled opaque surface.
+fn stroke_subtle_rounded(canvas: &mut Canvas, rect: Rect, radius: i64) {
+    let stroke = th().stroke_subtle;
+    canvas.stroke_rounded_rect_alpha(
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        radius,
+        stroke.rgb,
+        stroke.alpha,
+        th().stroke_width.max(1),
+    );
+}
+
 fn draw_focus_ring(canvas: &mut Canvas, rect: Rect, radius: i64) {
     let width = th().focus_width.max(1);
     let mut inset = 0i64;
@@ -1569,6 +1670,7 @@ fn draw_placeholder(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, co
 
 fn shell_icon_id(kind: u8) -> usize {
     match kind {
+        16 => 10, // Generic file
         0 => 1,  // Files
         1 => 2,  // Terminal
         2 => 3,  // Editor
@@ -1611,24 +1713,38 @@ fn draw_icon(canvas: &mut Canvas, kind: u8, x: i64, y: i64, size: i64, color: u3
     }
 }
 
+fn shell_role(scale: i64) -> text::Role {
+    if scale >= th().font_scale_heading {
+        text::Role::Subtitle
+    } else {
+        text::Role::Body
+    }
+}
+
+fn draw_role_at(canvas: &mut Canvas, x: i64, y: i64, text: &[u8], role: text::Role, color: u32) {
+    text::draw_role(canvas, font(), x, y, text, role, color);
+}
+
 fn draw_text_at(canvas: &mut Canvas, x: i64, y: i64, text: &[u8], scale: i64, color: u32) {
-    font::draw_text(canvas, font(), x, y, text, scale, color);
+    draw_role_at(canvas, x, y, text, shell_role(scale), color);
 }
 
 fn draw_text_centered(canvas: &mut Canvas, rect: Rect, text: &[u8], y_offset: i64, color: u32) {
-    let w = font::text_width(font(), text, th().font_scale_body);
+    let role = text::Role::Body;
+    let w = text::role_width(font(), text, role);
     let tx = rect.x + (rect.w - w) / 2;
     let ty = rect.y + y_offset;
     let old = canvas.clip();
     canvas.set_clip(rect);
-    font::draw_text(canvas, font(), tx, ty, text, th().font_scale_body, color);
+    text::draw_role(canvas, font(), tx, ty, text, role, color);
     canvas.set_clip(old);
 }
 
 fn draw_text_clipped(canvas: &mut Canvas, x: i64, y: i64, text: &[u8], color: u32, clip: Rect) {
+    let role = text::Role::Body;
     let old = canvas.clip();
     canvas.set_clip(clip);
-    font::draw_text(canvas, font(), x, y, text, th().font_scale_body, color);
+    text::draw_role(canvas, font(), x, y, text, role, color);
     canvas.set_clip(old);
 }
 
@@ -1867,14 +1983,48 @@ fn draw_accent_bar(canvas: &mut Canvas, rect: Rect) {
     );
 }
 
+static mut HOVER_START_NS: u64 = 0;
+static mut REDUCED_MOTION: bool = false;
+
+fn mark_hover_motion() {
+    // SAFETY: single-threaded shell process.
+    unsafe {
+        *core::ptr::addr_of_mut!(HOVER_START_NS) = sys::clock_ns();
+    }
+}
+
+fn hover_motion_amount() -> u32 {
+    // SAFETY: single-threaded shell process.
+    let start = unsafe { *core::ptr::addr_of!(HOVER_START_NS) };
+    let duration = th().motion_ms(th().motion_fast_ms);
+    if start == 0 || duration == 0 {
+        return 1000;
+    }
+    motion::progress(start, sys::clock_ns(), duration, th().motion_enter)
+}
+
+fn hover_motion_active() -> bool {
+    // SAFETY: single-threaded shell process.
+    let start = unsafe { *core::ptr::addr_of!(HOVER_START_NS) };
+    let duration = th().motion_ms(th().motion_fast_ms);
+    if start == 0 || duration == 0 {
+        return false;
+    }
+    motion::active(start, sys::clock_ns(), duration)
+}
+
 fn button_fill(hovered: bool, pressed: bool, open: bool) -> u32 {
-    if pressed {
+    let target = if pressed {
         th().color_pressed
     } else if hovered || open {
         th().color_hover
     } else {
-        th().color_surface
+        th().surface_card
+    };
+    if !(pressed || hovered || open) {
+        return target;
     }
+    motion::mix(th().surface_card, target, hover_motion_amount())
 }
 
 fn is_hover(surface_id: u8, ctrl: i32) -> bool {
@@ -1893,8 +2043,9 @@ fn is_pressed(surface_id: u8, ctrl: i32) -> bool {
 
 fn draw_taskbar(canvas: &mut Canvas) {
     let s = taskbar_surface();
-    canvas.fill_rect(0, 0, s.w, s.h, th().color_surface);
-    canvas.fill_rect(0, 0, s.w, p(1), th().color_border);
+    canvas.fill_rect(0, 0, s.w, s.h, th().surface_layer);
+    let hairline = th().stroke_subtle;
+    canvas.fill_rect_alpha(0, 0, s.w, p(1), hairline.rgb, hairline.alpha);
     let open = st().open;
 
     // Start button.
@@ -1926,20 +2077,14 @@ fn draw_taskbar(canvas: &mut Canvas) {
     let search = taskbar_search_rect();
     let search_hover = is_hover(SURF_TASKBAR, CTRL_TASKBAR_SEARCH);
     let search_pressed = is_pressed(SURF_TASKBAR, CTRL_TASKBAR_SEARCH);
-    let search_fill = if search_pressed {
-        th().color_pressed
-    } else if search_hover {
-        th().color_hover
-    } else {
-        th().color_surface_alt
-    };
+    let search_fill = button_fill(search_hover, search_pressed, false);
     let search_text = if search_hover || search_pressed {
         th().color_text
     } else {
         th().color_text_muted
     };
     canvas.fill_rounded_rect(search.x, search.y, search.w, search.h, th().radius_lg, search_fill);
-    canvas.stroke_rounded_rect(search.x, search.y, search.w, search.h, th().radius_lg, th().color_border);
+    stroke_subtle_rounded(canvas, search, th().radius_lg);
     draw_icon(canvas, 8, search.x + p(8), search.y + p(8), 16, search_text, false);
     draw_text_at(canvas, search.x + p(32), search.y + p(8), b"Search", th().font_scale_body, search_text);
 
@@ -2088,17 +2233,27 @@ fn start_surface() -> Surface {
 
 fn start_search_rect() -> Rect {
     let s = start_surface();
-    Rect::new(p(16), p(16), s.w - p(32), p(32))
+    Rect::new(p(16), p(16), s.w - p(32), p(34))
 }
 
 fn start_pinned_rect(index: usize) -> Rect {
-    let col = (index % 6) as i64;
-    let row = (index / 6) as i64;
-    Rect::new(p(20) + col * p(88), p(88) + row * p(84), p(80), p(76))
+    let col = (index % 3) as i64;
+    let row = (index / 3) as i64;
+    Rect::new(p(20) + col * p(200), p(88) + row * p(84), p(192), p(80))
 }
 
 fn start_recent_rect(index: usize) -> Rect {
-    Rect::new(p(20), p(204) + (index as i64) * p(44), p(520), p(40))
+    Rect::new(p(20), p(288) + (index as i64) * p(40), p(600), p(36))
+}
+
+fn start_power_rect() -> Rect {
+    let s = start_surface();
+    Rect::new(s.w - p(136), s.h - p(52), p(116), p(36))
+}
+
+fn start_power_item_rect(index: usize) -> Rect {
+    let s = start_surface();
+    Rect::new(s.w - p(136), s.h - p(132) + (index as i64) * p(40), p(116), p(38))
 }
 
 fn start_result_rect(index: usize) -> Rect {
@@ -2110,7 +2265,7 @@ fn start_result_rect(index: usize) -> Rect {
     if visible >= 5 {
         return Rect::EMPTY;
     }
-    Rect::new(p(20), p(64) + (visible as i64) * p(44), p(520), p(40))
+    Rect::new(p(20), p(68) + (visible as i64) * p(42), p(600), p(38))
 }
 
 fn compute_results() {
@@ -2185,11 +2340,17 @@ fn start_control_rect(ctrl: i32) -> Rect {
         start_pinned_rect((ctrl - CTRL_PINNED_BASE) as usize)
     } else if ctrl >= CTRL_RECENT_BASE && ctrl < CTRL_RECENT_BASE + 3 {
         let idx = (ctrl - CTRL_RECENT_BASE) as usize;
-        if idx < st().recent_count as usize {
+        if idx < st().disk_recent_count as usize {
             start_recent_rect(idx)
         } else {
             Rect::EMPTY
         }
+    } else if ctrl == CTRL_START_POWER {
+        start_power_rect()
+    } else if ctrl == CTRL_START_SHUTDOWN {
+        start_power_item_rect(0)
+    } else if ctrl == CTRL_START_RESTART {
+        start_power_item_rect(1)
     } else if ctrl >= CTRL_RESULT_BASE && ctrl < CTRL_RESULT_BASE + 9 {
         let idx = (ctrl - CTRL_RESULT_BASE) as usize;
         if idx < st().result_count as usize {
@@ -2215,7 +2376,7 @@ fn start_focus_list(out: &mut [i32; 16]) -> usize {
             i += 1;
         }
         i = 0;
-        while i < s.recent_count as usize {
+        while i < s.disk_recent_count as usize {
             out[count] = CTRL_RECENT_BASE + i as i32;
             count += 1;
             i += 1;
@@ -2282,25 +2443,29 @@ fn start_focus_visible_rows() {
 }
 
 fn draw_start(canvas: &mut Canvas) {
-    let s_copy = start_surface();
-    canvas.fill_rounded_rect(0, 0, s_copy.w, s_copy.h, th().radius_lg, th().color_surface);
-    canvas.stroke_rounded_rect(0, 0, s_copy.w, s_copy.h, th().radius_lg, th().color_border);
+    // Transparent sentinel: the compositor draws the acrylic backdrop, rounded
+    // corners, edge stroke and flyout shadow behind this content.
+    canvas.clear(0xFF00_0000);
     let state = st();
     let query_len = state.query_len as usize;
     let start_focus = state.start_focus;
 
     // Search field.
     let field = start_search_rect();
-    canvas.fill_rounded_rect(field.x, field.y, field.w, field.h, th().radius_sm, th().color_field_bg);
+    canvas.fill_rounded_rect(field.x, field.y, field.w, field.h, th().radius_sm, th().surface_card);
     if start_focus == FOCUS_SEARCH {
         draw_focus_ring(canvas, field, th().radius_sm);
     } else {
-        canvas.stroke_rounded_rect(field.x, field.y, field.w, field.h, th().radius_sm, th().color_border);
+        stroke_subtle_rounded(canvas, field, th().radius_sm);
     }
+    let body = text::Role::Body;
+    let cap = text::Role::Caption;
+    let strong = text::Role::BodyStrong;
+    let body_y = field.y + (field.h - text::role_height(body)) / 2;
     if query_len == 0 {
         let old = canvas.clip();
         canvas.set_clip(field);
-        draw_text_at(canvas, field.x + p(8), field.y + p(8), b"Search apps", th().font_scale_body, th().color_text_muted);
+        draw_role_at(canvas, field.x + p(10), body_y, b"Search apps", body, th().color_text_muted);
         canvas.set_clip(old);
     } else {
         let mut q = [0u8; 32];
@@ -2311,78 +2476,163 @@ fn draw_start(canvas: &mut Canvas) {
         }
         let old = canvas.clip();
         canvas.set_clip(field);
-        draw_text_at(canvas, field.x + p(8), field.y + p(8), &q[..query_len], th().font_scale_body, th().color_text);
+        draw_role_at(canvas, field.x + p(10), body_y, &q[..query_len], body, th().color_text);
         canvas.set_clip(old);
     }
     if start_focus == FOCUS_SEARCH {
-        let bscale = th().font_scale_body;
-        let caret_x = field.x + p(8) + (query_len as i64) * font::CELL_WIDTH * bscale;
+        let mut qbuf = [0u8; 32];
+        let mut qi = 0usize;
+        while qi < query_len && qi < 32 {
+            qbuf[qi] = state.query[qi];
+            qi += 1;
+        }
+        let caret_x = field.x + p(10) + text::role_width(font(), &qbuf[..query_len], body);
         canvas.fill_rect(
             caret_x,
-            field.y + p(8),
+            body_y + p(1),
             p(2),
-            font::CELL_HEIGHT * bscale,
+            text::role_height(body) - p(2),
             th().color_cursor,
         );
     }
 
     if query_len == 0 {
-        draw_text_at(canvas, p(20), p(64), b"Pinned", th().font_scale_body, th().color_text_muted);
+        draw_role_at(canvas, p(20), p(62), b"Pinned", strong, th().color_text_muted);
         let mut i = 0usize;
         while i < PIN_COUNT {
             let rect = start_pinned_rect(i);
             let ctrl = CTRL_PINNED_BASE + i as i32;
             let hovered = is_hover(SURF_START, ctrl);
             let pressed = is_pressed(SURF_START, ctrl);
-            if hovered || pressed {
-                canvas.fill_rounded_rect(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    th().radius_md,
-                    if pressed { th().color_pressed } else { th().color_hover },
-                );
-            }
-            draw_icon(canvas, PINNED[i].icon, rect.x + p(24), rect.y + p(8), 32, th().color_text, false);
-            draw_text_centered(canvas, rect, PINNED[i].label, p(48), th().color_text);
+            let fill = button_fill(hovered, pressed, false);
+            canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
+            stroke_subtle_rounded(canvas, rect, th().radius_md);
+            let icon_px = p(32);
+            draw_icon(
+                canvas,
+                PINNED[i].icon,
+                rect.x + (rect.w - icon_px) / 2,
+                rect.y + p(10),
+                32,
+                th().color_text,
+                false,
+            );
+            draw_text_centered(canvas, rect, PINNED[i].label, p(52), th().color_text);
             if start_focus == ctrl {
                 draw_focus_ring(canvas, rect, th().radius_md);
             }
             i += 1;
         }
-        draw_text_at(canvas, p(20), p(180), b"Recommended", th().font_scale_body, th().color_text_muted);
-        if state.recent_count == 0 {
-            draw_text_at(canvas, p(24), p(216), b"No recent items yet", th().font_scale_body, th().color_text_muted);
+        draw_role_at(canvas, p(20), p(264), b"Recommended", strong, th().color_text_muted);
+        if state.disk_recent_count == 0 {
+            draw_role_at(canvas, p(24), p(296), b"No recent files yet", body, th().color_text_muted);
+            draw_role_at(canvas, p(24), p(320), b"Open Files to browse /disk", cap, th().color_text_muted);
         } else {
             let mut r = 0usize;
-            while r < state.recent_count as usize && r < 3 {
+            while r < state.disk_recent_count as usize && r < 3 {
                 let rect = start_recent_rect(r);
                 let ctrl = CTRL_RECENT_BASE + r as i32;
                 let hovered = is_hover(SURF_START, ctrl);
                 let pressed = is_pressed(SURF_START, ctrl);
-                let fill = if pressed {
-                    th().color_pressed
-                } else if hovered {
-                    th().color_hover
-                } else {
-                    th().color_list_bg
-                };
+                let fill = button_fill(hovered, pressed, false);
                 canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
-                if !hovered && !pressed {
-                    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, th().color_border);
-                }
-                let app_idx = state.recent[r] as usize;
-                draw_icon(canvas, PINNED[app_idx].icon, rect.x + p(8), rect.y + p(8), 24, th().color_text, false);
-                draw_text_clipped(canvas, rect.x + p(40), rect.y + p(12), PINNED[app_idx].label, th().color_text, rect);
+                stroke_subtle_rounded(canvas, rect, th().radius_sm);
+                let item = state.disk_recent[r];
+                let n = item.name_len as usize;
+                let icon_y = rect.y + (rect.h - p(16)) / 2;
+                draw_icon(canvas, 16, rect.x + p(10), icon_y, 16, th().color_text, false);
+                let ty = rect.y + (rect.h - text::role_height(body)) / 2;
+                let clip = Rect::new(rect.x + p(34), rect.y, rect.w - p(44), rect.h);
+                text::draw_role_clipped(
+                    canvas,
+                    font(),
+                    rect.x + p(34),
+                    ty,
+                    &item.name[..n],
+                    body,
+                    th().color_text,
+                    clip,
+                );
+                let kind: &[u8] = b"File";
+                let kw = text::role_width(font(), kind, cap);
+                text::draw_role(
+                    canvas,
+                    font(),
+                    rect.x + rect.w - p(12) - kw,
+                    rect.y + (rect.h - text::role_height(cap)) / 2,
+                    kind,
+                    cap,
+                    th().color_text_muted,
+                );
                 if start_focus == ctrl {
                     draw_focus_ring(canvas, rect, th().radius_sm);
                 }
                 r += 1;
             }
         }
+        // Bottom user area and power button.
+        let bar_y = state_bar_y();
+        canvas.fill_rect_alpha(p(16), bar_y, canvas.width() - p(32), p(1), th().stroke_subtle.rgb, th().stroke_subtle.alpha);
+        let avatar = p(28);
+        let ax = p(20);
+        let ay = start_surface().h - p(44);
+        canvas.fill_rounded_rect(ax, ay, avatar, avatar, avatar / 2, th().color_accent);
+        let fw = text::role_width(font(), b"F", strong);
+        draw_role_at(
+            canvas,
+            ax + (avatar - fw) / 2,
+            ay + (avatar - text::role_height(strong)) / 2,
+            b"F",
+            strong,
+            th().color_accent_text,
+        );
+        draw_role_at(canvas, p(56), start_surface().h - p(43), b"Forgeframe User", strong, th().color_text);
+        draw_role_at(canvas, p(56), start_surface().h - p(27), b"Local account", cap, th().color_text_muted);
+        let power = start_power_rect();
+        let phover = is_hover(SURF_START, CTRL_START_POWER);
+        let ppress = is_pressed(SURF_START, CTRL_START_POWER);
+        let pfill = button_fill(phover, ppress, state.power_menu);
+        canvas.fill_rounded_rect(power.x, power.y, power.w, power.h, th().radius_md, pfill);
+        stroke_subtle_rounded(canvas, power, th().radius_md);
+        let pw_label = b"Power";
+        let pw = text::role_width(font(), pw_label, body);
+        draw_role_at(
+            canvas,
+            power.x + (power.w - pw) / 2,
+            power.y + (power.h - text::role_height(body)) / 2,
+            pw_label,
+            body,
+            th().color_button_text,
+        );
+        if start_focus == CTRL_START_POWER {
+            draw_focus_ring(canvas, power, th().radius_md);
+        }
+        if state.power_menu {
+            let menu = Rect::new(power.x - p(8), start_surface().h - p(138), power.w + p(8), p(84));
+            canvas.fill_rounded_rect(menu.x, menu.y, menu.w, menu.h, th().radius_md, th().surface_card);
+            stroke_subtle_rounded(canvas, menu, th().radius_md);
+            let items: [(&[u8], i32); 2] = [(b"Shut down", CTRL_START_SHUTDOWN), (b"Restart", CTRL_START_RESTART)];
+            let mut k = 0usize;
+            while k < 2 {
+                let row = start_power_item_rect(k);
+                let hovered = is_hover(SURF_START, items[k].1);
+                let pressed = is_pressed(SURF_START, items[k].1);
+                if hovered || pressed {
+                    canvas.fill_rounded_rect(row.x, row.y, row.w, row.h, th().radius_sm, button_fill(hovered, pressed, false));
+                }
+                draw_role_at(
+                    canvas,
+                    row.x + p(12),
+                    row.y + (row.h - text::role_height(body)) / 2,
+                    items[k].0,
+                    body,
+                    th().color_text,
+                );
+                k += 1;
+            }
+        }
     } else if state.result_count == 0 {
-        draw_text_at(canvas, p(24), p(76), b"No results", th().font_scale_body, th().color_text_muted);
+        draw_role_at(canvas, p(24), p(76), b"No results", body, th().color_text_muted);
     } else {
         let mut i = 0usize;
         while i < state.result_count as usize && i < 9 {
@@ -2391,20 +2641,24 @@ fn draw_start(canvas: &mut Canvas) {
                 let ctrl = CTRL_RESULT_BASE + i as i32;
                 let hovered = is_hover(SURF_START, ctrl);
                 let pressed = is_pressed(SURF_START, ctrl);
-                let fill = if pressed {
-                    th().color_pressed
-                } else if hovered {
-                    th().color_hover
-                } else {
-                    th().color_list_bg
-                };
+                let fill = button_fill(hovered, pressed, false);
                 canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
-                if !hovered && !pressed {
-                    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, th().color_border);
-                }
+                stroke_subtle_rounded(canvas, rect, th().radius_sm);
                 let app_idx = state.results[i] as usize;
-                draw_icon(canvas, PINNED[app_idx].icon, rect.x + p(8), rect.y + p(8), 24, th().color_text, false);
-                draw_text_clipped(canvas, rect.x + p(40), rect.y + p(12), PINNED[app_idx].label, th().color_text, rect);
+                let icon_y = rect.y + (rect.h - p(24)) / 2;
+                draw_icon(canvas, PINNED[app_idx].icon, rect.x + p(10), icon_y, 24, th().color_text, false);
+                let ty = rect.y + (rect.h - text::role_height(body)) / 2;
+                let clip = Rect::new(rect.x + p(44), rect.y, rect.w - p(54), rect.h);
+                text::draw_role_clipped(
+                    canvas,
+                    font(),
+                    rect.x + p(44),
+                    ty,
+                    PINNED[app_idx].label,
+                    body,
+                    th().color_text,
+                    clip,
+                );
                 if start_focus == ctrl {
                     draw_focus_ring(canvas, rect, th().radius_sm);
                 }
@@ -2412,6 +2666,10 @@ fn draw_start(canvas: &mut Canvas) {
             i += 1;
         }
     }
+}
+
+fn state_bar_y() -> i64 {
+    start_surface().h - p(56)
 }
 
 // ---------------------------------------------------------------------------
@@ -2443,9 +2701,9 @@ fn qs_control_rect(ctrl: i32) -> Rect {
 }
 
 fn draw_qs(canvas: &mut Canvas) {
-    let surf = qs_surface();
-    canvas.fill_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_surface);
-    canvas.stroke_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_border);
+    // Transparent sentinel: the compositor draws the acrylic backdrop, rounded
+    // corners, edge stroke and flyout shadow behind this content.
+    canvas.clear(0xFF00_0000);
     draw_text_at(canvas, p(16), p(16), b"Quick Settings", th().font_scale_body, th().color_text);
     let s = st();
     // M4K: Settings link in the header.
@@ -2453,23 +2711,18 @@ fn draw_qs(canvas: &mut Canvas) {
         let rect = qs_settings_rect();
         let hovered = is_hover(SURF_QS, CTRL_QS_SETTINGS);
         let pressed = is_pressed(SURF_QS, CTRL_QS_SETTINGS);
-        let fill = if pressed {
-            th().color_pressed
-        } else if hovered {
-            th().color_hover
-        } else {
-            th().color_button
-        };
+        let fill = button_fill(hovered, pressed, false);
         canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
-        canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+        stroke_subtle_rounded(canvas, rect, th().radius_md);
         let text_color = if pressed { th().color_button_text } else { th().color_button_text };
         let label = b"Settings";
-        let text_w = font::text_width(font(), label, th().font_scale_body);
+        let role = text::Role::Body;
+        let text_w = text::role_width(font(), label, role);
         let tx = rect.x + (rect.w - text_w) / 2;
-        let ty = rect.y + (rect.h - font::CELL_HEIGHT * th().font_scale_body) / 2;
+        let ty = rect.y + (rect.h - text::role_height(role)) / 2;
         let old = canvas.clip();
         canvas.set_clip(rect);
-        font::draw_text(canvas, font(), tx, ty, label, th().font_scale_body, text_color);
+        text::draw_role(canvas, font(), tx, ty, label, role, text_color);
         canvas.set_clip(old);
         if s.qs_focus == CTRL_QS_SETTINGS {
             draw_focus_ring(canvas, rect, th().radius_md);
@@ -2539,7 +2792,7 @@ fn draw_qs_tile(
     } else if on {
         th().color_accent
     } else {
-        th().color_button
+        th().surface_card
     };
     let fg = if disabled {
         th().color_text_muted
@@ -2551,8 +2804,20 @@ fn draw_qs_tile(
         th().color_button_text
     };
     canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, fill);
-    if !disabled && !on && !pressed && !hovered {
-        canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+    if hovered && !disabled {
+        let strong = th().stroke_strong;
+        canvas.stroke_rounded_rect_alpha(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            th().radius_md,
+            strong.rgb,
+            strong.alpha,
+            th().stroke_width.max(1),
+        );
+    } else {
+        stroke_subtle_rounded(canvas, rect, th().radius_md);
     }
     draw_icon(canvas, icon, rect.x + p(12), rect.y + p(12), 24, fg, disabled);
     draw_text_at(canvas, rect.x + p(44), rect.y + p(12), label, th().font_scale_body, fg);
@@ -2561,8 +2826,8 @@ fn draw_qs_tile(
 
 fn draw_qs_status(canvas: &mut Canvas, index: usize, label: &[u8], status: &[u8], icon: u8) {
     let rect = qs_tile_rect(index);
-    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_list_bg);
-    canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().color_border);
+    canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_md, th().surface_card);
+    stroke_subtle_rounded(canvas, rect, th().radius_md);
     draw_icon(canvas, icon, rect.x + p(12), rect.y + p(12), 24, th().color_button_text, false);
     draw_text_at(canvas, rect.x + p(44), rect.y + p(12), label, th().font_scale_body, th().color_button_text);
     draw_text_at(canvas, rect.x + p(44), rect.y + p(32), status, th().font_scale_body, th().color_text_muted);
@@ -2607,9 +2872,9 @@ fn notif_control_rect(ctrl: i32) -> Rect {
 }
 
 fn draw_notif(canvas: &mut Canvas) {
-    let surf = notif_surface();
-    canvas.fill_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_surface);
-    canvas.stroke_rounded_rect(0, 0, surf.w, surf.h, th().radius_lg, th().color_border);
+    // Transparent sentinel: the compositor draws the acrylic backdrop, rounded
+    // corners, edge stroke and flyout shadow behind this content.
+    canvas.clear(0xFF00_0000);
     let clock = clock_now();
     let mut time = [0u8; 5];
     fmt_time(&clock, &mut time);
@@ -2668,16 +2933,10 @@ fn draw_notif(canvas: &mut Canvas) {
         let clear = notif_clear_rect();
         let hovered = is_hover(SURF_NOTIF, CTRL_NOTIF_CLEAR);
         let pressed = is_pressed(SURF_NOTIF, CTRL_NOTIF_CLEAR);
-        let fill = if pressed {
-            th().color_pressed
-        } else if hovered {
-            th().color_hover
-        } else {
-            th().color_button
-        };
+        let fill = button_fill(hovered, pressed, false);
         canvas.fill_rounded_rect(clear.x, clear.y, clear.w, clear.h, th().radius_sm, fill);
         if !hovered && !pressed {
-            canvas.stroke_rounded_rect(clear.x, clear.y, clear.w, clear.h, th().radius_sm, th().color_border);
+            stroke_subtle_rounded(canvas, clear, th().radius_sm);
         }
         draw_text_at(canvas, clear.x + p(8), clear.y + p(4), b"Clear all", th().font_scale_body, th().color_button_text);
         if s.notif_focus == CTRL_NOTIF_CLEAR {
@@ -2693,16 +2952,10 @@ fn draw_notif(canvas: &mut Canvas) {
             let ctrl = CTRL_NOTIF_ROW_BASE + idx as i32;
             let hovered = is_hover(SURF_NOTIF, ctrl);
             let pressed = is_pressed(SURF_NOTIF, ctrl);
-            let fill = if pressed {
-                th().color_pressed
-            } else if hovered {
-                th().color_hover
-            } else {
-                th().color_list_bg
-            };
+            let fill = button_fill(hovered, pressed, false);
             canvas.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, fill);
             if !hovered && !pressed {
-                canvas.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, th().radius_sm, th().color_border);
+                stroke_subtle_rounded(canvas, rect, th().radius_sm);
             }
             let n = s.notifs[idx];
             draw_text_clipped(canvas, rect.x + p(8), rect.y + p(4), &n.title[..n.title_len as usize], th().color_text, rect);
@@ -2789,10 +3042,21 @@ fn taskbar_hit(lx: i64, ly: i64) -> i32 {
 
 fn start_hit(lx: i64, ly: i64) -> i32 {
     let s = st();
+    if s.power_menu {
+        if start_power_item_rect(0).contains(lx, ly) {
+            return CTRL_START_SHUTDOWN;
+        }
+        if start_power_item_rect(1).contains(lx, ly) {
+            return CTRL_START_RESTART;
+        }
+        if !start_power_rect().contains(lx, ly) {
+            return -1;
+        }
+    }
     if s.query_len > 0 {
-        if lx >= p(20) && lx < p(540) && ly >= p(64) && ly < p(64) + 5 * p(44) {
-            let v = ((ly - p(64)) / p(44)) as usize;
-            if (ly - p(64)) % p(44) < p(40) {
+        if lx >= p(20) && lx < p(620) && ly >= p(68) && ly < p(68) + 5 * p(42) {
+            let v = ((ly - p(68)) / p(42)) as usize;
+            if (ly - p(68)) % p(42) < p(38) {
                 let idx = s.start_scroll as usize + v;
                 if idx < s.result_count as usize {
                     return CTRL_RESULT_BASE + idx as i32;
@@ -2809,11 +3073,14 @@ fn start_hit(lx: i64, ly: i64) -> i32 {
         i += 1;
     }
     i = 0;
-    while i < s.recent_count as usize && i < 3 {
+    while i < s.disk_recent_count as usize && i < 3 {
         if start_recent_rect(i).contains(lx, ly) {
             return CTRL_RECENT_BASE + i as i32;
         }
         i += 1;
+    }
+    if start_power_rect().contains(lx, ly) {
+        return CTRL_START_POWER;
     }
     -1
 }
@@ -2897,6 +3164,7 @@ fn change_hover(surface_id: u8, ctrl: i32) {
         s.hover_id = ctrl;
         s.hover_surf = if ctrl >= 0 { surface_id } else { 0 };
     }
+    mark_hover_motion();
     let old_valid = old_id >= 0;
     let new_valid = ctrl >= 0;
     if old_valid && new_valid && old_surf == surface_id {
@@ -2959,6 +3227,7 @@ fn on_pointer_down(surface_id: u8, lx: i64, ly: i64) {
         s.pressed_id = ctrl;
         s.pressed_surf = surface_id;
     }
+    mark_hover_motion();
     redraw_and_update_control(surface_id, ctrl);
 }
 
@@ -2975,6 +3244,7 @@ fn on_pointer_up(surface_id: u8, lx: i64, ly: i64) {
         s.pressed_id = -1;
         s.pressed_surf = 0;
     }
+    mark_hover_motion();
     let released = hit_control(surface_id, lx, ly);
     redraw_surface(pressed_surf);
     let _ = send_update_rect(pressed_surf, surface_control_rect(pressed_surf, pressed_id));
@@ -3189,6 +3459,7 @@ fn add_shell_child(pid: u64) {
     }
 }
 
+#[inline(never)]
 fn handle_reap(pid: u64) {
     let s = st();
     let mut index = None;
@@ -3390,6 +3661,7 @@ fn toggle_group(owner: u64) {
 // State transitions and logs
 // ---------------------------------------------------------------------------
 
+#[inline(never)]
 fn close_current(reason: &[u8]) {
     hide_tooltip(b"panel");
     let open = st().open;
@@ -3444,7 +3716,10 @@ fn open_start(trigger: &[u8]) {
     s.hover_surf = 0;
     s.pressed_id = -1;
     s.pressed_surf = 0;
+    s.power_menu = false;
+    scan_disk_recent();
     compute_results();
+    mark_hover_motion();
     redraw_surface(SURF_START);
     let _ = send_show(SURF_START, true);
     let surf = start_surface();
@@ -3452,6 +3727,7 @@ fn open_start(trigger: &[u8]) {
     redraw_surface(SURF_TASKBAR);
     let _ = send_update_rect(SURF_TASKBAR, taskbar_control_rect(CTRL_TASKBAR_START));
     log_start_open(trigger);
+    log_start_recent();
 }
 
 fn open_panel(which: u8, trigger: &[u8]) {
@@ -3468,6 +3744,7 @@ fn open_panel(which: u8, trigger: &[u8]) {
     s.pressed_surf = 0;
     if which == OPEN_QS {
         s.qs_focus = CTRL_QS_DND;
+        mark_hover_motion();
         redraw_surface(SURF_QS);
         let _ = send_show(SURF_QS, true);
         let surf = qs_surface();
@@ -3496,15 +3773,36 @@ fn activate_start_control(ctrl: i32) {
         set_start_focus(FOCUS_SEARCH);
         return;
     }
+    if ctrl == CTRL_START_POWER {
+        s.power_menu = !s.power_menu;
+        redraw_surface(SURF_START);
+        let surf = start_surface();
+        let _ = send_update_rect(SURF_START, Rect::new(0, p(300), surf.w, surf.h - p(300)));
+        return;
+    }
+    if ctrl == CTRL_START_SHUTDOWN || ctrl == CTRL_START_RESTART {
+        log_begin();
+        put(b"power action=");
+        put(if ctrl == CTRL_START_SHUTDOWN { b"shutdown" } else { b"restart" });
+        put(b" via=syscall-35\r\n");
+        let mode = if ctrl == CTRL_START_SHUTDOWN { 1 } else { 2 };
+        let _ = sys::shutdown(mode);
+        return;
+    }
+    if ctrl >= CTRL_RECENT_BASE && ctrl < CTRL_RECENT_BASE + 3 {
+        let idx = (ctrl - CTRL_RECENT_BASE) as usize;
+        if idx >= s.disk_recent_count as usize {
+            return;
+        }
+        if st().open != OPEN_START {
+            return;
+        }
+        close_current(b"launch");
+        launch_pinned(0, false);
+        return;
+    }
     let pin_index = if ctrl >= CTRL_PINNED_BASE && ctrl < CTRL_PINNED_BASE + PIN_COUNT as i32 {
         Some((ctrl - CTRL_PINNED_BASE) as usize)
-    } else if ctrl >= CTRL_RECENT_BASE && ctrl < CTRL_RECENT_BASE + 3 {
-        let idx = (ctrl - CTRL_RECENT_BASE) as usize;
-        if idx < s.recent_count as usize {
-            Some(s.recent[idx] as usize)
-        } else {
-            None
-        }
     } else if ctrl >= CTRL_RESULT_BASE && ctrl < CTRL_RESULT_BASE + 9 {
         let idx = (ctrl - CTRL_RESULT_BASE) as usize;
         if idx < s.result_count as usize {
@@ -3523,6 +3821,54 @@ fn activate_start_control(ctrl: i32) {
     }
     close_current(b"launch");
     launch_pinned(pin, true);
+}
+
+fn scan_disk_recent() {
+    let s = st();
+    s.disk_recent = [DiskRecent::EMPTY; 3];
+    s.disk_recent_count = 0;
+    let dirs: [&[u8]; 2] = [b"/disk", b"/disk/docs"];
+    let mut d = 0usize;
+    while d < 2 && (s.disk_recent_count as usize) < 3 {
+        let fd = sys::open_flags(dirs[d], sys::O_READ | sys::O_DIRECTORY);
+        if fd >= 0 {
+            let mut idx = 0u64;
+            while idx < 32 && (s.disk_recent_count as usize) < 3 {
+                let mut buf = [0u8; 64];
+                let n = sys::readdir_fd(fd as u64, idx, &mut buf);
+                idx += 1;
+                if n <= 0 {
+                    break;
+                }
+                let name = &buf[..n as usize];
+                if name == b"." || name == b".." || name[0] == b'$' {
+                    continue;
+                }
+                let mut path = [0u8; 96];
+                let dn = dirs[d].len();
+                if dn + 1 + name.len() >= 96 {
+                    continue;
+                }
+                path[..dn].copy_from_slice(dirs[d]);
+                path[dn] = b'/';
+                path[dn + 1..dn + 1 + name.len()].copy_from_slice(name);
+                let mut stat = sys::VfsStat::ZERO;
+                if sys::stat(&path[..dn + 1 + name.len()], &mut stat) != 0 || stat.kind == 2 {
+                    continue;
+                }
+                let count = s.disk_recent_count as usize;
+                let mut item = DiskRecent::EMPTY;
+                let copy = name.len().min(32);
+                item.name[..copy].copy_from_slice(&name[..copy]);
+                item.name_len = copy as u8;
+                item.modified = stat.modified_dos as u32;
+                s.disk_recent[count] = item;
+                s.disk_recent_count = (count + 1) as u8;
+            }
+            let _ = sys::close(fd as u64);
+        }
+        d += 1;
+    }
 }
 
 fn activate_control(surface_id: u8, ctrl: i32) {
@@ -3610,6 +3956,7 @@ fn activate_control(surface_id: u8, ctrl: i32) {
     }
 }
 
+#[inline(never)]
 fn handle_shell_command(command: u64) {
     let open = st().open;
     if command == 1 {
@@ -4003,6 +4350,7 @@ fn handle_key(code: u32, mods: u32) {
     }
 }
 
+#[inline(never)]
 fn handle_input(message: &sys::Message) {
     let kind = (message.arg0 & 0xffff_ffff) as u32;
     let mods = (message.arg0 >> 32) as u32;
@@ -4054,6 +4402,15 @@ fn handle_input(message: &sys::Message) {
 // ---------------------------------------------------------------------------
 // Window metadata
 // ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn install_theme(index: u64, accent: usize) {
+    let mut resolved = theme::resolved(index, accent);
+    resolved = resolved.scaled(scale::percent());
+    // SAFETY: single-threaded shell process.
+    let reduced = unsafe { *core::ptr::addr_of!(REDUCED_MOTION) };
+    *th_mut() = resolved.with_reduced_motion(reduced);
+}
 
 fn apply_meta_snapshot() {
     let s = st();
@@ -4200,6 +4557,7 @@ fn apply_meta_snapshot() {
     let _ = send_update_rect(SURF_TASKBAR, Rect::new(0, 0, surf.w, surf.h));
 }
 
+#[inline(never)]
 fn handle_state_message(message: &sys::Message) {
     let arg0 = message.arg0;
     let count = ((arg0 >> 48) & 0xff) as u8;
@@ -4260,6 +4618,7 @@ fn handle_state_message(message: &sys::Message) {
     }
 }
 
+#[inline(never)]
 fn handle_notify_message(message: &sys::Message) {
     let lengths = message.arg0;
     let title_len = (lengths & 0xff) as usize;
@@ -4317,8 +4676,9 @@ fn handle_notify_message(message: &sys::Message) {
     add_notif(&title[..tl], &body[..bl]);
 }
 
+#[inline(never)]
 fn apply_theme(index: u64, accent: usize, _wallpaper_mode: u64, _wallpaper_colour: u32) {
-    *th_mut() = theme::resolved(index, accent).scaled(scale::percent());
+    install_theme(index, accent);
     // SAFETY: single-threaded shell process.
     unsafe {
         *core::ptr::addr_of_mut!(SHELL_THEME_INDEX) = index;
@@ -4357,6 +4717,19 @@ fn handle_message(message: &sys::Message) {
             }
         }
         sys::MSG_SHELL_COMMAND => handle_shell_command(message.arg0),
+        sys::MSG_FONT => {
+            if let Some(info) = ui_font_loader::on_message(message) {
+                log_shell_ui_font(info);
+                redraw_all_surfaces();
+                log_metrics();
+            }
+        }
+        sys::MSG_ICONS => {
+            if let Some(info) = icon_loader::on_message(message) {
+                icon_loader::log(info, put);
+                redraw_all_surfaces();
+            }
+        }
         sys::MSG_THEME => apply_theme(
             message.arg0,
             message.arg1 as usize,
@@ -4429,7 +4802,7 @@ fn create_surface(surface_id: u8, x: i64, y: i64, w: i64, h: i64, flags: u32) ->
 #[no_mangle]
 pub extern "C" fn user_main(_case: u64) -> ! {
     *font_mut() = font::embedded_font();
-    *shell_icons_mut() = icons::embedded();
+    icons::reset_embedded();
     log_icons();
     {
         let s = st();
@@ -4458,9 +4831,14 @@ pub extern "C" fn user_main(_case: u64) -> ! {
                         theme: packed & 0xFF,
                         accent: ((packed >> 8) & 0xFF) as usize,
                         wallpaper: message.arg4 as u32,
+                        reduced_motion: (packed >> 24) & 1 != 0,
                     };
                     settings_core::log_source(put, b"shell", (packed >> 16) & 1 != 0, &loaded);
-                    *th_mut() = loaded.resolved_theme().scaled(scale::percent());
+                    // SAFETY: single-threaded shell process.
+                    unsafe {
+                        *core::ptr::addr_of_mut!(REDUCED_MOTION) = loaded.reduced_motion;
+                    }
+                    install_theme(loaded.theme, loaded.accent);
                     // SAFETY: single-threaded shell process.
                     unsafe {
                         *core::ptr::addr_of_mut!(SHELL_THEME_INDEX) = loaded.theme;
@@ -4477,6 +4855,7 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     // M4L-3: read the network state before the taskbar is first drawn so the
     // tray icon and Quick Settings tile show the right state immediately.
     refresh_network(true, false);
+    scan_disk_recent();
 
     // Taskbar: visible frameless shell surface.
     let taskbar_w = screen_w;
@@ -4493,8 +4872,8 @@ pub extern "C" fn user_main(_case: u64) -> ! {
     }
 
     // Flyouts: hidden frameless shell surfaces with rounded compositor clip.
-    let start_w = p(560).min(screen_w - p(16));
-    let start_h = p(348);
+    let start_w = p(START_W).min(screen_w - p(16));
+    let start_h = p(START_H).min(screen_h - p(48) - p(12));
     let start_x = (screen_w - start_w) / 2;
     let start_y = screen_h - p(56) - start_h;
     if !create_surface(
@@ -4546,7 +4925,7 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         tip_y,
         tip_w,
         tip_h,
-        sys::MSG_FLAG_SHELL | sys::MSG_FLAG_INITIAL_HIDDEN,
+        sys::MSG_FLAG_SHELL | sys::MSG_FLAG_SHELL_FLYOUT | sys::MSG_FLAG_INITIAL_HIDDEN,
     ) {
         sys::exit(2);
     }
@@ -4575,6 +4954,28 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         if !st().idle_logged {
             st().idle_logged = true;
             log_idle();
+        }
+        if hover_motion_active() {
+            // M4V-2 hover/press transition: 60 Hz frames paced on clock_ns and
+            // wait_event_ns. Channel messages still wake the shell at once.
+            let mut message = sys::Message::EMPTY;
+            let deadline = sys::clock_ns().saturating_add(motion::FRAME_NS);
+            let mask = sys::wait_event_ns(Some(&mut message), &[], deadline);
+            if mask < 0 {
+                sys::exit(4);
+            }
+            if mask & 1 != 0 {
+                handle_message(&message);
+            } else {
+                let s = st();
+                let surf = s.hover_surf;
+                let ctrl = s.hover_id;
+                if surf != 0 && ctrl >= 0 {
+                    redraw_surface(surf);
+                    let _ = send_update_rect(surf, surface_control_rect(surf, ctrl));
+                }
+            }
+            continue;
         }
         let mut wait = ticks_until_next_minute();
         if st().net_watch && (wait == 0 || wait > NET_RETRY_TICKS) {

@@ -1,7 +1,8 @@
 # Forgeframe typography
 
-Status: console bitmap font implemented; vector font plans are planned for
-M4D and later. This document adds no GUI code.
+Status: console bitmap font implemented; Forgeframe Sans UI atlases
+(FFFONT2, M4V-1) implemented from Inter 4.1; vector outline redesign plans
+remain for M4D and later.
 
 ## Family
 
@@ -13,8 +14,10 @@ Forgeframe uses one type family across the system:
 - **Forgeframe Mono** only for the planned vector CLI and terminal font, a
   custom Iosevka build planned for M4D. Do not use this name for the bitmap
   face.
-- **Forgeframe Sans** for the GUI shell, apps and UI controls. It is a
-  derivative of an OFL-licensed base, planned for M4D or later.
+- **Forgeframe Sans** for the GUI shell, apps and UI controls: a proportional
+  UI face built from the OFL-licensed Inter 4.1 base (no Reserved Font Name),
+  rasterised at build time into FFFONT2 coverage atlases (M4V-1). The
+  console face stays the Terminal font and the UI fallback.
 
 All Forgeframe fonts are licensed **SIL Open Font License 1.1 (OFL-1.1)** with
 Reserved Font Name **"Forgeframe"** (`fonts/OFL.txt`). The font licence is separate from
@@ -269,6 +272,200 @@ from either font would need explicit maintainer approval, the upstream
 notice/licence and a new name (Forgeframe's OFL-1.1 RFN "Forgeframe" also
 forbids reusing that name on modified versions).
 
+## Forgeframe Sans UI font (FFFONT2, implemented M4V-1)
+
+The M4V-1 UI font uses the approved base **Inter 4.1** (Regular 400 and
+SemiBold 600). Inter is copyright (c) 2016 The Inter Project Authors
+(<https://github.com/rsms/inter>) under **OFL-1.1 with no Reserved Font
+Name**. The unmodified upstream TTF sources and full licence are pinned in
+`fonts/ui/Inter-Regular.ttf`, `fonts/ui/Inter-SemiBold.ttf` and
+`fonts/ui/Inter-LICENSE.txt`; hashes are recorded in
+[`dependencies.md`](dependencies.md). No Microsoft font is used, and the
+console bitmap face remains the Terminal font (Terminal does not load the UI
+font). The later Forgeframe Sans outline redesign list below remains a
+future task; the M4V-1 system name for the compiled UI atlases is Forgeframe
+Sans and credits the Inter source.
+
+### Format FFFONT2
+
+`scripts/ui_font_asset.py` uses host-only Pillow 12.3.0 and fonttools 4.66.0
+(approved build tools, nothing runs in Forgeframe) to rasterise Inter into one
+compact blob, `build/generated/ui_font.fffont` (2,091,999 bytes, sha256
+`a009ef89ec5ad3848cfb93a10045448ed88ae88908d99dee3812327c5df8708a`), staged
+at `/disk/system/fonts/forgeframe-sans.fffont`. All integers are
+little-endian:
+
+- 64-byte file header: magic `"FFFONT2 "`, version 2, flags 0, header bytes
+  64, atlas count (28), glyph count (192), fallback index, style count (2),
+  size count (14), total bytes, code/style/size/atlas table offsets and
+  lengths.
+- Code table: 192 sorted u32 code points � printable ASCII `0x20..0x7E`,
+  Latin-1 `0xA0..0xFF` and `U+FFFD`. Inter 4.1 lacks `U+00AD` and `U+FFFD`;
+  the generator emits `U+00AD` as a blank glyph with zero advance and aliases
+  `U+FFFD` to `?`.
+- Style table: weight u16 (400, 600), flags u16, reserved u32. Size table:
+  u16 physical pixel size. Atlas table: atlas offset, byte length, reserved.
+  Atlases are size-major (`size_index * style_count + style`).
+- 28 atlases for 14 physical sizes (`12, 14, 15, 18, 20, 21, 24, 25, 28, 30,
+  35, 40, 42, 56` px, covering the type ramp at 100/125/150/200 percent) and
+  two styles. Each atlas starts with a 40-byte `ATL2` header (ascent, descent,
+  line height, pixel size, table offsets/lengths, weight class), then 192
+  16-byte glyph descriptors (`<IHhhBBI`: data offset relative to the atlas,
+  advance in quarter-pixels, x/y offset from baseline, width, height, reserved)
+  and tight 8-bit coverage pixels (row-major, one byte per pixel), followed by
+  sorted 6-byte kerning entries (`<HHh`: left index, right index, delta in
+  quarter-pixels; 51,192 pairs from the Inter GPOS table, after keeping only pairs where both glyphs are in the shipped 192-glyph set and |delta| is at least 4 quarter-pixels (1 physical pixel) at that size).
+
+### Untrusted parsing and fallback
+
+`user/src/ui/ui_font.rs` parses the blob as untrusted input in user space:
+every offset, count, sorted order, descriptor bound, pixel rectangle,
+kerning index and atlas overlap is checked before use. Stable failure reasons
+are `font2-truncated`, `font2-bad-magic`, `font2-bad-version`,
+`font2-bad-header`, `font2-bad-total`, `font2-bad-count`, `font2-bad-table`,
+`font2-bad-codes`, `font2-bad-styles`, `font2-bad-sizes`, `font2-bad-atlas`,
+`font2-bad-glyph`, `font2-bad-kerning` and `font2-overlap`. The 25 malformed
+fixtures in `fonts/ui/fixtures/` (manifest `manifest.txt`) cover each check;
+`scripts/ui_font_check.py` independently decodes the blob in Python, compiles
+and runs `scripts/ui_font_parser_harness.rs` against the valid blob and every
+fixture, and checks `fonts/ui/specimen.png`.
+
+`user/src/ui/ui_font_loader.rs` loads the font at app startup (File Manager is
+the first app to call `ui_font_loader::init()`): it stats the file, rejects
+empty or over-3 MiB files, reads it into anonymous pages from `sys::map_anon` in 4 KiB chunks
+(the kernel VFS read limit; a static 2.5 MiB buffer would exceed the 512 KiB
+user image limit), parses, and unmaps on failure. If `map_anon` is unavailable it falls back to the
+console font with reason `ui-font-map-failed`. It
+logs `FORGEFRAME: m4e files ui-font path=... status=ok reason=ok
+source=map-anon bytes=2091999 atlases=28 glyphs=192 pages=511 load-us=...`; on a missing or invalid
+file it records `status=fallback reason=<reason> source=console-font pages=0 load-us=...` and all
+text draws through `ui::text` use Forgeframe Console. Other apps still draw
+with the console font through `ui::text` fallback paths and will adopt the UI
+font when they load it in Part C. Terminal deliberately never loads it.
+
+### Rendering and specimen
+
+`ui::text` selects the atlas for the active display percentage and type role
+(Caption 12, Body 14, Body Strong 14 SemiBold, Subtitle 20, Title 28 logical
+px), using physical sizes `px(size)`. Glyph coverage is blended through a
+gamma-corrected table (`gamma = 2.0`, 256-entry encode/decode lookup) with no
+subpixel RGB colour. Advance and kerning units are quarter-pixels and widths
+are integer. Line height is the atlas ascent plus descent (15/18/25/35 px at
+100 percent). `fonts/ui/specimen.png` renders every physical size, both
+weights, in light and dark panels; `fonts/ui/files-before-after.png` compares
+Files with the console font and with the FFFONT2 UI font. The user stack is
+4 KiB, so the `ui::text` wrappers are inlined on the console fast path and
+the parser keeps large tables in the mapped blob, re-reads earlier atlas
+directory entries instead of using stack arrays, and the loader and parser are
+kept out of app main stack frames (`#[inline(never)]`). The loader reads the
+file in 4 KiB chunks, matching the kernel VFS read limit.
+
+### Shared read-only font memory (M4V-1)
+
+The compositor owns one shared-memory object with the active display scale's
+FFFONT2 atlases and passes its handle to every app at window creation. Apps
+map it read-only with `shm_map_flags(handle, SHM_MAP_FLAG_READ_ONLY)`, parse
+the bytes with the existing untrusted parser and draw UI text from the same
+physical frames. No app makes a private copy.
+
+- **Per-scale assets.** `scripts/ui_font_asset.py` emits four scale-specific
+  FFFONT2 files beside the full blob, each with `size_count=4`,
+  `atlas_count=8`, 960 bytes of common header/tables and 192 glyphs:
+
+  | Display scale | Physical sizes (px) | FFFONT2 bytes | Pages | Staged path |
+  | --- | --- | ---: | ---: | --- |
+  | 100% | 12, 14, 20, 28 | 307,975 | 76 | `/disk/system/fonts/forgeframe-sans-100.fffont` |
+  | 125% | 15, 18, 25, 35 | 432,608 | 106 | `/disk/system/fonts/forgeframe-sans-125.fffont` |
+  | 150% | 18, 21, 30, 42 | 591,259 | 145 | `/disk/system/fonts/forgeframe-sans-150.fffont` |
+  | 200% | 24, 28, 40, 56 | 976,408 | 239 | `/disk/system/fonts/forgeframe-sans-200.fffont` |
+
+  `build/generated/ui_font-scales.txt` records each file's size, pages,
+  atlases, glyphs, sizes and sha256. The full 2,091,999-byte (511-page) blob is
+  still generated for fixtures, the manifest and the specimen.
+- **Compositor load.** At startup, and after a settings change whose scale
+  needs other atlases, the compositor selects
+  `forgeframe-sans-<scale>.fffont`, checks its size, creates one shared
+  object, fills it through the writable `shm_map`, validates it with the
+  untrusted parser and unmaps the writable mapping. The compositor then
+  seals the object with `shm_seal_ro(handle)` (syscall 47) before the first
+  handle pass, so a writable `shm_map` of the font handle is refused with
+  `-3` while read-only maps still work. The handle stays in the
+  compositor's handle table and the log records
+  `status=ok source=shm ... shm-handle=<n> seal=ok writable-map=unmapped
+  load-us=<us>`. If the seal fails, the compositor closes the handle and
+  falls back with `reason=ui-font-seal-failed`.
+- **Handle pass.** After the window-create ACK, the compositor sends
+  `MSG_FONT` (message kind `0x8011`) to the window owner with
+  `MSG_FLAG_PASS_HANDLE` and the font handle; the kernel translates the
+  handle into the app's handle table. `arg0` is the display scale percent,
+  `arg1` the font generation, `arg2` the fallback reason code (0 = ok),
+  `arg3` the bytes and `arg4` the pages. With no valid font the message has no
+  pass flag and no handle, so the app logs the fallback immediately. Each
+  window create gets a message; an app that already mapped the same
+  generation keeps its first mapping and closes the extra handle.
+- **Current scale only.** At 100/125/150/200 percent an app uses only the
+  four physical sizes of the active scale, so the 100% set is not needed at
+  higher scales. Fallback uses the embedded console font, not the 100%
+  atlases.
+- **App side.** `ui_font_loader::on_message` maps the handle read-only,
+  checks the size, parses it with `UiFont::parse` and installs the font for
+  `ui::text`. Files, Editor, Settings and the shell log
+  `ui-font path=... scale=<n> status=ok reason=ok source=shm-ro bytes=<n>
+  atlases=8 glyphs=192 pages=<n> load-us=<us>`. A second font generation
+  replaces the mapping: parse the new object, install it, unmap and close the
+  old mapping and handle. Terminal keeps Forgeframe Console and ignores the
+  font message.
+- **Scale and theme changes.** A theme or accent change does not change the
+  atlas set; the compositor logs `ui-font reuse ... reason=atlases-unchanged`
+  and keeps the object. If a scale change needs other atlases, the compositor
+  builds a new object, broadcasts `MSG_FONT` to every live window owner, then
+  closes its old handle. Apps release their old handle and mapping after they
+  install the new one; the old object's frames are freed when its last
+  reference is gone.
+- **Fallback.** If the scale file is missing, too large, unreadable or
+  invalid, the compositor logs `status=fallback reason=<ui-font-missing |
+  ui-font-bad-size | ui-font-open-failed | ui-font-create-failed |
+  ui-font-map-failed | ui-font-read-failed | font2-... | ui-font-unmap-failed |
+  ui-font-seal-failed>
+  ... source=console-font ... seal=none`. Apps receive a no-handle message and
+  log `status=fallback reason=<the same reason or ui-font-invalid>
+  source=console-font`; a failed map or parse also falls back with
+  `ui-font-map-failed` / the parser reason. All text then uses the console
+  font.
+- **Memory.** With the shell, Files, Editor, Settings and Terminal open at
+  100%, the font data is one shared object of 76 pages (311,296 bytes
+  allocated; 307,975 bytes of file content). Shell, Files, Editor and Settings
+  each map that same object read-only, adding address space but no physical
+  font frames; Terminal uses the console font and adds none. The old
+  per-process loader mapped a private 511-page copy (2,093,056 bytes) per app
+  (8,372,224 bytes for those four apps). The kernel logs `m4a shm map ...
+  pages=76 object=<same> perm=ro` for each mapper and `m4v anon map` is no
+  longer used for fonts.
+- **Probe gate.** The M4V1 gate runs `m4v1-probe` from Terminal (Terminal
+  resolves it under `/disk/bin`). The probe creates a window, receives
+  `MSG_FONT`, maps the shared object read-only and draws `bin docs system`
+  with `ui::text`, the same text the Files window draws from that object.
+  The gate checks that both windows show anti-aliased text from the same
+  shared object. After a click and key in its window, the probe writes one
+  byte into its mapping. The kernel faults it with `reason=user-write-denied`
+  and kills only the probe; the compositor removes its window (`peer-gone`)
+  and Terminal still runs the next command. The gate also checks that shell,
+  Files, Editor and Settings map the same shared object read-only, and that
+  missing and corrupted scale files fall back to the console font.
+
+A read-only file mapping was considered instead of shared memory: sharing the
+font file pages directly needs a file-backed page cache for `/disk` FAT32
+files, keyed by file identity with invalidation on writes or deletes. The
+shared-memory route uses the existing shared objects, handle pass, read-only
+mapping and process cleanup, and every UI app already has a compositor
+channel.
+
+For reference, one physical size with both styles plus the full blob's
+1,240-byte common tables measures 36,941 bytes at 12 px, 47,877 at 14 px,
+50,223 at 15 px, 68,096 at 18 px, 79,122 at 20 px, 87,219 at 21 px, 106,484 at
+24 px, 115,326 at 25 px, 148,035 at 28 px, 163,204 at 30 px, 202,963 at 35 px,
+255,930 at 40 px, 276,740 at 42 px and 469,959 at 56 px.
+
 ## Forgeframe Mono vector plan (M4D)
 
 Base: **Iosevka** by Renzhi Li (Belleve Invis), <https://github.com/be5invis/Iosevka>.
@@ -371,6 +568,7 @@ redesigned glyphs do not look isolated. Keep the result under `fonts/OFL.txt`
 - Fonts and font sources in `fonts/`: **OFL-1.1 with Reserved Font Name
   "Forgeframe"** (`fonts/OFL.txt`). Do not use the reserved name for modified
   versions unless written permission is granted.
-- Upstream base copyright notices stay with the derivative files when the
-  vector fonts are added (Iosevka for Forgeframe Mono; Inter for Forgeframe
-  Sans). `docs/dependencies.md` records them.
+- Upstream base copyright notices stay with the derivative files (Iosevka
+  for the planned Forgeframe Mono; Inter 4.1 for the implemented Forgeframe
+  Sans UI atlases; see `fonts/ui/Inter-LICENSE.txt`). `docs/dependencies.md`
+  records versions, hashes and licences.

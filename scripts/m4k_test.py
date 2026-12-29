@@ -51,21 +51,36 @@ FAT32_CHECK = os.path.join(HERE, "fat32_check.py")
 STAGE_DIR = evidence.staging_dir("m4k-disk")
 W, H = 1280, 800
 
-DARK_BG = (0x1B, 0x24, 0x30)
-LIGHT_BG = (0xF3, 0xF5, 0xF8)
+# M4V-1D Settings draws a rounded surface_card panel over color_bg.
+DARK_BG = (0x24, 0x30, 0x3F)
+LIGHT_BG = (0xFF, 0xFF, 0xFF)
 TEXT_DARK = (0xE8, 0xEB, 0xF1)
 TEXT_LIGHT = (0x1B, 0x24, 0x30)
 ACCENT_BLUE = (0x4C, 0x9A, 0xFF)
 ORANGE = (0xFF, 0x8A, 0x3D)
 SOLID0 = (0x24, 0x50, 0x6E)
-WALL_DARK = (19, 28, 38)
-WALL_LIGHT = (227, 235, 245)
+# M4V-1D calm native wallpaper at (800,700) on 1280x800, below the
+# 768x451 Settings window (256,150..1024,637) and above the taskbar.
+WALL_POINT = (800, 700)
+WALL_DARK = (28, 47, 71)
+WALL_LIGHT = (213, 226, 241)
 WALL_HC = (0, 0, 0)
 
-WIN_X, WIN_Y = 660, 40
-CX = WIN_X + 2
-CY = WIN_Y + 2 + 32
-SETTINGS_CLOSE = (WIN_X + 604 - 18, WIN_Y + 18)
+# M4V-1D: Settings opens at 60% of the work area, centred (768x451 at
+# 256,150 on 1280x800 100%). Its 600x480 logical content is centred inside.
+WIN_X, WIN_Y = 256, 150
+WIN_W, WIN_H = 768, 451
+CONTENT_OX = max((WIN_W - 600) // 2, 0)
+CONTENT_OY = max((WIN_H - 480) // 2, 0)
+CX = WIN_X + 2 + CONTENT_OX
+CY = WIN_Y + 2 + 32 + CONTENT_OY
+SETTINGS_CLOSE = (WIN_X + WIN_W + 4 - 18, WIN_Y + 18)
+# Files opens in the same slot after Settings closes.
+FILES_X, FILES_Y = 256, 150
+FILES_W, FILES_H = 768, 451
+FILES_OX = FILES_X + 2
+FILES_OY = FILES_Y + 2 + 32
+FILES_CLOSE = (FILES_X + FILES_W + 4 - 18, FILES_Y + 18)
 
 FINAL_CFG = b"theme=light\naccent=#ff8a3d\nwallpaper=#24506e\n"
 FINAL_CFG_HASH = hashlib.sha256(FINAL_CFG).hexdigest()
@@ -87,7 +102,7 @@ THEME_LIGHT = ctl(230, 58)
 THEME_HC = ctl(340, 58)
 WP_DEFAULT = ctl(140, 162)
 SETTINGS_BG_POINT = ctl(560, 224)
-FOCUS_BORDER = (WIN_X + 1, WIN_Y + 250)
+FOCUS_BORDER = (WIN_X, WIN_Y + 250)
 
 
 def accent_pt(index: int) -> tuple[int, int]:
@@ -201,7 +216,7 @@ def find_pid(log: str, pattern: str) -> int:
 
 def wait_warning_region(checks: m4a.Checks, pixels: bytes, theme_name: str) -> None:
     color = TEXT_DARK if theme_name == "dark" else TEXT_LIGHT
-    region = (CX + 16, CY + 444, 460, 16)
+    region = (CX + 16, CY + 420, 460, 16)
     count = m4c.count_region(pixels, W, region, color)
     checks.ok(count > 30, f"read-only warning line draws text pixels (got {count})")
 
@@ -257,7 +272,9 @@ def main_flow(
     qs_x, qs_y = m4c.qs_geom(W, H)
     pin_files = (g["pin0"][0] + 20, g["pin0"][1] + 20)
     pin_settings = (g["pin2"][0] + 20, g["pin2"][1] + 20)
-    start_mark = (g["start"][0] + 16, g["start"][1] + 15)
+    # M4V-1D Start mark follows the active accent (brand-orange when orange,
+    # color_text white in high contrast) at local (22,22).
+    start_mark = (g["start"][0] + 22, g["start"][1] + 22)
     try:
         m4i.must_wait(driver, "FORGEFRAME: m4c shell ready pid=", 100.0)
         m4i.must_wait(driver, "FORGEFRAME: m4k compositor settings source=defaults", 10.0)
@@ -269,7 +286,7 @@ def main_flow(
         offset = m4i.mark(driver)
         m4i.click_c(driver, g["start"][0] + 20, g["start"][1] + 20)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-open trigger=button", 10.0)
-        m4i.click_c(driver, sx + 500, sy + 126)
+        m4i.click_c(driver, sx + 420 + 96, sy + 172 + 40)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Settings result=ok", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings ready pid=", 15.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-close reason=launch", 10.0)
@@ -298,11 +315,11 @@ def main_flow(
         time.sleep(0.15)
         png, pixels = capture(driver, "m4k-settings-dark", image)
         shots["settings-dark"] = png
-        expect_px(checks, pixels, "dark wallpaper", (800, 600), WALL_DARK)
+        expect_px(checks, pixels, "dark wallpaper", WALL_POINT, WALL_DARK)
         expect_px(checks, pixels, "dark Settings background", SETTINGS_BG_POINT, DARK_BG)
         expect_px(checks, pixels, "dark Settings focused border", FOCUS_BORDER, ACCENT_BLUE)
         expect_px(checks, pixels, "dark primary Dark button", primary_pt("dark"), ACCENT_BLUE)
-        expect_px(checks, pixels, "dark Start mark accent tint", start_mark, ACCENT_BLUE)
+        expect_px(checks, pixels, "dark Start mark accent dot", start_mark, ACCENT_BLUE)
 
         # Light theme.
         offset = m4i.mark(driver)
@@ -318,11 +335,11 @@ def main_flow(
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-settings-light", image)
         shots["settings-light"] = png
-        expect_px(checks, pixels, "light wallpaper", (800, 600), WALL_LIGHT)
+        expect_px(checks, pixels, "light wallpaper", WALL_POINT, WALL_LIGHT)
         expect_px(checks, pixels, "light Settings background", SETTINGS_BG_POINT, LIGHT_BG)
         expect_px(checks, pixels, "light Settings focused border", FOCUS_BORDER, ACCENT_BLUE)
         expect_px(checks, pixels, "light primary Light button", primary_pt("light"), ACCENT_BLUE)
-        expect_px(checks, pixels, "light Start mark accent tint", start_mark, ACCENT_BLUE)
+        expect_px(checks, pixels, "light Start mark accent dot", start_mark, ACCENT_BLUE)
 
         # High contrast ignores the accent.
         offset = m4i.mark(driver)
@@ -337,9 +354,9 @@ def main_flow(
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-settings-high-contrast", image)
         shots["settings-high-contrast"] = png
-        expect_px(checks, pixels, "high-contrast wallpaper", (800, 600), WALL_HC)
+        expect_px(checks, pixels, "high-contrast wallpaper", WALL_POINT, WALL_HC)
         expect_px(checks, pixels, "high-contrast Settings background", SETTINGS_BG_POINT, (0, 0, 0))
-        expect_px(checks, pixels, "high-contrast focused border", FOCUS_BORDER, ACCENT_BLUE)
+        expect_px(checks, pixels, "high-contrast focused border", FOCUS_BORDER, (0xFF, 0xFF, 0xFF))
         expect_px(checks, pixels, "high-contrast primary button", primary_pt("high-contrast"), ACCENT_BLUE)
         expect_px(checks, pixels, "high-contrast Start mark uses color_text", start_mark, (0xFF, 0xFF, 0xFF))
 
@@ -353,7 +370,7 @@ def main_flow(
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings save result=ok", 10.0)
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-settings-hc-orange", image)
-        expect_px(checks, pixels, "high contrast ignores orange accent on focus border", FOCUS_BORDER, ACCENT_BLUE)
+        expect_px(checks, pixels, "high contrast ignores orange accent on focus border", FOCUS_BORDER, (0xFF, 0xFF, 0xFF))
         expect_px(checks, pixels, "high contrast ignores orange accent on primary button", primary_pt("high-contrast"), ACCENT_BLUE)
         expect_px(checks, pixels, "high contrast Start mark stays color_text", start_mark, (0xFF, 0xFF, 0xFF))
 
@@ -369,7 +386,7 @@ def main_flow(
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings save result=ok", 10.0)
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-dark-orange", image)
-        expect_px(checks, pixels, "dark wallpaper with orange accent", (800, 600), WALL_DARK)
+        expect_px(checks, pixels, "dark wallpaper with orange accent", WALL_POINT, WALL_DARK)
         expect_px(checks, pixels, "dark orange Settings focus border", FOCUS_BORDER, ORANGE)
         expect_px(checks, pixels, "dark orange primary button", primary_pt("dark"), ORANGE)
         expect_px(checks, pixels, "dark orange Start mark tint", start_mark, ORANGE)
@@ -388,7 +405,7 @@ def main_flow(
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-solid-wallpaper", image)
         shots["desktop-accent"] = png
-        expect_px(checks, pixels, "solid wallpaper pixel", (800, 600), SOLID0)
+        expect_px(checks, pixels, "solid wallpaper pixel", WALL_POINT, SOLID0)
         expect_px(checks, pixels, "solid wallpaper keeps dark Settings background", SETTINGS_BG_POINT, DARK_BG)
         expect_px(checks, pixels, "solid wallpaper keeps orange focus border", FOCUS_BORDER, ORANGE)
         expect_px(checks, pixels, "solid wallpaper keeps orange primary button", primary_pt("dark"), ORANGE)
@@ -405,7 +422,7 @@ def main_flow(
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings save result=ok", 10.0)
         time.sleep(0.25)
         _, pixels = capture(driver, "m4k-wallpaper-default", image)
-        expect_px(checks, pixels, "default wallpaper restored", (800, 600), WALL_DARK)
+        expect_px(checks, pixels, "default wallpaper restored", WALL_POINT, WALL_DARK)
 
         # Close Settings.
         offset = m4i.mark(driver)
@@ -426,9 +443,9 @@ def main_flow(
         time.sleep(0.2)
         png, pixels = capture(driver, "m4k-files-accent", image)
         docs_index = root["docs"][0]
-        row_pixel = (82 + 200, 82 + 99 + docs_index * 24 + 12)
+        row_pixel = (FILES_OX + 200, FILES_OY + 99 + docs_index * 24 + 12)
         expect_px(checks, pixels, "Files selected row uses orange accent selection", row_pixel, ORANGE)
-        expect_px(checks, pixels, "Files focused window border uses orange accent", (80 + 1, 300), ORANGE)
+        expect_px(checks, pixels, "Files focused window border uses orange accent", (FILES_X, FILES_Y + 250), ORANGE)
         expect_px(checks, pixels, "Start mark stays orange with Files focused", start_mark, ORANGE)
 
         # Settings probe: authorisation refusals and acceptance.
@@ -499,7 +516,7 @@ def main_flow(
 
         # Close Files cleanly.
         offset = m4i.mark(driver)
-        m4i.click_c(driver, 578, 66)
+        m4i.click_c(driver, *FILES_CLOSE)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files close-request state=closing", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files window-destroy ret=0", 10.0)
         time.sleep(0.3)
@@ -541,7 +558,7 @@ def main_flow(
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings save result=ok", 10.0)
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-final-light", image)
-        expect_px(checks, pixels, "final light solid wallpaper pixel", (800, 600), SOLID0)
+        expect_px(checks, pixels, "final light solid wallpaper pixel", WALL_POINT, SOLID0)
         expect_px(checks, pixels, "final light Settings background", SETTINGS_BG_POINT, LIGHT_BG)
         expect_px(checks, pixels, "final light orange focus border", FOCUS_BORDER, ORANGE)
         expect_px(checks, pixels, "final light orange primary button", primary_pt("light"), ORANGE)
@@ -613,7 +630,7 @@ def boot_and_check_pixels(
     stop = threading.Event()
     start_logger(guest, log_path, stop)
     g = m4c.taskbar_geom(W, H, 0)
-    start_mark_pt = (g["start"][0] + 16, g["start"][1] + 15)
+    start_mark_pt = (g["start"][0] + 22, g["start"][1] + 22)
     try:
         m4i.must_wait(driver, "FORGEFRAME: m4c shell ready pid=", 100.0)
         log = driver.log()
@@ -621,7 +638,7 @@ def boot_and_check_pixels(
             checks.ok(needle in log, f"{tag}: log has {needle}")
         driver.park(W, H)
         _, pixels = capture(driver, tag, image)
-        expect_point(checks, pixels, f"{tag} wallpaper", (800, 600), wallpaper)
+        expect_point(checks, pixels, f"{tag} wallpaper", WALL_POINT, wallpaper)
         expect_point(checks, pixels, f"{tag} Start mark", start_mark_pt, start_mark)
     finally:
         stop.set()
@@ -671,7 +688,7 @@ def readonly_flow(
         checks.ok(True, "read-only volume warns Settings will not be saved: volume is read-only")
         time.sleep(0.3)
         _, pixels = capture(driver, "m4k-readonly-light", image)
-        expect_px(checks, pixels, "read-only volume still applies light wallpaper live", (800, 600), WALL_LIGHT)
+        expect_px(checks, pixels, "read-only volume still applies light wallpaper live", WALL_POINT, WALL_LIGHT)
         expect_px(checks, pixels, "read-only volume still applies light theme live", SETTINGS_BG_POINT, LIGHT_BG)
         wait_warning_region(checks, pixels, "light")
     finally:
@@ -699,6 +716,8 @@ def main() -> int:
     os.makedirs(args.png_prefix, exist_ok=True)
     checks = m4a.Checks()
     shots: dict[str, str] = {}
+    # Keep m4e row helpers (select_row) on the M4V-1D default Files geometry.
+    m4e.set_geometry(W, H)
 
     build_image(args.scratch)
 

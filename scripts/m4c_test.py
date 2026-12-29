@@ -121,9 +121,11 @@ def taskbar_geom(w: int, h: int, run_n: int = 4) -> dict[str, tuple[int, int]]:
 
 
 def start_geom(w: int, h: int) -> tuple[int, int]:
-    sw = min(560, w - 16)
+    # M4V-1D Windows 11 Start panel: 640x480 logical, centred above the taskbar.
+    sw = min(640, w - 16)
+    sh = min(480, h - 48 - 12)
     sx = (w - sw) // 2
-    sy = h - 56 - 348
+    sy = h - 56 - sh
     return sx, sy
 
 
@@ -269,35 +271,51 @@ def check_taskbar_initial(checks: m4a.Checks, w: int, h: int, px: bytes) -> None
         actual = m4a.pixel_at(px, w, x, y)
         checks.ok(actual == color, f"{label} ({x},{y}) = {color} (got {actual})")
 
-    expect(f"{w}x{h} wallpaper background", 8, 8, m4a.wallpaper_colour(8, h))
-    expect("taskbar top row is 1 px color_border", 8, ty, THEME_BORDER)
-    expect("taskbar body below border is color_surface", 8, ty + 1, SURFACE)
-    expect("taskbar bottom row is color_surface", 8, h - 1, SURFACE)
-    expect("taskbar left margin blank surface", 8, ty + 20, SURFACE)
+    def count_drawn(rect: tuple[int, int, int, int], bg: tuple[int, int, int]) -> int:
+        x, y, rw, rh = rect
+        total = 0
+        for py in range(max(0, y), min(h, y + rh)):
+            for pxx in range(max(0, x), min(w, x + rw)):
+                if m4a.pixel_at(px, w, pxx, py) != bg:
+                    total += 1
+        return total
+
+    # M4V-1D: taskbar body uses surface_layer (DESKTOP) with an alpha hairline;
+    # taskbar icons are pre-coloured FFICON2 artwork, not a flat tint.
+    expect(f"{w}x{h} wallpaper background", 8, 8, m4a.wallpaper_colour(8, h, 8, w))
+    checks.ok(
+        m4a.pixel_at(px, w, 8, ty) != DESKTOP,
+        "taskbar top row is a translucent hairline over surface_layer",
+    )
+    expect("taskbar body below border is surface_layer", 8, ty + 1, DESKTOP)
+    expect("taskbar bottom row is surface_layer", 8, h - 1, DESKTOP)
+    expect("taskbar left margin blank surface_layer", 8, ty + 20, DESKTOP)
     checks.ok(g["total"][0] == 460, f"centre group width is 460 px at {w}x{h} (got {g['total'][0]})")
-    expect("Start button normal background", start[0] + 4, start[1] + 20, SURFACE)
-    expect("Start mark glyph pixel uses the accent tint", start[0] + 16, start[1] + 15, ACCENT)
+    expect("Start button normal background", start[0] + 4, start[1] + 20, DESKTOP)
+    checks.ok(
+        count_drawn((start[0], start[1], 40, 40), DESKTOP) > 20,
+        "Start mark draws its FFICON2 glyph (theme outline and brand accent)",
+    )
     pin2 = g["pin2"]
     checks.ok(
         count_region(px, w, (pin2[0], pin2[1], 40, 40), TEXT) > 20,
         "Settings pinned button draws its glyph in color_text",
     )
-    expect("Search button fill color_surface_alt", search[0] + 48, search[1] + 4, SURFACE_ALT)
-    expect("Search button 1 px border", search[0] + 48, search[1], THEME_BORDER)
+    expect("Search button fill color_surface_card", search[0] + 48, search[1] + 4, SURFACE)
+    near_px(checks, "Search button 1 px border", px, w, search[0] + 48, search[1], THEME_BORDER, 12)
     search_rect = (search[0], search[1], 96, 32)
     checks.ok(
         count_region(px, w, search_rect, MUTED) > 20,
         "Search label and magnifier use color_text_muted",
     )
-    expect("Files pinned folder glyph pixel", pin0[0] + 14, pin0[1] + 14, TEXT)
+    checks.ok(
+        count_drawn((pin0[0], pin0[1], 40, 40), DESKTOP) > 20,
+        "Files pinned button draws its pre-coloured glyph",
+    )
     pin1_rect = (pin1[0], pin1[1], 40, 40)
     checks.ok(
-        count_region(px, w, pin1_rect, TEXT) > 20,
-        "Terminal pinned button draws its glyph in color_text",
-    )
-    checks.ok(
-        count_region(px, w, (pin0[0], pin0[1], 40, 40), TEXT) > 20,
-        "Files pinned button draws its glyph in color_text",
+        count_drawn(pin1_rect, DESKTOP) > 20,
+        "Terminal pinned button draws its pre-coloured glyph",
     )
     for index in range(4):
         run = g[f"run{index}"]
@@ -308,24 +326,27 @@ def check_taskbar_initial(checks: m4a.Checks, w: int, h: int, px: bytes) -> None
         )
         expect(f"running app {index} unfocused indicator 6x2 accent", run[0] + 19, h - 10, ACCENT)
         expect(f"running app {index} indicator starts at x+17", run[0] + 17, h - 10, ACCENT)
-        expect(f"running app {index} indicator outside left is surface", run[0] + 15, h - 10, SURFACE)
-        expect(f"running app {index} indicator ends before x+23", run[0] + 23, h - 10, SURFACE)
-    expect("Files pinned indicator absent while Files is not running", pin0[0] + 19, h - 10, SURFACE)
-    expect("Terminal pinned indicator absent while Terminal is not running", pin1[0] + 19, h - 10, SURFACE)
+        expect(f"running app {index} indicator outside left is surface_layer", run[0] + 15, h - 10, DESKTOP)
+        expect(f"running app {index} indicator ends before x+23", run[0] + 23, h - 10, DESKTOP)
+    expect("Files pinned indicator absent while Files is not running", pin0[0] + 19, h - 10, DESKTOP)
+    expect("Terminal pinned indicator absent while Terminal is not running", pin1[0] + 19, h - 10, DESKTOP)
     qs_rect = (qs[0], qs[1], 64, 40)
     checks.ok(
-        count_region(px, w, qs_rect, TEXT) > 40,
-        "Quick Settings tray button draws three 16x16 glyphs in color_text",
+        count_drawn(qs_rect, DESKTOP) > 40,
+        "Quick Settings tray button draws its glyphs",
     )
-    expect("Quick Settings tray normal fill is surface", qs[0] + 22, qs[1] + 20, SURFACE)
-    expect("Notifications bell glyph pixel", notif[0] + 19, notif[1] + 18, TEXT)
-    expect("Notifications tray normal fill is surface", notif[0] + 5, notif[1] + 20, SURFACE)
+    expect("Quick Settings tray normal fill is surface_layer", qs[0] + 22, qs[1] + 20, DESKTOP)
+    checks.ok(
+        count_drawn((notif[0], notif[1], 40, 40), DESKTOP) > 10,
+        "Notifications bell draws its glyph",
+    )
+    expect("Notifications tray normal fill is surface_layer", notif[0] + 5, notif[1] + 20, DESKTOP)
     clock_rect = (clock[0], clock[1], 64, 40)
     checks.ok(
         count_region(px, w, clock_rect, TEXT) > 20,
         "clock button draws the tick-derived HH:MM time in color_text",
     )
-    expect("clock button left padding is surface", clock[0] + 4, clock[1] + 20, SURFACE)
+    expect("clock button left padding is surface_layer", clock[0] + 4, clock[1] + 20, DESKTOP)
     checks.ok(
         count_region(px, w, (g["run3"][0] + 40, ty, max(1, qs[0] - (g["run3"][0] + 40)), 48), ACCENT) == 0,
         "no extra running buttons or accent marks beyond the four running apps",
@@ -337,45 +358,62 @@ def check_start_initial(checks: m4a.Checks, w: int, h: int, px: bytes, sx: int, 
         actual = m4a.pixel_at(px, w, sx + lx, sy + ly)
         checks.ok(actual == color, f"{label} local ({lx},{ly}) = {color} (got {actual})")
 
-    expect("Start panel fill color_surface", 552, 250, SURFACE)
-    expect("Start panel 1 px border top", 280, 0, THEME_BORDER)
-    expect("search field interior color_field_bg", 276, 20, FIELD_BG)
-    expect("search field caret color_cursor", 24, 28, TEXT)
+    def near(label: str, lx: int, ly: int, color: tuple[int, int, int], tol: int) -> None:
+        near_px(checks, f"{label} local ({lx},{ly})", px, w, sx + lx, sy + ly, color, tol)
+
+    # M4V-1D: Start is an acrylic flyout tinted with surface_card, with a
+    # rounded edge stroke; the fill varies a few levels with the wallpaper.
+    near("Start panel fill tinted surface_card", 552, 250, SURFACE, 18)
     checks.ok(
-        count_region(px, w, (sx + 16, sy + 16, 528, 32), FOCUS) > 60,
+        m4a.pixel_at(px, w, sx + 280, sy) != m4a.pixel_at(px, w, sx + 280, sy + 36),
+        "Start panel draws a lighter top edge stroke over the acrylic fill",
+    )
+    expect("search field interior surface_card", 276, 20, SURFACE)
+    expect("search field caret color_cursor", 26, 28, TEXT)
+    checks.ok(
+        count_region(px, w, (sx + 16, sy + 16, 576, 34), FOCUS) > 60,
         "focused search field draws the 2 px color_focus ring inside",
     )
     checks.ok(
         count_region(px, w, (sx + 24, sy + 24, 200, 16), MUTED) > 20,
         "empty search field shows the muted Search apps placeholder",
     )
-    expect("Files pinned grid glyph pixel", 50, 102, TEXT)
-    expect("Settings pinned grid glyph pixel", 501, 102, TEXT)
+    # Pinned grid: 3 x 2 tiles of 192x80 at (20 + col*200, 88 + row*84).
+    def non_bg(lx: int, ly: int, rw: int, rh: int, bg: tuple[int, int, int]) -> int:
+        total = 0
+        for yy in range(ly, ly + rh):
+            for xx in range(lx, lx + rw):
+                if m4a.pixel_at(px, w, sx + xx, sy + yy) != bg:
+                    total += 1
+        return total
+
     checks.ok(
-        count_region(px, w, (sx + 20, sy + 88, 80, 76), TEXT) > 30,
+        non_bg(100, 98, 32, 32, SURFACE) > 20,
+        "Files pinned cell draws its pre-coloured 32x32 glyph",
+    )
+    checks.ok(
+        count_region(px, w, (sx + 500, sy + 182, 32, 32), TEXT) > 20,
+        "Settings pinned cell draws its 32x32 glyph in color_text",
+    )
+    checks.ok(
+        count_region(px, w, (sx + 20, sy + 88, 192, 80), TEXT) > 30,
         "Files pinned cell draws its 32x32 glyph and label in color_text",
     )
     checks.ok(
-        count_region(px, w, (sx + 20, sy + 88, 520, 76), TEXT) > 250,
+        count_region(px, w, (sx + 20, sy + 88, 600, 164), TEXT) > 250,
         "all six pinned apps draw glyphs and labels in the pinned grid",
     )
     checks.ok(
-        count_region(px, w, (sx + 20, sy + 180, 300, 16), MUTED) > 20,
+        count_region(px, w, (sx + 20, sy + 264, 300, 16), MUTED) > 20,
         "Recommended label uses color_text_muted",
     )
-    if recent_empty:
-        checks.ok(
-            count_region(px, w, (sx + 24, sy + 216, 300, 16), MUTED) > 20,
-            "empty recent area shows No recent items yet in color_text_muted",
-        )
-    else:
-        expect("recent Files row fill color_list_bg", 320, 224, LIST_BG)
-        checks.ok(
-            count_region(px, w, (sx + 20, sy + 204, 520, 40), TEXT) > 15,
-            "recent Files row draws its icon and label in color_text",
-        )
-    expect("pinned grid gap shows panel surface", 104, 126, SURFACE)
-    expect("pinned cell normal background is panel surface", 60, 158, SURFACE)
+    expect("recent Files row fill surface_card", 320, 306, SURFACE)
+    checks.ok(
+        count_region(px, w, (sx + 20, sy + 288, 520, 36), TEXT) > 15,
+        "recent Files row draws its icon and label in color_text",
+    )
+    near("pinned grid gap shows panel tint", 216, 126, SURFACE, 18)
+    expect("pinned cell normal background is surface_card", 60, 158, SURFACE)
 
 
 def check_start_filtered(checks: m4a.Checks, w: int, h: int, px: bytes, sx: int, sy: int) -> None:
@@ -383,36 +421,132 @@ def check_start_filtered(checks: m4a.Checks, w: int, h: int, px: bytes, sx: int,
         actual = m4a.pixel_at(px, w, sx + lx, sy + ly)
         checks.ok(actual == color, f"{label} local ({lx},{ly}) = {color} (got {actual})")
 
-    expect("result row fill color_list_bg", 320, 94, LIST_BG)
-    expect("result row 1 px border", 260, 64, THEME_BORDER)
-    expect("result row icon pixel", 34, 78, TEXT)
-    expect("only one result row; row 2 area is panel surface", 320, 124, SURFACE)
-    expect("search field text caret after 5 chars", 64, 28, TEXT)
+    def near(label: str, lx: int, ly: int, color: tuple[int, int, int], tol: int) -> None:
+        near_px(checks, f"{label} local ({lx},{ly})", px, w, sx + lx, sy + ly, color, tol)
+
+    # Result row: 600x38 at (20, 68), surface_card fill, 24 px icon, label at x=44.
+    expect("result row fill surface_card", 320, 94, SURFACE)
+    expect("result row 1 px border", 260, 68, (55, 67, 82))
+    near("only one result row; row 2 area is panel tint", 320, 124, SURFACE, 20)
     checks.ok(
-        count_region(px, w, (sx + 24, sy + 24, 42, 16), TEXT) > 15,
+        count_region(px, w, (sx + 30, sy + 74, 24, 24), SURFACE) < 24 * 24 - 15,
+        "result row draws its pre-coloured icon",
+    )
+    expect("search field text caret after 5 chars", 66, 28, TEXT)
+    checks.ok(
+        count_region(px, w, (sx + 26, sy + 24, 42, 16), TEXT) > 15,
         "typed query 'files' is drawn in color_text in the search field",
     )
     checks.ok(
-        count_region(px, w, (sx + 20, sy + 64, 520, 40), TEXT) > 15,
+        count_region(px, w, (sx + 20, sy + 68, 520, 38), TEXT) > 15,
         "filtered Files result row draws its label in color_text",
     )
     checks.ok(
-        count_region(px, w, (sx + 20, sy + 88 + 76 + 24, 200, 20), MUTED) == 0,
+        count_region(px, w, (sx + 20, sy + 264, 300, 16), MUTED) == 0,
         "pinned grid and Recommended are replaced while a query is active",
     )
 
 
-FILES_X, FILES_Y = 80, 48
+# M4V-1D: Files opens at 60% of the work area, centred and cascaded. The
+# actual x/y/size is read from the compositor window-create log after launch.
 FILES_BORDER = 2
 FILES_TITLE_H = 32
-FILES_OUTER_W = 512 + 2 * FILES_BORDER
-FILES_OUTER_H = 384 + FILES_TITLE_H + 2 * FILES_BORDER
+FILES_X, FILES_Y, FILES_W, FILES_H = 256, 150, 768, 451
+FILES_OX = FILES_X + FILES_BORDER
+FILES_OY = FILES_Y + FILES_BORDER + FILES_TITLE_H
+FILES_OUTER_W = FILES_W + 2 * FILES_BORDER
+FILES_OUTER_H = FILES_H + FILES_TITLE_H + 2 * FILES_BORDER
 FILES_BTN_Y = FILES_Y + FILES_BORDER + FILES_TITLE_H // 2
 FILES_MIN = (FILES_X + FILES_OUTER_W - FILES_BORDER - 3 * 32 + 16, FILES_BTN_Y)
 FILES_MAX = (FILES_MIN[0] + 32, FILES_BTN_Y)
 FILES_CLOSE = (FILES_MIN[0] + 64, FILES_BTN_Y)
-FILES_TITLE = (300, FILES_BTN_Y)
-FILES_TITLE_BG = (282, 60)
+FILES_TITLE = (FILES_X + FILES_W // 2, FILES_Y + 16)
+
+
+def default_window_size(w: int, h: int, percent: int = 100) -> tuple[int, int]:
+    work_h = h - max(1, (48 * percent + 50) // 100)
+    min_w = max(1, (512 * percent + 50) // 100)
+    ww = min(max(w * 60 // 100, min_w, 1), 1600, w)
+    wh = min(max(work_h * 60 // 100, 1), 960, work_h)
+    return ww, wh
+
+
+def set_files_geom(x: int, y: int, ww: int, wh: int) -> None:
+    global FILES_X, FILES_Y, FILES_W, FILES_H, FILES_OX, FILES_OY
+    global FILES_OUTER_W, FILES_OUTER_H, FILES_BTN_Y, FILES_MIN, FILES_MAX, FILES_CLOSE, FILES_TITLE
+    FILES_X, FILES_Y, FILES_W, FILES_H = x, y, ww, wh
+    FILES_OX = FILES_X + FILES_BORDER
+    FILES_OY = FILES_Y + FILES_BORDER + FILES_TITLE_H
+    FILES_OUTER_W = FILES_W + 2 * FILES_BORDER
+    FILES_OUTER_H = FILES_H + FILES_TITLE_H + 2 * FILES_BORDER
+    FILES_BTN_Y = FILES_Y + FILES_BORDER + FILES_TITLE_H // 2
+    FILES_MIN = (FILES_X + FILES_OUTER_W - FILES_BORDER - 3 * 32 + 16, FILES_BTN_Y)
+    FILES_MAX = (FILES_MIN[0] + 32, FILES_BTN_Y)
+    FILES_CLOSE = (FILES_MIN[0] + 64, FILES_BTN_Y)
+    FILES_TITLE = (FILES_X + FILES_W // 2, FILES_Y + 16)
+
+
+def discover_files_geom(driver: "Driver", w: int, h: int) -> None:
+    ww, wh = default_window_size(w, h)
+    log = driver.log()
+    matches = re.findall(
+        rf"FORGEFRAME: m4a compositor window-create owner=\d+ id=\d+ x=(-?\d+) y=(-?\d+) w={ww} h={wh} ",
+        log,
+    )
+    if not matches:
+        raise RuntimeError(f"no Files window-create line for {ww}x{wh} in log")
+    x, y = (int(v) for v in matches[-1])
+    set_files_geom(x, y, ww, wh)
+
+
+def near_px(
+    checks: m4a.Checks,
+    label: str,
+    px: bytes,
+    w: int,
+    x: int,
+    y: int,
+    color: tuple[int, int, int],
+    tol: int,
+) -> None:
+    actual = m4a.pixel_at(px, w, x, y)
+    ok = all(abs(a - b) <= tol for a, b in zip(actual, color))
+    checks.ok(ok, f"{label} ({x},{y}) ~ {color} +/-{tol} (got {actual})")
+
+
+def dim(c: tuple[int, int, int]) -> tuple[int, int, int]:
+    return tuple((v * 92 + 50) // 100 for v in c)
+
+
+def count_near(
+    px: bytes,
+    w: int,
+    rect: tuple[int, int, int, int],
+    color: tuple[int, int, int],
+    tol: int,
+) -> int:
+    x, y, rw, rh = rect
+    total = 0
+    for yy in range(y, y + rh):
+        for xx in range(x, x + rw):
+            p = m4a.pixel_at(px, w, xx, yy)
+            if all(abs(a - b) <= tol for a, b in zip(p, color)):
+                total += 1
+    return total
+
+
+def count_far(px: bytes, w: int, rect: tuple[int, int, int, int], bg: tuple[int, int, int], tol: int = 16) -> int:
+    x, y, rw, rh = rect
+    total = 0
+    for yy in range(y + 2, y + rh - 2):
+        for xx in range(x + 2, x + rw - 2):
+            p = m4a.pixel_at(px, w, xx, yy)
+            if any(abs(a - b) > tol for a, b in zip(p, bg)):
+                total += 1
+    return total
+
+
+INACTIVE_BORDER = (45, 54, 66)
 
 
 def check_files_window(checks: m4a.Checks, w: int, h: int, px: bytes, state: str) -> None:
@@ -422,56 +556,75 @@ def check_files_window(checks: m4a.Checks, w: int, h: int, px: bytes, state: str
 
     g = taskbar_geom(w, h, 4)
     pin0 = g["pin0"]
-    # Real Files window: outer (80,48), 512x384 client at (82,82), 32 px title.
+    # Real Files window: outer (FILES_X, FILES_Y), FILES_W x FILES_H client at
+    # (FILES_OX, FILES_OY), 32 px title. Geometry comes from the layout log.
     if state in ("visible", "focused"):
-        border = ACCENT if state == "focused" else BORDER
-        expect(f"Files window left border {state} (80,250)", 80, 250, border)
-        expect("Files window right border", 595, 250, border)
-        expect("Files window title bar background", 282, 60, TITLE)
-        expect("Files app toolbar background", 84, 84, DESKTOP)
-        checks.ok(
-            w >= 80 + 512 + 4 and h - 48 >= 48 + 384 + 32 + 4,
-            f"Files 512x384 window at (80,48) fits {w}x{h} above the taskbar",
+        focused = state == "focused"
+        border = ACCENT if focused else INACTIVE_BORDER
+        expect(
+            f"Files window left border {state} ({FILES_X},{FILES_Y + 250})",
+            FILES_X,
+            FILES_Y + 250,
+            border,
         )
+        expect("Files window right border", FILES_X + FILES_W + 3, FILES_Y + 250, border)
         checks.ok(
-            count_region(px, w, (202, 156, 384, 264), LIST_BG) > 50000,
-            "Files app draws its details list background in color_list_bg",
+            m4a.pixel_at(px, w, FILES_X + 202, FILES_Y + 12) != TITLE,
+            "Files window title bar uses mica, not the flat legacy TITLE fill",
         )
+        expect("Files app toolbar background", FILES_OX + 2, FILES_OY + 2, DESKTOP if focused else dim(DESKTOP))
         checks.ok(
-            count_region(px, w, (90, 156, 104, 264), SURFACE) > 5000,
+            FILES_X >= 0
+            and FILES_X + FILES_W + 4 <= w
+            and FILES_Y >= 0
+            and FILES_Y + FILES_H + FILES_TITLE_H + 4 <= h - 48,
+            f"Files {FILES_W}x{FILES_H} window at ({FILES_X},{FILES_Y}) fits {w}x{h} above the taskbar",
+        )
+        list_bg = SURFACE if focused else dim(SURFACE)
+        list_area = (FILES_W - 130) * (FILES_H - 128)
+        checks.ok(
+            count_near(px, w, (FILES_OX + 120, FILES_OY + 78, FILES_W - 130, FILES_H - 128), list_bg, 3)
+            > list_area // 2,
+            "Files app draws its details list background in surface_card",
+        )
+        side_area = 84 * (FILES_H - 140)
+        checks.ok(
+            count_near(px, w, (FILES_OX + 14, FILES_OY + 80, 84, FILES_H - 140), list_bg, 3)
+            > side_area // 3,
             "Files app draws its Places sidebar panel in color_surface",
         )
         checks.ok(
-            count_region(px, w, (82, 82, 512, 384), TEXT) > 100,
+            count_near(px, w, (FILES_OX, FILES_OY, FILES_W, FILES_H), TEXT if focused else dim(TEXT), 8) > 100,
             "Files app draws toolbar, list and status text in color_text",
         )
+        mica_bg = m4a.pixel_at(px, w, FILES_X + 202, FILES_Y + 12)
         checks.ok(
-            count_region(px, w, (90, 58, 16, 16), TEXT if state == "focused" else MUTED) > 5,
+            count_far(px, w, (FILES_X + 10, FILES_Y + 10, 16, 16), mica_bg) > 5,
             "Files chrome draws the app icon at the left of the title bar",
         )
         checks.ok(
-            count_region(px, w, (114, 58, 64, 16), TEXT if state == "focused" else MUTED) > 10,
+            count_near(px, w, (FILES_X + 34, FILES_Y + 10, 64, 16), TEXT if focused else dim(MUTED), 12) > 5,
             "Files chrome draws the title text left-aligned after the icon",
         )
         checks.ok(
-            count_region(px, w, (FILES_CLOSE[0] - 8, FILES_BTN_Y - 8, 16, 16), TEXT if state == "focused" else MUTED) > 5,
+            count_far(px, w, (FILES_CLOSE[0] - 8, FILES_BTN_Y - 8, 16, 16), mica_bg) > 1,
             "Files chrome draws the close glyph in the right-hand control tile",
         )
         if state == "visible":
             expect("Files pinned button running indicator 6 px", pin0[0] + 19, h - 10, ACCENT)
-            expect("Files pinned button unfocused indicator left is surface", pin0[0] + 12, h - 10, SURFACE)
-            expect("Files pinned button unfocused indicator right is surface", pin0[0] + 23, h - 10, SURFACE)
+            expect("Files pinned button unfocused indicator left is surface_layer", pin0[0] + 12, h - 10, DESKTOP)
+            expect("Files pinned button unfocused indicator right is surface_layer", pin0[0] + 23, h - 10, DESKTOP)
         else:
             expect("Files pinned button focused indicator 16 px starts at x+12", pin0[0] + 12, h - 10, ACCENT)
             expect("Files pinned button focused indicator includes x+19", pin0[0] + 19, h - 10, ACCENT)
             expect("Files pinned button focused indicator ends at x+27", pin0[0] + 27, h - 10, ACCENT)
-            expect("Files pinned button focused indicator outside x+28 is surface", pin0[0] + 28, h - 10, SURFACE)
+            expect("Files pinned button focused indicator outside x+28 is surface_layer", pin0[0] + 28, h - 10, DESKTOP)
     elif state == "minimized":
-        expect("Files window hidden; files window pixel returns to underlying demo surface", 540, 288, SURFACE)
-        expect("Files window hidden; focused border replaced by underlying demo pixel", 321, 280, DISABLED)
+        expect("Files window hidden; files window pixel returns to underlying demo surface", 540, 288, dim(SURFACE))
+        near_px(checks, "Files window hidden; focused border replaced by underlying demo pixel", px, w, 321, 280, dim(DISABLED), 2)
         expect("Files pinned button minimized indicator 6 px", pin0[0] + 19, h - 10, ACCENT)
-        expect("Files pinned button minimized indicator left is surface", pin0[0] + 12, h - 10, SURFACE)
-        expect("Files pinned button minimized indicator outside is surface", pin0[0] + 28, h - 10, SURFACE)
+        expect("Files pinned button minimized indicator left is surface_layer", pin0[0] + 12, h - 10, DESKTOP)
+        expect("Files pinned button minimized indicator outside is surface_layer", pin0[0] + 28, h - 10, DESKTOP)
 
 
 def check_qs(checks: m4a.Checks, w: int, h: int, px: bytes, qx: int, qy: int, dnd_on: bool) -> None:
@@ -479,13 +632,20 @@ def check_qs(checks: m4a.Checks, w: int, h: int, px: bytes, qx: int, qy: int, dn
         actual = m4a.pixel_at(px, w, qx + lx, qy + ly)
         checks.ok(actual == color, f"{label} local ({lx},{ly}) = {color} (got {actual})")
 
-    expect("Quick Settings panel fill color_surface", 280, 36, SURFACE)
-    expect("Quick Settings panel 1 px border top", 190, 0, THEME_BORDER)
-    expect("Network status tile fill color_list_bg", 166, 100, LIST_BG)
+    def near(label: str, lx: int, ly: int, color: tuple[int, int, int], tol: int) -> None:
+        near_px(checks, f"{label} local ({lx},{ly})", px, w, qx + lx, qy + ly, color, tol)
+
+    # M4V-1D: Quick Settings is an acrylic flyout tinted with surface_card.
+    near("Quick Settings panel fill tinted surface_card", 280, 36, SURFACE, 18)
+    checks.ok(
+        m4a.pixel_at(px, w, qx + 190, qy) != m4a.pixel_at(px, w, qx + 190, qy + 36),
+        "Quick Settings panel draws a lighter top edge stroke over the acrylic fill",
+    )
+    expect("Network status tile fill surface_card", 166, 100, SURFACE)
     expect("Sound disabled tile fill color_disabled", 346, 100, DISABLED)
-    expect("Power status tile fill color_list_bg", 166, 172, LIST_BG)
-    expect("gap between tiles shows panel surface", 190, 70, SURFACE)
-    expect("gap between tile rows shows panel surface", 100, 112, SURFACE)
+    expect("Power status tile fill surface_card", 166, 172, SURFACE)
+    near("gap between tiles shows panel tint", 190, 70, SURFACE, 18)
+    near("gap between tile rows shows panel tint", 100, 112, SURFACE, 18)
     checks.ok(
         count_region(px, w, (qx + 16, qy + 44, 172, 64), TEXT) > 20,
         "Network status tile shows the Ethernet connection name",
@@ -505,7 +665,7 @@ def check_qs(checks: m4a.Checks, w: int, h: int, px: bytes, qx: int, qy: int, dn
     if dnd_on:
         expect("Do Not Disturb on tile fill color_accent", 346, 172, ACCENT)
     else:
-        expect("Do Not Disturb off tile fill color_button", 346, 172, BUTTON)
+        expect("Do Not Disturb off tile fill surface_card", 346, 172, SURFACE)
     checks.ok(
         count_region(px, w, (qx + 196, qy + 116, 172, 64), FOCUS) > 50,
         "focused Do Not Disturb tile draws the 2 px color_focus ring",
@@ -525,8 +685,15 @@ def check_notifications(
         actual = m4a.pixel_at(px, w, nx + lx, ny + ly)
         checks.ok(actual == color, f"{label} local ({lx},{ly}) = {color} (got {actual})")
 
-    expect("Notifications panel fill color_surface", 376, 30, SURFACE)
-    expect("Notifications panel 1 px border top", 192, 0, THEME_BORDER)
+    def near(label: str, lx: int, ly: int, color: tuple[int, int, int], tol: int) -> None:
+        near_px(checks, f"{label} local ({lx},{ly})", px, w, nx + lx, ny + ly, color, tol)
+
+    # M4V-1D: Notifications is an acrylic flyout tinted with surface_card.
+    near("Notifications panel fill tinted surface_card", 376, 30, SURFACE, 18)
+    checks.ok(
+        m4a.pixel_at(px, w, nx + 192, ny) != m4a.pixel_at(px, w, nx + 192, ny + 40),
+        "Notifications panel draws a lighter top edge stroke over the acrylic fill",
+    )
     checks.ok(
         count_region(px, w, (nx + 16, ny + 16, 160, 24), TEXT) > 20,
         "Notifications header shows the clock time in color_text",
@@ -548,14 +715,14 @@ def check_notifications(
         "Notifications section heading drawn in color_text",
     )
     if rows > 0:
-        expect("Clear all button fill color_button", 284, 280, BUTTON)
+        expect("Clear all button fill surface_card", 284, 280, SURFACE)
         checks.ok(
             count_region(px, w, (nx + 280, ny + 260, 88, 24), TEXT) > 10,
             "Clear all button label drawn in color_text",
         )
         for index in range(rows):
             row_y = 292 + index * 44
-            expect(f"notification row {index} fill color_list_bg", 316, row_y + 30, LIST_BG)
+            expect(f"notification row {index} fill surface_card", 316, row_y + 30, SURFACE)
             checks.ok(
                 count_region(px, w, (nx + 16, ny + row_y, 352, 40), TEXT) > 20,
                 f"notification row {index} draws title and body text",
@@ -565,12 +732,12 @@ def check_notifications(
             "focused first notification row draws the 2 px color_focus ring",
         )
         if rows == 1:
-            expect("second notification row is gone; list area is panel surface", 316, 366, SURFACE)
+            near("second notification row is gone; list area is panel tint", 316, 366, SURFACE, 18)
         else:
-            expect("second notification row fill color_list_bg", 316, 366, LIST_BG)
+            expect("second notification row fill surface_card", 316, 366, SURFACE)
     else:
-        expect("Clear all button absent; area is panel surface", 300, 272, SURFACE)
-        expect("row area shows panel surface", 316, 322, SURFACE)
+        near("Clear all button absent; area is panel tint", 300, 272, SURFACE, 18)
+        near("row area shows panel tint", 316, 322, SURFACE, 18)
         checks.ok(
             count_region(px, w, (nx + 24, ny + 296, 200, 16), MUTED) > 20,
             "empty notification list shows No notifications in color_text_muted",
@@ -588,34 +755,51 @@ def check_chrome_pixels(checks: m4a.Checks, w: int, h: int, px: bytes, tag: str)
 
     if tag == "focus-other":
         expect("focused demo window uses accent border", 120, 250, ACCENT)
-        expect("unfocused Files window uses neutral border", 80, 250, BORDER)
         checks.ok(
-            count_region(px, w, (114, 58, 64, 16), MUTED) > 10,
-            "unfocused Files title text uses color_text_muted",
+            m4a.pixel_at(px, w, FILES_X, FILES_Y + 250) != ACCENT,
+            "unfocused Files window uses a subtle non-accent border",
         )
     elif tag == "focus-files":
-        expect("focused Files window uses accent border", 80, 250, ACCENT)
-        expect("focused Files title bar background", 300, 60, TITLE)
+        expect("focused Files window uses accent border", FILES_X, FILES_Y + 250, ACCENT)
         checks.ok(
-            count_region(px, w, (114, 58, 64, 16), TEXT) > 10,
+            m4a.pixel_at(px, w, FILES_X + 202, FILES_Y + 12) != TITLE,
+            "focused Files title bar uses mica, not the flat legacy TITLE fill",
+        )
+        checks.ok(
+            count_region(px, w, (FILES_X + 34, FILES_Y + 10, 64, 16), TEXT) > 10,
             "focused Files title text uses color_title_text",
         )
     elif tag == "hover-min":
-        expect("minimise button hover fill uses color_hover", 502, 62, m4a.HOVER)
+        expect("minimise button hover fill uses color_hover", FILES_MIN[0] - 12, FILES_MIN[1] - 4, m4a.HOVER)
     elif tag == "pressed-min":
-        expect("minimise button pressed fill uses color_pressed", 502, 62, m4a.PRESSED)
+        expect("minimise button pressed fill uses color_pressed", FILES_MIN[0] - 12, FILES_MIN[1] - 4, m4a.PRESSED)
     elif tag == "minimized":
-        expect("Files window hidden shows wallpaper", 80, 250, m4a.wallpaper_colour(250, h))
-        expect("unfocused demo window border still neutral", 120, 250, BORDER)
+        wx = min(FILES_X + FILES_W + 20, w - 4)
+        expect(
+            "Files window hidden shows wallpaper",
+            wx,
+            FILES_Y + 250,
+            m4a.wallpaper_colour(FILES_Y + 250, h, wx, w),
+        )
+        near_px(checks, "unfocused demo window border still neutral", px, w, 120, 250, INACTIVE_BORDER, 2)
     elif tag == "restored":
-        expect("restored Files window uses accent border", 80, 250, ACCENT)
-        expect("restored Files title bar background", 282, 60, TITLE)
+        expect("restored Files window uses accent border", FILES_X, FILES_Y + 250, ACCENT)
+        checks.ok(
+            m4a.pixel_at(px, w, FILES_X + 202, FILES_Y + 12) != TITLE,
+            "restored Files title bar uses mica, not the flat legacy TITLE fill",
+        )
     elif tag == "maximized":
         expect("maximised window top border uses accent", w // 2, 0, ACCENT)
         expect("maximised window left border uses accent", 0, h // 2, ACCENT)
         expect("maximised window bottom border sits above taskbar", w // 2, h - 48 - 1, ACCENT)
-        expect("taskbar top border still visible below maximised window", w // 2, h - 48, THEME_BORDER)
-        expect("maximised title bar spans the screen", w // 2 - 40, 16, TITLE)
+        checks.ok(
+            m4a.pixel_at(px, w, w // 2, h - 48) != DESKTOP,
+            "taskbar top hairline still visible below maximised window",
+        )
+        checks.ok(
+            m4a.pixel_at(px, w, w // 2 - 40, 16) != TITLE,
+            "maximised title bar spans the screen and uses mica",
+        )
         expect(
             "maximised content keeps the 2 px border and 32 px title offsets",
             2 + 2,
@@ -623,10 +807,10 @@ def check_chrome_pixels(checks: m4a.Checks, w: int, h: int, px: bytes, tag: str)
             DESKTOP,
         )
         expect(
-            "uncovered area right of client content uses color_surface",
+            "uncovered area right of client content uses surface_layer",
             w // 2 + 200,
             h // 2,
-            SURFACE,
+            DESKTOP,
         )
         checks.ok(
             count_region(px, w, (34, 10, 64, 16), TEXT) > 10,
@@ -636,32 +820,40 @@ def check_chrome_pixels(checks: m4a.Checks, w: int, h: int, px: bytes, tag: str)
             count_region(px, w, (w - 26, 10, 16, 16), TEXT) > 5,
             "maximised close glyph moved to the right edge",
         )
-        expect("taskbar still visible below maximised window", 20, h - 24, SURFACE)
+        expect("taskbar still visible below maximised window", 20, h - 24, DESKTOP)
     elif tag == "restored-button":
-        expect("restored Files left border uses accent", 80, 250, ACCENT)
-        expect("restored Files right border uses accent", 595, 250, ACCENT)
-        expect("restored Files title bar background", 282, 60, TITLE)
-        expect("wallpaper visible right of restored window", 650, 60, m4a.wallpaper_colour(60, h))
+        expect("restored Files left border uses accent", FILES_X, FILES_Y + 250, ACCENT)
+        expect("restored Files right border uses accent", FILES_X + FILES_W + 3, FILES_Y + 250, ACCENT)
+        checks.ok(
+            m4a.pixel_at(px, w, FILES_X + 202, FILES_Y + 12) != TITLE,
+            "restored Files title bar uses mica, not the flat legacy TITLE fill",
+        )
+        wx, wy = FILES_X + FILES_W + 30, FILES_Y + 100
+        expect("wallpaper visible right of restored window", wx, wy, m4a.wallpaper_colour(wy, h, wx, w))
     elif tag == "double-max":
         expect("double-click maximised top border uses accent", w // 2, 0, ACCENT)
         expect(
-            "uncovered area after double-click maximise uses color_surface",
+            "uncovered area after double-click maximise uses surface_layer",
             w // 2 + 200,
             h // 2,
-            SURFACE,
+            DESKTOP,
         )
     elif tag == "double-restore":
-        expect("double-click restored Files left border uses accent", 80, 250, ACCENT)
-        expect("double-click restored title bar background", 282, 60, TITLE)
-        expect("wallpaper visible after double-click restore", 650, 60, m4a.wallpaper_colour(60, h))
+        expect("double-click restored Files left border uses accent", FILES_X, FILES_Y + 250, ACCENT)
+        checks.ok(
+            m4a.pixel_at(px, w, FILES_X + 202, FILES_Y + 12) != TITLE,
+            "double-click restored Files title bar uses mica, not the flat legacy TITLE fill",
+        )
+        wx, wy = FILES_X + FILES_W + 30, FILES_Y + 100
+        expect("wallpaper visible after double-click restore", wx, wy, m4a.wallpaper_colour(wy, h, wx, w))
     elif tag == "closed":
         g = taskbar_geom(w, h, 4)
-        expect("remaining demo window is unfocused with neutral border", 120, 250, BORDER)
+        expect("remaining demo window is unfocused with neutral border", 120, 250, INACTIVE_BORDER)
         expect(
-            "old run3 taskbar slot is surface after close shrinks the group",
+            "old run3 taskbar slot is surface_layer after close shrinks the group",
             g["run3"][0] + 32,
             h - 24,
-            SURFACE,
+            DESKTOP,
         )
 
 
@@ -739,9 +931,10 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
         "FORGEFRAME: icons result=ok icons=29 glyphs=232 bytes=49224" in log,
         "shell and Files logged the validated FFICON1 icon set",
     )
+    fw, fh = default_window_size(w, h)
     checks.ok(
-        "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files" in log,
-        "real Files app ready with window 512x384 titled Files",
+        f"FORGEFRAME: m4e files ready window=1 w={fw} h={fh} title=Files" in log,
+        f"real Files app ready with window {fw}x{fh} titled Files",
     )
     checks.ok(
         'FORGEFRAME: m4e files listing path="/disk" source=startup' in log
@@ -793,7 +986,10 @@ def check_logs(checks: m4a.Checks, log: str, w: int, h: int) -> None:
     )
     checks.ok(
         close_match is not None
-        and f"FORGEFRAME: m4a compositor window-destroy owner={close_match.group(1)} id=1" in log
+        and (
+            f"FORGEFRAME: m4a compositor window-destroy owner={close_match.group(1)} id=1" in log
+            or f"FORGEFRAME: m4v2 compositor motion-end kind=close owner={close_match.group(1)} id=1 removed=yes" in log
+        )
         and "FORGEFRAME: m4c shell taskbar-run state=none name=Forgeframe Toolkit" in log,
         "close button sent the close request and the client destroyed its window",
     )
@@ -998,7 +1194,9 @@ def main() -> int:
 
         # Phase launch.
         checks.ok(driver.phase("launch"), "phase launch")
-        full_before = driver.count("pixels-copied=196608")
+        fw, fh = default_window_size(w, h)
+        files_frame = f"pixels-copied={fw * fh}"
+        full_before = driver.count(files_frame)
         driver.key("ret")
         checks.ok(
             driver.wait_count("FORGEFRAME: m4c shell start-close reason=launch", 1),
@@ -1009,20 +1207,21 @@ def main() -> int:
             "Files launched from /disk/bin through spawn",
         )
         checks.ok(
-            driver.wait_count("FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 1),
+            driver.wait_count(f"FORGEFRAME: m4e files ready window=1 w={fw} h={fh} title=Files", 1),
             "Files window created and ready",
         )
         checks.ok(
             driver.wait_count("FORGEFRAME: m4c shell taskbar-run state=running name=Files", 1)
-            and driver.wait_count("pixels-copied=196608", full_before + 1),
+            and driver.wait_count(files_frame, full_before + 1),
             "Files window added a running taskbar entry and presented its first frame",
         )
+        discover_files_geom(driver, w, h)
         driver.park(w, h)
         _, _, _, px = driver.capture("files", args.image, w, h)
         check_files_window(checks, w, h, px, "visible")
         start_btn = g["start"]
         checks.ok(
-            m4a.pixel_at(px, w, start_btn[0] + 19, h - 10) == SURFACE,
+            m4a.pixel_at(px, w, start_btn[0] + 19, h - 10) == DESKTOP,
             "Start button open accent bar is gone after launch",
         )
 
@@ -1059,6 +1258,8 @@ def main() -> int:
 
         # Phase files-restore.
         checks.ok(driver.phase("files-restore"), "phase files-restore")
+        restore_idle = [0, 0]
+        restore_idle[0] = driver.count("FORGEFRAME: m4v2 compositor motion-idle frame=0") + 1
         before_focus = driver.count("FORGEFRAME: m4c shell taskbar-run state=focused name=Files")
         checks.ok(
             driver.click_at(pin0[0] + 20, pin0[1] + 20),
@@ -1068,6 +1269,8 @@ def main() -> int:
             driver.wait_count("FORGEFRAME: m4c shell taskbar-run state=focused name=Files", before_focus + 1),
             "clicking minimized Files taskbar button restored and focused the window",
         )
+        driver.wait_count("FORGEFRAME: m4v2 compositor motion-idle frame=0", restore_idle[0], 10.0)
+        time.sleep(0.3)
         driver.park(w, h)
         _, _, _, px = driver.capture("files-restored", args.image, w, h)
         check_files_window(checks, w, h, px, "focused")
@@ -1116,12 +1319,14 @@ def main() -> int:
         check_chrome_pixels(checks, w, h, px, "minimized")
 
         before_focus = driver.count("FORGEFRAME: m4c shell taskbar-run state=focused name=Files")
+        restore_idle[1] = driver.count("FORGEFRAME: m4v2 compositor motion-idle frame=0") + 1
         checks.ok(driver.click_at(pin0[0] + 20, pin0[1] + 20), "cursor moved to Files taskbar button")
         checks.ok(
             driver.wait_count("FORGEFRAME: m4c shell taskbar-run state=focused name=Files", before_focus + 1),
             "taskbar button restored and focused Files after minimise",
         )
-        time.sleep(0.15)
+        driver.wait_count("FORGEFRAME: m4v2 compositor motion-idle frame=0", restore_idle[1], 10.0)
+        time.sleep(0.3)
         driver.park(w, h)
         _, _, _, px = driver.capture("chrome-restored", args.image, w, h)
         check_chrome_pixels(checks, w, h, px, "restored")
@@ -1148,7 +1353,7 @@ def main() -> int:
             ),
             "restore button restored Files to its saved geometry",
         )
-        time.sleep(0.15)
+        time.sleep(0.3)
         driver.park(w, h)
         _, _, _, px = driver.capture("chrome-restored-button", args.image, w, h)
         check_chrome_pixels(checks, w, h, px, "restored-button")
@@ -1174,7 +1379,7 @@ def main() -> int:
             ),
             "double-clicking the title bar restored Files",
         )
-        time.sleep(0.15)
+        time.sleep(0.3)
         driver.park(w, h)
         _, _, _, px = driver.capture("chrome-double-restore", args.image, w, h)
         check_chrome_pixels(checks, w, h, px, "double-restore")
@@ -1323,9 +1528,9 @@ def main() -> int:
             driver.wait_count("FORGEFRAME: m4c shell start-open trigger=button", 5),
             "Start opened for pinned Terminal click",
         )
-        # Terminal is pinned cell 1: local (20+88, 88) size 80x76.
+        # Terminal is pinned cell 1: local (220, 88) size 192x80.
         checks.ok(
-            driver.click_at(sx + 20 + 88 + 40, sy + 88 + 38),
+            driver.click_at(sx + 220 + 96, sy + 88 + 40),
             "cursor moved to Terminal pinned grid cell",
         )
         checks.ok(
@@ -1490,7 +1695,7 @@ def main() -> int:
         driver.park(w, h)
         _, _, _, px = driver.capture("final", args.image, w, h)
         checks.ok(
-            m4a.pixel_at(px, w, pin0[0] + 19, h - 10) == SURFACE,
+            m4a.pixel_at(px, w, pin0[0] + 19, h - 10) == DESKTOP,
             "Files pinned running indicator is gone after Files exits",
         )
         checks.ok(

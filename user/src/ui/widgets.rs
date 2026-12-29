@@ -5,8 +5,11 @@
 //! code works for every Forgeframe app.
 
 use super::draw::{Canvas, Color, Rect};
-use super::font::{self, Font};
+use super::font::Font;
+use super::surface;
+use super::text;
 use super::scale;
+use super::motion;
 use super::theme::Theme;
 
 pub const MAX_TEXT: usize = 256;
@@ -126,7 +129,7 @@ impl Label {
         );
         let old = canvas.clip();
         canvas.set_clip(self.rect);
-        font::draw_text(canvas, font, self.rect.x, self.rect.y, text, scale, color);
+        text::draw_text(canvas, font, self.rect.x, self.rect.y, text, scale, color);
         canvas.set_clip(old);
     }
 }
@@ -211,12 +214,12 @@ impl Button {
             );
         }
         let scale = theme.font_scale_body;
-        let text_w = font::text_width(font, self.label(), scale);
+        let text_w = text::text_width(font, self.label(), scale);
         let tx = self.rect.x + (self.rect.w - text_w) / 2;
-        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let ty = self.rect.y + (self.rect.h - text::line_height(scale)) / 2;
         let old = canvas.clip();
         canvas.set_clip(self.rect);
-        font::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
+        text::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
         canvas.set_clip(old);
     }
 
@@ -265,12 +268,12 @@ impl Button {
             );
         }
         let scale = theme.font_scale_body;
-        let text_w = font::text_width(font, self.label(), scale);
+        let text_w = text::text_width(font, self.label(), scale);
         let tx = self.rect.x + (self.rect.w - text_w) / 2;
-        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let ty = self.rect.y + (self.rect.h - text::line_height(scale)) / 2;
         let old = canvas.clip();
         canvas.set_clip(self.rect);
-        font::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
+        text::draw_text(canvas, font, tx, ty, self.label(), scale, text_color);
         canvas.set_clip(old);
     }
 }
@@ -337,11 +340,11 @@ impl TextField {
         }
         let scale = theme.font_scale_body;
         let tx = self.rect.x + theme.space_sm;
-        let ty = self.rect.y + (self.rect.h - font::CELL_HEIGHT * scale) / 2;
+        let ty = self.rect.y + (self.rect.h - text::line_height(scale)) / 2;
         let old = canvas.clip();
         canvas.set_clip(self.rect);
         if self.text.len() == 0 {
-            font::draw_text(
+            text::draw_text(
                 canvas,
                 font,
                 tx,
@@ -351,7 +354,7 @@ impl TextField {
                 theme.color_text_muted,
             );
         } else {
-            font::draw_text(
+            text::draw_text(
                 canvas,
                 font,
                 tx,
@@ -362,12 +365,12 @@ impl TextField {
             );
         }
         if focused {
-            let cursor_x = tx + (self.text.len() as i64) * font::CELL_WIDTH * scale;
+            let cursor_x = tx + text::text_width(font, self.text.as_bytes(), scale);
             canvas.fill_rect(
                 cursor_x,
                 ty,
                 scale::px(2),
-                font::CELL_HEIGHT * scale,
+                text::line_height(scale),
                 theme.color_cursor,
             );
         }
@@ -522,8 +525,8 @@ impl List {
             } else {
                 theme.color_text
             };
-            let text_y = row_y + (row_height - font::CELL_HEIGHT * scale) / 2;
-            font::draw_text(
+            let text_y = row_y + (row_height - text::line_height(scale)) / 2;
+            text::draw_text(
                 canvas,
                 font,
                 row_x + theme.space_sm,
@@ -571,6 +574,7 @@ pub struct ContextMenu {
     pub hover: Option<usize>,
     pub row_h: i64,
     pub label_pad: i64,
+    opened_ns: u64,
 }
 
 impl ContextMenu {
@@ -586,7 +590,23 @@ impl ContextMenu {
             hover: None,
             row_h: 24,
             label_pad: 10,
+            opened_ns: 0,
         }
+    }
+
+    /// True while the menu fade-in is still running.
+    pub fn fade_active(&self, theme: &Theme, now_ns: u64) -> bool {
+        self.open && motion::active(self.opened_ns, now_ns, theme.motion_ms(theme.motion_fast_ms))
+    }
+
+    /// Menu opacity in 0..=255 for the current fade progress.
+    pub fn fade_alpha(&self, theme: &Theme, now_ns: u64) -> u8 {
+        let duration = theme.motion_ms(theme.motion_fast_ms);
+        if duration == 0 {
+            return 255;
+        }
+        let eased = motion::progress(self.opened_ns, now_ns, duration, theme.motion_enter);
+        ((eased * 255 + 500) / 1000).min(255) as u8
     }
 
     pub fn set_items(&mut self, items: &[(&'static [u8], bool)]) {
@@ -638,6 +658,7 @@ impl ContextMenu {
         self.has_selection = false;
         self.hover = None;
         self.open = true;
+        self.opened_ns = crate::sys::clock_ns();
     }
 
     pub fn close(&mut self) {
@@ -797,8 +818,15 @@ impl ContextMenu {
             return;
         }
         let r = self.rect;
-        canvas.fill_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.menu_fill());
-        canvas.stroke_rounded_rect(r.x, r.y, r.w, r.h, theme.radius_sm, theme.menu_border());
+        // M4V-2 menu fade: the whole menu draws through Canvas opacity so
+        // every layer blends over the app content already in the buffer.
+        let old_opacity = canvas.opacity();
+        let alpha = self.fade_alpha(theme, crate::sys::clock_ns());
+        canvas.set_opacity(((old_opacity as u32 * alpha as u32 + 127) / 255) as u8);
+        // Layered context menu: 9-slice elevation-2 shadow, rounded AA fill
+        // with acrylic noise and a 1 px alpha edge stroke (opaque white in
+        // high contrast, no shadow or noise).
+        surface::draw_context_menu(canvas, theme, r);
         let scale = theme.font_scale_body;
         let old = canvas.clip();
         canvas.set_clip(r);
@@ -808,11 +836,13 @@ impl ContextMenu {
             let highlighted = (self.has_selection && self.selected == index)
                 || self.hover == Some(index);
             if highlighted && self.enabled[index] {
-                canvas.fill_rect(
-                    r.x + 1,
+                let inset = 2;
+                canvas.fill_rounded_rect(
+                    r.x + inset,
                     row_y + 1,
-                    (r.w - 2).max(1),
+                    (r.w - 2 * inset).max(1),
                     (self.row_h - 2).max(1),
+                    (theme.radius_sm - 1).max(0),
                     theme.menu_selection(),
                 );
             }
@@ -823,8 +853,8 @@ impl ContextMenu {
             } else {
                 theme.color_text
             };
-            let ty = row_y + (self.row_h - font::CELL_HEIGHT * scale).max(0) / 2;
-            font::draw_text(
+            let ty = row_y + (self.row_h - text::line_height(scale)).max(0) / 2;
+            text::draw_text(
                 canvas,
                 font,
                 r.x + self.label_pad,
@@ -836,6 +866,7 @@ impl ContextMenu {
             index += 1;
         }
         canvas.set_clip(old);
+        canvas.set_opacity(old_opacity);
     }
 }
 
@@ -863,10 +894,10 @@ impl TitleBar {
         }
         let scale = theme.font_scale_body;
         let tx = rect.x + scale::px(32);
-        let ty = rect.y + (rect.h - font::CELL_HEIGHT * scale) / 2;
+        let ty = rect.y + (rect.h - text::line_height(scale)) / 2;
         let old = canvas.clip();
         canvas.set_clip(rect);
-        font::draw_text(
+        text::draw_text(
             canvas,
             font,
             tx,

@@ -69,14 +69,24 @@ SCRATCH_BYTES = 64 * 1024 * 1024
 GATE_EXIT = 83
 
 W, H = 1280, 800
-WIN_X, WIN_Y = 80, 48
+# M4V-1D: Files opens at 60% of the work area, centred (768x451 at 256,150 on
+# 1280x800 100%). The command bar buttons stretch with the window width.
+WIN_X, WIN_Y = 256, 150
+WIN_W, WIN_H = 768, 451
 BORDER = 2
 TITLE_H = 32
 OX, OY = WIN_X + BORDER, WIN_Y + BORDER + TITLE_H
 ROW_X = OX + 150
 ROW_Y0 = OY + 110
 ROW_H = 24
-FILES_CLOSE = (WIN_X + 512 + 4 - 18, WIN_Y + 18)
+FILES_CLOSE = (WIN_X + WIN_W + 4 - 18, WIN_Y + 18)
+# Stretched command bar button centres at 768 px client width.
+NEW_ARROW = (102, 53)
+SORT_BTN = (625, 53)
+SORT_MENU_X = 585
+VIEW_BTN = (709, 53)
+VIEW_MENU_X = 669
+EMPTY_BTN = (186, 53)
 
 REPORT = b"Quarterly report\n"
 NOTES = b"Meeting notes\n"
@@ -294,7 +304,9 @@ def focus_files(driver: m4c.Driver) -> None:
 def launch_files(driver: m4c.Driver, g: dict[str, tuple[int, int]]) -> None:
     offset = mark(driver)
     click(driver, g["pin0"][0] + 20, g["pin0"][1] + 20)
-    must_wait_after(driver, offset, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 25.0)
+    must_wait_after(
+        driver, offset, f"FORGEFRAME: m4e files ready window=1 w={WIN_W} h={WIN_H} title=Files", 25.0
+    )
     must_wait_after(driver, offset, 'listing done path="/disk" count=3', 25.0)
     focus_files(driver)
 
@@ -317,8 +329,8 @@ def menu_origin(log: str, kind: str) -> tuple[int, int]:
     matches = MENU_RE.findall(log)
     for name, x, y, items in reversed(matches):
         if name == kind:
-            mx = min(int(x), 512 - 140)
-            my = min(int(y), 384 - int(items) * 24)
+            mx = min(int(x), WIN_W - 140)
+            my = min(int(y), WIN_H - int(items) * 24)
             return max(0, mx), max(0, my)
     raise RuntimeError(f"menu kind {kind!r} not found in log")
 
@@ -463,9 +475,9 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
 
     # New text file through the New split-button menu.
     offset = mark(driver)
-    cclick(driver, 68, 53)
-    must_wait_after(driver, offset, "menu open kind=new x=8 y=66 items=2")
-    cclick(driver, 78, 102)
+    cclick(driver, *NEW_ARROW)
+    must_wait_after(driver, offset, "menu open kind=new x=12 y=66 items=2")
+    cclick(driver, 82, 102)
     must_wait_after(driver, offset, "menu action=new-file")
     time.sleep(0.15)
     text(driver, "zeta.txt")
@@ -564,9 +576,9 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
 
     # Sort by Date modified.
     offset = mark(driver)
-    cclick(driver, 417, 53)
-    must_wait_after(driver, offset, "menu open kind=sort x=390 y=66 items=2")
-    cclick(driver, 442, 102)
+    cclick(driver, *SORT_BTN)
+    must_wait_after(driver, offset, f"menu open kind=sort x={SORT_MENU_X} y=66 items=2")
+    cclick(driver, SORT_MENU_X + 52, 102)
     must_wait_after(driver, offset, "menu action=sort-date")
     must_wait_after(driver, offset, "sort mode=date-modified order=")
     log = driver.log()
@@ -584,9 +596,9 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
 
     # Sort by Name.
     offset = mark(driver)
-    cclick(driver, 417, 53)
-    must_wait_after(driver, offset, "menu open kind=sort x=390 y=66 items=2")
-    cclick(driver, 442, 78)
+    cclick(driver, *SORT_BTN)
+    must_wait_after(driver, offset, f"menu open kind=sort x={SORT_MENU_X} y=66 items=2")
+    cclick(driver, SORT_MENU_X + 52, 78)
     must_wait_after(driver, offset, "menu action=sort-name")
     must_wait_after(driver, offset, "sort mode=name order=")
     m = re.search(r'sort mode=name order="+([^"]*)"', driver.log()[offset:])
@@ -636,9 +648,9 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
     checks.ok(True, "empty-area menu View switches to List view")
 
     offset = mark(driver)
-    cclick(driver, 473, 53)
-    must_wait_after(driver, offset, "menu open kind=view x=446 y=66 items=2")
-    cclick(driver, 442, 78)
+    cclick(driver, *VIEW_BTN)
+    must_wait_after(driver, offset, f"menu open kind=view x={VIEW_MENU_X} y=66 items=2")
+    cclick(driver, VIEW_MENU_X + 52, 78)
     must_wait_after(driver, offset, "menu action=view-details")
     must_wait_after(driver, offset, "view mode=details")
     checks.ok(True, "View menu switches back to Details view")
@@ -793,7 +805,7 @@ def check_boot1_flow(driver: m4c.Driver, checks: m4a.Checks) -> None:
     must_wait_after(driver, offset, 'listing path="/disk/$RECYCLE.BIN" source=sidebar')
     wait_listing(driver, offset, "/disk/$RECYCLE.BIN", 2)
     offset = mark(driver)
-    cclick(driver, 124, 53)
+    cclick(driver, *EMPTY_BTN)
     time.sleep(0.12)
     key(driver, "ret")
     must_wait_after(driver, offset, "recycle empty removed=2 result=ok")

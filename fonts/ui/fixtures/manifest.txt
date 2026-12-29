@@ -1,0 +1,27 @@
+# FFFONT2 malformed fixtures
+# file | expected reason | mutation
+truncated-header.fffont|font2-truncated|file shorter than 64-byte header
+bad-magic.fffont|font2-bad-magic|magic byte flipped
+bad-version.fffont|font2-bad-version|version 1 instead of 2
+bad-header-size.fffont|font2-bad-header|header_bytes is 60
+bad-flags.fffont|font2-bad-header|unknown flags bit set
+bad-total-bytes.fffont|font2-bad-total|total_bytes does not match file length
+trailing-data.fffont|font2-bad-total|one trailing byte
+bad-atlas-count.fffont|font2-bad-count|atlas_count is not sizes * styles
+bad-codes-order.fffont|font2-bad-codes|code table no longer strictly increasing
+bad-codes-missing.fffont|font2-bad-codes|U+FFFD replacement code is missing
+bad-styles.fffont|font2-bad-styles|style weight 0
+bad-styles-reserved.fffont|font2-bad-styles|style reserved field non-zero
+bad-sizes-order.fffont|font2-bad-sizes|size table is not strictly increasing
+bad-atlas-table.fffont|font2-bad-table|atlas table reserved field non-zero
+bad-atlas-offset.fffont|font2-bad-table|atlas offset outside blob
+bad-atlas-magic.fffont|font2-bad-atlas|atlas magic is not ATL2
+bad-atlas-size.fffont|font2-bad-atlas|atlas pixel_size does not match size table
+bad-atlas-weight.fffont|font2-bad-atlas|atlas weight does not match style table
+bad-glyph-width.fffont|font2-bad-glyph|glyph width above 127
+bad-glyph-offset.fffont|font2-bad-glyph|glyph pixel offset outside pixel data
+bad-glyph-offset-a.fffont|font2-bad-glyph|glyph A pixel offset outside pixel data
+bad-kerning-index.fffont|font2-bad-kerning|kerning left index out of range
+bad-kerning-order.fffont|font2-bad-kerning|kerning pairs out of order
+overlapping-atlas.fffont|font2-overlap|second atlas starts at the first atlas offset
+short-atlas.fffont|font2-bad-atlas|atlas_bytes smaller than the atlas header
