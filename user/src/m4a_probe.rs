@@ -128,15 +128,25 @@ fn send_and_ack(name: &[u8], message: &sys::Message) -> i64 {
         check(name, false, sent);
         return sent;
     }
-    let mut ack = sys::Message::EMPTY;
-    let received = sys::channel_recv(&mut ack);
-    if received != 0 || ack.kind != sys::MSG_ACK {
-        check(name, false, received);
-        return -1;
+    loop {
+        let mut ack = sys::Message::EMPTY;
+        let received = sys::channel_recv(&mut ack);
+        if received != 0 {
+            check(name, false, received);
+            return -1;
+        }
+        if ack.kind == sys::MSG_FONT || ack.kind == sys::MSG_ICONS {
+            // M4V shared read-only resource offers are asynchronous pushes.
+            continue;
+        }
+        if ack.kind != sys::MSG_ACK {
+            check(name, false, received);
+            return -1;
+        }
+        let code = ack.arg1 as i64;
+        check(name, code == 0, code);
+        return code;
     }
-    let code = ack.arg1 as i64;
-    check(name, code == 0, code);
-    code
 }
 
 #[no_mangle]

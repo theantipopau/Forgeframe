@@ -84,36 +84,48 @@ def check_initial_pixels(checks: m4a.Checks, width: int, height: int, pixels: by
     checks.ok(width == 1280 and height == 800, f"screenshot is 1280x800 (got {width}x{height})")
     if width != 1280 or height != 800:
         return
+    # M4V-1D: the toolkit window is not focused until the first click, so its
+    # content is dimmed (black at alpha 22) and its stroke is the inactive
+    # hairline. The title bar is mica, not the flat legacy TITLE fill.
+    dim = m4a.inactive_dim
     points = [
         ("wallpaper background (10,10)", 10, 10, m4a.wallpaper_colour(10, height)),
-        ("window left border (121,120)", 121, 120, BORDER),
-        ("window title bar background (200,110)", 200, 110, TITLE),
-        ("window content surface (130,142)", 130, 142, SURFACE),
-        ("heading text pixel (140,156)", 140, 156, TEXT),
-        ("sub-label text pixel (139,193)", 139, 193, MUTED),
-        ("text field background (142,226)", 142, 226, FIELD_BG),
-        ("Apply button normal fill (142,274)", 142, 274, BUTTON),
-        ("Disabled button fill (278,274)", 278, 274, DISABLED),
-        ("list background (142,330)", 142, 330, LIST_BG),
+        ("window left hairline stroke (120,120)", 120, 120, m4a.INACTIVE_BORDER),
+        ("window left border (121,120)", 121, 120, dim(DESKTOP)),
+        ("window content surface (130,142)", 130, 142, dim(SURFACE)),
+        ("heading text pixel (140,156)", 140, 156, dim(TEXT)),
+        ("sub-label text pixel (139,193)", 139, 193, dim(MUTED)),
+        ("text field background (142,226)", 142, 226, dim(FIELD_BG)),
+        ("Apply button normal fill (142,274)", 142, 274, dim(BUTTON)),
+        ("Disabled button fill (278,274)", 278, 274, dim(DISABLED)),
+        ("list background (142,330)", 142, 330, dim(LIST_BG)),
     ]
     for label, x, y, expected in points:
         actual = m4a.pixel_at(pixels, width, x, y)
         checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
-    title_text = m4a.count_colour(pixels, width, height, TEXT)
-    checks.ok(title_text > 200, f"title, heading and status text drawn in text colour ({title_text} pixels)")
-    title_pixels = count_region(pixels, width, 154, 108, 160, 20, MUTED)
+    title = m4a.pixel_at(pixels, width, 200, 110)
+    checks.ok(
+        title != TITLE
+        and title != m4a.wallpaper_colour(110, height, 200, width)
+        and all(abs(a - b) <= 8 for a, b in zip(title, dim(DESKTOP))),
+        f"window title bar uses mica, not flat legacy TITLE (got {title})",
+    )
+    title_text = m4a.count_colour(pixels, width, height, dim(TEXT))
+    checks.ok(title_text > 200, f"title, heading and status text drawn in dimmed text colour ({title_text} pixels)")
+    title_pixels = count_region(pixels, width, 154, 108, 160, 20, dim(MUTED))
     checks.ok(title_pixels > 20, f"title text left-aligned after the app icon ({title_pixels} pixels)")
-    muted = m4a.count_colour(pixels, width, height, MUTED)
-    checks.ok(muted > 40, f"sub-label and disabled text drawn in muted colour ({muted} pixels)")
-    text_pixels = m4a.count_colour(pixels, width, height, TEXT)
-    checks.ok(text_pixels > 200, f"heading, title and status text drawn in text colour ({text_pixels} pixels)")
+    muted = m4a.count_colour(pixels, width, height, dim(MUTED))
+    checks.ok(muted > 40, f"sub-label and disabled text drawn in dimmed muted colour ({muted} pixels)")
+    text_pixels = m4a.count_colour(pixels, width, height, dim(TEXT))
+    checks.ok(text_pixels > 200, f"heading, title and status text drawn in dimmed text colour ({text_pixels} pixels)")
 
 
 def check_hover_pixels(checks: m4a.Checks, width: int, height: int, pixels: bytes) -> None:
     if width != 1280 or height != 800:
         return
+    expected = m4a.inactive_dim(HOVER)
     actual = m4a.pixel_at(pixels, width, 142, 274)
-    checks.ok(actual == HOVER, f"Apply button hover fill (142,274) = {HOVER} (got {actual})")
+    checks.ok(actual == expected, f"Apply button hover fill (142,274) = {expected} (got {actual})")
 
 
 def check_pressed_pixels(checks: m4a.Checks, width: int, height: int, pixels: bytes) -> None:

@@ -69,6 +69,7 @@ Windows-style behaviour are specified in
 | M4I | Editor | **Done** | Notepad-style Editor app on the toolkit: typing, selection, cut/copy/paste with an in-app clipboard, undo/redo, word wrap, File New/Open/Save/Save As with a Files-style picker, `/ram` read-only, unsaved-changes prompt, UTF-8 with U+FFFD for invalid bytes, LF/CRLF preservation, status bar and a documented 64 KiB file limit; Files launches it for `.txt` and `.cfg` |
 | M4J | Desktop usability | **Done** | Shared desktop clipboard between Editor and Terminal, shared-toolkit right-click context menus, consistent app shortcuts, central file associations and the drag-and-drop protocol design ([`docs/specs/drag-and-drop.md`](docs/specs/drag-and-drop.md)) |
 | M4K | Settings app and terminal pipe request | **Done** | Settings window from Start, taskbar and Quick Settings: live theme (dark, light, high contrast), accent palette of 8 contrast-checked tokens, default or solid wallpaper, read-only System information; focused-window plus fresh-input authorisation, `/disk/etc/settings.cfg` persistence, malformed-file fallback and read-only warning; Alt+T removed; Terminal program pipe design and `wait_event` request ([`docs/specs/terminal-programs.md`](docs/specs/terminal-programs.md)) |
+| M4V | Visual refresh | **Done** | Inter 4.1 UI font shared read-only through `MSG_FONT` 0x8011, premultiplied anti-aliased renderer with layered surfaces, 1 px strokes, elevation shadows, mica and acrylic; M4V-2 motion, shared FFICON2 icons (`MSG_ICONS` 0x8012), anti-aliased cursor and native wallpapers; M4V1, M4V1C and M4V2 gates |
 | M5 | Networking and storage | **Planned** | virtio-net, TCP/IP, persistent filesystem, hardware bring-up |
 | M5P | Windows-parity kernel items | **Verified** | Real FAT32 timestamps and `stat`, ACPI shutdown/restart, process list and kill rules, `wait_event` |
 | M6 | Server edition | **Planned** | Headless boot profile, service supervisor, remote console, server apps |
@@ -251,11 +252,34 @@ Every item below is backed by a passing gate in `scripts/test.sh`:
   rounded window borders, title bars with left-aligned app icons and
   minimise/maximise/close buttons, focus borders and a software cursor with
   damage-tracked redraw. An original SVG wallpaper has light and dark sources
-  and is rendered once per screen size into a compact RLE cache. The M4A gate
+  (the M4V-2 native 1920x1080 and 2560x1440 wallpapers) and is rendered once
+  per screen size into a compact RLE cache. The M4A gate
   checks real QEMU pixels at 256 and 512 MiB, window
   create/move/resize/raise/hide/show/destroy damage, zero copies on an idle
   desktop, a crashed client losing only its own window, and the kernel console
   restored when the compositor dies.
+- **M4V visual refresh:** the GUI uses Inter 4.1 (OFL-1.1), rasterised at
+  build time into FFFONT2 atlases for 100, 125, 150 and 200 percent. The
+  compositor builds one sealed read-only shared-memory font object for the
+  active scale and the shell, Files, Editor and Settings map it read-only
+  through `MSG_FONT` (0x8011); a missing or invalid font falls back to
+  Forgeframe Console (25 malformed font fixtures). Windows and flyouts draw
+  with a premultiplied anti-aliased renderer, layered surface tokens, 1 px
+  alpha strokes, gradients, four precomputed 9-slice shadow levels, mica
+  title bars and acrylic flyouts with fine noise; high contrast uses opaque
+  black surfaces with no shadow, blur or tint. M4V-2 adds clock-driven window,
+  flyout and cursor motion with snap-on-input and reduced-motion, shared
+  read-only FFICON2 full-colour icons (29 icons; `MSG_ICONS` 0x8012), an
+  anti-aliased cursor with soft shadow and native wallpapers for 1920x1080 and
+  2560x1440. The M4V1, M4V1C and M4V2 gates check the parser, fixtures, sealed
+  objects, pixel output in dark, light and high contrast, and idle zero-copy.
+  See [`docs/specs/visual-system.md`](docs/specs/visual-system.md),
+  [`docs/typography.md`](docs/typography.md),
+  [`fonts/ui/specimen.png`](fonts/ui/specimen.png) and the review sheets
+  [`fonts/ui/files-before-after.png`](fonts/ui/files-before-after.png),
+  [`fonts/ui/m4v1c/before-after.png`](fonts/ui/m4v1c/before-after.png),
+  [`fonts/ui/m4v1d/before-after.png`](fonts/ui/m4v1d/before-after.png) and
+  [`fonts/ui/m4v2/before-after.png`](fonts/ui/m4v2/before-after.png).
 - **Mouse, keyboard and focus:** PS/2 mouse on IRQ12 and keyboard input route
   through the compositor. The M4B gate drives real QMP mouse and key events for
   click focus, title-bar drag, pointer clamping, wheel, Alt+Tab and Win+D,
@@ -304,11 +328,13 @@ taskbar shows real local time. They come from `scripts/m4j_screenshots.py` on
 that clean
 sample disk: a docs folder, a pictures folder, three text files and one ELF
 program, with no test fixtures. The same script writes the lossless
-`site/assets/*.webp` copies.
+`site/assets/*.webp` copies. These images were recaptured after the M4V merge
+with Inter UI text, FFICON2 icons, the anti-aliased cursor and the calm native
+wallpapers; the before/after review sheets are under `fonts/ui/`.
 
 | Desktop with taskbar | Start menu open |
 | --- | --- |
-| ![Forgeframe desktop with taskbar](imgs/desktop.png)<br>*Default desktop at 1280x800: the original dark Forgeframe wallpaper, with the centred taskbar (Start, Search, pinned apps, tray, clock) and no auto-launched demo window.* | ![Forgeframe Start menu open](imgs/desktop-start.png)<br>*Start menu opened from the taskbar Start button: search field, six pinned apps and the Recommended area.* |
+| ![Forgeframe desktop with taskbar](imgs/desktop.png)<br>*Default desktop at 1280x800: the calm dark Forgeframe wallpaper, Inter UI text, FFICON2 icons and the centred taskbar (Start, Search, pinned apps, tray, clock) with no auto-launched demo window.* | ![Forgeframe Start menu open](imgs/desktop-start.png)<br>*Start menu opened from the taskbar Start button: search field, six pinned apps and the Recommended area.* |
 | Quick Settings | Notifications |
 | ![Forgeframe Quick Settings](imgs/desktop-quick-settings.png)<br>*M4C Quick Settings before M4L-3: Network, Sound and Power show Unavailable; Do Not Disturb is a working Off/On toggle. The M4L-3 network tile screenshots are below.* | ![Forgeframe Notifications with one notification](imgs/desktop-notification.png)<br>*Notifications: clock and December 2026 calendar above one notification from an earlier failed Browser launch on the clean sample disk, where Browser is not installed.* |
 | Files showing /disk | Files copy in progress |
@@ -724,6 +750,9 @@ Rust toolchain; `alloc` uses the in-tree heap.
   compositor and toolkit architecture for M4.
 - [`docs/design-language.md`](docs/design-language.md): desktop visual design
   direction and layout rules.
+- [`docs/specs/visual-system.md`](docs/specs/visual-system.md): M4V visual
+  system v2: layered surfaces, strokes, elevation, radius, spacing, type and
+  motion.
 - [`docs/typography.md`](docs/typography.md): Forgeframe Console bitmap font,
   embedded format, Forgeframe Sans base and Forgeframe Mono vector plans.
 - [`docs/roadmap.md`](docs/roadmap.md): M0 to M8.

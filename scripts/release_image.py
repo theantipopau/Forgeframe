@@ -8,7 +8,8 @@ The image uses GPT with two FAT32 partitions:
     /FORGE/KERNEL.ELF;
   * partition 2: Forgeframe data partition (type F08E6A52-4B1D-4C8E-9A37-6D2F1C5B8E40),
     holding the installed apps under bin/, sample files in docs/ and
-    hello.txt, and an empty pictures/ folder.
+    hello.txt, an empty pictures/ folder, and the per-scale UI font and
+    FFICON2 icon blobs under system/fonts/ and system/icons/.
 
 The data partition has GPT attribute bit 60 set, so the preview mounts /disk
 read-only on every disk backend. Both FAT32 volumes are built with FatBuilder
@@ -55,6 +56,7 @@ BIN_SOURCES = (
     ("nslookup", "nslookup.elf"),
     ("hostname", "hostname.elf"),
 )
+UI_FONT_SCALES = (100, 125, 150, 200)
 
 
 def fat32_volume(
@@ -82,10 +84,32 @@ def read_file(path: str) -> bytes:
         return handle.read()
 
 
-def sample_files(user_dir: str, version: str) -> tuple[list[tuple[str, bytes]], list[str]]:
+def sample_files(
+    user_dir: str, generated_dir: str, version: str
+) -> tuple[list[tuple[str, bytes]], list[str]]:
     files: list[tuple[str, bytes]] = []
     for name, source in BIN_SOURCES:
         files.append((f"bin/{name}", read_file(os.path.join(user_dir, source))))
+    # The M4V UI font and FFICON2 icons live on /disk per display scale; the
+    # compositor and apps load and share them read-only. Without these files
+    # the desktop falls back to the console font and embedded FFICON1 icons.
+    for percent in UI_FONT_SCALES:
+        files.append(
+            (
+                f"system/fonts/forgeframe-sans-{percent}.fffont",
+                read_file(os.path.join(generated_dir, f"ui_font-{percent}.fffont")),
+            )
+        )
+        files.append(
+            (
+                f"system/icons/forgeframe-icons-{percent}.fficon",
+                read_file(
+                    os.path.join(
+                        generated_dir, "icons", f"forgeframe-icons-{percent}.fficon"
+                    )
+                ),
+            )
+        )
     tagline = f"Forgeframe {version} preview".encode("ascii")
     files.append(
         (
@@ -105,7 +129,14 @@ def sample_files(user_dir: str, version: str) -> tuple[list[tuple[str, bytes]], 
             b"ping, ipconfig, nslookup and hostname.\r\n",
         )
     )
-    return files, ["bin", "docs", "pictures"]
+    return files, [
+        "bin",
+        "docs",
+        "pictures",
+        "system",
+        "system/fonts",
+        "system/icons",
+    ]
 
 
 def gpt_entry(
@@ -197,6 +228,11 @@ def main() -> int:
     parser.add_argument("--limine", required=True, help="Limine BOOTX64.EFI")
     parser.add_argument("--config", required=True, help="limine.conf for the desktop profile")
     parser.add_argument("--user-dir", default=os.path.join("build", "user"), help="built user ELF directory")
+    parser.add_argument(
+        "--generated-dir",
+        default=os.path.join("build", "generated"),
+        help="built UI font and FFICON2 icon directory",
+    )
     parser.add_argument("--version", default="0.1.0")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
@@ -213,7 +249,7 @@ def main() -> int:
         ("FORGE/KERNEL.ELF", kernel),
     ]
     esp_dirs = ["EFI", "EFI/BOOT", "FORGE"]
-    data_files, data_dirs = sample_files(args.user_dir, args.version)
+    data_files, data_dirs = sample_files(args.user_dir, args.generated_dir, args.version)
 
     esp_bytes = fat32_volume(esp_files, esp_dirs, ESP_SECTORS, ESP_START_LBA)
     data_bytes = fat32_volume(data_files, data_dirs, DATA_SECTORS, DATA_START_LBA)
@@ -240,7 +276,10 @@ def main() -> int:
     print(f"  /EFI/BOOT/BOOTX64.EFI   {len(limine)} bytes")
     print(f"  /EFI/BOOT/limine.conf   {len(config)} bytes")
     print(f"  /FORGE/KERNEL.ELF       {len(kernel)} bytes")
-    print("  /disk sample files: hello.txt, docs/notes.txt, docs/readme.txt, pictures/, bin/")
+    print(
+        "  /disk sample files: hello.txt, docs/notes.txt, docs/readme.txt, pictures/, "
+        "bin/, system/fonts/ and system/icons/ (UI font and FFICON2 icons at 100/125/150/200%)"
+    )
     return 0
 
 

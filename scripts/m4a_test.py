@@ -54,6 +54,11 @@ MARKER_A = (0xFF, 0xD2, 0x3D)
 MARKER_B = (0x3D, 0xD6, 0xFF)
 FRAME7_A = (0x3F, 0xA0, 0xE0)
 FRAME7_B = (0xD0, 0x50, 0xA0)
+# M4V-1D: inactive windows dim by blending black at alpha 22 over the whole
+# window (content plus mica title bar); the 1 px subtle stroke is blended
+# over that dimmed surface_layer (0x1B2430).
+INACTIVE_DIM_ALPHA = 22
+INACTIVE_BORDER = (45, 54, 66)
 CONSOLE_BG = (0x0C, 0x0F, 0x14)
 CONSOLE_TEXT = (0xE8, 0xEB, 0xF1)
 SURFACE = (0x24, 0x30, 0x3F)
@@ -109,6 +114,12 @@ def parse_ppm(path: str) -> tuple[int, int, bytes]:
 def pixel_at(pixels: bytes, width: int, x: int, y: int) -> tuple[int, int, int]:
     offset = (y * width + x) * 3
     return pixels[offset], pixels[offset + 1], pixels[offset + 2]
+
+
+def inactive_dim(colour: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Match the compositor's inactive-window dim (blend black at alpha 22)."""
+    keep = 255 - INACTIVE_DIM_ALPHA
+    return tuple((value * keep + 127) // 255 for value in colour)
 
 
 _WALLPAPER_TABLES: dict[str, tuple[int, int, int, int, list[tuple[int, ...]]]] = {}
@@ -443,21 +454,29 @@ def check_desktop_pixels(checks: Checks, width: int, height: int, pixels: bytes)
         return
     points = [
         ("wallpaper top-left (10,10)", 10, 10, wallpaper_colour(10, height)),
-        ("window A border (121,110)", 121, 110, BORDER),
-        ("window A title bar (200,110)", 200, 110, TITLE),
-        ("window A marker (138,150)", 138, 150, MARKER_A),
-        ("window A frame-7 content (222,234)", 222, 234, FRAME7_A),
-        ("window A bottom border (250,295)", 250, 295, BORDER),
-        ("wallpaper right of A (385,110)", 385, 110, wallpaper_colour(110, height)),
-        ("window B border (561,310)", 561, 310, BORDER),
-        ("window B title bar (640,310)", 640, 310, TITLE),
-        ("window B marker (578,350)", 578, 350, MARKER_B),
-        ("window B frame-7 content (662,434)", 662, 434, FRAME7_B),
+        ("window A left hairline stroke (120,110)", 120, 110, INACTIVE_BORDER),
+        ("window A marker (138,150)", 138, 150, inactive_dim(MARKER_A)),
+        ("window A frame-7 content (222,234)", 222, 234, inactive_dim(FRAME7_A)),
+        ("window A bottom hairline stroke (250,295)", 250, 295, INACTIVE_BORDER),
+        ("wallpaper right of A (395,110)", 395, 110, wallpaper_colour(110, height, 395, width)),
+        ("window B left hairline stroke (560,310)", 560, 310, INACTIVE_BORDER),
+        ("window B marker (578,350)", 578, 350, inactive_dim(MARKER_B)),
+        ("window B frame-7 content (662,434)", 662, 434, inactive_dim(FRAME7_B)),
         ("wallpaper between windows (400,400)", 400, 400, wallpaper_colour(400, height)),
     ]
     for label, x, y, expected in points:
         actual = pixel_at(pixels, width, x, y)
         checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
+    # M4V-1D: the title bar is mica (blurred wallpaper under surface_layer),
+    # not the flat legacy TITLE fill; both windows are unfocused here.
+    for label, x, y in (("window A", 200, 110), ("window B", 640, 310)):
+        title = pixel_at(pixels, width, x, y)
+        checks.ok(
+            title != TITLE
+            and title != wallpaper_colour(y, height, x, width)
+            and all(abs(a - b) <= 8 for a, b in zip(title, inactive_dim(DESKTOP))),
+            f"{label} title bar uses mica, not flat legacy TITLE (got {title})",
+        )
 
 
 def check_desktop_profile_pixels(checks: Checks, width: int, height: int, pixels: bytes) -> None:
@@ -467,12 +486,16 @@ def check_desktop_profile_pixels(checks: Checks, width: int, height: int, pixels
     points = [
         ("wallpaper top-left (10,10)", 10, 10, wallpaper_colour(10, height)),
         ("wallpaper centre with no demo window (700,300)", 700, 300, wallpaper_colour(300, height)),
-        ("taskbar top border (640,752)", 640, 752, BORDER),
-        ("taskbar surface (300,776)", 300, 776, SURFACE),
+        ("taskbar surface (300,776)", 300, 776, DESKTOP),
     ]
     for label, x, y, expected in points:
         actual = pixel_at(pixels, width, x, y)
         checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
+    top_row = pixel_at(pixels, width, 640, 752)
+    checks.ok(
+        top_row != DESKTOP,
+        f"taskbar top row is a translucent hairline over surface_layer (got {top_row})",
+    )
 
 
 def check_gate_log(checks: Checks, log: str) -> None:
@@ -512,12 +535,17 @@ def check_gate_log(checks: Checks, log: str) -> None:
         log.count("pixels-copied=40960") >= 14,
         "each buffer update copied only its 256x160=40960 pixel rectangle",
     )
-    idle_compositor = re.search(
-        r"FORGEFRAME: m4a compositor idle frames=17 total-pixels=(\d+) action=input-read-block",
-        log,
+    # M4V-1/M4V-2 animations add idle frames before the final demo frame;
+    # check the last idle record before the gate asks for the screenshot.
+    shot_index = log.find("FORGEFRAME: m4a gate screenshot-ready")
+    idle_compositor = re.findall(
+        r"FORGEFRAME: m4a compositor idle frames=(\d+) total-pixels=(\d+) action=input-read-block",
+        log[:shot_index] if shot_index >= 0 else "",
     )
     checks.ok(
-        idle_compositor is not None and int(idle_compositor.group(1)) > 0,
+        len(idle_compositor) > 0
+        and int(idle_compositor[-1][0]) >= 17
+        and int(idle_compositor[-1][1]) > 0,
         "idle compositor reported its real cumulative pixel counter and blocked in input_read",
     )
     idle_match = re.search(

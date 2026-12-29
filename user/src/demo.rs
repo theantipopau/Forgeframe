@@ -237,6 +237,10 @@ fn send_update(role_b: bool, frame: u64) -> bool {
             log_input(role, &ack);
             continue;
         }
+        if ack.kind == sys::MSG_FONT || ack.kind == sys::MSG_ICONS {
+            // M4V shared resource offers are asynchronous push messages.
+            continue;
+        }
         if ack.kind != sys::MSG_ACK || ack.arg1 != 0 {
             put(b"FORGEFRAME: m4a demo update-ack-failed role=");
             put(&[role]);
@@ -326,7 +330,15 @@ pub extern "C" fn user_main(case: u64) -> ! {
         sys::exit(5);
     }
     let mut ack = sys::Message::EMPTY;
-    let received = sys::channel_recv(&mut ack);
+    let received = loop {
+        let result = sys::channel_recv(&mut ack);
+        if result != 0
+            || ack.kind == sys::MSG_ACK
+            || (ack.kind != sys::MSG_FONT && ack.kind != sys::MSG_ICONS)
+        {
+            break result;
+        }
+    };
     if received != 0 || ack.kind != sys::MSG_ACK || ack.arg1 != 0 {
         put(b"FORGEFRAME: m4a demo create-ack-failed role=");
         put(role);

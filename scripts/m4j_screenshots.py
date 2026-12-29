@@ -91,6 +91,8 @@ def stage_clean_disk() -> None:
     os.makedirs(os.path.join(STAGE_DIR, "bin"))
     os.makedirs(os.path.join(STAGE_DIR, "docs"))
     os.makedirs(os.path.join(STAGE_DIR, "pictures"))
+    os.makedirs(os.path.join(STAGE_DIR, "system", "fonts"))
+    os.makedirs(os.path.join(STAGE_DIR, "system", "icons"))
     for name, source in (
         ("files", "m4c-files.elf"),
         ("editor", "editor.elf"),
@@ -100,6 +102,17 @@ def stage_clean_disk() -> None:
         shutil.copyfile(
             os.path.join(ROOT, "build", "user", source),
             os.path.join(STAGE_DIR, "bin", name),
+        )
+    # M4V per-scale UI font and FFICON2 icons: the desktop loads and shares
+    # them read-only from /disk/system; without them it uses the old fallback.
+    for percent in (100, 125, 150, 200):
+        shutil.copyfile(
+            os.path.join(ROOT, "build", "generated", f"ui_font-{percent}.fffont"),
+            os.path.join(STAGE_DIR, "system", "fonts", f"forgeframe-sans-{percent}.fffont"),
+        )
+        shutil.copyfile(
+            os.path.join(ROOT, "build", "generated", "icons", f"forgeframe-icons-{percent}.fficon"),
+            os.path.join(STAGE_DIR, "system", "icons", f"forgeframe-icons-{percent}.fficon"),
         )
     docs = os.path.join(STAGE_DIR, "docs")
     with open(os.path.join(docs, "notes.txt"), "wb") as handle:
@@ -352,6 +365,16 @@ def main() -> int:
     shared: dict = {}
     try:
         m4i.must_wait(driver, "FORGEFRAME: m4c shell ready pid=", 100.0)
+        m4i.must_wait(
+            driver,
+            "FORGEFRAME: m4c shell ui-font path=/disk/system/fonts/forgeframe-sans-100.fffont scale=100 status=ok reason=ok source=shm-ro ",
+            20.0,
+        )
+        m4i.must_wait(
+            driver,
+            "FORGEFRAME: m4v2 ui-icons path=/disk/system/icons/forgeframe-icons-100.fficon scale=100 status=ok reason=ok source=shm-ro ",
+            20.0,
+        )
         m4i.must_wait(driver, "FORGEFRAME: m4c shell taskbar shown w=1280 h=48", 30.0)
         m4i.must_wait(driver, "FORGEFRAME: m4c shell clock source=rtc", 20.0)
         time.sleep(0.6)

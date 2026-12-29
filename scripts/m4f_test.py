@@ -160,9 +160,10 @@ def taskbar_geom(w: int, h: int, scale: int, run_n: int = 0) -> dict[str, tuple[
 
 
 def start_origin(w: int, h: int, scale: int) -> tuple[int, int]:
-    sw = min(p(560, scale), w - p(16, scale))
+    sw = min(p(640, scale), w - p(16, scale))
+    sh = min(p(480, scale), h - p(48, scale) - p(12, scale))
     sx = (w - sw) // 2
-    sy = h - p(56, scale) - p(348, scale)
+    sy = h - p(56, scale) - sh
     return sx, sy
 
 
@@ -173,6 +174,16 @@ def qs_origin(w: int, h: int, scale: int) -> tuple[int, int]:
 def notif_origin(w: int, h: int, scale: int) -> tuple[int, int]:
     height = min(p(480, scale), h - p(64, scale))
     return w - p(8, scale) - p(384, scale), h - p(56, scale) - height
+
+
+def files_geom(w: int, h: int, scale: int) -> tuple[int, int, int, int]:
+    """Match ui/app.rs WindowClient::create_default: 60% of the work area, centred."""
+    work_h = h - p(48, scale)
+    width = max(w * 60 // 100, p(512, scale), 1)
+    width = min(width, 1600, w)
+    height = max(work_h * 60 // 100, 1)
+    height = min(height, 960, work_h)
+    return (w - width) // 2, (work_h - height) // 2, width, height
 
 
 def wait_after(driver: m4c.Driver, offset: int, needle: str, timeout: float = 15.0) -> bool:
@@ -196,6 +207,23 @@ def expect_pixel(
 ) -> None:
     actual = m4a.pixel_at(px, w, x, y)
     checks.ok(actual == color, f"{label} ({x},{y}) = {color} (got {actual})")
+
+
+def near_pixel(
+    checks: m4a.Checks,
+    label: str,
+    px: bytes,
+    w: int,
+    x: int,
+    y: int,
+    color: tuple[int, int, int],
+    tol: int,
+) -> None:
+    actual = m4a.pixel_at(px, w, x, y)
+    checks.ok(
+        all(abs(a - b) <= tol for a, b in zip(actual, color)),
+        f"{label} ({x},{y}) within +/-{tol} of {color} (got {actual})",
+    )
 
 
 def make_image(kernel: str, limine: str, name: str, option: str, log_prefix: str) -> str:
@@ -383,13 +411,14 @@ def check_logs(checks: m4a.Checks, cfg: dict, log: str) -> None:
 
     shell = re.search(
         r"FORGEFRAME: m4f shell layout scale=(\d+) screen=(\d+)x(\d+) taskbar-h=(\d+) "
-        r"start=(\d+)x(\d+)@(-?\d+),(-?\d+) qs=(\d+)x(\d+) notif=(\d+)x(\d+) clipped=(yes|no)",
+        r"label-cap=(\d+) start=(\d+)x(\d+)@(-?\d+),(-?\d+) qs=(\d+)x(\d+) "
+        r"notif=(\d+)x(\d+) clipped=(yes|no)",
         log,
     )
     checks.ok(shell is not None, f"{name}: shell layout log present")
     if shell:
-        sw = min(p(560, scale), w - p(16, scale))
-        sh = p(348, scale)
+        sw = min(p(640, scale), w - p(16, scale))
+        sh = min(p(480, scale), h - p(48, scale) - p(12, scale))
         qw, qh = p(384, scale), p(196, scale)
         nw = p(384, scale)
         nh = min(p(480, scale), h - p(64, scale))
@@ -398,16 +427,20 @@ def check_logs(checks: m4a.Checks, cfg: dict, log: str) -> None:
             and int(shell.group(2)) == w
             and int(shell.group(3)) == h
             and int(shell.group(4)) == p(48, scale)
-            and int(shell.group(5)) == sw
-            and int(shell.group(6)) == sh
-            and int(shell.group(9)) == qw
-            and int(shell.group(10)) == qh
-            and int(shell.group(11)) == nw
-            and int(shell.group(12)) == nh
-            and shell.group(13) == "no",
+            and int(shell.group(5)) > 0
+            and int(shell.group(6)) == sw
+            and int(shell.group(7)) == sh
+            and int(shell.group(8)) == (w - sw) // 2
+            and int(shell.group(9)) == h - p(56, scale) - sh
+            and int(shell.group(10)) == qw
+            and int(shell.group(11)) == qh
+            and int(shell.group(12)) == nw
+            and int(shell.group(13)) == nh
+            and shell.group(14) == "no",
             f"{name}: shell metrics taskbar-h={p(48, scale)} start={sw}x{sh} qs={qw}x{qh} notif={nw}x{nh} clipped=no",
         )
 
+    fx, fy, fw, fh = files_geom(w, h, scale)
     files = re.search(
         r"FORGEFRAME: m4f files layout scale=(\d+) window=(\d+)x(\d+) at=(-?\d+),(-?\d+) clipped=(yes|no)",
         log,
@@ -416,16 +449,16 @@ def check_logs(checks: m4a.Checks, cfg: dict, log: str) -> None:
     if files:
         checks.ok(
             int(files.group(1)) == scale
-            and int(files.group(2)) == p(512, scale)
-            and int(files.group(3)) == p(384, scale)
-            and int(files.group(4)) == p(80, scale)
-            and int(files.group(5)) == p(48, scale)
+            and int(files.group(2)) == fw
+            and int(files.group(3)) == fh
+            and int(files.group(4)) == fx
+            and int(files.group(5)) == fy
             and files.group(6) == "no",
-            f"{name}: Files window={p(512, scale)}x{p(384, scale)} at={p(80, scale)},{p(48, scale)} clipped=no",
+            f"{name}: Files window={fw}x{fh} at={fx},{fy} clipped=no",
         )
     checks.ok(
-        f"FORGEFRAME: m4e files ready window=1 w={p(512, scale)} h={p(384, scale)} title=Files" in log,
-        f"{name}: Files ready log reports scaled window size",
+        f"FORGEFRAME: m4e files ready window=1 w={fw} h={fh} title=Files" in log,
+        f"{name}: Files ready log reports the default centred window size",
     )
 
     toolkit = re.search(
@@ -511,10 +544,18 @@ def run_config(
             ty - 2,
             m4a.wallpaper_colour(ty - 2, h),
         )
-        expect_pixel(checks, f"{name} taskbar top border", px, w, 20, ty, BORDER)
-        expect_pixel(checks, f"{name} taskbar surface mid", px, w, 20, h - p(24, scale), SURFACE)
-        fox, foy = p(80, scale) + p(2, scale), p(48, scale) + p(2, scale) + p(32, scale)
-        expect_pixel(checks, f"{name} Files toolbar bg", px, w, fox + p(4, scale), foy + p(10, scale), DESKTOP)
+        top_row = m4a.pixel_at(px, w, 20, ty)
+        checks.ok(
+            top_row != DESKTOP,
+            f"{name} taskbar top row is a translucent hairline over surface_layer (got {top_row})",
+        )
+        expect_pixel(checks, f"{name} taskbar surface mid", px, w, 20, h - p(24, scale), DESKTOP)
+        # M4V-1D: Files opens at its default 60% work-area centred size and is
+        # unfocused here, so its content is dimmed and its chrome is mica.
+        dim = m4a.inactive_dim
+        fx, fy, fw, fh = files_geom(w, h, scale)
+        fox, foy = fx + p(2, scale), fy + p(2, scale) + p(32, scale)
+        expect_pixel(checks, f"{name} Files toolbar bg", px, w, fox + p(4, scale), foy + p(10, scale), dim(DESKTOP))
         expect_pixel(
             checks,
             f"{name} Files sidebar surface",
@@ -522,7 +563,7 @@ def run_config(
             w,
             fox + p(8, scale) + p(20, scale),
             foy + p(74, scale) + p(20, scale),
-            SURFACE,
+            dim(SURFACE),
         )
         expect_pixel(
             checks,
@@ -531,7 +572,7 @@ def run_config(
             w,
             fox + p(120, scale) + p(20, scale),
             foy + p(74, scale) + p(24, scale) + p(20, scale),
-            LIST_BG,
+            dim(SURFACE),
         )
 
         # Start flyout.
@@ -550,25 +591,25 @@ def run_config(
             f"{name}: Start opened from scaled taskbar button",
         )
         sx, sy = start_origin(w, h, scale)
-        start_w = min(p(560, scale), w - p(16, scale))
         _, _, _, px = driver.capture("start", image, w, h, since=offset)
         expect_pixel(
             checks,
             f"{name} Start search field bg",
             px,
             w,
-            sx + start_w - p(20, scale),
-            sy + p(32, scale),
-            FIELD_BG,
+            sx + p(276, scale),
+            sy + p(20, scale),
+            SURFACE,
         )
-        expect_pixel(
+        near_pixel(
             checks,
-            f"{name} Start panel surface",
+            f"{name} Start panel acrylic tint near surface_card",
             px,
             w,
-            sx + start_w - p(30, scale),
-            sy + p(150, scale),
+            sx + p(552, scale),
+            sy + p(250, scale),
             SURFACE,
+            18,
         )
         offset = mark(driver)
         driver.key("esc")
@@ -594,14 +635,15 @@ def run_config(
         )
         qx, qy = qs_origin(w, h, scale)
         _, _, _, px = driver.capture("qs", image, w, h, since=offset)
-        expect_pixel(
+        near_pixel(
             checks,
-            f"{name} Quick Settings panel gap surface",
+            f"{name} Quick Settings panel gap acrylic tint near surface_card",
             px,
             w,
             qx + p(190, scale),
             qy + p(70, scale),
             SURFACE,
+            18,
         )
         expect_pixel(
             checks,
@@ -639,23 +681,25 @@ def run_config(
         nx, ny = notif_origin(w, h, scale)
         notif_w = p(384, scale)
         _, _, _, px = driver.capture("notif", image, w, h, since=offset)
-        expect_pixel(
+        near_pixel(
             checks,
-            f"{name} Notifications panel surface",
+            f"{name} Notifications panel acrylic tint near surface_card",
             px,
             w,
             nx + p(200, scale),
             ny + p(20, scale),
             SURFACE,
+            18,
         )
-        expect_pixel(
+        near_pixel(
             checks,
-            f"{name} Notifications right panel surface",
+            f"{name} Notifications right panel acrylic tint near surface_card",
             px,
             w,
             nx + notif_w - p(16, scale),
             ny + p(20, scale),
             SURFACE,
+            18,
         )
         offset = mark(driver)
         driver.key("esc")
@@ -673,14 +717,19 @@ def run_config(
         )
         _, _, _, px = driver.capture("toolkit", image, w, h, since=0)
         tox, toy = p(120, scale) + p(2, scale), p(100, scale) + p(2, scale) + p(32, scale)
-        expect_pixel(
-            checks,
-            f"{name} toolkit title bar background",
+        # M4V-1D: the unfocused toolkit window has a mica title bar and dimmed
+        # content and text field.
+        dim = m4a.inactive_dim
+        title = m4a.pixel_at(
             px,
             w,
             p(120, scale) + p(250, scale),
             p(100, scale) + p(2, scale) + p(16, scale),
-            m4a.TITLE,
+        )
+        checks.ok(
+            title != m4a.TITLE
+            and all(abs(a - b) <= 8 for a, b in zip(title, dim(DESKTOP))),
+            f"{name} toolkit title bar uses mica, not flat legacy TITLE (got {title})",
         )
         expect_pixel(
             checks,
@@ -689,7 +738,7 @@ def run_config(
             w,
             tox + p(470, scale),
             toy + p(8, scale),
-            SURFACE,
+            dim(SURFACE),
         )
         expect_pixel(
             checks,
@@ -698,7 +747,7 @@ def run_config(
             w,
             tox + p(16, scale) + p(100, scale),
             toy + p(88, scale) + p(16, scale),
-            FIELD_BG,
+            dim(FIELD_BG),
         )
 
         # Let the 10-second tickless desktop idle window run and compare guest

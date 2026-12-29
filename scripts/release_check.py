@@ -3,7 +3,8 @@
 
 Checks:
   * the raw .img boots to the desktop in QEMU on NVMe, AHCI and virtio-blk
-    disks, mounts the GPT data partition as /disk and leaves the image
+    disks, mounts the GPT data partition as /disk, loads the M4V UI font and
+    FFICON2 icons read-only from /disk/system, and leaves the image
     unchanged (the preview data partition is read-only);
   * the .vdi converts back to an identical raw image (SHA-256 equal);
   * the .vmdk, when given, also converts back to an identical raw image.
@@ -30,6 +31,10 @@ import qemu as qemu_mod  # noqa: E402
 DESKTOP_MARKERS = (
     "FORGEFRAME: boot profile=desktop",
     "FORGEFRAME: m3d fat mount source=gpt",
+    "FORGEFRAME: m4v1 compositor ui-font path=/disk/system/fonts/forgeframe-sans-100.fffont scale=100 status=ok reason=ok source=shm ",
+    "FORGEFRAME: m4v2 compositor ui-icons path=/disk/system/icons/forgeframe-icons-100.fficon scale=100 status=ok reason=ok source=shm ",
+    "FORGEFRAME: m4c shell ui-font path=/disk/system/fonts/forgeframe-sans-100.fffont scale=100 status=ok reason=ok source=shm-ro ",
+    "FORGEFRAME: m4v2 ui-icons path=/disk/system/icons/forgeframe-icons-100.fficon scale=100 status=ok reason=ok source=shm-ro ",
     "FORGEFRAME: m4c shell taskbar shown w=1280 h=48",
     "FORGEFRAME: m4c shell ready pid=",
 )
@@ -239,7 +244,11 @@ def main() -> int:
     if failures:
         print(f"\nRELEASE GATE: FAIL ({failures} check(s) failed)", flush=True)
         return 1
-    print("\nRELEASE GATE: PASS (NVMe, AHCI and virtio-blk desktop boots; VDI round trip identical)", flush=True)
+    print(
+        "\nRELEASE GATE: PASS (NVMe, AHCI and virtio-blk desktop boots; "
+        "M4V UI font and FFICON2 icons shared read-only; VDI and VMDK round trip identical)",
+        flush=True,
+    )
     return 0
 
 

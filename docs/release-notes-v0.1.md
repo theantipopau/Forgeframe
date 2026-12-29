@@ -29,6 +29,9 @@ is not supported. The data partition mounts as `/disk` and holds:
 
 - `bin/files`, `bin/editor`, `bin/terminal`, `bin/settings` (installed apps);
 - `bin/ping`, `bin/ipconfig`, `bin/nslookup`, `bin/hostname` (network tools);
+- `system/fonts/forgeframe-sans-{100,125,150,200}.fffont` (M4V UI font atlases)
+  and `system/icons/forgeframe-icons-{100,125,150,200}.fficon` (M4V FFICON2
+  icons), which the compositor and apps share read-only;
 - `hello.txt`, `docs/notes.txt`, `docs/readme.txt` and an empty `pictures/`
   folder.
 
@@ -47,7 +50,12 @@ These features are covered by the automated gates in `scripts/test.sh`:
   keyboard input.
 - **Display:** 1280x800 desktop (and other UEFI GOP modes), 100/125/150/200
   percent display scaling, dark, light and high-contrast themes, eight accent
-  colours and default or solid wallpapers.
+  colours and default or solid wallpapers. The M4V visual refresh is included:
+  Inter 4.1 UI text shared read-only from `/disk/system/fonts`, a
+  premultiplied anti-aliased renderer with layered surfaces, 1 px strokes,
+  elevation shadows, mica and acrylic, clock-driven window and flyout motion,
+  shared FFICON2 full-colour icons, an anti-aliased cursor and calm native
+  wallpapers.
 - **Apps:** Files (browse, copy, rename, new folder, delete, Recycle Bin,
   context menus), Editor (typing, selection, cut/copy/paste, undo/redo, word
   wrap, save and Save As, UTF-8 and LF/CRLF handling, 64 KiB file limit),
@@ -65,8 +73,8 @@ These features are covered by the automated gates in `scripts/test.sh`:
 
 The release image is built from the same kernel and user programs that pass
 the automated suite in `scripts/test.sh`: all gates pass at 256 and 512 MiB,
-and the compiler-warning check passes with 0 warnings across 59 build
-configurations (53 kernel, 6 user).
+and the compiler-warning check passes with 0 warnings across 61 build
+configurations (55 kernel, 6 user).
 
 ## What does not work
 

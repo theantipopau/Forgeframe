@@ -233,26 +233,34 @@ def check_pixels(checks: m4a.Checks, width: int, height: int, pixels: bytes) -> 
     if width != 1280 or height != 800:
         return
     # Window A was dragged by its title bar from (120,100) to (360,560) and is
-    # focused, so it has the accent border. Window B stays put and unfocused
-    # with the neutral border token.
+    # focused, so it has the 1 px accent stroke and full-brightness content.
+    # Window B stays put and unfocused: M4V-1D dims it slightly and its 1 px
+    # stroke is the subtle hairline over surface_layer.
     points = [
         ("wallpaper top-left (10,10)", 10, 10, m4a.wallpaper_colour(10, height)),
         ("old window A area is wallpaper (121,110)", 121, 110, m4a.wallpaper_colour(110, height)),
         ("old window A area is wallpaper (138,142)", 138, 142, m4a.wallpaper_colour(142, height)),
-        ("focused window A left border (361,570)", 361, 570, FOCUS_BORDER),
-        ("focused window A title bar (490,572)", 490, 572, TITLE),
+        ("focused window A left hairline stroke (360,570)", 360, 570, FOCUS_BORDER),
         ("focused window A marker (378,610)", 378, 610, MARKER_A),
         ("focused window A frame-7 content (462,694)", 462, 694, FRAME7_A),
-        ("focused window A bottom border (490,755)", 490, 755, FOCUS_BORDER),
-        ("window B still at old left border (561,310)", 561, 310, BORDER),
-        ("window B marker (578,350)", 578, 350, MARKER_B),
-        ("window B frame-7 content (662,434)", 662, 434, FRAME7_B),
+        ("focused window A bottom hairline stroke (490,755)", 490, 755, FOCUS_BORDER),
+        ("window B left hairline stroke (560,310)", 560, 310, m4a.INACTIVE_BORDER),
+        ("window B marker (578,350)", 578, 350, m4a.inactive_dim(MARKER_B)),
+        ("window B frame-7 content (662,434)", 662, 434, m4a.inactive_dim(FRAME7_B)),
         ("software cursor white pixel (493,578)", 493, 578, CURSOR_WHITE),
         ("wallpaper between old A and B (400,400)", 400, 400, m4a.wallpaper_colour(400, height)),
     ]
     for label, x, y, expected in points:
         actual = m4a.pixel_at(pixels, width, x, y)
         checks.ok(actual == expected, f"{label} = {expected} (got {actual})")
+    # M4V-1D: the focused title bar is mica (not the flat legacy TITLE).
+    title = m4a.pixel_at(pixels, width, 490, 572)
+    checks.ok(
+        title != TITLE
+        and title != m4a.wallpaper_colour(572, height, 490, width)
+        and all(abs(a - b) <= 12 for a, b in zip(title, DESKTOP)),
+        f"focused window A title bar uses mica, not flat legacy TITLE (got {title})",
+    )
     focus_pixels = m4a.count_colour(pixels, width, height, FOCUS_BORDER)
     checks.ok(focus_pixels > 100, f"focused accent border drawn in accent ({focus_pixels} pixels)")
     cursor_pixels = m4a.count_colour(pixels, width, height, CURSOR_WHITE)
@@ -331,13 +339,15 @@ def check_logs(checks: m4a.Checks, log: str, wheel_sent: bool) -> None:
         (0, 0) in coordinates and (1268, 782) in coordinates,
         "cursor reached and clamped at top-left (0,0) and bottom-right (1268,782)",
     )
+    # M4V-2: the anti-aliased cursor with soft shadow uses a 20x26 damage
+    # rectangle, so a move copies the old and new rectangles (2 * 520 = 1040).
     cursor_frames = re.findall(
-        r"FORGEFRAME: m4a compositor frame=\d+ windows=2 damage_rects=2 pixels-copied=432",
+        r"FORGEFRAME: m4a compositor frame=\d+ windows=2 damage_rects=2 pixels-copied=1040",
         log,
     )
     checks.ok(
         len(cursor_frames) >= 8,
-        f"cursor moves copied only old and new 12x18 rectangles ({len(cursor_frames)} frames at 432 pixels)",
+        f"cursor moves copied only old and new 20x26 rectangles ({len(cursor_frames)} frames at 1040 pixels)",
     )
 
     focus_events = CLICK_FOCUS_RE.findall(log)
