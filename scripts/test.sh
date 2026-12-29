@@ -885,6 +885,33 @@ if [[ $? -ne 0 ]]; then
 fi
 echo "APIC TIMER NEGATIVE CONTROL: PASS (LVT masked made no progress; the gate failed by timeout)"
 
+echo ""
+echo "== M1E x2APIC timer: build the dedicated image =="
+if ! ./scripts/build.sh --x2apic-timer; then
+    echo "APIC TIMER X2APIC: FAIL (image build)"
+    exit 1
+fi
+APIC_X2APIC_FAIL=0
+for size in 256M 512M; do
+    echo "== M1E x2APIC timer: $size (-cpu max,x2apic=on) =="
+    python -u scripts/apic_timer_test.py \
+        --image build/forgeframe-test-apic-x2apic.img \
+        --log "$RUN_DIR/apic-timer-x2apic-$size.log" \
+        --memory "$size" \
+        --cpu "max,x2apic=on" \
+        --x2apic \
+        --timeout "$TIMEOUT"
+    if [[ $? -ne 0 ]]; then
+        APIC_X2APIC_FAIL=1
+    fi
+done
+if [[ $APIC_X2APIC_FAIL -ne 0 ]]; then
+    echo ""
+    echo "APIC TIMER X2APIC: FAIL (see $RUN_DIR/apic-timer-x2apic-*.log)"
+    exit 1
+fi
+echo "APIC TIMER X2APIC: PASS (x2APIC MSRs with -cpu max,x2apic=on: periodic ticks and one-shot tickless wake at 256 MiB and 512 MiB)"
+
 # ---------------------------------------------------------------------------
 # @@GATE: M1F
 # Milestone 1F: the guarded kernel stack and the higher-half APIC mapping. The
@@ -2568,7 +2595,8 @@ echo ""
 # NVMe: block layer dispatch, NVMe driver (MSI-X/INTx/poll), read-only GPT,
 # mount write rules (Forgeframe GUID plus forgeframe.nvme_write serial),
 # physical-disk write protection, timeout recovery, user VFS persistence,
-# read-only mounts (attribute, mismatched serial, basic-data GUID), absent
+# read-only mounts (attribute, mismatched serial), Windows-style layout
+# unmounted (ESP, MSR, NTFS, recovery), absent
 # device at 256M and 512M.
 # ---------------------------------------------------------------------------
 echo ""
@@ -2596,7 +2624,7 @@ for size in 256M 512M; do
     fi
 done
 echo ""
-echo "NVME GATE: PASS (256 MiB and 512 MiB: cold/warm/polled read-write boots with Forgeframe GUID and serial match, 18 GPT + 5 CQE + 5 PRP fixtures, 4096-byte blocks, end-of-disk and past-end checks, write protection, timeout fail-closed and recovery, user file persistence across reboot, read-only attribute, serial mismatch and basic-data GUID read-only mounts with unchanged image hash, absent device, no frame/heap/process leaks)"
+echo "NVME GATE: PASS (256 MiB and 512 MiB: cold/warm/polled read-write boots with Forgeframe GUID and serial match, 20 GPT + 5 CQE + 5 PRP fixtures, 4096-byte blocks, end-of-disk and past-end checks, write protection, timeout fail-closed and recovery, user file persistence across reboot, read-only attribute and serial mismatch read-only mounts with unchanged image hash, Windows-style GPT layout unmounted with unchanged image hash, absent device, no frame/heap/process leaks)"
 echo ""
 echo "NVME: PASS (NVMe block layer, read-only GPT, mount rules and physical-disk write protection)"
 echo ""
@@ -2607,7 +2635,8 @@ echo ""
 # handoff, port reset, IDENTIFY, READ/WRITE DMA EXT), MBR and GPT FAT32 mounts
 # (Forgeframe GUID plus the shared forgeframe.nvme_write serial rule),
 # physical-disk write protection, timeout recovery, user VFS persistence,
-# read-only MBR, read-only-attribute, mismatched-serial and basic-data boots
+# read-only MBR, read-only-attribute, mismatched-serial and Windows-style
+# layout unmounted boots
 # with unchanged image hashes, absent device at 256M and 512M.
 # ---------------------------------------------------------------------------
 echo ""
@@ -2635,7 +2664,7 @@ for size in 256M 512M; do
     fi
 done
 echo ""
-echo "AHCI GATE: PASS (256 MiB and 512 MiB: cold/warm/polled GPT read-write boots, MBR read-only boot, read-only-attribute, serial-mismatch and basic-data GUID read-only mounts with unchanged image hashes, 18 GPT + 36 AHCI fixtures, 4096-byte blocks, end-of-disk and past-end checks, write protection, timeout fail-closed and recovery, user file persistence across reboot, absent device, no frame/heap/process leaks)"
+echo "AHCI GATE: PASS (256 MiB and 512 MiB: cold/warm/polled GPT read-write boots, MBR read-only boot, read-only-attribute and serial-mismatch read-only mounts with unchanged image hashes, Windows-style GPT layout unmounted with unchanged image hash, 20 GPT + 36 AHCI fixtures, 4096-byte blocks, end-of-disk and past-end checks, write protection, timeout fail-closed and recovery, user file persistence across reboot, absent device, no frame/heap/process leaks)"
 echo ""
 echo "AHCI: PASS (AHCI SATA block driver, MBR/GPT mount rules and physical-disk write protection)"
 echo ""
@@ -2700,7 +2729,8 @@ echo ""
 
 # ---------------------------------------------------------------------------
 # @@GATE: M6
-# M6: xHCI USB input. Keyboard and mouse boot-protocol HID on QEMU q35 with
+# M6: xHCI USB input. Keyboard and mouse boot-protocol HID on QEMU q35 with a
+# USB 2.0 hub (keyboard and mouse behind it),
 # qemu-xhci at 256M and 512M: 2,000 typed characters while the mouse moves,
 # Caps Lock LED, typematic repeat, desktop focus/drag/right-click/shortcuts,
 # runtime device_del/device_add hot-plug, tickless idle, malformed fixtures and
@@ -2718,7 +2748,7 @@ if ! ./scripts/build.sh --m6-usb-gate; then
 fi
 for size in 256M 512M; do
     echo ""
-    echo "== M6 USB gate ($size): keyboard, mouse, shortcuts, hot-plug, idle and leaks =="
+    echo "== M6 USB gate ($size): hub, keyboard and mouse behind it, shortcuts, hot-plug, idle and leaks =="
     python -u scripts/m6_test.py \
         --mode gate \
         --image build/forgeframe-test-m6-usb-gate.img \
@@ -2755,9 +2785,9 @@ for size in 256M 512M; do
     done
 done
 echo ""
-echo "M6 GATE: PASS (256 MiB and 512 MiB: enumeration, 2,000 characters with mouse motion, Caps Lock LED, typematic repeat, modifiers and shortcuts, desktop focus/drag/right-click, keyboard and mouse hot-plug, tickless idle, malformed fixtures rejected, no frame/heap/DMA leaks)"
+echo "M6 GATE: PASS (256 MiB and 512 MiB: USB 2.0 hub enumeration with port power and reset, keyboard and mouse behind the hub, 2,000 characters with mouse motion, Caps Lock LED, typematic repeat, modifiers and shortcuts, desktop focus/drag/right-click, keyboard and mouse hot-plug behind the hub, tickless idle, malformed and hub fixtures rejected, no frame/heap/DMA leaks)"
 echo ""
-echo "M6: PASS (xHCI USB keyboard and mouse input, PS/2-only and USB-only desktops)"
+echo "M6: PASS (xHCI USB keyboard and mouse input through a USB 2.0 hub, PS/2-only and USB-only desktops)"
 echo ""
 
 # ---------------------------------------------------------------------------

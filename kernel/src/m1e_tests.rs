@@ -60,17 +60,24 @@ pub fn timer_advance() -> ! {
 
     let (end, halts, monotonic) = wait(start);
     let delta = end.saturating_sub(start);
+    #[cfg(feature = "m1e-x2apic-test")]
+    let one_shot_ok = one_shot_probe();
     // SAFETY: reading the two 8259 masks this image programmed.
     let (primary_imr, secondary_imr) = unsafe { (pic::read_mask(true), pic::read_mask(false)) };
     let enabled = cpu::interrupts_enabled();
     let pic_masked = primary_imr == 0xff && secondary_imr == 0xff;
+    #[cfg(feature = "m1e-x2apic-test")]
+    let one_shot_ok = one_shot_ok && timer::one_shot_available();
+    #[cfg(not(feature = "m1e-x2apic-test"))]
+    let one_shot_ok = true;
     let ok = delta >= WAIT_TICKS
         && monotonic
         && halts > 0
         && enabled
         && pic_masked
         && timer::pic_stray_count() == 0
-        && timer::unexpected_count() == 0;
+        && timer::unexpected_count() == 0
+        && one_shot_ok;
 
     if !ok {
         kprintln!(
@@ -106,6 +113,40 @@ pub fn timer_advance() -> ! {
 
     // SAFETY: this image is built with the QEMU-only exit device.
     unsafe { qemu_test_exit(QEMU_APIC_TIMER_EXIT_CODE) }
+}
+
+/// Tickless one-shot wake in x2APIC mode: arm the production idle path for a
+/// five-tick deadline, halt, and require the timer interrupt to wake the CPU
+/// and advance the tick count. Returns to periodic mode afterwards.
+#[cfg(feature = "m1e-x2apic-test")]
+fn one_shot_probe() -> bool {
+    if !timer::one_shot_available() {
+        kprintln!("FORGEFRAME: M1E ONESHOT mode=tickless available=no arm=no ok=no");
+        return false;
+    }
+    let before = timer::ticks();
+    let target = before + 5;
+    let arm = timer::arm_idle_until(Some(target));
+    let armed = arm == timer::IdleArm::Armed;
+    let mut halts = 0u64;
+    while timer::ticks() < target && halts < 100_000 {
+        // SAFETY: interrupts are enabled here; hlt sleeps until the one-shot
+        // timer or another interrupt wakes the CPU.
+        cpu::hlt();
+        halts += 1;
+    }
+    let after = timer::ticks();
+    timer::arm_running_tick();
+    let ok = armed && halts > 0 && after >= target;
+    kprintln!(
+        "FORGEFRAME: M1E ONESHOT mode=tickless available=yes arm={} start={} end={} requested=5 halts={} ok={}",
+        yes_no(armed),
+        before,
+        after,
+        halts,
+        yes_no(ok)
+    );
+    ok
 }
 
 /// LVT masked: this must never make progress.

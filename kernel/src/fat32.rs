@@ -464,6 +464,9 @@ pub fn full_fat_scan_count() -> u32 {
 
 #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test"))]
 static mut RUNTIME_VOLUME: FatVolume = FatVolume::EMPTY;
+/// Reason the runtime mount was refused, or an empty string after a mount.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test"))]
+static mut LAST_MOUNT_REFUSAL: &str = "";
 
 #[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test"))]
 fn runtime_volume_mut() -> Option<&'static mut FatVolume> {
@@ -475,6 +478,13 @@ fn runtime_volume_mut() -> Option<&'static mut FatVolume> {
     } else {
         None
     }
+}
+
+/// Reason the last runtime mount was refused, or an empty string.
+#[cfg(any(not(feature = "qemu-test-exit"), feature = "m3d-gate-test", feature = "m3e-gate-test", feature = "m4c-gate-test", feature = "m4e-gate-test", feature = "m4f-gate-test", feature = "m5a-gate-test", feature = "m5c-gate-test", feature = "m5p-gate-test", feature = "nvme-gate-test", feature = "ahci-gate-test"))]
+pub fn last_mount_refusal() -> &'static str {
+    // SAFETY: single core, written once during boot before the gate runs.
+    unsafe { *core::ptr::addr_of!(LAST_MOUNT_REFUSAL) }
 }
 
 pub fn is_mounted() -> bool {
@@ -529,6 +539,7 @@ pub fn mount_runtime() -> Result<(), &'static str> {
             // SAFETY: single core, only called once at boot or in the M3D gate.
             unsafe {
                 *core::ptr::addr_of_mut!(RUNTIME_VOLUME) = volume;
+                *core::ptr::addr_of_mut!(LAST_MOUNT_REFUSAL) = "";
             }
             runtime_cache_clear();
             let info = runtime_volume_info();
@@ -561,6 +572,10 @@ pub fn mount_runtime() -> Result<(), &'static str> {
             Ok(())
         }
         Err(reason) => {
+            // SAFETY: single core, set before the gate reads it.
+            unsafe {
+                *core::ptr::addr_of_mut!(LAST_MOUNT_REFUSAL) = reason;
+            }
             // Log the cluster count when the volume was refused for having too
             // few FAT32 clusters (the geometry already computed it).
             let attempted = last_attempted_cluster_count();
@@ -980,15 +995,13 @@ pub struct GptProbe {
     pub forgeframe_type: bool,
 }
 
-const GPT_BASIC_DATA_GUID: [u8; 16] = [
-    0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26,
-    0x99, 0xc7,
-];
-
 /// GPT partition type GUID for a Forgeframe data partition:
 /// `F08E6A52-4B1D-4C8E-9A37-6D2F1C5B8E40` in GPT mixed-endian byte order.
-/// Only a partition with this type can be mounted read-write on NVMe, and
-/// only when the controller serial matches `forgeframe.nvme_write=<serial>`.
+/// Only a partition with this type is mounted. Every other type (EFI System,
+/// Microsoft Reserved, Microsoft basic data/NTFS, recovery, and the rest) is
+/// ignored so a real PC disk never mounts a Windows partition by accident.
+/// On NVMe and AHCI the partition mounts read-only unless the controller
+/// serial also matches `forgeframe.nvme_write=<serial>`.
 pub const GPT_FORGEFRAME_DATA_GUID: [u8; 16] = [
     0x52, 0x6a, 0x8e, 0xf0, 0x1d, 0x4b, 0x8e, 0x4c, 0x9a, 0x37, 0x6d, 0x2f, 0x1c, 0x5b,
     0x8e, 0x40,
@@ -1026,11 +1039,12 @@ fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
 }
 
 /// Read-only GPT parse of the primary header at LBA 1. Every field is bounded
-/// and both CRCs are checked before the single supported data partition
-/// (Forgeframe or Microsoft basic-data GUID) is selected. Other entries, such
-/// as an EFI System Partition on the release disk, are ignored. The read-only
-/// attribute bit (bit 60) makes the mount read-only. No sector is ever written
-/// here.
+/// and both CRCs are checked before the single Forgeframe partition is
+/// selected. Other entries, such as an EFI System Partition on the release
+/// disk or Windows/system/recovery partitions on a real PC, are ignored. If no
+/// entry has the Forgeframe type GUID, nothing is mounted and the reason is
+/// returned. The read-only attribute bit (bit 60) makes the mount read-only.
+/// No sector is ever written here.
 fn parse_gpt(
     io: &mut dyn BlockIo,
     capacity: u64,
@@ -1102,8 +1116,7 @@ fn parse_gpt(
 
     let mut crc = 0xffff_ffffu32;
     let mut used_count = 0u32;
-    let mut data_count = 0u32;
-    let mut chosen_forgeframe = false;
+    let mut forgeframe_count = 0u32;
     let mut chosen_first = 0u64;
     let mut chosen_last = 0u64;
     let mut chosen_attrs = 0u64;
@@ -1127,11 +1140,9 @@ fn parse_gpt(
             let unused = entry[0..16].iter().all(|&byte| byte == 0);
             if !unused {
                 used_count += 1;
-                let forgeframe = entry[0..16] == GPT_FORGEFRAME_DATA_GUID;
-                if forgeframe || entry[0..16] == GPT_BASIC_DATA_GUID {
-                    data_count += 1;
-                    if data_count == 1 {
-                        chosen_forgeframe = forgeframe;
+                if entry[0..16] == GPT_FORGEFRAME_DATA_GUID {
+                    forgeframe_count += 1;
+                    if forgeframe_count == 1 {
                         chosen_first = read_u64_le(entry, 32);
                         chosen_last = read_u64_le(entry, 40);
                         chosen_attrs = read_u64_le(entry, 48);
@@ -1148,10 +1159,10 @@ fn parse_gpt(
     if used_count == 0 {
         return Err("gpt-no-partition");
     }
-    if data_count == 0 {
-        return Err("gpt-unsupported-partition-type");
+    if forgeframe_count == 0 {
+        return Err("gpt-no-forgeframe-partition");
     }
-    if data_count > 1 {
+    if forgeframe_count > 1 {
         return Err("gpt-multiple-partitions");
     }
     if chosen_first < first_usable
@@ -1172,7 +1183,7 @@ fn parse_gpt(
         partition_lba: chosen_first,
         partition_sectors,
         read_only: (chosen_attrs >> 60) & 1 != 0,
-        forgeframe_type: chosen_forgeframe,
+        forgeframe_type: true,
     })
 }
 

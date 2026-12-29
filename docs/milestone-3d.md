@@ -83,8 +83,8 @@ place; it can be inspected on Windows with 7-Zip:
 
 `fat32.rs` treats the disk as untrusted input. Mount validation checks the
 MBR/whole-disk layout, MBR partition type `0x0B` or `0x0C`, read-only GPT with
-a protective MBR `0xEE` partition and a Forgeframe or Microsoft basic-data
-type GUID, and other types refused, BPB signature/geometry, FAT32 minimum cluster count, two FAT
+a protective MBR `0xEE` partition and a Forgeframe type GUID (all other GPT
+types refused with nothing mounted), BPB signature/geometry, FAT32 minimum cluster count, two FAT
 copies, root cluster, FSInfo signatures/hints, directory entry bounds, LFN
 ordering/checksums, short-name validity, cluster-chain loops and bounds,
 cross-linked chains, lost clusters, and `.`/`..` cluster references. FSInfo

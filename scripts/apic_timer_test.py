@@ -42,17 +42,27 @@ import qemu as qemu_mod
 
 APIC_TIMER_EXIT = 47  # (0x17 << 1) | 1
 
-SETUP = (
+COMMON_SETUP = (
     "FORGEFRAME: m1e idt gates vectors=64,255 present=2 handler-match=2",
     "FORGEFRAME: m1e pic remapped primary=0x20..0x27 secondary=0x28..0x2f",
     "FORGEFRAME: m1e apic global-enable=",
+)
+XAPIC_SETUP = COMMON_SETUP + (
     "FORGEFRAME: m1f apic mmio virt=",
     "FORGEFRAME: m1e apic mode=xapic",
+)
+X2APIC_SETUP = COMMON_SETUP + (
+    "FORGEFRAME: m1e x2apic handover=forced",
+    "FORGEFRAME: m1e apic mode=x2apic",
+    "FORGEFRAME: m1e apic x2apic handover=firmware",
+)
+TAIL_SETUP = (
     "FORGEFRAME: m1e calibrated window-us=10000",
     "FORGEFRAME: m1e interrupts enabled if=yes tick-vector=64",
     "FORGEFRAME: INTERRUPT READY (vector 64",
     "FORGEFRAME: BOOT COMPLETE",
 )
+SETUP = XAPIC_SETUP + TAIL_SETUP
 
 POSITIVE_EXPECT = SETUP + (
     "FORGEFRAME: m1e pic remapped primary=0x20..0x27 secondary=0x28..0x2f masks primary=0xff secondary=0xff all-masked=yes",
@@ -60,8 +70,15 @@ POSITIVE_EXPECT = SETUP + (
     "FORGEFRAME: M1E TIMER WAIT start=",
     "FORGEFRAME: M1E TIMER PASS start=",
 )
+X2APIC_POSITIVE_EXPECT = X2APIC_SETUP + TAIL_SETUP + (
+    "FORGEFRAME: m1e pic remapped primary=0x20..0x27 secondary=0x28..0x2f masks primary=0xff secondary=0xff all-masked=yes",
+    "FORGEFRAME: m1e periodic vector=64",
+    "FORGEFRAME: M1E TIMER WAIT start=",
+    "FORGEFRAME: M1E ONESHOT mode=tickless available=yes arm=yes start=",
+    "FORGEFRAME: M1E TIMER PASS start=",
+)
 
-MASKED_EXPECT = SETUP + (
+MASKED_EXPECT = XAPIC_SETUP + TAIL_SETUP + (
     "FORGEFRAME: m1e periodic vector=64",
     "FORGEFRAME: M1E TIMER WAIT start=",
     "FORGEFRAME: M1E TIMER EXPECT TIMEOUT lvt-masked=yes gate-must-fail=yes",
@@ -105,6 +122,7 @@ def run(args) -> tuple[str, int | None, bool, float, dict[str, float]]:
             serial_path=args.log,
             test_exit=True,
             memory=args.memory,
+            cpu=args.cpu,
             rtc_base=qemu_mod.GATE_RTC_BASE,
         ),
     ]
@@ -120,7 +138,12 @@ def run(args) -> tuple[str, int | None, bool, float, dict[str, float]]:
     deadline = started + args.timeout
     marks: dict[str, float] = {}
     timed_out = False
-    wanted = list(POSITIVE_EXPECT if not args.expect_timeout else MASKED_EXPECT)
+    if args.expect_timeout:
+        wanted = list(MASKED_EXPECT)
+    elif args.x2apic:
+        wanted = list(X2APIC_POSITIVE_EXPECT)
+    else:
+        wanted = list(POSITIVE_EXPECT)
 
     while True:
         text = ""
@@ -159,36 +182,53 @@ def run(args) -> tuple[str, int | None, bool, float, dict[str, float]]:
     return text, exit_code, timed_out, elapsed, marks
 
 
-def positive(text: str, exit_code: int | None, timed_out: bool, marks: dict[str, float]) -> int:
+def positive(
+    text: str, exit_code: int | None, timed_out: bool, marks: dict[str, float], x2apic: bool = False
+) -> int:
     checks = Checks()
     print("")
-    print("APIC timer assertions")
+    print("APIC timer assertions" + (" (x2APIC)" if x2apic else " (xAPIC)"))
+    expected = X2APIC_POSITIVE_EXPECT if x2apic else POSITIVE_EXPECT
 
-    for marker in POSITIVE_EXPECT:
+    for marker in expected:
         checks.ok(marker in text, f"reported: {marker}")
 
     checks.ok(exit_code == APIC_TIMER_EXIT, f"QEMU exit status is {APIC_TIMER_EXIT} (got {exit_code})")
     checks.ok(not timed_out, "the image exited by itself, not by timeout")
     checks.ok(not any(marker in text for marker in FORBIDDEN), "no panic line")
     checks.ok("FORGEFRAME: FATAL" not in text, "no FATAL line")
+    if x2apic:
+        order_markers = (
+            "FORGEFRAME: m1e idt gates",
+            "FORGEFRAME: m1e pic remapped",
+            "FORGEFRAME: m1e x2apic handover=forced",
+            "FORGEFRAME: m1e apic mode=x2apic",
+            "FORGEFRAME: m1e apic x2apic handover=firmware",
+            "FORGEFRAME: m1e calibrated",
+            "FORGEFRAME: m1e periodic",
+            "FORGEFRAME: m1e interrupts enabled",
+            "FORGEFRAME: INTERRUPT READY",
+            "FORGEFRAME: M1E TIMER WAIT",
+            "FORGEFRAME: M1E ONESHOT",
+            "FORGEFRAME: M1E TIMER PASS",
+        )
+    else:
+        order_markers = (
+            # The MMIO page is mapped with the rest of the kernel tables,
+            # before the timer setup starts.
+            "FORGEFRAME: m1f apic mmio",
+            "FORGEFRAME: m1e idt gates",
+            "FORGEFRAME: m1e pic remapped",
+            "FORGEFRAME: m1e apic mode=xapic",
+            "FORGEFRAME: m1e calibrated",
+            "FORGEFRAME: m1e periodic",
+            "FORGEFRAME: m1e interrupts enabled",
+            "FORGEFRAME: INTERRUPT READY",
+            "FORGEFRAME: M1E TIMER WAIT",
+            "FORGEFRAME: M1E TIMER PASS",
+        )
     checks.ok(
-        in_order(
-            text,
-            (
-                # The MMIO page is mapped with the rest of the kernel tables,
-                # before the timer setup starts.
-                "FORGEFRAME: m1f apic mmio",
-                "FORGEFRAME: m1e idt gates",
-                "FORGEFRAME: m1e pic remapped",
-                "FORGEFRAME: m1e apic mode=xapic",
-                "FORGEFRAME: m1e calibrated",
-                "FORGEFRAME: m1e periodic",
-                "FORGEFRAME: m1e interrupts enabled",
-                "FORGEFRAME: INTERRUPT READY",
-                "FORGEFRAME: M1E TIMER WAIT",
-                "FORGEFRAME: M1E TIMER PASS",
-            ),
-        ),
+        in_order(text, order_markers),
         "setup lines appear in boot order, with sti after the timer and before the wait",
     )
     checks.ok(
@@ -205,16 +245,44 @@ def positive(text: str, exit_code: int | None, timed_out: bool, marks: dict[str,
         )
     )
 
+    if x2apic:
+        checks.ok(
+            "FORGEFRAME: m1e apic mode=x2apic" in text
+            and "access=msr" in text
+            and "eoi-msr=0x80b" in text,
+            "x2APIC mode selected with MSR access and MSR EOI",
+        )
+        oneshot = re.search(
+            r"FORGEFRAME: M1E ONESHOT mode=tickless available=yes arm=yes start=(\d+) end=(\d+) "
+            r"requested=5 halts=(\d+) ok=yes",
+            text,
+        )
+        checks.ok(
+            oneshot is not None
+            and int(oneshot.group(2)) >= int(oneshot.group(1)) + 5
+            and int(oneshot.group(3)) > 0,
+            "tickless one-shot timer armed, slept in hlt and woke from the x2APIC timer",
+        )
+        if oneshot is not None:
+            print(
+                f"  [info] one-shot wake: {oneshot.group(1)} -> {oneshot.group(2)} ticks, "
+                f"halts={oneshot.group(3)}"
+            )
     # M1F: the MMIO page lives in the higher half with PCD+PWT and NX, and the
     # lower-half identity mapping must be gone. The active-tables line from
     # `lapic::init` is the one that checks both through the walker.
-    mmio = re.search(
+    if x2apic:
+        mmio = None
+    else:
+        mmio = re.search(
         r"FORGEFRAME: m1f apic mmio virt=0x([0-9a-f]+) phys=0x([0-9a-f]+) page=4k "
         r"walked=yes writable=yes pcd=yes pwt=yes nx=yes identity-mapped=(yes|no) "
         r"verified=(yes|no)",
         text,
     )
-    if mmio is None:
+    if x2apic:
+        pass
+    elif mmio is None:
         checks.ok(False, "APIC MMIO walk line reported with PCD+PWT+NX and identity state")
     else:
         virt = int(mmio.group(1), 16)
@@ -226,10 +294,11 @@ def positive(text: str, exit_code: int | None, timed_out: bool, marks: dict[str,
         checks.ok(phys != virt, f"the APIC is not identity mapped (virt=0x{virt:x} phys=0x{phys:x})")
         checks.ok(mmio.group(3) == "no", "the lower-half identity mapping is not present")
         checks.ok(mmio.group(4) == "yes", "the higher-half mapping is verified by the page walker")
-    checks.ok(
-        "pcd=yes pwt=yes nx=yes walker=verified identity-mapped=no" in text,
-        "the table builder walked the higher-half APIC page with PCD+PWT+NX and no identity alias",
-    )
+    if not x2apic:
+        checks.ok(
+            "pcd=yes pwt=yes nx=yes walker=verified identity-mapped=no" in text,
+            "the table builder walked the higher-half APIC page with PCD+PWT+NX and no identity alias",
+        )
 
     calibration = re.search(
         r"FORGEFRAME: m1e calibrated window-us=(\d+) apic-counts=(\d+) start=(\d+) end=(\d+) "
@@ -388,6 +457,16 @@ def main() -> int:
         help="negative control: the image must still run at the timeout",
     )
     parser.add_argument("--memory", default=qemu_mod.MEMORY)
+    parser.add_argument(
+        "--cpu",
+        default=None,
+        help="QEMU CPU model (for example max,x2apic=on); default: the test VM CPU",
+    )
+    parser.add_argument(
+        "--x2apic",
+        action="store_true",
+        help="expect the x2APIC MSR timer path with a firmware-style handover",
+    )
     parser.add_argument("--qemu")
     parser.add_argument("--ovmf-code")
     parser.add_argument("--ovmf-vars")
@@ -399,7 +478,7 @@ def main() -> int:
         return 2
 
     print("APIC timer test")
-    print(f"  guest   {qemu_mod.MACHINE}, {args.memory} RAM, {qemu_mod.SMP} vCPU")
+    print(f"  guest   {qemu_mod.MACHINE}, {args.memory} RAM, {qemu_mod.SMP} vCPU, cpu={args.cpu or qemu_mod.DEFAULT_CPU}")
     print(f"  image   {args.image}")
     print(f"  log     {args.log}")
     print(f"  mode    {'masked negative control' if args.expect_timeout else 'positive'}")
@@ -410,7 +489,7 @@ def main() -> int:
 
     if args.expect_timeout:
         return negative(text, exit_code, timed_out)
-    return positive(text, exit_code, timed_out, marks)
+    return positive(text, exit_code, timed_out, marks, x2apic=args.x2apic)
 
 
 if __name__ == "__main__":

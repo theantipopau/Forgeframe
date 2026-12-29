@@ -8,9 +8,10 @@
 //! write/read/flush/restore inside the partition, injects a bounded command
 //! timeout and proves fail-closed refusal plus reset/reinit recovery, runs the
 //! user file I/O program through the VFS, unmounts cleanly and tears the
-//! driver down with no frame or heap leak. Read-only mounts (GPT attribute,
-//! mismatched serial or basic-data GUID) take the reduced read-only path and
-//! prove every write is refused.
+//! driver down with no frame or heap leak. Read-only mounts (GPT attribute or
+//! mismatched serial) take the reduced read-only path and prove every write is
+//! refused. A GPT disk with no Forgeframe type GUID (a Windows-style layout)
+//! mounts nothing, logs why, and keeps every write refused.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -220,7 +221,28 @@ pub fn run_gate() -> ! {
         fail("no-hhdm");
     };
     if !fat32::is_mounted() {
-        fail("fat-mount");
+        let reason = fat32::last_mount_refusal();
+        let protected = block::write_protected();
+        let pattern = [0xa5u8; 512];
+        let inside = block::write_sectors(2048, &pattern) == Err(BlkError::WriteProtected);
+        let outside = block::write_sectors(1, &pattern) == Err(BlkError::WriteProtected);
+        let ok = reason == "gpt-no-forgeframe-partition" && protected && inside && outside;
+        kprintln!(
+            "FORGEFRAME: nvme gate unmounted reason={} mount=no write-protect={} write-refused={} pass={}",
+            reason,
+            yes_no(protected),
+            yes_no(inside && outside),
+            yes_no(ok)
+        );
+        if !ok {
+            fail("unmounted-rule");
+        }
+        if nvme::teardown().is_err() {
+            fail("unmounted-teardown");
+        }
+        kprintln!("FORGEFRAME: nvme gate exit via port 0xf4 device=bound read-only=yes unmounted=yes code=0x41");
+        // SAFETY: this image is built with the QEMU-only exit device.
+        unsafe { qemu_test_exit(QEMU_NVME_EXIT_CODE) }
     }
     let info = fat32::runtime_volume_info();
     if info.source != SourceKind::Gpt {

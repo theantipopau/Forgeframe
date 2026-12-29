@@ -53,6 +53,26 @@ GPT_BASIC_DATA_GUID = bytes(
 GPT_FORGEFRAME_DATA_GUID = bytes(
     [0x52, 0x6A, 0x8E, 0xF0, 0x1D, 0x4B, 0x8E, 0x4C, 0x9A, 0x37, 0x6D, 0x2F, 0x1C, 0x5B, 0x8E, 0x40]
 )
+GPT_ESP_GUID = bytes(
+    [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]
+)
+GPT_MSR_GUID = bytes(
+    [0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D, 0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE]
+)
+GPT_RECOVERY_GUID = bytes(
+    [0xA4, 0xBB, 0x94, 0xDE, 0xD1, 0x06, 0x40, 0x4D, 0xA1, 0x6A, 0xBF, 0xD5, 0x01, 0x79, 0xD6, 0xAC]
+)
+
+
+def gpt_entry_bytes(type_guid: bytes, unique_low: int, first: int, last: int, attrs: int, name: str) -> bytes:
+    entry = bytearray(128)
+    entry[0:16] = type_guid
+    entry[16] = unique_low
+    entry[17] = (unique_low + 1) & 0xFF
+    struct.pack_into("<QQQ", entry, 32, first, last, attrs)
+    encoded = name.encode("utf-16-le")[:72]
+    entry[56 : 56 + len(encoded)] = encoded
+    return bytes(entry)
 
 
 def fnv1a64(data: bytes) -> int:
@@ -235,12 +255,14 @@ class FatBuilder:
         gpt: bool = False,
         gpt_read_only: bool = False,
         gpt_basic_data: bool = False,
+        gpt_windows_layout: bool = False,
     ):
         self.total_sectors = total_sectors
         self.mbr = mbr
         self.gpt = gpt
         self.gpt_read_only = gpt_read_only
         self.gpt_basic_data = gpt_basic_data
+        self.gpt_windows_layout = gpt_windows_layout
         self.part_type = 0xEE if gpt else part_type
         self.dirty = dirty
         self.part_start = MBR_START if (mbr or gpt) else 0
@@ -397,17 +419,32 @@ class FatBuilder:
             mbr[510:512] = b"\x55\xAA"
             self.image[0:SECTOR] = mbr
             entries = bytearray(128 * 128)
-            entries[0:16] = GPT_BASIC_DATA_GUID if self.gpt_basic_data else GPT_FORGEFRAME_DATA_GUID
-            entries[16:32] = bytes(range(0x20, 0x30))
-            struct.pack_into("<Q", entries, 32, self.part_start)
-            struct.pack_into("<Q", entries, 40, self.part_start + self.part_sectors - 1)
-            struct.pack_into("<Q", entries, 48, (1 << 60) if self.gpt_read_only else 0)
-            name = "Forgeframe".encode("utf-16-le")
-            entries[56 : 56 + len(name)] = name
+            first_usable = 34
+            last_usable = self.part_start + self.part_sectors - 1
+            if self.gpt_windows_layout:
+                # A Windows-style layout with no Forgeframe partition: EFI
+                # System, Microsoft Reserved, NTFS basic data and Recovery.
+                layout = [
+                    (GPT_ESP_GUID, 0x50, first_usable, first_usable + 1023, 0, "EFI System"),
+                    (GPT_MSR_GUID, 0x52, first_usable + 1024, first_usable + 1039, 0, "Microsoft reserved"),
+                    (GPT_BASIC_DATA_GUID, 0x54, first_usable + 1040, last_usable - 1024, 0, "Basic data"),
+                    (GPT_RECOVERY_GUID, 0x56, last_usable - 1023, last_usable, 0, "Recovery"),
+                ]
+                for index, (type_guid, unique, first, last, attrs, entry_name) in enumerate(layout):
+                    entries[index * 128 : (index + 1) * 128] = gpt_entry_bytes(
+                        type_guid, unique, first, last, attrs, entry_name
+                    )
+            else:
+                entries[0:16] = GPT_BASIC_DATA_GUID if self.gpt_basic_data else GPT_FORGEFRAME_DATA_GUID
+                entries[16:32] = bytes(range(0x20, 0x30))
+                struct.pack_into("<Q", entries, 32, self.part_start)
+                struct.pack_into("<Q", entries, 40, self.part_start + self.part_sectors - 1)
+                struct.pack_into("<Q", entries, 48, (1 << 60) if self.gpt_read_only else 0)
+                name = "Forgeframe".encode("utf-16-le")
+                entries[56 : 56 + len(name)] = name
             entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
             backup_lba = self.total_sectors - 1
             backup_entries_lba = backup_lba - 32
-            last_usable = self.part_start + self.part_sectors - 1
             header = bytearray(SECTOR)
             header[0:8] = b"EFI PART"
             struct.pack_into("<I", header, 8, 0x00010000)
@@ -636,6 +673,7 @@ def build_image(
     gpt: bool = False,
     gpt_read_only: bool = False,
     gpt_basic_data: bool = False,
+    gpt_windows_layout: bool = False,
 ) -> tuple[FatBuilder, dict[str, int], list[tuple[str, bytes]]]:
     builder = FatBuilder(
         TOTAL_SECTORS,
@@ -644,6 +682,7 @@ def build_image(
         gpt=gpt,
         gpt_read_only=gpt_read_only,
         gpt_basic_data=gpt_basic_data,
+        gpt_windows_layout=gpt_windows_layout,
     )
     files: list[tuple[str, bytes]] = []
     directories: list[str] = []
@@ -702,6 +741,7 @@ def build_image(
             gpt=gpt,
             gpt_read_only=gpt_read_only,
             gpt_basic_data=gpt_basic_data,
+            gpt_windows_layout=gpt_windows_layout,
         )
         info = build_tree(builder, filler_files, directories)
         builder.finalize_layout()
@@ -727,7 +767,16 @@ def build_image(
             builder.image[start : start + SECTOR] = pattern
         # Rebuild the whole volume cleanly including filler.
         builder2, info2, _ = build_image_with_filler(
-            args_mbr, dirty, files, directories, filler_size, pattern, gpt, gpt_read_only, gpt_basic_data
+            args_mbr,
+            dirty,
+            files,
+            directories,
+            filler_size,
+            pattern,
+            gpt,
+            gpt_read_only,
+            gpt_basic_data,
+            gpt_windows_layout,
         )
         return builder2, info2, files
     builder.finalize_layout()
@@ -747,6 +796,7 @@ def build_image_with_filler(
     gpt: bool = False,
     gpt_read_only: bool = False,
     gpt_basic_data: bool = False,
+    gpt_windows_layout: bool = False,
 ) -> tuple[FatBuilder, dict[str, int], list[tuple[str, bytes]]]:
     # Build known tree first without filler data, then allocate filler entry
     # explicitly by injecting a zero-length file entry and assigning its first
@@ -763,6 +813,7 @@ def build_image_with_filler(
         gpt=gpt,
         gpt_read_only=gpt_read_only,
         gpt_basic_data=gpt_basic_data,
+        gpt_windows_layout=gpt_windows_layout,
     )
     info = build_tree(builder, all_files, directories)
     builder.finalize_layout()
@@ -1092,6 +1143,11 @@ def main() -> int:
         action="store_true",
         help="with --gpt, use the Microsoft basic-data type GUID instead of the Forgeframe type GUID",
     )
+    parser.add_argument(
+        "--gpt-windows-layout",
+        action="store_true",
+        help="with --gpt, write a Windows-style layout (ESP, MSR, NTFS basic data, recovery) with no Forgeframe partition",
+    )
     parser.add_argument("--dirty", action="store_true", help="leave the FAT clean-shutdown bit clear")
     parser.add_argument(
         "--minimal",
@@ -1128,6 +1184,10 @@ def main() -> int:
         parser.error("--gpt-read-only requires --gpt")
     if args.gpt_basic_data and not args.gpt:
         parser.error("--gpt-basic-data requires --gpt")
+    if args.gpt_windows_layout and not args.gpt:
+        parser.error("--gpt-windows-layout requires --gpt")
+    if args.gpt_windows_layout and (args.gpt_basic_data or args.gpt_read_only):
+        parser.error("--gpt-windows-layout cannot be combined with --gpt-basic-data or --gpt-read-only")
     if args.gpt and args.whole_disk:
         parser.error("--gpt cannot be combined with --whole-disk")
 
@@ -1155,6 +1215,7 @@ def main() -> int:
             gpt=args.gpt,
             gpt_read_only=args.gpt_read_only,
             gpt_basic_data=args.gpt_basic_data,
+            gpt_windows_layout=args.gpt_windows_layout,
         )
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         with open(args.out, "wb") as handle:
@@ -1164,6 +1225,7 @@ def main() -> int:
         print(
             f"wrote {args.out} bytes={len(builder.image)} whole-disk={args.whole_disk} "
             f"gpt={args.gpt} gpt-read-only={args.gpt_read_only} gpt-basic-data={args.gpt_basic_data} "
+            f"gpt-windows-layout={args.gpt_windows_layout} "
             f"clusters={builder.cluster_count} free-clusters={builder.free_count} "
             f"dirty={args.dirty} fixed-timestamp=1980-01-01T00:00:00"
         )

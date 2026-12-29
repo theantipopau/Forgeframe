@@ -17,6 +17,7 @@
 #   scripts/build.sh --x2apic           -> build/forgeframe-test-x2apic.img
 #   scripts/build.sh --apic-timer       -> build/forgeframe-test-apic-timer.img
 #   scripts/build.sh --apic-masked      -> build/forgeframe-test-apic-masked.img
+#   scripts/build.sh --x2apic-timer     -> build/forgeframe-test-apic-x2apic.img
 #   scripts/build.sh --stack-overflow   -> build/forgeframe-test-stack-overflow.img
 #   scripts/build.sh --stack-load       -> build/forgeframe-test-stack-load.img
 #   scripts/build.sh --heap             -> build/forgeframe-test-heap.img
@@ -77,6 +78,7 @@ TIMER_MASKED=0
 X2APIC=0
 APIC_TIMER=0
 APIC_MASKED=0
+X2APIC_TIMER=0
 STACK_OVERFLOW=0
 STACK_LOAD=0
 HEAP=0
@@ -116,7 +118,7 @@ M4E_GATE=0
 M4F_GATE=0
 M6_USB_GATE=0
 CONFIG="boot/limine.conf"
-USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--desktop-1080p] [--desktop-1440p] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--m4c-gate] [--m4e-gate] [--m4f-gate] [--m4f-stress] [--m4v-enablers-gate] [--m5a-gate] [--m5b-gate] [--m5b2-gate] [--m5c-gate] [--m5p-gate] [--nvme-gate] [--ahci-gate] [--e1000-gate] [--m6-usb-gate] [--serial-drop-test] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
+USAGE="usage: $0 [--test] [--frame] [--timer] [--timer-masked] [--x2apic] [--apic-timer] [--apic-masked] [--x2apic-timer] [--stack-overflow] [--stack-load] [--heap] [--heap-irq-alloc] [--heap-uaf] [--heap-oom-panic] [--m2a-gate] [--m2a-neg-user-bit] [--m2a-neg-kernel-user-bit] [--m2b-gate] [--m2c-gate] [--m3a-gate] [--m3b-gate] [--m3c-gate] [--m3d-gate] [--m3e-gate] [--desktop] [--desktop-1080p] [--desktop-1440p] [--m4a-gate] [--m4a-crash] [--m4b-gate] [--m4d-gate] [--m4c-gate] [--m4e-gate] [--m4f-gate] [--m4f-stress] [--m4v-enablers-gate] [--m5a-gate] [--m5b-gate] [--m5b2-gate] [--m5c-gate] [--m5p-gate] [--nvme-gate] [--ahci-gate] [--e1000-gate] [--m6-usb-gate] [--serial-drop-test] [--exception pf|gp|df|rsp|rodata|exec|guard|hhdm]"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -127,6 +129,7 @@ while [[ $# -gt 0 ]]; do
         --x2apic) X2APIC=1 ;;
         --apic-timer) APIC_TIMER=1 ;;
         --apic-masked) APIC_MASKED=1 ;;
+        --x2apic-timer) X2APIC_TIMER=1 ;;
         --stack-overflow) STACK_OVERFLOW=1 ;;
         --stack-load) STACK_LOAD=1 ;;
         --heap) HEAP=1 ;;
@@ -181,9 +184,9 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + DESKTOP_1080P + DESKTOP_1440P + M4_ENABLERS_GATE + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE + M4C_GATE + M4E_GATE + M4F_GATE + M4F_STRESS + M5A_GATE + M5B_GATE + M5B2_GATE + M5C_GATE + M5P_GATE + NVME_GATE + AHCI_GATE + E1000_GATE + M6_USB_GATE + SERIAL_DROP))
+SPECIAL=$((FRAME + TIMER + TIMER_MASKED + X2APIC + APIC_TIMER + APIC_MASKED + X2APIC_TIMER + STACK_OVERFLOW + STACK_LOAD + HEAP + HEAP_IRQ_ALLOC + HEAP_UAF + HEAP_OOM_PANIC + M2A_GATE + M2A_NEG_USER_BIT + M2A_NEG_KERNEL_USER_BIT + M2B_GATE + M2C_GATE + M3A_GATE + M3B_GATE + M3C_GATE + M3D_GATE + M3E_GATE + DESKTOP + DESKTOP_1080P + DESKTOP_1440P + M4_ENABLERS_GATE + M4A_GATE + M4A_CRASH + M4B_GATE + M4D_GATE + M4C_GATE + M4E_GATE + M4F_GATE + M4F_STRESS + M5A_GATE + M5B_GATE + M5B2_GATE + M5C_GATE + M5P_GATE + NVME_GATE + AHCI_GATE + E1000_GATE + M6_USB_GATE + SERIAL_DROP))
 if [[ $SPECIAL -gt 1 || ( $SPECIAL -ge 1 && -n "$EXCEPTION" ) ]]; then
-    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --desktop-1080p, --desktop-1440p, --m4v-enablers-gate, --m4a-gate, --m4a-crash, --m4b-gate, --m4d-gate, --m4c-gate, --m4e-gate, --m4f-gate, --m4f-stress, --serial-drop-test, --exception" >&2
+    echo "error: choose at most one of --frame, --timer, --timer-masked, --x2apic, --apic-timer, --apic-masked, --x2apic-timer, --stack-overflow, --stack-load, --heap, --heap-irq-alloc, --heap-uaf, --heap-oom-panic, --m2a-gate, --m2a-neg-user-bit, --m2a-neg-kernel-user-bit, --m2b-gate, --m2c-gate, --m3a-gate, --m3b-gate, --m3c-gate, --m3d-gate, --m3e-gate, --desktop, --desktop-1080p, --desktop-1440p, --m4v-enablers-gate, --m4a-gate, --m4a-crash, --m4b-gate, --m4d-gate, --m4c-gate, --m4e-gate, --m4f-gate, --m4f-stress, --serial-drop-test, --exception" >&2
     exit 2
 fi
 
@@ -226,6 +229,10 @@ elif [[ $APIC_MASKED -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-apic-masked.img"
     FEATURES=(--features qemu-test-exit,m1e-masked-test)
+elif [[ $X2APIC_TIMER -eq 1 ]]; then
+    TEST=1
+    IMAGE="build/forgeframe-test-apic-x2apic.img"
+    FEATURES=(--features qemu-test-exit,m1e-x2apic-test)
 elif [[ $STACK_OVERFLOW -eq 1 ]]; then
     TEST=1
     IMAGE="build/forgeframe-test-stack-overflow.img"

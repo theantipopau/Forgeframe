@@ -2,11 +2,12 @@
 """Milestone 6 USB (xHCI) input gate and desktop machine checks.
 
 Modes:
-  gate         Boot the m6-usb-gate-test image on q35 with qemu-xhci, usb-kbd
-               and usb-mouse. Drive QMP caps lock, 2,000 typed characters with
-               mouse motion, typematic repeat, desktop focus/drag/right-click
-               and shortcuts, keyboard/mouse device_del/device_add hot-plug,
-               tickless idle and leak checks. Requires QEMU exit 99 (0x31).
+  gate         Boot the m6-usb-gate-test image on q35 with qemu-xhci, a 4-port
+               USB 2.0 hub, and usb-kbd and usb-mouse behind it. Drive QMP caps
+               lock, 2,000 typed characters with mouse motion, typematic repeat,
+               desktop focus/drag/right-click and shortcuts, keyboard/mouse
+               device_del/device_add hot-plug behind the hub, tickless idle and
+               leak checks. Requires QEMU exit 99 (0x31).
   desktop-ps2  Boot the desktop profile on q35 with usb=off and no USB
                devices; verify the PS/2-only machine reaches a working
                desktop (cursor motion, click and key routing).
@@ -37,8 +38,11 @@ TEXT_TOTAL = 2_000
 TEXT_BATCH = 2
 USB_DEVICES_GATE = [
     "qemu-xhci,id=xhci",
-    "usb-kbd,bus=xhci.0,id=kbd",
-    "usb-mouse,bus=xhci.0,id=mouse",
+    # Root port 1 holds a 4-port USB 2.0 hub; keyboard port 1 and mouse port 2
+    # are downstream of it. QEMU addresses hub ports as <root-port>.<hub-port>.
+    "usb-hub,bus=xhci.0,port=1,id=hub0,ports=4",
+    "usb-kbd,bus=xhci.0,port=1.1,id=kbd",
+    "usb-mouse,bus=xhci.0,port=1.2,id=mouse",
 ]
 USB_DEVICES_ONLY = [
     "qemu-xhci,id=xhci",
@@ -107,10 +111,53 @@ def run_gate(image: str, memory: str, log_path: str, timeout: float, checks: m4a
         checks.ok(harness.wait_marker(b"FORGEFRAME: m6 gate enumeration ", timeout=60.0), "gate booted and enumerated USB")
         checks.ok(harness.wait_marker(b"FORGEFRAME: m6 gate baseline ", timeout=10.0), "gate recorded leak baseline")
         enum_match = re.search(
-            r"FORGEFRAME: m6 gate enumeration ready=yes kbd=1 mouse=1 present=2 xhci-frames=4 device-frames=10 owned-frames=14",
+            r"FORGEFRAME: m6 gate enumeration ready=yes hub=1 kbd=1 mouse=1 present=3 xhci-frames=4 device-frames=15 owned-frames=19",
             harness.text(),
         )
-        checks.ok(enum_match is not None, "controller and both devices bound with driver-owned DMA frames")
+        checks.ok(enum_match is not None, "controller, hub and both devices bound with driver-owned DMA frames")
+        boot_log = harness.text()
+        checks.ok(
+            re.search(
+                r"FORGEFRAME: m6 usb hub port=\d+ slot=\d+ speed=(?:high|full) vendor=0x[0-9a-f]{4} product=0x[0-9a-f]{4} ports=4 superspeed=no characteristics=0x[0-9a-f]{4} power-on-good-ms=\d+ current-ma=\d+ driver=usb-hub reason=ok",
+                boot_log,
+            )
+            is not None,
+            "USB 2.0 hub descriptor parsed (4 ports) and hub driver bound",
+        )
+        checks.ok(
+            re.search(
+                r"FORGEFRAME: m6 usb hub-init port=\d+ slot=\d+ ports=4 powered=4 power-set=yes superspeed=no .* status=ok",
+                boot_log,
+            )
+            is not None,
+            "all four hub ports powered with SET_FEATURE(PORT_POWER)",
+        )
+        checks.ok(
+            re.search(
+                r"FORGEFRAME: m6 usb hub-port hub-slot=\d+ port=1 action=reset status=ok connected=yes enabled=yes powered=yes speed=\w+ change-cleared=yes route=0x1 depth=1",
+                boot_log,
+            )
+            is not None
+            and re.search(
+                r"FORGEFRAME: m6 usb hub-port hub-slot=\d+ port=2 action=reset status=ok connected=yes enabled=yes powered=yes speed=\w+ change-cleared=yes route=0x2 depth=1",
+                boot_log,
+            )
+            is not None,
+            "hub ports 1 and 2 reset, change bits cleared, children enumerated by route",
+        )
+        checks.ok(
+            re.search(
+                r"FORGEFRAME: m6 usb device port=\d+ route=0x1 depth=1 parent-slot=\d+ parent-port=1 slot=\d+ speed=full .* driver=usb-kbd reason=ok",
+                boot_log,
+            )
+            is not None
+            and re.search(
+                r"FORGEFRAME: m6 usb device port=\d+ route=0x2 depth=1 parent-slot=\d+ parent-port=2 slot=\d+ speed=full .* driver=usb-mouse reason=ok",
+                boot_log,
+            )
+            is not None,
+            "keyboard and mouse enumerated behind the hub with route strings and TT fields",
+        )
 
         # Caps Lock LED, then exact 2,000-character text with mouse motion.
         checks.ok(harness.wait_marker(b"FORGEFRAME: m6 gate phase=text-ready", timeout=20.0), "phase text-ready")
@@ -347,7 +394,7 @@ def run_gate(image: str, memory: str, log_path: str, timeout: float, checks: m4a
             "keyboard removed, mouse still bound",
         )
         wait_phase("replug-kbd")
-        checks.ok(qmp_command(guest, "device_add", {"driver": "usb-kbd", "id": "kbd", "bus": "xhci.0"}, errors), "QMP device_add kbd")
+        checks.ok(qmp_command(guest, "device_add", {"driver": "usb-kbd", "id": "kbd", "bus": "xhci.0", "port": "1.1"}, errors), "QMP device_add kbd behind hub")
         checks.ok(
             harness.wait_marker(b"FORGEFRAME: m6 gate hotplug step=kbd-added kbd=1 mouse=1", timeout=20.0),
             "keyboard re-added and enumerated",
@@ -365,7 +412,7 @@ def run_gate(image: str, memory: str, log_path: str, timeout: float, checks: m4a
             "keyboard keeps working while mouse is removed",
         )
         wait_phase("replug-mouse")
-        checks.ok(qmp_command(guest, "device_add", {"driver": "usb-mouse", "id": "mouse", "bus": "xhci.0"}, errors), "QMP device_add mouse")
+        checks.ok(qmp_command(guest, "device_add", {"driver": "usb-mouse", "id": "mouse", "bus": "xhci.0", "port": "1.2"}, errors), "QMP device_add mouse behind hub")
         checks.ok(
             harness.wait_marker(b"FORGEFRAME: m6 gate hotplug step=mouse-added kbd=1 mouse=1", timeout=20.0),
             "mouse re-added and enumerated",
@@ -383,7 +430,7 @@ def run_gate(image: str, memory: str, log_path: str, timeout: float, checks: m4a
             "mouse keeps working while keyboard is removed",
         )
         wait_phase("replug-kbd-2")
-        checks.ok(qmp_command(guest, "device_add", {"driver": "usb-kbd", "id": "kbd", "bus": "xhci.0"}, errors), "QMP device_add kbd (second time)")
+        checks.ok(qmp_command(guest, "device_add", {"driver": "usb-kbd", "id": "kbd", "bus": "xhci.0", "port": "1.1"}, errors), "QMP device_add kbd behind hub (second time)")
         checks.ok(
             harness.wait_marker(b"FORGEFRAME: m6 gate hotplug step=kbd-added-2 kbd=1 mouse=1", timeout=20.0),
             "keyboard re-added again and enumerated",
@@ -416,6 +463,12 @@ def run_gate(image: str, memory: str, log_path: str, timeout: float, checks: m4a
             and re.search(r"FORGEFRAME: m6 usb device .*vendor=0x[0-9a-f]{4} product=0x[0-9a-f]{4} .*driver=usb-mouse reason=ok", log)
             is not None,
             "enumeration log shows both devices with vendor/product/class and drivers",
+        )
+        hub_resets = len(re.findall(r"FORGEFRAME: m6 usb hub-port hub-slot=\d+ port=\d+ action=reset status=ok", log))
+        hub_removed = len(re.findall(r"FORGEFRAME: m6 usb device-removed port=\d+ slot=\d+ driver=usb-(?:kbd|mouse) reason=disconnected", log))
+        checks.ok(
+            hub_resets >= 5 and hub_removed >= 3,
+            f"hot-unplug behind the hub removed three devices and re-reset their hub ports (resets={hub_resets}, removed={hub_removed})",
         )
         checks.ok(
             "FORGEFRAME: m6 usb fixture name=truncated-device-descriptor result=rejected-or-ignored ok=yes" in log

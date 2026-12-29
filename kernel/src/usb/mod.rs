@@ -1,9 +1,12 @@
 //! Milestone 6: xHCI USB input (boot keyboard and boot mouse).
 //!
-//! Scope: root ports only. Hubs, USB mass storage, audio, gamepads and
-//! non-boot HID report parsing are out of scope; a hub logs `hub-out-of-scope`
-//! and is left unconfigured. A machine with no xHCI controller logs the
-//! absence and continues.
+//! Scope: boot HID keyboards and mice directly on root ports or behind USB 2.0
+//! and USB 3.x hubs, up to [`MAX_HUB_DEPTH`] hub tiers below the root port.
+//! Hub descriptors, port status, port power, port change and port reset are
+//! handled here; every descriptor and status reply is untrusted input and is
+//! parsed with bounds checks. USB mass storage, audio, gamepads and non-boot
+//! HID report parsing are out of scope. A machine with no xHCI controller logs
+//! the absence and continues.
 //!
 //! The IRQ handler in `xhci` acknowledges the controller and wakes the
 //! scheduler; enumeration, control transfers, HID decoding and hot-plug are
@@ -23,9 +26,12 @@ use crate::input::{self, InputEvent};
 use crate::kprintln;
 use crate::memory::frames;
 
-use descriptors::{ConfigInfo, DRIVER_KEYBOARD, DRIVER_MOUSE, DRIVER_NONE};
+use descriptors::{ConfigInfo, HubInfo, HubPortStatus, DRIVER_HUB, DRIVER_KEYBOARD, DRIVER_MOUSE, DRIVER_NONE};
 
-const MAX_DEVICES: usize = 4;
+const MAX_DEVICES: usize = 8;
+/// Maximum hub tiers below a root port. xHCI route strings hold five 4-bit
+/// nibbles; four tiers leave one nibble unused and bound recursion.
+const MAX_HUB_DEPTH: u8 = 4;
 const DEVICE_FRAMES: usize = 5;
 const FRAME_INPUT_CTX: usize = 0;
 const FRAME_DEV_CTX: usize = 1;
@@ -44,6 +50,103 @@ const DEFERRED_EVENTS: usize = 32;
 
 const CC_SUCCESS: u8 = 1;
 const CC_SHORT_PACKET: u8 = 13;
+
+// Hub class requests, features and descriptor types (USB 2.0 chapter 11,
+// USB 3.x chapter 10).
+const HUB_REQ_GET_STATUS: u8 = 0;
+const HUB_REQ_CLEAR_FEATURE: u8 = 1;
+const HUB_REQ_SET_FEATURE: u8 = 3;
+const HUB_REQ_SET_DEPTH: u8 = 12;
+const HUB_FEAT_PORT_RESET: u16 = 4;
+const HUB_FEAT_PORT_POWER: u16 = 8;
+const HUB_FEAT_C_PORT_CONNECTION: u16 = 16;
+const HUB_FEAT_C_PORT_ENABLE: u16 = 17;
+const HUB_FEAT_C_PORT_SUSPEND: u16 = 18;
+const HUB_FEAT_C_PORT_OVER_CURRENT: u16 = 19;
+const HUB_FEAT_C_PORT_RESET: u16 = 20;
+const HUB_FEAT_C_PORT_LINK_STATE: u16 = 25;
+const HUB_FEAT_C_PORT_CONFIG_ERROR: u16 = 26;
+const HUB_FEAT_C_PORT_BH_RESET: u16 = 29;
+const HUB_DT_USB2: u8 = 0x29;
+const HUB_DT_USB3: u8 = 0x2a;
+const HUB_POLL_TRIES: u32 = 200;
+
+#[derive(Clone, Copy)]
+struct Topology {
+    /// Root hub port the path starts at.
+    root_port: u8,
+    /// Route string of the device (0 for a root-port device).
+    route: u32,
+    /// Slot ID of the parent hub, 0 for a root-port device.
+    parent_slot: u8,
+    /// Port on the parent hub, 0 for a root-port device.
+    parent_port: u8,
+    /// Number of hubs between the root port and this device.
+    depth: u8,
+    /// Transaction translator hub slot and port for a full/low-speed device
+    /// behind a high-speed hub; both 0 otherwise.
+    tt_slot: u8,
+    tt_port: u8,
+}
+
+impl Topology {
+    const fn root(port: u8) -> Self {
+        Self {
+            root_port: port,
+            route: 0,
+            parent_slot: 0,
+            parent_port: 0,
+            depth: 0,
+            tt_slot: 0,
+            tt_port: 0,
+        }
+    }
+
+    /// Topology of a child on `port` of a hub whose own topology is `self`.
+    fn child(&self, hub_speed: u32, hub_slot: u8, port: u8, child_speed: u32) -> Result<Self, &'static str> {
+        if self.depth >= MAX_HUB_DEPTH {
+            return Err("hub-depth-limit");
+        }
+        if port == 0 || port > descriptors::MAX_HUB_PORTS {
+            return Err("hub-port-range");
+        }
+        let route = self.route | ((port as u32) << (self.depth as u32 * 4));
+        if route > 0x000f_ffff {
+            return Err("hub-route-range");
+        }
+        let tt = (child_speed == 1 || child_speed == 2) && hub_speed == 3;
+        Ok(Self {
+            root_port: self.root_port,
+            route,
+            parent_slot: hub_slot,
+            parent_port: port,
+            depth: self.depth + 1,
+            tt_slot: if tt { hub_slot } else { 0 },
+            tt_port: if tt { port } else { 0 },
+        })
+    }
+}
+
+/// Slot Context dwords 0..2 for Address Device and Configure Endpoint.
+/// `hub` carries (number of ports, TT think time) only for a hub device.
+fn slot_context_words(
+    topo: &Topology,
+    speed: u32,
+    context_entries: u32,
+    hub: Option<(u8, u8)>,
+) -> (u32, u32, u32) {
+    let mut d0 = (topo.route & 0x000f_ffff)
+        | ((speed & 0xf) << 20)
+        | ((context_entries & 0x1f) << 27);
+    let mut d1 = (topo.root_port as u32) << 16;
+    let mut d2 = (topo.tt_slot as u32) | ((topo.tt_port as u32) << 8);
+    if let Some((ports, ttt)) = hub {
+        d0 |= 1 << 26; // Hub
+        d1 |= ((ports as u32) & 0xff) << 24;
+        d2 |= ((ttt as u32) & 0x3) << 16;
+    }
+    (d0, d1, d2)
+}
 
 #[derive(Clone, Copy)]
 struct RingState {
@@ -66,8 +169,17 @@ impl RingState {
 struct DeviceState {
     present: bool,
     port: u8,
+    route: u32,
+    parent_slot: u8,
+    parent_port: u8,
+    depth: u8,
     slot: u8,
     speed: u32,
+    hub_ports: u8,
+    hub_int_len: u8,
+    hub_superspeed: bool,
+    hub_characteristics: u16,
+    hub_power_on_good: u8,
     vendor: u16,
     product: u16,
     driver: u8,
@@ -102,8 +214,17 @@ impl DeviceState {
     const EMPTY: Self = Self {
         present: false,
         port: 0,
+        route: 0,
+        parent_slot: 0,
+        parent_port: 0,
+        depth: 0,
         slot: 0,
         speed: 0,
+        hub_ports: 0,
+        hub_int_len: 0,
+        hub_superspeed: false,
+        hub_characteristics: 0,
+        hub_power_on_good: 0,
         vendor: 0,
         product: 0,
         driver: DRIVER_NONE,
@@ -218,11 +339,26 @@ fn unit_index_for_slot(slot: u8) -> Option<usize> {
     None
 }
 
-fn unit_index_for_port(port: u8) -> Option<usize> {
+fn unit_index_for_root_port(port: u8) -> Option<usize> {
     let mut index = 0;
     while index < MAX_DEVICES {
         let dev = unit(index);
-        if dev.present && dev.port == port && dev.slot != 0 {
+        if dev.present && dev.parent_slot == 0 && dev.port == port {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn unit_index_for_hub_port(hub_slot: u8, port: u8) -> Option<usize> {
+    if hub_slot == 0 {
+        return None;
+    }
+    let mut index = 0;
+    while index < MAX_DEVICES {
+        let dev = unit(index);
+        if dev.present && dev.parent_slot == hub_slot && dev.parent_port == port {
             return Some(index);
         }
         index += 1;
@@ -286,25 +422,41 @@ fn write_trb(ring_phys: u64, slot: u32, param: u64, status: u32, control: u32) {
 
 fn ring_wrap_if_needed(ring: &mut RingState, count: u32) {
     if ring.index + count > RING_USABLE {
-        let control = (6 << 10) | (1 << 1) | ring.cycle as u32;
-        write_trb(ring.phys, RING_USABLE, ring.phys, 0, control);
+        // Fill the unused tail with No-Op TRBs (type 23) so the controller
+        // always reaches the Link TRB in sequence with the current cycle.
+        // The Link TRB (type 6, TC=1) sits at slot 63 and toggles the cycle;
+        // every slot of the finished pass then has the old cycle bit, so a
+        // later pass cannot see a stale TRB as valid.
+        while ring.index < RING_USABLE {
+            let noop = (23 << 10) | ring.cycle as u32;
+            write_trb(ring.phys, ring.index, 0, 0, noop);
+            ring.index += 1;
+        }
+        let link = (6 << 10) | (1 << 1) | ring.cycle as u32;
+        write_trb(ring.phys, RING_USABLE, ring.phys, 0, link);
         ring.index = 0;
         ring.cycle ^= 1;
     }
 }
 
-/// Post consecutive TRBs and return the physical address of the last one.
-fn post_trbs(ring: &mut RingState, trbs: &[(u64, u32, u32)]) -> u64 {
+/// Post consecutive TRBs and return the physical addresses of the first and
+/// last ones.
+fn post_trbs(ring: &mut RingState, trbs: &[(u64, u32, u32)]) -> (u64, u64) {
     ring_wrap_if_needed(ring, trbs.len() as u32);
+    let mut first = 0u64;
     let mut last = 0u64;
     for (param, status, control) in trbs {
         let slot = ring.index;
         let full_control = (control & !1) | ring.cycle as u32;
         write_trb(ring.phys, slot, *param, *status, full_control);
-        last = ring.phys + slot as u64 * 16;
+        let phys = ring.phys + slot as u64 * 16;
+        if first == 0 {
+            first = phys;
+        }
+        last = phys;
         ring.index += 1;
     }
-    last
+    (first, last)
 }
 
 fn push_deferred(event: [u32; 4]) {
@@ -372,7 +524,7 @@ fn control_transfer(
     setup: u64,
     data: Option<(u64, u16, bool)>,
     no_data_in: bool,
-) -> Result<(), &'static str> {
+) -> Result<u32, &'static str> {
     let trt: u32 = match data {
         None => 0,
         Some((_, _, true)) => 3,
@@ -407,7 +559,7 @@ fn control_transfer(
     };
     trbs[count] = (0, 0, (4 << 10) | (1 << 5) | status_dir);
     count += 1;
-    let status_phys = post_trbs(ring, &trbs[..count]);
+    let (setup_phys, status_phys) = post_trbs(ring, &trbs[..count]);
     xhci::ring_doorbell(slot, 1);
 
     let mut spins = 0u32;
@@ -418,7 +570,11 @@ fn control_transfer(
                 let ev_slot = ((event[3] >> 24) & 0xff) as u8;
                 let ev_ep = (event[3] >> 16) & 0x1f;
                 let ev_ptr = event[0] as u64 | ((event[1] as u64) << 32);
-                if ev_slot == slot && ev_ep == 1 && ev_ptr == status_phys {
+                // A stalled control transfer reports its event on the setup
+                // TRB; a completed one reports on the status TRB (or the data
+                // TRB for an early short packet). Accept either end so a stall
+                // is an error, not a wait for the timeout.
+                if ev_slot == slot && ev_ep == 1 && (ev_ptr == status_phys || ev_ptr == setup_phys) {
                     let code = ((event[2] >> 24) & 0xff) as u8;
                     let residual = event[2] & 0x7f_ffff;
                     if code != CC_SUCCESS && code != CC_SHORT_PACKET {
@@ -432,7 +588,7 @@ fn control_transfer(
                         return Err("control-bad-residual");
                     }
                     CTRL_OK.fetch_add(1, Ordering::Relaxed);
-                    return Ok(());
+                    return Ok(requested.saturating_sub(residual));
                 }
                 push_deferred(event);
             } else if event_type == 34 {
@@ -461,7 +617,7 @@ fn get_descriptor(
     desc_type: u8,
     desc_index: u8,
     length: u16,
-) -> Result<(), &'static str> {
+) -> Result<u32, &'static str> {
     let setup = setup_packet(
         0x80,
         6,
@@ -482,7 +638,7 @@ fn device_params(
     slot: u8,
     ctrl_phys: u64,
     ep0_mps: u16,
-    port: u8,
+    topo: &Topology,
     speed: u32,
     input_ctx: u64,
     dev_ctx: u64,
@@ -508,10 +664,14 @@ fn device_params(
     hhdm_zero(input_ctx, 0, 4096);
     // Input control context: add slot + EP0.
     hhdm_w32(input_ctx, 4, 0x3);
-    // Slot context: route 0, speed, context entries = 1 (EP0), root port.
-    hhdm_w32(input_ctx, 32, (speed << 20) | (1 << 27));
-    hhdm_w32(input_ctx, 36, (port as u32) << 16);
-    hhdm_w32(input_ctx, 40, 0);
+    // Slot context: route string, speed, context entries = 1 (EP0), root
+    // port, and parent hub slot/port for a full/low-speed device behind a
+    // high-speed hub. Hub, Number of Ports and TTT are set by Configure
+    // Endpoint, not by Address Device.
+    let (d0, d1, d2) = slot_context_words(topo, speed, 1, None);
+    hhdm_w32(input_ctx, 32, d0);
+    hhdm_w32(input_ctx, 36, d1);
+    hhdm_w32(input_ctx, 40, d2);
     hhdm_w32(input_ctx, 44, 0);
     // EP0 context at DCI 1 (offset 32 * 2).
     let ep0 = 64;
@@ -542,10 +702,11 @@ fn configure_ep_in(
     input_ctx: u64,
     config: &ConfigInfo,
     epin_ring_phys: u64,
+    topo: &Topology,
     speed: u32,
-    port: u8,
     ep0_ring_phys: u64,
     ep0_mps: u16,
+    hub_slot: Option<(u8, u8)>,
 ) -> Result<u32, &'static str> {
     let ep_number = config.ep_addr & 0x0f;
     if ep_number == 0 || ep_number > 15 || config.ep_addr & 0x80 == 0 {
@@ -560,9 +721,12 @@ fn configure_ep_in(
     // EP0 is DCI 1, so bit 1 is the first endpoint flag. Drop nothing.
     let add = 1u32 | (1 << dci);
     hhdm_w32(input_ctx, 4, add);
-    // Slot context keeps speed/port and advertises the highest DCI.
-    hhdm_w32(input_ctx, 32, (speed << 20) | (dci << 27));
-    hhdm_w32(input_ctx, 36, (port as u32) << 16);
+    // Slot context keeps the topology and advertises the highest DCI. A hub
+    // gets Hub=1, Number of Ports and TT think time here.
+    let (d0, d1, d2) = slot_context_words(topo, speed, dci, hub_slot);
+    hhdm_w32(input_ctx, 32, d0);
+    hhdm_w32(input_ctx, 36, d1);
+    hhdm_w32(input_ctx, 40, d2);
     // EP0 context is not re-specified when it already exists? Some xHCI
     // controllers require EP0 in the input context for Configure Endpoint.
     // Include a valid EP0 context (not in the add list, so it is evaluated
@@ -608,12 +772,13 @@ fn arm_interrupt_in(unit: &mut DeviceState) -> bool {
     let length: u16 = match unit.driver {
         DRIVER_KEYBOARD => 8,
         DRIVER_MOUSE => 4,
+        DRIVER_HUB => (unit.hub_int_len as u16).clamp(1, 2),
         _ => return false,
     };
     let report_phys = unit.frames[FRAME_BUFFER] + OFF_REPORT;
     hhdm_zero(unit.frames[FRAME_BUFFER], OFF_REPORT, 16);
     let control = (1 << 10) | (1 << 5) | (1 << 2);
-    let trb_phys = post_trbs(
+    let (_, trb_phys) = post_trbs(
         &mut unit.epin_ring,
         &[(report_phys, length as u32, control)],
     );
@@ -976,8 +1141,10 @@ fn process_transfer_event(event: [u32; 4]) {
             let max_len = match unit.driver {
                 DRIVER_KEYBOARD => 8,
                 DRIVER_MOUSE => 4,
+                DRIVER_HUB => 2,
                 _ => 0,
             };
+            let mut hub_has_changes = false;
             if actual > max_len {
                 unit.errors += 1;
                 BAD_RESIDUAL_EVENTS.fetch_add(1, Ordering::Relaxed);
@@ -989,10 +1156,19 @@ fn process_transfer_event(event: [u32; 4]) {
                         hhdm_r8(unit.frames[FRAME_BUFFER], OFF_REPORT + i as u64);
                     i += 1;
                 }
-                note_input(unit, &report[..actual as usize]);
+                if unit.driver == DRIVER_HUB {
+                    // Any interrupt bitmap byte triggers a full bounded port
+                    // scan; the per-port status read is the source of truth.
+                    hub_has_changes = true;
+                } else {
+                    note_input(unit, &report[..actual as usize]);
+                }
             }
             if !unit.needs_reinit {
                 arm_interrupt_in(unit);
+            }
+            if hub_has_changes && unit.present && unit.driver == DRIVER_HUB && !unit.needs_reinit {
+                hub_scan(index);
             }
         }
         Err(_) => {
@@ -1072,7 +1248,7 @@ fn flush_led_pending() {
             dev.ep0_ring = ring;
             dev.kbd_leds = leds;
             match result {
-                Ok(()) => {
+                Ok(_) => {
                     dev.kbd_leds_pending = false;
                     LED_UPDATES.fetch_add(1, Ordering::Relaxed);
                     kprintln!(
@@ -1129,14 +1305,41 @@ fn process_repeats() {
     }
 }
 
+/// Tear down every device whose parent hub slot is `parent_slot`, deepest
+/// first. The hub's own slot is still valid while this runs.
+fn teardown_children(parent_slot: u8, reason: &'static str) {
+    if parent_slot == 0 {
+        return;
+    }
+    let mut index = 0usize;
+    while index < MAX_DEVICES {
+        let is_child = {
+            let dev = unit(index);
+            dev.present && dev.parent_slot == parent_slot
+        };
+        if is_child {
+            teardown_unit(index, reason);
+        }
+        index += 1;
+    }
+}
+
 fn teardown_unit(index: usize, reason: &'static str) {
+    let (present, port, slot, driver) = {
+        let dev = unit(index);
+        (dev.present, dev.port, dev.slot, dev.driver)
+    };
+    if !present {
+        return;
+    }
+    if slot != 0 {
+        // Children go first so no child slot outlives its parent hub.
+        teardown_children(slot, "parent-removed");
+    }
     let dev = unit_mut(index);
     if !dev.present {
         return;
     }
-    let port = dev.port;
-    let slot = dev.slot;
-    let driver = dev.driver;
     let mut slot_disabled = false;
     if slot != 0 {
         if let Ok(done) = xhci::command(10, 0, slot, 0) {
@@ -1159,6 +1362,7 @@ fn teardown_unit(index: usize, reason: &'static str) {
     let name = match driver {
         DRIVER_KEYBOARD => "usb-kbd",
         DRIVER_MOUSE => "usb-mouse",
+        DRIVER_HUB => "usb-hub",
         _ => "none",
     };
     *dev = DeviceState::EMPTY;
@@ -1177,7 +1381,7 @@ fn teardown_unit(index: usize, reason: &'static str) {
 }
 
 fn device_log(
-    port: u8,
+    topo: &Topology,
     slot: u8,
     speed: u32,
     vendor: u16,
@@ -1190,6 +1394,7 @@ fn device_log(
     let driver = match info.driver {
         DRIVER_KEYBOARD => "usb-kbd",
         DRIVER_MOUSE => "usb-mouse",
+        DRIVER_HUB => "usb-hub",
         _ => "none",
     };
     let endpoint = if info.driver != DRIVER_NONE {
@@ -1198,8 +1403,12 @@ fn device_log(
         0
     };
     kprintln!(
-        "FORGEFRAME: m6 usb device port={} slot={} speed={} vendor=0x{:04x} product=0x{:04x} class=0x{:02x}/0x{:02x}/0x{:02x} interface={} endpoint=0x{:02x} dci={} mps={} interval={} driver={} reason={}",
-        port,
+        "FORGEFRAME: m6 usb device port={} route=0x{:x} depth={} parent-slot={} parent-port={} slot={} speed={} vendor=0x{:04x} product=0x{:04x} class=0x{:02x}/0x{:02x}/0x{:02x} interface={} endpoint=0x{:02x} dci={} mps={} interval={} driver={} reason={}",
+        topo.root_port,
+        topo.route,
+        topo.depth,
+        topo.parent_slot,
+        topo.parent_port,
         slot,
         speed_name(speed),
         vendor,
@@ -1217,10 +1426,14 @@ fn device_log(
     );
 }
 
-fn device_log_early(port: u8, slot: u8, speed: u32, reason: &'static str) {
+fn device_log_early(topo: &Topology, slot: u8, speed: u32, reason: &'static str) {
     kprintln!(
-        "FORGEFRAME: m6 usb device port={} slot={} speed={} vendor=0x0000 product=0x0000 class=0x00/0x00/0x00 interface=0 endpoint=0x00 dci=0 mps=0 interval=0 driver=none reason={}",
-        port,
+        "FORGEFRAME: m6 usb device port={} route=0x{:x} depth={} parent-slot={} parent-port={} slot={} speed={} vendor=0x0000 product=0x0000 class=0x00/0x00/0x00 interface=0 endpoint=0x00 dci=0 mps=0 interval=0 driver=none reason={}",
+        topo.root_port,
+        topo.route,
+        topo.depth,
+        topo.parent_slot,
+        topo.parent_port,
         slot,
         speed_name(speed),
         reason
@@ -1255,40 +1468,384 @@ fn read_config_descriptor(
     Ok(data)
 }
 
-fn enumerate_port(port: u8) {
-    ENUMERATIONS.fetch_add(1, Ordering::Relaxed);
-    if free_unit_slot().is_none() {
-        ENUM_FAILURES.fetch_add(1, Ordering::Relaxed);
-        device_log_early(port, 0, 0, "device-table-full");
-        return;
+/// Bounded busy-wait for `bPwrOn2PwrGood` (2 ms units). Hub init runs before
+/// the timer starts, so this cannot sleep on a tick deadline; the spin cap
+/// keeps the delay finite for a hostile descriptor value.
+fn hub_power_on_delay(power_on_good: u8) {
+    let spins = (power_on_good as u32).saturating_mul(400_000).min(20_000_000);
+    let mut i = 0u32;
+    while i < spins {
+        core::hint::spin_loop();
+        i += 1;
     }
-    let portsc = match xhci::port_reset(port) {
-        Ok(portsc) => portsc,
+}
+
+fn hub_set_feature(dev: &mut DeviceState, port: u8, feature: u16) -> Result<(), &'static str> {
+    let slot = dev.slot;
+    let mut ring = dev.ep0_ring;
+    // Hub port requests use the class, OTHER recipient type (0x23/0xA3).
+    let setup = setup_packet(0x23, HUB_REQ_SET_FEATURE, feature, port as u16, 0);
+    let result = control_transfer(slot, &mut ring, setup, None, true);
+    dev.ep0_ring = ring;
+    result.map(|_| ())
+}
+
+fn hub_clear_feature(dev: &mut DeviceState, port: u8, feature: u16) -> Result<(), &'static str> {
+    let slot = dev.slot;
+    let mut ring = dev.ep0_ring;
+    let setup = setup_packet(0x23, HUB_REQ_CLEAR_FEATURE, feature, port as u16, 0);
+    let result = control_transfer(slot, &mut ring, setup, None, true);
+    dev.ep0_ring = ring;
+    result.map(|_| ())
+}
+
+fn hub_port_status(dev: &mut DeviceState, port: u8) -> Result<HubPortStatus, &'static str> {
+    let slot = dev.slot;
+    let buffer = dev.frames[FRAME_BUFFER];
+    let ctrl_phys = buffer + OFF_CTRL;
+    let mut ring = dev.ep0_ring;
+    hhdm_zero(buffer, OFF_CTRL, 4);
+    let setup = setup_packet(0xA3, HUB_REQ_GET_STATUS, 0, port as u16, 4);
+    let result = control_transfer(slot, &mut ring, setup, Some((ctrl_phys, 4, true)), true);
+    dev.ep0_ring = ring;
+    result?;
+    let mut raw = [0u8; 4];
+    let mut i = 0usize;
+    while i < 4 {
+        raw[i] = hhdm_r8(buffer, OFF_CTRL + i as u64);
+        i += 1;
+    }
+    descriptors::parse_hub_port_status(&raw, dev.hub_superspeed)
+}
+
+/// Clear every change bit the hub reported. Only defined change features are
+/// ever sent; an unknown bit is ignored.
+fn hub_clear_changes(dev: &mut DeviceState, port: u8, status: &HubPortStatus) {
+    let superspeed = dev.hub_superspeed;
+    let mut bit = 0u8;
+    while bit < 16 {
+        if status.change & (1 << bit) != 0 {
+            let feature = if superspeed {
+                match bit {
+                    0 => HUB_FEAT_C_PORT_CONNECTION,
+                    3 => HUB_FEAT_C_PORT_OVER_CURRENT,
+                    4 => HUB_FEAT_C_PORT_RESET,
+                    5 => HUB_FEAT_C_PORT_BH_RESET,
+                    6 => HUB_FEAT_C_PORT_LINK_STATE,
+                    7 => HUB_FEAT_C_PORT_CONFIG_ERROR,
+                    _ => 0,
+                }
+            } else {
+                match bit {
+                    0 => HUB_FEAT_C_PORT_CONNECTION,
+                    1 => HUB_FEAT_C_PORT_ENABLE,
+                    2 => HUB_FEAT_C_PORT_SUSPEND,
+                    3 => HUB_FEAT_C_PORT_OVER_CURRENT,
+                    4 => HUB_FEAT_C_PORT_RESET,
+                    _ => 0,
+                }
+            };
+            if feature != 0 {
+                let _ = hub_clear_feature(dev, port, feature);
+            }
+        }
+        bit += 1;
+    }
+}
+
+/// Reset one hub port and wait (bounded) for the reset bit to clear and the
+/// device to stay connected. Returns the final status.
+fn hub_port_reset(index: usize, port: u8) -> Result<HubPortStatus, &'static str> {
+    {
+        let dev = unit_mut(index);
+        if !dev.present || dev.driver != DRIVER_HUB {
+            return Err("hub-gone");
+        }
+        hub_set_feature(dev, port, HUB_FEAT_PORT_RESET)?;
+    }
+    let mut tries = 0u32;
+    loop {
+        let mut spin = 0u32;
+        while spin < 20_000 {
+            core::hint::spin_loop();
+            spin += 1;
+        }
+        let status = {
+            let dev = unit_mut(index);
+            if !dev.present || dev.driver != DRIVER_HUB {
+                return Err("hub-gone");
+            }
+            hub_port_status(dev, port)?
+        };
+        if !status.reset && status.connected {
+            return Ok(status);
+        }
+        tries += 1;
+        if tries >= HUB_POLL_TRIES {
+            return Err("hub-port-reset-timeout");
+        }
+    }
+}
+
+fn hub_topology(index: usize) -> Topology {
+    let dev = unit(index);
+    Topology {
+        root_port: dev.port,
+        route: dev.route,
+        parent_slot: dev.parent_slot,
+        parent_port: dev.parent_port,
+        depth: dev.depth,
+        tt_slot: 0,
+        tt_port: 0,
+    }
+}
+
+/// Power and reset one connected hub port, then enumerate its child. All
+/// lengths and depths are bounded; failures are logged and leave the port
+/// for the next change notification.
+fn enumerate_hub_child(hub_index: usize, hub_slot: u8, hub_speed: u32, port: u8) {
+    let hub_topo = hub_topology(hub_index);
+    let status = match {
+        let dev = unit_mut(hub_index);
+        hub_port_status(dev, port)
+    } {
+        Ok(status) => status,
         Err(reason) => {
-            ENUM_FAILURES.fetch_add(1, Ordering::Relaxed);
-            xhci::clear_port_changes(port);
-            device_log_early(port, 0, 0, reason);
+            kprintln!(
+                "FORGEFRAME: m6 usb hub-port hub-slot={} port={} action=status status=failed reason={}",
+                hub_slot, port, reason
+            );
             return;
         }
     };
-    let speed = (portsc >> xhci::PORTSC_SPEED_SHIFT) & 0x0f;
+    if !status.connected {
+        return;
+    }
+    if hub_topo.depth >= MAX_HUB_DEPTH {
+        kprintln!(
+            "FORGEFRAME: m6 usb hub-port hub-slot={} port={} action=reject reason=hub-depth-limit depth={} max={}",
+            hub_slot, port, hub_topo.depth, MAX_HUB_DEPTH
+        );
+        return;
+    }
+    if !status.powered {
+        let power_on_good = unit(hub_index).hub_power_on_good;
+        let result = {
+            let dev = unit_mut(hub_index);
+            hub_set_feature(dev, port, HUB_FEAT_PORT_POWER)
+        };
+        if let Err(reason) = result {
+            kprintln!(
+                "FORGEFRAME: m6 usb hub-port hub-slot={} port={} action=power status=failed reason={}",
+                hub_slot, port, reason
+            );
+            return;
+        }
+        hub_power_on_delay(power_on_good);
+        kprintln!(
+            "FORGEFRAME: m6 usb hub-port hub-slot={} port={} action=power feature=PORT_POWER status=ok power-on-good-ms={}",
+            hub_slot, port, power_on_good as u32 * 2
+        );
+    }
+    let reset_status = match hub_port_reset(hub_index, port) {
+        Ok(status) => status,
+        Err(reason) => {
+            kprintln!(
+                "FORGEFRAME: m6 usb hub-port hub-slot={} port={} action=reset status=failed reason={}",
+                hub_slot, port, reason
+            );
+            return;
+        }
+    };
+    {
+        let dev = unit_mut(hub_index);
+        if dev.present && dev.driver == DRIVER_HUB {
+            hub_clear_changes(dev, port, &reset_status);
+        }
+    }
+    if !reset_status.connected {
+        return;
+    }
+    let child_speed = reset_status.speed;
+    let child_topo = match hub_topo.child(hub_speed, hub_slot, port, child_speed) {
+        Ok(topo) => topo,
+        Err(reason) => {
+            kprintln!(
+                "FORGEFRAME: m6 usb hub-port hub-slot={} port={} action=reject reason={}",
+                hub_slot, port, reason
+            );
+            return;
+        }
+    };
+    kprintln!(
+        "FORGEFRAME: m6 usb hub-port hub-slot={} port={} action=reset status=ok connected=yes enabled={} powered={} speed={} change-cleared=yes route=0x{:x} depth={}",
+        hub_slot,
+        port,
+        if reset_status.enabled { "yes" } else { "no" },
+        if reset_status.powered { "yes" } else { "no" },
+        speed_name(child_speed),
+        child_topo.route,
+        child_topo.depth
+    );
+    enumerate_device(child_topo, child_speed);
+}
+
+/// Scan every port of one hub: read status, clear change bits, tear down
+/// disconnected children and enumerate new ones. Bounded by the hub's own
+/// port count (at most 15).
+fn hub_scan(index: usize) {
+    let (hub_slot, hub_ports, hub_speed) = {
+        let dev = unit(index);
+        if !dev.present || dev.driver != DRIVER_HUB || dev.slot == 0 || dev.needs_reinit {
+            return;
+        }
+        (dev.slot, dev.hub_ports, dev.speed)
+    };
+    let mut port = 1u8;
+    while port <= hub_ports {
+        {
+            let dev = unit(index);
+            if !dev.present || dev.driver != DRIVER_HUB || dev.needs_reinit {
+                return;
+            }
+        }
+        let status = match {
+            let dev = unit_mut(index);
+            hub_port_status(dev, port)
+        } {
+            Ok(status) => status,
+            Err(reason) => {
+                {
+                    let dev = unit_mut(index);
+                    if dev.present && dev.driver == DRIVER_HUB {
+                        dev.needs_reinit = true;
+                    }
+                }
+                xhci::note_port_change();
+                kprintln!(
+                    "FORGEFRAME: m6 usb hub-error hub-slot={} port={} reason={} action=rescan-root-port",
+                    hub_slot, port, reason
+                );
+                return;
+            }
+        };
+        if status.change != 0 {
+            let dev = unit_mut(index);
+            if dev.present && dev.driver == DRIVER_HUB {
+                hub_clear_changes(dev, port, &status);
+            }
+        }
+        let known = unit_index_for_hub_port(hub_slot, port);
+        if status.connected {
+            if let Some(child) = known {
+                let needs_reinit = {
+                    let dev = unit(child);
+                    dev.slot != 0 && dev.needs_reinit
+                };
+                if needs_reinit {
+                    teardown_unit(child, "reinit");
+                    enumerate_hub_child(index, hub_slot, hub_speed, port);
+                }
+            } else {
+                enumerate_hub_child(index, hub_slot, hub_speed, port);
+            }
+        } else if let Some(child) = known {
+            teardown_unit(child, "disconnected");
+        }
+        port += 1;
+    }
+}
+
+/// Power every port of a newly configured hub, wait once for power good, log
+/// the hub, then do the initial port scan.
+fn hub_initialize(index: usize) {
+    let (root_port, hub_slot, ports, power_on_good, superspeed) = {
+        let dev = unit(index);
+        (
+            dev.port,
+            dev.slot,
+            dev.hub_ports,
+            dev.hub_power_on_good,
+            dev.hub_superspeed,
+        )
+    };
+    let mut powered_ports = 0u8;
+    let mut port = 1u8;
+    let mut failure: Option<&'static str> = None;
+    while port <= ports {
+        let dev = unit_mut(index);
+        if !dev.present || dev.driver != DRIVER_HUB {
+            return;
+        }
+        let set_result = hub_set_feature(dev, port, HUB_FEAT_PORT_POWER);
+        match hub_port_status(dev, port) {
+            Ok(status) if status.powered => powered_ports += 1,
+            Ok(_) => {
+                failure = Some(match set_result {
+                    Ok(()) => "port-not-powered",
+                    Err(reason) => reason,
+                });
+                break;
+            }
+            Err(reason) => {
+                failure = Some(reason);
+                break;
+            }
+        }
+        port += 1;
+    }
+    if let Some(reason) = failure {
+        let dev = unit_mut(index);
+        if dev.present && dev.driver == DRIVER_HUB {
+            dev.needs_reinit = true;
+        }
+        xhci::note_port_change();
+        kprintln!(
+            "FORGEFRAME: m6 usb hub-init port={} slot={} ports={} powered={} status=failed reason={}",
+            root_port, hub_slot, ports, powered_ports, reason
+        );
+        return;
+    }
+    if power_on_good != 0 {
+        hub_power_on_delay(power_on_good);
+    }
+    kprintln!(
+        "FORGEFRAME: m6 usb hub-init port={} slot={} ports={} powered={} power-set=yes superspeed={} power-on-good-ms={} status=ok",
+        root_port,
+        hub_slot,
+        ports,
+        powered_ports,
+        if superspeed { "yes" } else { "no" },
+        power_on_good as u32 * 2
+    );
+    hub_scan(index);
+}
+
+fn enumerate_device(topo: Topology, speed: u32) {
+    let port = topo.root_port;
+    ENUMERATIONS.fetch_add(1, Ordering::Relaxed);
+    if free_unit_slot().is_none() {
+        ENUM_FAILURES.fetch_add(1, Ordering::Relaxed);
+        device_log_early(&topo, 0, 0, "device-table-full");
+        return;
+    }
     let enable = match xhci::command(9, 0, 0, 0) {
         Ok(done) if done.code == CC_SUCCESS => done,
         Ok(_) => {
             ENUM_FAILURES.fetch_add(1, Ordering::Relaxed);
-            device_log_early(port, 0, speed, "enable-slot-completion");
+            device_log_early(&topo, 0, speed, "enable-slot-completion");
             return;
         }
         Err(reason) => {
             ENUM_FAILURES.fetch_add(1, Ordering::Relaxed);
-            device_log_early(port, 0, speed, reason);
+            device_log_early(&topo, 0, speed, reason);
             return;
         }
     };
     let slot = enable.slot;
     if slot == 0 || slot > xhci::max_slots() || slot_in_use(slot) {
         ENUM_FAILURES.fetch_add(1, Ordering::Relaxed);
-        device_log_early(port, slot, speed, "bad-slot-id");
+        device_log_early(&topo, slot, speed, "bad-slot-id");
         return;
     }
     let mut fl = DeviceFrames::new();
@@ -1296,7 +1853,7 @@ fn enumerate_port(port: u8) {
         fl.release();
         let _ = xhci::command(10, 0, slot, 0);
         ENUM_FAILURES.fetch_add(1, Ordering::Relaxed);
-        device_log_early(port, slot, speed, "dma-out-of-frames");
+        device_log_early(&topo, slot, speed, "dma-out-of-frames");
         return;
     }
     let input_ctx = fl.frames[FRAME_INPUT_CTX];
@@ -1315,14 +1872,14 @@ fn enumerate_port(port: u8) {
     let mut product = 0u16;
     let mut class_triplet = (0u8, 0u8, 0u8);
     let mut configured = false;
-    let result: Result<(ConfigInfo, u32), &'static str> = (|| {
+    let result: Result<(ConfigInfo, u32, Option<HubInfo>), &'static str> = (|| {
         // Address Device with EP0 MPS 8; the first 8 descriptor bytes are
         // always valid with MPS 8 for full/high/super speed devices.
         device_params(
             slot,
             ctrl_phys,
             ep0_mps,
-            port,
+            &topo,
             speed,
             input_ctx,
             dev_ctx,
@@ -1338,8 +1895,11 @@ fn enumerate_port(port: u8) {
             // Update EP0 max packet size through Evaluate Context (13).
             hhdm_zero(input_ctx, 0, 4096);
             hhdm_w32(input_ctx, 4, 0x2); // slot? Evaluate Context needs EP0 add flag
-            hhdm_w32(input_ctx, 32, (speed << 20) | (1 << 27));
-            hhdm_w32(input_ctx, 36, (port as u32) << 16);
+            let (d0, d1, d2) = slot_context_words(&topo, speed, 1, None);
+            hhdm_w32(input_ctx, 32, d0);
+            hhdm_w32(input_ctx, 36, d1);
+            hhdm_w32(input_ctx, 40, d2);
+            hhdm_w32(input_ctx, 44, 0);
             let ep0 = 64;
             hhdm_w32(input_ctx, ep0, 0);
             hhdm_w32(input_ctx, ep0 + 4, ((ep0_mps as u32) << 16) | (3 << 1) | (4 << 3));
@@ -1366,12 +1926,68 @@ fn enumerate_port(port: u8) {
         let config_bytes = read_config_descriptor(slot, &mut ep0_ring, ctrl_phys)?;
         let config = descriptors::parse_config_descriptor(&config_bytes)?;
         if config.driver == DRIVER_NONE {
-            return Ok((config, 0));
+            return Ok((config, 0, None));
         }
         // SET_CONFIGURATION.
         let setup_cfg = setup_packet(0x00, 9, config.config_value as u16, 0, 0);
         control_transfer(slot, &mut ep0_ring, setup_cfg, None, true)?;
         configured = true;
+        if config.driver == DRIVER_HUB {
+            // Hub descriptor: USB 3.x type 0x2A (12 bytes) or USB 2.0 type
+            // 0x29 (9 to 11 bytes). The reply is untrusted and bounds-checked.
+            let superspeed = speed == 4;
+            let desc_type = if superspeed { HUB_DT_USB3 } else { HUB_DT_USB2 };
+            let request_len: u16 = if superspeed { 12 } else { 16 };
+            hhdm_zero(buffer, OFF_CTRL, request_len as usize);
+            let setup_hub = setup_packet(0xA0, 6, (desc_type as u16) << 8, 0, request_len);
+            let actual = control_transfer(
+                slot,
+                &mut ep0_ring,
+                setup_hub,
+                Some((ctrl_phys, request_len, true)),
+                true,
+            )?;
+            let mut hub_buf = [0u8; 16];
+            let n = (actual as usize).min(request_len as usize).min(16);
+            let mut i = 0usize;
+            while i < n {
+                hub_buf[i] = hhdm_r8(buffer, OFF_CTRL + i as u64);
+                i += 1;
+            }
+            let hub = descriptors::parse_hub_descriptor(&hub_buf[..n], superspeed)?;
+            if superspeed {
+                // USB 3.x hubs need their depth (hubs upstream) for route
+                // string insertion. A failure is logged and not fatal.
+                let setup_depth =
+                    setup_packet(0x20, HUB_REQ_SET_DEPTH, topo.depth as u16, 0, 0);
+                let depth_ok =
+                    control_transfer(slot, &mut ep0_ring, setup_depth, None, true).is_ok();
+                kprintln!(
+                    "FORGEFRAME: m6 usb hub-depth port={} slot={} depth={} status={}",
+                    port,
+                    slot,
+                    topo.depth,
+                    if depth_ok { "ok" } else { "failed" }
+                );
+            }
+            let ttt = if speed == 3 {
+                ((hub.characteristics >> 5) & 0x3) as u8
+            } else {
+                0
+            };
+            let dci = configure_ep_in(
+                slot,
+                input_ctx,
+                &config,
+                epin_ring_phys,
+                &topo,
+                speed,
+                ep0_ring_phys,
+                ep0_mps,
+                Some((hub.ports, ttt)),
+            )?;
+            return Ok((config, dci, Some(hub)));
+        }
         // HID class requests: SET_PROTOCOL(boot) then SET_IDLE(0).
         let interface = config.interface as u16;
         let setup_proto = setup_packet(0x21, 0x0b, 0, interface, 0);
@@ -1383,60 +1999,96 @@ fn enumerate_port(port: u8) {
             input_ctx,
             &config,
             epin_ring_phys,
+            &topo,
             speed,
-            port,
             ep0_ring_phys,
             ep0_mps,
+            None,
         )?;
-        Ok((config, dci))
+        Ok((config, dci, None))
     })();
 
     match result {
-        Ok((config, dci)) if config.driver != DRIVER_NONE => {
+        Ok((config, dci, hub_info)) if config.driver != DRIVER_NONE => {
             let index = free_unit_slot().unwrap_or(0);
-            let dev = unit_mut(index);
-            *dev = DeviceState::EMPTY;
-            dev.present = true;
-            dev.port = port;
-            dev.slot = slot;
-            dev.speed = speed;
-            dev.vendor = vendor;
-            dev.product = product;
-            dev.driver = config.driver;
-            dev.interface = config.interface;
-            dev.ep_addr = config.ep_addr;
-            dev.ep_mps = config.ep_mps;
-            dev.ep_interval = config.ep_interval;
-            dev.dci = dci;
-            dev.ep0_mps = ep0_mps;
-            dev.frames = fl.frames;
-            dev.ep0_ring = ep0_ring;
-            dev.epin_ring = RingState::new(epin_ring_phys);
-            device_log(
-                port,
-                slot,
-                speed,
-                vendor,
-                product,
-                class_triplet,
-                &config,
-                dci,
-                "ok",
-            );
-            if dev.driver == DRIVER_KEYBOARD {
-                let leds = 0u8;
-                dev.kbd_leds = leds;
-                dev.kbd_leds_pending = false;
+            {
+                let dev = unit_mut(index);
+                *dev = DeviceState::EMPTY;
+                dev.present = true;
+                dev.port = port;
+                dev.route = topo.route;
+                dev.parent_slot = topo.parent_slot;
+                dev.parent_port = topo.parent_port;
+                dev.depth = topo.depth;
+                dev.slot = slot;
+                dev.speed = speed;
+                dev.vendor = vendor;
+                dev.product = product;
+                dev.driver = config.driver;
+                dev.interface = config.interface;
+                dev.ep_addr = config.ep_addr;
+                dev.ep_mps = config.ep_mps;
+                dev.ep_interval = config.ep_interval;
+                dev.dci = dci;
+                dev.ep0_mps = ep0_mps;
+                dev.frames = fl.frames;
+                dev.ep0_ring = ep0_ring;
+                dev.epin_ring = RingState::new(epin_ring_phys);
+                if let Some(hub) = hub_info {
+                    dev.hub_ports = hub.ports;
+                    let bitmap = ((hub.ports as u16) + 7) / 8;
+                    let mps = (config.ep_mps as u16).max(1);
+                    dev.hub_int_len = bitmap.min(mps).clamp(1, 2) as u8;
+                    dev.hub_superspeed = hub.superspeed;
+                    dev.hub_characteristics = hub.characteristics;
+                    dev.hub_power_on_good = hub.power_on_good;
+                }
+                device_log(
+                    &topo,
+                    slot,
+                    speed,
+                    vendor,
+                    product,
+                    class_triplet,
+                    &config,
+                    dci,
+                    "ok",
+                );
+                if dev.driver == DRIVER_HUB {
+                    if let Some(hub) = hub_info {
+                        kprintln!(
+                            "FORGEFRAME: m6 usb hub port={} slot={} speed={} vendor=0x{:04x} product=0x{:04x} ports={} superspeed={} characteristics=0x{:04x} power-on-good-ms={} current-ma={} driver=usb-hub reason=ok",
+                            port,
+                            slot,
+                            speed_name(speed),
+                            vendor,
+                            product,
+                            hub.ports,
+                            if hub.superspeed { "yes" } else { "no" },
+                            hub.characteristics,
+                            hub.power_on_good as u32 * 2,
+                            hub.current
+                        );
+                    }
+                }
+                if dev.driver == DRIVER_KEYBOARD {
+                    let leds = 0u8;
+                    dev.kbd_leds = leds;
+                    dev.kbd_leds_pending = false;
+                }
+                arm_interrupt_in(dev);
             }
-            arm_interrupt_in(dev);
+            if config.driver == DRIVER_HUB {
+                hub_initialize(index);
+            }
         }
-        Ok((config, _dci)) => {
+        Ok((config, _dci, _)) => {
             // Well-formed device with no supported driver: log the reason,
             // disable the slot and free its DMA frames. The unit entry stays
             // present with driver=none so the port is not re-enumerated until
             // it disconnects.
             device_log(
-                port,
+                &topo,
                 slot,
                 speed,
                 vendor,
@@ -1454,6 +2106,10 @@ fn enumerate_port(port: u8) {
             *dev = DeviceState::EMPTY;
             dev.present = true;
             dev.port = port;
+            dev.route = topo.route;
+            dev.parent_slot = topo.parent_slot;
+            dev.parent_port = topo.parent_port;
+            dev.depth = topo.depth;
             dev.slot = 0;
             dev.speed = speed;
             dev.vendor = vendor;
@@ -1476,9 +2132,26 @@ fn enumerate_port(port: u8) {
                     ep_interval: 0,
                     reason: fail_reason,
                 };
-                device_log(port, slot, speed, vendor, product, class_triplet, &none, 0, fail_reason);
+                device_log(&topo, slot, speed, vendor, product, class_triplet, &none, 0, fail_reason);
             } else {
-                device_log_early(port, slot, speed, fail_reason);
+                device_log_early(&topo, slot, speed, fail_reason);
+            }
+            if topo.parent_slot != 0 {
+                if let Some(index) = free_unit_slot() {
+                    let dev = unit_mut(index);
+                    *dev = DeviceState::EMPTY;
+                    dev.present = true;
+                    dev.port = port;
+                    dev.route = topo.route;
+                    dev.parent_slot = topo.parent_slot;
+                    dev.parent_port = topo.parent_port;
+                    dev.depth = topo.depth;
+                    dev.slot = 0;
+                    dev.speed = speed;
+                    dev.vendor = vendor;
+                    dev.product = product;
+                    dev.driver = DRIVER_NONE;
+                }
             }
         }
     }
@@ -1527,35 +2200,45 @@ impl DeviceFrames {
     }
 }
 
+fn enumerate_root_port(port: u8) {
+    let topo = Topology::root(port);
+    let portsc = match xhci::port_reset(port) {
+        Ok(portsc) => portsc,
+        Err(reason) => {
+            ENUM_FAILURES.fetch_add(1, Ordering::Relaxed);
+            xhci::clear_port_changes(port);
+            device_log_early(&topo, 0, 0, reason);
+            return;
+        }
+    };
+    let speed = (portsc >> xhci::PORTSC_SPEED_SHIFT) & 0x0f;
+    enumerate_device(topo, speed);
+}
+
 fn scan_ports() {
     let ports = xhci::max_ports();
     let mut port = 1u8;
     while port <= ports {
         let portsc = xhci::read_portsc(port);
         let connected = portsc & xhci::PORTSC_CCS != 0;
-        let known = unit_index_for_port(port);
+        let known = unit_index_for_root_port(port);
         if known.is_none() && connected {
-            enumerate_port(port);
+            enumerate_root_port(port);
         } else if let Some(index) = known {
-            let dev = unit(index);
-            if dev.slot == 0 && dev.driver == DRIVER_NONE {
+            let (slot, driver, needs_reinit) = {
+                let dev = unit(index);
+                (dev.slot, dev.driver, dev.needs_reinit)
+            };
+            if slot == 0 && driver == DRIVER_NONE {
                 if !connected {
                     let dev = unit_mut(index);
                     *dev = DeviceState::EMPTY;
                 }
-            } else if !connected || dev.needs_reinit {
+            } else if !connected || needs_reinit {
                 let reason = if !connected { "disconnected" } else { "reinit" };
-                let known_slot = dev.slot != 0;
-                let was_driver = dev.driver;
-                let _ = was_driver;
-                if known_slot {
-                    teardown_unit(index, reason);
-                } else {
-                    let dev = unit_mut(index);
-                    *dev = DeviceState::EMPTY;
-                }
+                teardown_unit(index, reason);
                 if connected {
-                    enumerate_port(port);
+                    enumerate_root_port(port);
                 }
             }
         }
@@ -1563,6 +2246,36 @@ fn scan_ports() {
             xhci::clear_port_changes(port);
         }
         port += 1;
+    }
+}
+
+/// Re-scan hubs that have a child marked for re-initialisation. Root scans do
+/// not look below a hub, so a failed child transfer schedules this path.
+fn rescan_reinit_hubs() {
+    let mut index = 0usize;
+    while index < MAX_DEVICES {
+        let (is_hub, slot) = {
+            let dev = unit(index);
+            (
+                dev.present && dev.driver == DRIVER_HUB && dev.slot != 0 && !dev.needs_reinit,
+                dev.slot,
+            )
+        };
+        if is_hub {
+            let mut child_reinit = false;
+            let mut child = 0usize;
+            while child < MAX_DEVICES {
+                let dev = unit(child);
+                if dev.present && dev.parent_slot == slot && dev.slot != 0 && dev.needs_reinit {
+                    child_reinit = true;
+                }
+                child += 1;
+            }
+            if child_reinit {
+                hub_scan(index);
+            }
+        }
+        index += 1;
     }
 }
 
@@ -1661,6 +2374,7 @@ pub fn service() {
     drain_events();
     if xhci::take_port_change() {
         scan_ports();
+        rescan_reinit_hubs();
         drain_events();
     }
     flush_led_pending();
@@ -1957,6 +2671,130 @@ pub fn run_fixtures() -> bool {
         }
     }
     fixture("unexpected-event-pointer", ok_ptr, &mut pass, &mut fail);
+
+    // 10. Hub configuration: a class 9 interface with an interrupt IN endpoint
+    // selects the hub driver; the same interface without one is refused.
+    let mut hub_cfg = [0u8; 64];
+    hub_cfg[0] = 9;
+    hub_cfg[1] = 2;
+    hub_cfg[2] = 25;
+    hub_cfg[4] = 1;
+    hub_cfg[5] = 1;
+    hub_cfg[9] = 9;
+    hub_cfg[10] = 4;
+    hub_cfg[11] = 0;
+    hub_cfg[13] = 1;
+    hub_cfg[14] = 9;
+    hub_cfg[15] = 0;
+    hub_cfg[16] = 1;
+    hub_cfg[18] = 7;
+    hub_cfg[19] = 5;
+    hub_cfg[20] = 0x81;
+    hub_cfg[21] = 3;
+    hub_cfg[22] = 1;
+    hub_cfg[23] = 0;
+    hub_cfg[24] = 12;
+    let ok_hub_cfg = matches!(
+        descriptors::parse_config_descriptor(&hub_cfg[..25]),
+        Ok(info) if info.driver == DRIVER_HUB && info.ep_addr == 0x81 && info.ep_mps == 1
+    );
+    hub_cfg[19] = 0x21; // no endpoint descriptor -> no interrupt IN endpoint
+    let ok_hub_no_ep = matches!(
+        descriptors::parse_config_descriptor(&hub_cfg[25..25]),
+        Err(_)
+    ) || matches!(
+        descriptors::parse_config_descriptor(&hub_cfg[..25]),
+        Ok(info) if info.driver == DRIVER_NONE && info.reason == "no-interrupt-in-endpoint"
+    );
+    fixture("hub-config-interface", ok_hub_cfg && ok_hub_no_ep, &mut pass, &mut fail);
+
+    // 11. Hub descriptors: valid USB 2.0 and USB 3.x descriptors parse; wrong
+    // type, short length, zero/too many ports and a length past the reply fail.
+    let usb2_hub = [9u8, 0x29, 4, 0x00, 0x00, 10, 100, 0x00, 0x00];
+    let usb3_hub = [12u8, 0x2a, 7, 0x00, 0x00, 10, 100, 0, 0, 0, 0, 0];
+    let usb2_ok = matches!(
+        descriptors::parse_hub_descriptor(&usb2_hub, false),
+        Ok(h) if h.ports == 4 && h.power_on_good == 10 && h.current == 100 && !h.superspeed
+    );
+    let usb3_ok = matches!(
+        descriptors::parse_hub_descriptor(&usb3_hub, true),
+        Ok(h) if h.ports == 7 && h.power_on_good == 10 && h.superspeed
+    );
+    let wrong_type = descriptors::parse_hub_descriptor(&usb2_hub, true).is_err()
+        && descriptors::parse_hub_descriptor(&usb3_hub, false).is_err();
+    let short_desc = descriptors::parse_hub_descriptor(&usb2_hub[..6], false).is_err()
+        && descriptors::parse_hub_descriptor(&usb3_hub[..11], true).is_err();
+    let mut zero_ports = usb2_hub;
+    zero_ports[2] = 0;
+    let mut many_ports = usb2_hub;
+    many_ports[2] = 16;
+    let count_ok = descriptors::parse_hub_descriptor(&zero_ports, false).is_err()
+        && descriptors::parse_hub_descriptor(&many_ports, false).is_err();
+    let mut lying_len = usb2_hub;
+    lying_len[0] = 32;
+    let len_ok = descriptors::parse_hub_descriptor(&lying_len, false).is_err()
+        && descriptors::parse_hub_descriptor(&usb2_hub[..8], false).is_err();
+    fixture("hub-descriptor-usb2", usb2_ok, &mut pass, &mut fail);
+    fixture("hub-descriptor-usb3", usb3_ok, &mut pass, &mut fail);
+    fixture("hub-descriptor-malformed", wrong_type && short_desc && count_ok && len_ok, &mut pass, &mut fail);
+
+    // 12. Hub port status: USB 2.0 speeds and change bits, USB 3.x power and
+    // change mask, and a truncated reply.
+    let usb2_status = [0x03u8, 0x05, 0x11, 0x00]; // connected, enabled, power, high speed; C_CONNECTION+C_RESET
+    let ok_st2 = matches!(
+        descriptors::parse_hub_port_status(&usb2_status, false),
+        Ok(s) if s.connected && s.enabled && s.powered && !s.reset && s.speed == 3 && s.change == 0x0011
+    );
+    let low_status = [0x03u8, 0x02, 0x01, 0x00];
+    let full_status = [0x03u8, 0x01, 0x00, 0x00];
+    let ok_speed = matches!(
+        descriptors::parse_hub_port_status(&low_status, false),
+        Ok(s) if s.speed == 2 && s.change == 0x0001
+    ) && matches!(
+        descriptors::parse_hub_port_status(&full_status, false),
+        Ok(s) if s.speed == 1
+    );
+    let usb3_status = [0x03u8, 0x02, 0xf9, 0x00]; // connected, enabled, power; all change bits
+    let ok_st3 = matches!(
+        descriptors::parse_hub_port_status(&usb3_status, true),
+        Ok(s) if s.connected && s.enabled && s.powered && s.speed == 4 && s.change == 0x00f9
+    );
+    let truncated = descriptors::parse_hub_port_status(&usb2_status[..3], false).is_err();
+    fixture("hub-port-status-usb2", ok_st2 && ok_speed, &mut pass, &mut fail);
+    fixture("hub-port-status-usb3", ok_st3 && truncated, &mut pass, &mut fail);
+
+    // 13. Route string, TT fields and the bounded hub depth.
+    let hub1 = Topology::root(2).child(3, 5, 1, 1);
+    let hub2 = Topology::root(2)
+        .child(3, 5, 1, 3)
+        .and_then(|t| t.child(3, 6, 2, 3));
+    let route_ok = matches!(
+        (hub1, hub2),
+        (Ok(a), Ok(b)) if a.route == 0x1
+            && a.tt_slot == 5
+            && a.tt_port == 1
+            && a.depth == 1
+            && b.route == 0x21
+            && b.parent_slot == 6
+            && b.tt_slot == 0
+            && b.depth == 2
+    );
+    let depth3 = Topology {
+        root_port: 1,
+        route: 0x0111,
+        parent_slot: 2,
+        parent_port: 1,
+        depth: 3,
+        tt_slot: 0,
+        tt_port: 0,
+    };
+    let mut at_max = depth3;
+    at_max.depth = MAX_HUB_DEPTH;
+    let depth_ok = matches!(depth3.child(3, 3, 1, 3), Ok(t) if t.depth == 4 && t.route == 0x1111)
+        && matches!(at_max.child(3, 3, 1, 3), Err("hub-depth-limit"))
+        && depth3.child(3, 3, 0, 3).is_err()
+        && depth3.child(3, 3, 16, 3).is_err();
+    fixture("hub-route-and-depth", route_ok && depth_ok, &mut pass, &mut fail);
 
     let frames_after = frames::stats().map(|s| s.free).unwrap_or(0);
     let owned_after = owned_frames();

@@ -358,7 +358,7 @@ M4L-3 Terminal programs and network UI screenshots come from `scripts/m4l3_scree
   five driver-owned DMA frames freed on teardown and frames/heap equal to
   baseline; M3D: 46/46 gate checks, 34/34 FAT fixtures, 7 process waves and
   equal baselines with an empty process table; NVMe: 36/36 checks on cold and
-  warm boots, 35/35 polled, 3/3 on each read-only boot, 18 GPT + 5 CQE + 5
+  warm boots, 35/35 polled, 3/3 on each read-only boot, 20 GPT + 5 CQE + 5
   PRP fixtures, and frames, heap and process table equal to the pre-driver
   baseline).
 - **Read-only RAM filesystem (M3A, `4bed792`):** a host-generated `FFRAMFS1`
@@ -442,19 +442,21 @@ M4L-3 Terminal programs and network UI screenshots come from `scripts/m4l3_scree
   admin and one depth-16 I/O queue pair, MSI-X/INTx completion with a
   `forgeframe.blk=poll` fallback, five bounded DMA frames, Identify Controller
   serial capture and a two-entry PRP planner. The gate covers cold, warm and
-  polled boots, 18 GPT fixtures, 5 CQE fixtures, 5 PRP fixtures, 4096-byte
+  polled boots, 20 GPT fixtures, 5 CQE fixtures, 5 PRP fixtures, 4096-byte
   blocks, last-sector and last-block reads, past-end refusals, injected
   timeout fail-closed and reset/reinit recovery, user VFS file persistence and
   on-disk write protection outside the partition at 256 and 512 MiB. GPT is
-  parsed read-only with protective MBR `0xEE`; the Forgeframe type GUID
-  `F08E6A52-4B1D-4C8E-9A37-6D2F1C5B8E40` and Microsoft basic-data GUID are
-  accepted. NVMe mounts are read-only by default and write nothing (no FAT
-  dirty bit, no FSInfo); read-write requires the Forgeframe GUID and an exact
-  `forgeframe.nvme_write=<serial>` match, then clears the FAT clean-shutdown
-  bit in both copies and restores it on clean shutdown. Read-only boots (GPT
-  read-only attribute, mismatched serial, basic-data GUID) leave the scratch
-  image hash unchanged after a full directory walk; an absent controller boots
-  without a fault and gate tests are skipped. See [`docs/nvme.md`](docs/nvme.md).
+  parsed read-only with protective MBR `0xEE`; only the Forgeframe type GUID
+  `F08E6A52-4B1D-4C8E-9A37-6D2F1C5B8E40` is mounted, and every other GPT type
+  (ESP, MSR, NTFS basic data, recovery) is ignored. NVMe mounts are read-only
+  by default and write nothing (no FAT dirty bit, no FSInfo); read-write
+  requires the Forgeframe GUID and an exact `forgeframe.nvme_write=<serial>`
+  match, then clears the FAT clean-shutdown bit in both copies and restores it
+  on clean shutdown. Read-only boots (GPT read-only attribute, mismatched
+  serial) leave the scratch image hash unchanged after a full directory walk;
+  a Windows-style GPT layout mounts nothing and leaves the image hash
+  unchanged; an absent controller boots without a fault and gate tests are
+  skipped. See [`docs/nvme.md`](docs/nvme.md).
 - **Real-logo boot screen:** `scripts/logo_asset.py` converts the brand source
   PNGs (`imgs/mark_white_transparent.png`, rendered from
   `assets/brand/src/mark_white.svg` by `scripts/brand_asset.py`, and

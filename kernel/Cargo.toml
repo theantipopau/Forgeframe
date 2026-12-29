@@ -42,6 +42,9 @@ legacy-pic-timer = []
 # gate fails by timeout.
 m1e-timer-test = ["qemu-test-exit"]
 m1e-masked-test = ["qemu-test-exit"]
+# M1E x2APIC timer gate: enters x2APIC before the timer init (simulating
+# firmware handover) and runs the timer wait plus one-shot wake.
+m1e-x2apic-test = ["m1e-timer-test"]
 # The M1D timer images need the PIC path explicitly now that the APIC timer is
 # the default.
 m1d-timer-test = ["qemu-test-exit", "legacy-pic-timer"]

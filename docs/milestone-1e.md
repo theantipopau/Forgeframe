@@ -41,9 +41,18 @@ FORGEFRAME: m1e apic global-enable=already-set action=keep reason=disable-resets
 
 If a firmware left the APIC off, the kernel sets EN with one write from
 `0,0` to `1,0` and then programs SVR; it never writes `EN=1,EXTD=0` while EXTD
-is set. If a firmware left x2APIC enabled, the MMIO page does not exist, and the
-kernel fails the boot with a clear message. It does not attempt the illegal
-x2APIC to xAPIC transition. OVMF on this machine does not leave x2APIC on.
+is set. If a firmware hands over in x2APIC mode, the MMIO page does not exist;
+the kernel keeps x2APIC and uses the x2APIC MSRs (`0x800 + offset/16`, EOI MSR
+`0x80B`) for SVR, TPR, EOI, the LVT timer, the initial count and the divide
+register. It never attempts the illegal x2APIC to xAPIC transition. OVMF on
+this machine does not leave x2APIC on; the `m1e-x2apic-test` gate simulates
+that handover with `-cpu max,x2apic=on` before timer init.
+
+```
+FORGEFRAME: m1e x2apic handover=forced extd=yes en=yes reason=gate-simulates-firmware-x2apic base=0xfee00000
+FORGEFRAME: m1e apic mode=x2apic base=0xfee00000 id=0x00 svr=0x1ff ... access=msr eoi-msr=0x80b mmio=unused
+FORGEFRAME: m1e apic x2apic handover=firmware registers=msr verified=yes
+```
 
 ## The MMIO page
 
@@ -124,6 +133,7 @@ acknowledges it so the controller cannot stay stuck. The gate requires
 | --- | --- | --- |
 | default | local APIC timer, vector 64 | `scripts/apic_timer_test.py` |
 | `legacy-pic-timer` | 8259 + PIT, vector 32 | `scripts/timer_test.py` (M1D) |
+| `m1e-x2apic-test` | x2APIC MSRs after simulated firmware handover, vector 64 | `scripts/apic_timer_test.py --x2apic --cpu max,x2apic=on` |
 
 `m1d-timer-test` and `m1d-masked-test` imply `legacy-pic-timer`, so the M1D gate
 keeps testing the path it was written for. A const assertion rejects a build
@@ -140,6 +150,7 @@ that combines an M1E image with the legacy feature.
 | M1D x2APIC transition (`-cpu max`) | PASS | - |
 | M1E APIC timer | PASS | PASS |
 | M1E masked negative control | PASS (timeout) | - |
+| M1E x2APIC timer (`-cpu max,x2apic=on`) | PASS | PASS |
 
 Positive serial excerpt, 256 MiB:
 
@@ -164,8 +175,10 @@ result.
 
 ## Limits
 
-- xAPIC mode only. A firmware that leaves x2APIC on fails the boot rather than
-  performing an illegal transition.
+- x2APIC mode is selected once at init from `IA32_APIC_BASE`; the periodic
+  and one-shot tickless paths are gated at 256 and 512 MiB under
+  `-cpu max,x2apic=on` with a simulated firmware handover. A real firmware
+  handover on the test PC is unverified. The legacy xAPIC and PIT paths stay.
 - One CPU. Nothing here is per-CPU yet.
 - No IOAPIC, ACPI/MADT parsing, TSC deadline mode, or scheduling.
 - The calibration is a one-shot measurement, not a periodic correction. A

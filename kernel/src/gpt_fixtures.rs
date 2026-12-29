@@ -9,6 +9,44 @@ use crate::fat32::{self, BlockIo};
 use crate::kprintln;
 
 const GPT_FORGEFRAME_DATA_GUID: [u8; 16] = fat32::GPT_FORGEFRAME_DATA_GUID;
+const GPT_ESP_GUID: [u8; 16] = [
+    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9,
+    0x3b,
+];
+const GPT_MSR_GUID: [u8; 16] = [
+    0x16, 0xe3, 0xc9, 0xe3, 0x5c, 0x0b, 0xb8, 0x4d, 0x81, 0x7d, 0xf9, 0x2d, 0xf0, 0x02, 0x15,
+    0xae,
+];
+const GPT_NTFS_GUID: [u8; 16] = [
+    0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99,
+    0xc7,
+];
+const GPT_RECOVERY_GUID: [u8; 16] = [
+    0xa4, 0xbb, 0x94, 0xde, 0xd1, 0x06, 0x40, 0x4d, 0xa1, 0x6a, 0xbf, 0xd5, 0x01, 0x79, 0xd6,
+    0xac,
+];
+
+fn make_entry(
+    type_guid: [u8; 16],
+    unique: u8,
+    first_lba: u64,
+    last_lba: u64,
+    name: &str,
+) -> [u8; 128] {
+    let mut entry = [0u8; 128];
+    entry[0..16].copy_from_slice(&type_guid);
+    entry[16] = unique;
+    entry[17] = unique.wrapping_add(1);
+    write_u64(&mut entry, 32, first_lba);
+    write_u64(&mut entry, 40, last_lba);
+    let encoded = name.as_bytes();
+    let mut i = 0usize;
+    while i < encoded.len() && i < 36 {
+        entry[56 + i * 2] = encoded[i];
+        i += 1;
+    }
+    entry
+}
 
 fn yes_no(value: bool) -> &'static str {
     if value {
@@ -132,7 +170,9 @@ fn expect_gpt(
     };
     let (actual, pass) = match fat32::probe_gpt_fixture(&mut io, capacity) {
         Ok(probe) => {
-            let expect_forgeframe = name == "valid" || name == "read-only-attribute";
+            let expect_forgeframe = name == "valid"
+                || name == "read-only-attribute"
+                || name == "esp-and-forgeframe";
             let geometry_ok = probe.partition_lba == 12
                 && probe.partition_sectors == 9
                 && probe.read_only == expect_read_only
@@ -155,7 +195,7 @@ fn expect_gpt(
     );
 }
 
-/// Run the 18 read-only GPT fixtures. Returns `(passed, total)`.
+/// Run the 20 read-only GPT fixtures. Returns `(passed, total)`.
 pub fn run(label: &str) -> (u32, u32) {
     let mut passed = 0u32;
     let mut total = 0u32;
@@ -242,6 +282,45 @@ pub fn run(label: &str) -> (u32, u32) {
     let header_empty = build_header(crc32(&empty), 2, 4, 128);
     expect_gpt(label, "no-partition", "gpt-no-partition", header_empty, empty, 64, false, &mut passed, &mut total);
 
+    // A Windows-style disk image: EFI System, Microsoft Reserved, NTFS basic
+    // data and Recovery partitions. None has the Forgeframe type GUID, so
+    // nothing may be mounted: the parser must never choose a partition only
+    // because it is the single "data" entry.
+    let mut windows = [0u8; 512];
+    windows[0..128].copy_from_slice(&make_entry(GPT_ESP_GUID, 0x40, 10, 15, "EFI System"));
+    windows[128..256].copy_from_slice(&make_entry(GPT_MSR_GUID, 0x42, 16, 17, "Microsoft reserved"));
+    windows[256..384].copy_from_slice(&make_entry(GPT_NTFS_GUID, 0x44, 18, 40, "Basic data"));
+    windows[384..512].copy_from_slice(&make_entry(GPT_RECOVERY_GUID, 0x46, 41, 50, "Recovery"));
+    let header_windows = build_header(crc32(&windows), 2, 4, 128);
+    expect_gpt(
+        label,
+        "windows-layout",
+        "gpt-no-forgeframe-partition",
+        header_windows,
+        windows,
+        64,
+        false,
+        &mut passed,
+        &mut total,
+    );
+
+    // The EFI System Partition is ignored and the single Forgeframe partition
+    // after it is still selected.
+    let mut esp_and_forgeframe = windows;
+    esp_and_forgeframe[128..256].copy_from_slice(&entries[0..128]);
+    let header_esp_ff = build_header(crc32(&esp_and_forgeframe), 2, 4, 128);
+    expect_gpt(
+        label,
+        "esp-and-forgeframe",
+        "ok",
+        header_esp_ff,
+        esp_and_forgeframe,
+        64,
+        false,
+        &mut passed,
+        &mut total,
+    );
+
     let mut two = entries;
     two[128..256].copy_from_slice(&entries[0..128]);
     let header_two = build_header(crc32(&two), 2, 4, 128);
@@ -253,7 +332,7 @@ pub fn run(label: &str) -> (u32, u32) {
     expect_gpt(
         label,
         "unsupported-type",
-        "gpt-unsupported-partition-type",
+        "gpt-no-forgeframe-partition",
         header_unsupported,
         unsupported,
         64,

@@ -16,7 +16,7 @@ use crate::process;
 use crate::sched::{self, SpawnError};
 use crate::timer;
 use crate::usb;
-use crate::usb::descriptors::{DRIVER_KEYBOARD, DRIVER_MOUSE};
+use crate::usb::descriptors::{DRIVER_HUB, DRIVER_KEYBOARD, DRIVER_MOUSE};
 
 static BASELINE_FREE_FRAMES: AtomicU64 = AtomicU64::new(0);
 static BASELINE_ALLOCATED: AtomicU64 = AtomicU64::new(0);
@@ -183,6 +183,7 @@ pub fn run_gate() -> ! {
     let mut total = 0u32;
 
     let ready = usb::is_ready();
+    let hub_initial = usb::driver_count(DRIVER_HUB);
     let kbd_initial = usb::driver_count(DRIVER_KEYBOARD);
     let mouse_initial = usb::driver_count(DRIVER_MOUSE);
     let present_initial = usb::present_count();
@@ -190,18 +191,20 @@ pub fn run_gate() -> ! {
     let xhci_frames = usb::misc_counters().4 as usize;
     let device_frames = owned_initial.saturating_sub(xhci_frames);
     require(ready, "xhci-controller-ready", &mut passed, &mut total);
+    require(hub_initial == 1, "usb-hub-enumerated", &mut passed, &mut total);
     require(kbd_initial == 1, "usb-keyboard-enumerated", &mut passed, &mut total);
     require(mouse_initial == 1, "usb-mouse-enumerated", &mut passed, &mut total);
-    require(present_initial == 2, "two-usb-devices", &mut passed, &mut total);
+    require(present_initial == 3, "hub-and-two-usb-devices", &mut passed, &mut total);
     require(
-        xhci_frames == 4 && device_frames == 10,
+        xhci_frames == 4 && device_frames == 15,
         "dma-frames-owned-by-driver",
         &mut passed,
         &mut total,
     );
     kprintln!(
-        "FORGEFRAME: m6 gate enumeration ready={} kbd={} mouse={} present={} xhci-frames={} device-frames={} owned-frames={} irq-mode={} irq-count={}",
+        "FORGEFRAME: m6 gate enumeration ready={} hub={} kbd={} mouse={} present={} xhci-frames={} device-frames={} owned-frames={} irq-mode={} irq-count={}",
         yes_no(ready),
+        hub_initial,
         kbd_initial,
         mouse_initial,
         present_initial,
@@ -409,7 +412,8 @@ pub fn run_gate() -> ! {
 
     let (_, _, removals, enumerations, enum_failures_final) = usb::ctrl_counters();
     require(usb::driver_count(DRIVER_KEYBOARD) == 1 && usb::driver_count(DRIVER_MOUSE) == 1, "hotplug-final-both", &mut passed, &mut total);
-    require(usb::present_count() == 2, "hotplug-final-present", &mut passed, &mut total);
+    require(usb::driver_count(DRIVER_HUB) == 1, "hotplug-final-hub", &mut passed, &mut total);
+    require(usb::present_count() == 3, "hotplug-final-present", &mut passed, &mut total);
     require(
         usb::owned_frames() == BASELINE_USB_OWNED.load(Ordering::SeqCst) as usize,
         "hotplug-dma-frames-restored",

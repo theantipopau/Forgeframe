@@ -1,14 +1,18 @@
-//! Milestone 1E: the local APIC timer in xAPIC mode.
+//! Milestone 1E: the local APIC timer in xAPIC mode or x2APIC mode.
 //!
-//! The APIC is reached through its MMIO page, which M1F maps uncached and
-//! non-executable in the higher-half MMIO window. The physical base still comes
-//! from `IA32_APIC_BASE`; the lower-half identity mapping is gone. This module
-//! never touches
-//! the global enable bit unless the firmware left the APIC off: a global
-//! disable would reset SVR, TPR, every LVT entry and the timer, and the audit in
-//! `docs/milestone-1d.md` shows the only legal way out of x2APIC is one write
-//! that clears EXTD and EN. Leaving the state alone and enabling the APIC in
-//! software through the spurious-interrupt vector register avoids both.
+//! In xAPIC mode the APIC is reached through its MMIO page, which M1F maps
+//! uncached and non-executable in the higher-half MMIO window. The physical
+//! base still comes from `IA32_APIC_BASE`; the lower-half identity mapping is
+//! gone. When firmware hands over in x2APIC mode (`IA32_APIC_BASE.EXTD=1`,
+//! `EN=1`) there is no MMIO page: the same register offsets are accessed
+//! through the x2APIC MSRs at `0x800 + offset/16`, and EOI is one MSR write.
+//! The mode is chosen once from `IA32_APIC_BASE` in [`init`] and never changed.
+//! This module never touches the global enable bit unless the firmware left the
+//! APIC off: a global disable would reset SVR, TPR, every LVT entry and the
+//! timer, and the audit in `docs/milestone-1d.md` shows the only legal way out
+//! of x2APIC is one write that clears EXTD and EN. Leaving the state alone and
+//! enabling the APIC in software through the spurious-interrupt vector register
+//! avoids both.
 //!
 //! The timer is calibrated against PIT channel 2 over a fixed 10 ms window. The
 //! measured count is approximate: QEMU TCG advances device clocks by host time,
@@ -16,7 +20,7 @@
 //! order of magnitude, not a real-time frequency.
 //!
 //! The handler contract is the M1D one: an atomic, the EOI register, no lock, no
-//! allocation, no printing. [`eoi`] is that one MMIO write.
+//! allocation, no printing. [`eoi`] is that one MMIO or MSR write.
 
 use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -60,36 +64,74 @@ pub const WINDOW_US: u64 = 1_000_000 / TICK_HZ;
 /// never ends fails the boot instead of hanging it.
 const CALIBRATION_SPINS: u64 = 200_000_000;
 
-/// MMIO base stored by [`init`]. Zero means the APIC was never set up.
+/// APIC access mode chosen by [`init`].
+const MODE_UNINIT: u64 = 0;
+const MODE_XAPIC: u64 = 1;
+const MODE_X2APIC: u64 = 2;
+/// MSR base for the x2APIC register set (Intel SDM Vol 3A, 11.12.1):
+/// register offset `off` in the xAPIC page maps to MSR `0x800 + off/16`.
+const X2APIC_MSR_BASE: u32 = 0x800;
+
+/// MMIO or physical base stored by [`init`]. Zero means the APIC was never set up.
 static BASE: AtomicU64 = AtomicU64::new(0);
-/// True when the one-shot LVT mode passed its read-back probe.
+/// Access mode stored by [`init`] (xAPIC MMIO or x2APIC MSRs).
+static MODE: AtomicU64 = AtomicU64::new(MODE_UNINIT);
 
 fn base() -> u64 {
     BASE.load(Ordering::Relaxed)
 }
 
+fn mode_name() -> &'static str {
+    if MODE.load(Ordering::Relaxed) == MODE_X2APIC {
+        "x2apic"
+    } else {
+        "xapic"
+    }
+}
+
+fn x2apic_msr(offset: u32) -> u32 {
+    X2APIC_MSR_BASE + (offset >> 4)
+}
+
 fn read(offset: u32) -> u32 {
-    let address = base() + offset as u64;
-    // SAFETY: `init` stored a base whose page M1C mapped writable, uncached and
-    // NX, and checked that mapping through the active tables. The registers are
-    // 32 bits wide at 16-byte-aligned offsets.
-    unsafe { ptr::read_volatile(address as *const u32) }
+    if MODE.load(Ordering::Relaxed) == MODE_X2APIC {
+        // SAFETY: x2APIC mode is active (IA32_APIC_BASE.EXTD=1, EN=1), so the
+        // x2APIC MSRs exist; CPL0 only.
+        cpu::read_msr(x2apic_msr(offset)) as u32
+    } else {
+        let address = base() + offset as u64;
+        // SAFETY: `init` stored a base whose page M1C mapped writable, uncached
+        // and NX, and checked that mapping through the active tables. The
+        // registers are 32 bits wide at 16-byte-aligned offsets.
+        unsafe { ptr::read_volatile(address as *const u32) }
+    }
 }
 
 fn write(offset: u32, value: u32) {
-    let address = base() + offset as u64;
-    // SAFETY: as `read`; these are the APIC's own registers.
-    unsafe { ptr::write_volatile(address as *mut u32, value) }
+    if MODE.load(Ordering::Relaxed) == MODE_X2APIC {
+        // SAFETY: as `read`; x2APIC MSRs exist only in x2APIC mode.
+        unsafe { cpu::write_msr(x2apic_msr(offset), value as u64) };
+    } else {
+        let address = base() + offset as u64;
+        // SAFETY: as `read`; these are the APIC's own registers.
+        unsafe { ptr::write_volatile(address as *mut u32, value) }
+    }
 }
 
 /// Acknowledge the current APIC interrupt.
 ///
-/// One write to the EOI register. Safe from an interrupt handler: no lock, no
-/// allocation, no printing, and the page is already mapped.
+/// One write to the EOI register, MMIO in xAPIC mode or MSR `0x80b` in x2APIC
+/// mode. Safe from an interrupt handler: no lock, no allocation, no printing,
+/// and the address or MSR is already set up.
 pub fn eoi() {
-    // SAFETY: the base is set by `init` before interrupts are enabled, and EOI
-    // ignores the value written.
-    unsafe { ptr::write_volatile((base() + REG_EOI as u64) as *mut u32, 0) };
+    if MODE.load(Ordering::Relaxed) == MODE_X2APIC {
+        // SAFETY: x2APIC EOI is one MSR write and ignores the value written.
+        unsafe { cpu::write_msr(x2apic_msr(REG_EOI), 0) };
+    } else {
+        // SAFETY: the base is set by `init` before interrupts are enabled, and
+        // EOI ignores the value written.
+        unsafe { ptr::write_volatile((base() + REG_EOI as u64) as *mut u32, 0) }
+    }
 }
 
 /// Check the MMIO page and enable the APIC in software.
@@ -102,13 +144,47 @@ pub fn init() -> Option<u64> {
     }
     let state = cpu::apic_state();
     if state.x2apic {
-        // x2APIC has no memory-mapped registers. Reaching xAPIC from here would
-        // be the illegal EN=1,EXTD=0 write the M1D audit found; refuse instead.
+        // Firmware handed over in x2APIC mode: no MMIO page exists, so use the
+        // x2APIC MSRs for SVR, TPR, EOI, LVT timer, counts and divide.
+        if !cpu::supports_x2apic() {
+            kprintln!(
+                "FORGEFRAME: FATAL: m1e firmware set x2APIC (base=0x{:x}) but CPUID reports no x2APIC support",
+                state.base
+            );
+            return None;
+        }
+        if !state.enabled {
+            kprintln!(
+                "FORGEFRAME: FATAL: m1e firmware left an invalid APIC state (base=0x{:x} x2apic=yes enabled=no)",
+                state.base
+            );
+            return None;
+        }
+        MODE.store(MODE_X2APIC, Ordering::Relaxed);
+        BASE.store(state.base, Ordering::Relaxed);
+        kprintln!("FORGEFRAME: m1e apic global-enable=already-set action=keep reason=firmware-x2apic-mode");
+        write(REG_TPR, 0);
+        write(REG_SVR, SVR_ENABLE | SVR_SPURIOUS_VECTOR);
+        let svr = read(REG_SVR);
+        let id = read(REG_ID);
+        let enabled = svr & SVR_ENABLE != 0;
         kprintln!(
-            "FORGEFRAME: FATAL: m1e firmware left x2APIC mode (base=0x{:x}); MMIO is unavailable and x2APIC to xAPIC is an illegal transition",
-            state.base
+            "FORGEFRAME: m1e apic mode=x2apic base=0x{:x} id=0x{:02x} svr=0x{:03x} spurious-vector={} enabled={} tpr=0 access=msr eoi-msr=0x{:x} mmio=unused",
+            state.base,
+            (id >> 24) & 0xff,
+            svr,
+            SVR_SPURIOUS_VECTOR,
+            yes_no(enabled),
+            x2apic_msr(REG_EOI)
         );
-        return None;
+        if !enabled {
+            kprintln!("FORGEFRAME: FATAL: m1e SVR did not keep its enable bit (x2APIC)");
+            return None;
+        }
+        kprintln!(
+            "FORGEFRAME: m1e apic x2apic handover=firmware registers=msr verified=yes"
+        );
+        return Some(state.base);
     }
     if !state.enabled {
         // Legal 0,0 -> 1,0. This resets the APIC register state, which is safe
@@ -123,6 +199,7 @@ pub fn init() -> Option<u64> {
     // The physical page is mapped in the higher-half MMIO window (M1F). The
     // identity mapping must be absent: the lower half belongs to user space.
     let virt = paging::APIC_MMIO_VIRT_BASE + (state.base & 0xfff);
+    MODE.store(MODE_XAPIC, Ordering::Relaxed);
     BASE.store(virt, Ordering::Relaxed);
 
     let mapping = paging::probe(virt, limine::hhdm_offset());
@@ -210,12 +287,13 @@ pub fn calibrate() -> Option<u32> {
     let sane = start != 0 && elapsed > 0 && elapsed <= 0x7fff_ffff;
     let approx_hz = elapsed as u64 * 1_000_000 / WINDOW_US;
     kprintln!(
-        "FORGEFRAME: m1e calibrated window-us={} apic-counts={} start={} end={} divider=16 approx-hz={} source=pit-channel-2 note=qemu-tcg-approximate",
+        "FORGEFRAME: m1e calibrated window-us={} apic-counts={} start={} end={} divider=16 approx-hz={} mode={} source=pit-channel-2 note=qemu-tcg-approximate",
         WINDOW_US,
         elapsed,
         start,
         end,
-        approx_hz
+        approx_hz,
+        mode_name()
     );
     if !sane {
         kprintln!("FORGEFRAME: FATAL: m1e calibration count is outside the usable range");

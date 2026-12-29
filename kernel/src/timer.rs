@@ -883,10 +883,30 @@ pub unsafe fn init_apic() -> bool {
         return false;
     }
 
-    // 3. Check the MMIO page and enable the APIC through SVR. This never
-    //    disables the APIC: a global disable would reset SVR, TPR and the LVT,
-    //    and the M1D audit shows the only legal exit from x2APIC is one write
-    //    that clears EXTD and EN. Keeping EN set avoids both problems.
+    // 3. Check the APIC page or x2APIC MSRs and enable the APIC through SVR.
+    //    This never disables the APIC: a global disable would reset SVR, TPR
+    //    and the LVT, and the M1D audit shows the only legal exit from x2APIC is
+    //    one write that clears EXTD and EN. Keeping EN set avoids both problems.
+    //    The M1E x2APIC gate simulates firmware that hands over in x2APIC mode
+    //    by entering it just before this call.
+    #[cfg(feature = "m1e-x2apic-test")]
+    {
+        match unsafe { cpu::enter_x2apic() } {
+            Ok(()) => {
+                let base = cpu::read_apic_base();
+                kprintln!(
+                    "FORGEFRAME: m1e x2apic handover=forced extd={} en={} reason=gate-simulates-firmware-x2apic base=0x{:x}",
+                    yes_no(base & cpu::APIC_BASE_X2APIC != 0),
+                    yes_no(base & cpu::APIC_BASE_ENABLE != 0),
+                    base & !0xfff
+                );
+            }
+            Err(reason) => {
+                kprintln!("FORGEFRAME: FATAL: m1e x2apic gate entry failed reason={}", reason);
+                return false;
+            }
+        }
+    }
     if lapic::init().is_none() {
         return false;
     }

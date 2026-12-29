@@ -55,21 +55,25 @@ header size, CRCs, reserved field, current/backup LBAs, usable range, entry
 LBA, entry count, entry size and partition range. Partition attribute bit 60
 marks the partition read-only.
 
-Entries whose type GUID is neither of the two data GUIDs below are ignored, so a release disk can hold an EFI System Partition followed by the data partition. More than one data partition is refused with `gpt-multiple-partitions`.
-
-Two partition type GUIDs are accepted:
+Only a partition with the Forgeframe type GUID is mounted. Every other type
+is ignored: an EFI System Partition on the release disk, and Windows-style
+EFI System, Microsoft Reserved, Microsoft basic-data/NTFS and Recovery
+partitions on a real PC. If no entry has the Forgeframe GUID, nothing is
+mounted and the boot logs `reason=gpt-no-forgeframe-partition`. A disk never
+mounts a partition only because it is the single "data" entry. More than one
+Forgeframe partition is refused with `gpt-multiple-partitions`.
 
 | Type | GUID (mixed endian text form) | On-disk bytes 0..16 |
 | --- | --- | --- |
 | Forgeframe data | `F08E6A52-4B1D-4C8E-9A37-6D2F1C5B8E40` | `52 6a 8e f0 1d 4b 8e 4c 9a 37 6d 2f 1c 5b 8e 40` |
-| Microsoft basic data | `EBD0A0A2-B9E5-4433-87C0-68B6B72699C7` | `a2 a0 d0 eb e5 b9 33 44 87 c0 68 b6 b7 26 99 c7` |
 
 The GPT probe reports `forgeframe_type` only for the Forgeframe GUID. An MBR
 partition with type `0x0B` or `0x0C` remains supported on virtio-blk.
 
 `scripts/fat32_image.py --gpt` writes a Forgeframe-GUID partition;
-`--gpt-basic-data` writes the Microsoft basic-data GUID; `--gpt-read-only`
-sets the GPT read-only attribute bit.
+`--gpt-windows-layout` writes a Windows-style layout (ESP, MSR, NTFS basic
+data, recovery) with no Forgeframe partition; `--gpt-read-only` sets the GPT
+read-only attribute bit.
 
 ## Mount rules
 
@@ -87,7 +91,7 @@ The rules are evaluated in this order:
 | 1 | Fixture validation, not the runtime mount | Read-only | `fixture` |
 | 2 | Volume dirty (FAT clean-shutdown bit clear) | Read-only | `dirty-volume` |
 | 3 | GPT read-only attribute bit 60 set | Read-only | `read-only-attribute` |
-| 4 | NVMe partition is not the Forgeframe type GUID | Read-only | `partition-type-not-forgeframe` |
+| 4 | Protected-backend mount is not a Forgeframe-GUID GPT partition (for example an MBR or whole-disk mount) | Read-only | `partition-type-not-forgeframe` |
 | 5 | NVMe and `forgeframe.nvme_write=` is absent or empty | Read-only | `serial-option-absent` |
 | 6 | NVMe and option serial does not match the controller serial byte for byte | Read-only | `serial-mismatch` |
 | 7 | NVMe, Forgeframe GUID and exact serial match | Read-write | `serial-match` |
@@ -120,7 +124,7 @@ scratch disk attached as a QEMU NVMe device (`serial=FFNVME01`). The gate runs
 at 256 and 512 MiB of guest RAM:
 
 - **Cold and warm read-write boots** with `forgeframe.nvme_write=FFNVME01`:
-  mount, dirty-bit set, 18 GPT fixtures, 5 CQE fixtures, 5 PRP fixtures,
+  mount, dirty-bit set, 20 GPT fixtures, 5 CQE fixtures, 5 PRP fixtures,
   past-end/zero-length/misaligned/too-large refusals, last sector and last
   4096-byte block reads, write protection outside the partition, raw 512-byte
   and 4096-byte write/read/flush/restore inside the partition, timeout
@@ -128,11 +132,15 @@ at 256 and 512 MiB of guest RAM:
   (cold) and persistence check (warm), clean unmount, teardown, no leaks.
 - **Polled boot** with `forgeframe.blk=poll
   forgeframe.nvme_write=FFNVME01`.
-- **Read-only boots:** GPT read-only attribute (matching serial),
-  mismatched serial (`forgeframe.nvme_write=FFNVME99`), and Microsoft
-  basic-data GUID (matching serial). Each proves the read-only mount rule,
-  full directory walk, writes refused inside and outside the partition, and a
-  byte-identical scratch image on the host after the boot.
+- **Read-only boots:** GPT read-only attribute (matching serial) and
+  mismatched serial (`forgeframe.nvme_write=FFNVME99`). Each proves the
+  read-only mount rule, full directory walk, writes refused inside and outside
+  the partition, and a byte-identical scratch image on the host after the
+  boot.
+- **Windows-style layout boot:** a GPT disk with EFI System, Microsoft
+  Reserved, NTFS basic data and Recovery entries and no Forgeframe partition.
+  Nothing mounts, the boot logs `reason=gpt-no-forgeframe-partition`, every
+  write is refused and the scratch image stays byte-identical.
 - **Absent-device boot:** no controller, no driver init or teardown, gate exits
   with the absent code.
 
@@ -140,7 +148,8 @@ The host harness independently checks the scratch image outside the partition
 and reads the FAT clean-shutdown bit in both copies after cold, warm and
 read-only boots. Reported checks: `NVME PASS checks=36/36` for cold and warm
 (`35/35` polled, which omits the interrupt check) and `NVME RO PASS checks=3/3`
-for each read-only boot.
+for each read-only boot. The Windows-style layout boot logs
+`nvme gate unmounted ... pass=yes` and exits with the gate status.
 
 Run the gate directly:
 

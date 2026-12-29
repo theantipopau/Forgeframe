@@ -160,15 +160,47 @@ pub fn supports_apic() -> bool {
 
 /// True when CPUID reports the x2APIC feature (leaf 1, ECX bit 21).
 ///
-/// Only the x2APIC audit image needs this; a normal image never enters the
-/// mode, so the accessor is compiled only there.
-#[cfg(feature = "m1d-x2apic-test")]
+/// Used by the M1D audit image, the M1E x2APIC timer gate and the timer path
+/// when firmware hands over in x2APIC mode.
+#[cfg(any(feature = "m1d-x2apic-test", not(feature = "legacy-pic-timer")))]
 pub fn supports_x2apic() -> bool {
     core::arch::x86_64::__cpuid(1).ecx & (1 << 21) != 0
 }
 
+/// Enter x2APIC with the two legal writes, simulating firmware that hands over
+/// in x2APIC mode. Gate use only (`m1e-x2apic-test`).
+///
+/// From disabled the sequence is `0,0 -> 1,0 -> 1,1`; from xAPIC it is the one
+/// `1,0 -> 1,1` write. A direct `0,0 -> 1,1` write passes through the invalid
+/// `EN=0,EXTD=1` state and raises #GP.
+#[cfg(feature = "m1e-x2apic-test")]
+pub unsafe fn enter_x2apic() -> Result<(), &'static str> {
+    if !supports_x2apic() {
+        return Err("cpuid-no-x2apic");
+    }
+    let before = read_msr(APIC_BASE_MSR);
+    if before & APIC_BASE_ENABLE == 0 {
+        // SAFETY: the legal disabled -> xAPIC step (EXTD stays clear).
+        unsafe { write_msr(APIC_BASE_MSR, before | APIC_BASE_ENABLE) };
+    }
+    let xapic = read_msr(APIC_BASE_MSR);
+    // SAFETY: EN is set, so setting EXTD is the legal xAPIC -> x2APIC step.
+    unsafe {
+        write_msr(
+            APIC_BASE_MSR,
+            xapic | APIC_BASE_ENABLE | APIC_BASE_X2APIC,
+        )
+    };
+    let after = read_msr(APIC_BASE_MSR);
+    if after & (APIC_BASE_ENABLE | APIC_BASE_X2APIC) == (APIC_BASE_ENABLE | APIC_BASE_X2APIC) {
+        Ok(())
+    } else {
+        Err("x2apic-entry-readback")
+    }
+}
+
 /// Read IA32_APIC_BASE.
-#[cfg(feature = "m1d-x2apic-test")]
+#[cfg(any(feature = "m1d-x2apic-test", feature = "m1e-x2apic-test"))]
 pub fn read_apic_base() -> u64 {
     read_msr(APIC_BASE_MSR)
 }

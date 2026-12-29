@@ -13,6 +13,131 @@ pub const MAX_CONFIG_LEN: usize = 1024;
 pub const DRIVER_NONE: u8 = 0;
 pub const DRIVER_KEYBOARD: u8 = 1;
 pub const DRIVER_MOUSE: u8 = 2;
+pub const DRIVER_HUB: u8 = 3;
+
+/// Largest hub port count the driver accepts. A hub port must fit in one
+/// 4-bit xHCI route nibble (1..=15), and two bytes hold the interrupt bitmap.
+pub const MAX_HUB_PORTS: u8 = 15;
+
+/// Parsed standard hub descriptor (USB 2.0 type 0x29 or USB 3.x type 0x2A).
+#[derive(Clone, Copy)]
+pub struct HubInfo {
+    pub ports: u8,
+    pub characteristics: u16,
+    /// Time from power-on to a port usable, in 2 ms units.
+    pub power_on_good: u8,
+    /// Hub controller current in mA.
+    pub current: u8,
+    pub superspeed: bool,
+}
+
+/// Decoded hub port status and change words (GET_STATUS on a hub port).
+#[derive(Clone, Copy)]
+pub struct HubPortStatus {
+    pub raw_status: u16,
+    pub raw_change: u16,
+    pub connected: bool,
+    pub enabled: bool,
+    pub reset: bool,
+    pub powered: bool,
+    /// Known change bits only; the caller clears each one it acts on.
+    pub change: u16,
+    /// xHCI PORTSC speed value: 1 full, 2 low, 3 high, 4 super.
+    pub speed: u32,
+}
+
+const HUB_DT_USB2: u8 = 0x29;
+const HUB_DT_USB3: u8 = 0x2a;
+const HUB_DESC_MAX: usize = 32;
+
+/// Parse a hub descriptor as untrusted input.
+///
+/// `superspeed` selects the USB 3.x layout (type 0x2A, 12 bytes) or the
+/// USB 2.0 layout (type 0x29, 7 + 2 * ceil(ports / 8) bytes).
+pub fn parse_hub_descriptor(buf: &[u8], superspeed: bool) -> Result<HubInfo, &'static str> {
+    if buf.len() < 7 {
+        return Err("hub-descriptor-truncated");
+    }
+    let b_length = buf[0] as usize;
+    if b_length < 7 || b_length > HUB_DESC_MAX {
+        return Err("hub-descriptor-length");
+    }
+    if b_length > buf.len() {
+        return Err("hub-descriptor-length");
+    }
+    let want_type = if superspeed { HUB_DT_USB3 } else { HUB_DT_USB2 };
+    if buf[1] != want_type {
+        return Err("hub-descriptor-type");
+    }
+    let ports = buf[2];
+    if ports == 0 || ports > MAX_HUB_PORTS {
+        return Err("hub-port-count");
+    }
+    if superspeed {
+        if b_length < 12 {
+            return Err("hub-descriptor-length");
+        }
+    } else {
+        let nbytes = ((ports as usize) + 7) / 8;
+        if b_length < 7 + nbytes * 2 {
+            return Err("hub-descriptor-length");
+        }
+    }
+    Ok(HubInfo {
+        ports,
+        characteristics: u16::from_le_bytes([buf[3], buf[4]]),
+        power_on_good: buf[5],
+        current: buf[6],
+        superspeed,
+    })
+}
+
+/// Parse a 4-byte hub port status reply as untrusted input.
+///
+/// Returns only change bits defined for the hub type so a caller can never
+/// clear a reserved feature selector. Reserved status bits are ignored.
+pub fn parse_hub_port_status(buf: &[u8], superspeed: bool) -> Result<HubPortStatus, &'static str> {
+    if buf.len() < 4 {
+        return Err("hub-port-status-truncated");
+    }
+    let raw_status = u16::from_le_bytes([buf[0], buf[1]]);
+    let raw_change = u16::from_le_bytes([buf[2], buf[3]]);
+    let connected = raw_status & 0x0001 != 0;
+    let enabled = raw_status & 0x0002 != 0;
+    let reset = raw_status & 0x0010 != 0;
+    let (powered, change, speed) = if superspeed {
+        // wPortStatus bit 9 power, speed field 0 = 5 Gbit/s; wPortChange
+        // bits 0, 3, 4, 5, 6 and 7 (USB 3.x Table 10-14).
+        (
+            raw_status & 0x0200 != 0,
+            raw_change & 0x00f9,
+            if connected { 4 } else { 0 },
+        )
+    } else {
+        let speed = if raw_status & 0x0200 != 0 {
+            2
+        } else if raw_status & 0x0400 != 0 {
+            3
+        } else {
+            1
+        };
+        (
+            raw_status & 0x0100 != 0,
+            raw_change & 0x003f,
+            if connected { speed } else { 0 },
+        )
+    };
+    Ok(HubPortStatus {
+        raw_status,
+        raw_change,
+        connected,
+        enabled,
+        reset,
+        powered,
+        change,
+        speed,
+    })
+}
 
 /// Parsed device descriptor fields used by enumeration.
 #[derive(Clone, Copy)]
@@ -111,24 +236,21 @@ fn finalize_interface(
     if alternate != 0 {
         return;
     }
-    if class == 9 {
-        if *none_reason == "no-driver" {
-            *none_reason = "hub-out-of-scope";
-        }
-        return;
-    }
-    if class != 3 || subclass != 1 {
-        return;
-    }
-    let driver = match protocol {
-        1 => DRIVER_KEYBOARD,
-        2 => DRIVER_MOUSE,
-        _ => {
-            if *none_reason == "no-driver" {
-                *none_reason = "unsupported-hid-protocol";
+    let driver = if class == 9 && subclass == 0 {
+        DRIVER_HUB
+    } else if class == 3 && subclass == 1 {
+        match protocol {
+            1 => DRIVER_KEYBOARD,
+            2 => DRIVER_MOUSE,
+            _ => {
+                if *none_reason == "no-driver" {
+                    *none_reason = "unsupported-hid-protocol";
+                }
+                return;
             }
-            return;
         }
+    } else {
+        return;
     };
     let Some((ep_addr, ep_mps, ep_interval)) = endpoint else {
         let reason = if !bad_endpoint.is_empty() {

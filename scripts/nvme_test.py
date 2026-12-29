@@ -15,10 +15,13 @@ q35 with `-device nvme`:
     cleared) and teardown/no-leak checks.
   * warm boot on the same image: the user file persists and verifies.
   * poll boot (`forgeframe.blk=poll`): completion=polled, irq-count=0.
-  * read-only boots: the GPT read-only attribute (matching serial), a
-    mismatched `forgeframe.nvme_write` serial, and a basic-data type GUID each
-    mount read-only, run a full directory walk, refuse every write and leave
-    the whole image byte-identical.
+  * read-only boots: the GPT read-only attribute (matching serial) and a
+    mismatched `forgeframe.nvme_write` serial each mount read-only, run a
+    full directory walk, refuse every write and leave the whole image
+    byte-identical.
+  * Windows-style layout boot (ESP, MSR, NTFS basic data, recovery; no
+    Forgeframe type GUID): nothing is mounted, the refusal is logged, every
+    write is refused and the whole image stays byte-identical.
   * absent boot: no device, boot continues and the gate exits with the absent
     code.
 
@@ -75,6 +78,8 @@ GPT_FIXTURE_NAMES = [
     "bad-entry-size",
     "bad-entries-crc",
     "no-partition",
+    "windows-layout",
+    "esp-and-forgeframe",
     "multiple-partitions",
     "unsupported-type",
     "partition-out-of-range",
@@ -123,12 +128,12 @@ def outside_partition_hashes(path: str) -> tuple[str, str]:
     )
 
 
-def build_scratch(path: str, *, read_only: bool = False, basic_data: bool = False) -> None:
+def build_scratch(path: str, *, read_only: bool = False, windows_layout: bool = False) -> None:
     command = [sys.executable, FAT32_IMAGE, "--gpt", "--out", path]
     if read_only:
         command.insert(2, "--gpt-read-only")
-    if basic_data:
-        command.insert(2, "--gpt-basic-data")
+    if windows_layout:
+        command.insert(2, "--gpt-windows-layout")
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"fat32_image.py failed: {result.stdout.strip()}")
@@ -240,7 +245,9 @@ def check_common(text: str, checks: Checks, label: str) -> None:
     )
 
 
-def check_driver_and_mount(text: str, checks: Checks, label: str, expect_polled: bool) -> dict:
+def check_driver_and_mount(
+    text: str, checks: Checks, label: str, expect_polled: bool, expect_mount: bool = True
+) -> dict:
     pci = re.search(
         r"FORGEFRAME: m3c pci device address=([0-9a-f:.]{12}) .*?class=0x01 subclass=0x08 "
         r"prog-if=0x02 .*?state=bound driver=nvme reason=ok",
@@ -304,6 +311,8 @@ def check_driver_and_mount(text: str, checks: Checks, label: str, expect_polled:
         info["completion"] = completion
         info["polled"] = polled
 
+    if not expect_mount:
+        return info
     mount = re.search(
         r"FORGEFRAME: m3d fat mount source=(gpt|mbr|whole-disk) partition-type=0x([0-9a-f]{2}) "
         r"partition-lba=([0-9]+) partition-sectors=([0-9]+) total-sectors=([0-9]+) "
@@ -502,7 +511,7 @@ def check_normal_gate(
     )
 
     summary = re.search(
-        r"FORGEFRAME: NVME PASS checks=([0-9]+)/([0-9]+) gpt-fixtures=18/18 cqe-fixtures=5/5 prp-fixtures=5/5 "
+        r"FORGEFRAME: NVME PASS checks=([0-9]+)/([0-9]+) gpt-fixtures=20/20 cqe-fixtures=5/5 prp-fixtures=5/5 "
         r"completion=(msix|intx|polled) polled=(yes|no) irq-count=([0-9]+) capacity-sectors=([0-9]+) "
         r"partition-lba=([0-9]+) partition-sectors=([0-9]+) dma-frames=5 write-protect=yes "
         r"timeout=yes user=tested no-leaks=yes baseline-free-frames=([0-9]+) free-frames=([0-9]+) "
@@ -632,6 +641,32 @@ def check_read_only_boot(
     )
 
 
+def check_unmounted_boot(text: str, checks: Checks, label: str) -> None:
+    check_driver_and_mount(text, checks, label, expect_polled=False, expect_mount=False)
+    checks.ok(
+        re.search(
+            r"FORGEFRAME: m3d fat mount refused reason=gpt-no-forgeframe-partition "
+            r"clusters=[0-9]+ capacity-sectors=[0-9]+ action=unmounted",
+            text,
+        )
+        is not None,
+        f"{label}: Windows-style GPT layout mounts nothing and logs reason=gpt-no-forgeframe-partition",
+    )
+    checks.ok(
+        "FORGEFRAME: m3d fat mount source=" not in text,
+        f"{label}: no FAT32 volume is mounted",
+    )
+    checks.ok(
+        "FORGEFRAME: nvme gate unmounted reason=gpt-no-forgeframe-partition mount=no "
+        "write-protect=yes write-refused=yes pass=yes" in text,
+        f"{label}: gate confirms no mount and every write refused",
+    )
+    checks.ok(
+        "FORGEFRAME: nvme gate exit via port 0xf4 device=bound read-only=yes unmounted=yes code=0x41" in text,
+        f"{label}: gate exit marker present",
+    )
+
+
 def run_gate(args: argparse.Namespace) -> int:
     if not os.path.isfile(args.image):
         print(f"error: image not found: {args.image}", file=sys.stderr)
@@ -653,7 +688,7 @@ def run_gate(args: argparse.Namespace) -> int:
     poll_scratch = os.path.join(work_dir, "poll.img")
     ro_scratch = os.path.join(work_dir, "ro.img")
     mismatch_scratch = os.path.join(work_dir, "mismatch.img")
-    basic_scratch = os.path.join(work_dir, "basic.img")
+    windows_scratch = os.path.join(work_dir, "windows.img")
     try:
         rw_image = make_cmdline_image(args.log_prefix, "write", [NVM_WRITE_OPTION])
         build_scratch(cold_scratch)
@@ -802,34 +837,27 @@ def run_gate(args: argparse.Namespace) -> int:
             "mismatch: the whole GPT scratch image is byte-identical after the read-only boot",
         )
 
-        print(f"NVMe gate: {args.memory} basic-data type GUID boot with matching serial (read-only)")
-        build_scratch(basic_scratch, basic_data=True)
-        basic_hash0 = sha256_file(basic_scratch)
-        basic_log = args.log_prefix + "-basic.log"
+        print(f"NVMe gate: {args.memory} Windows-style GPT layout boot (no Forgeframe partition)")
+        build_scratch(windows_scratch, windows_layout=True)
+        windows_hash0 = sha256_file(windows_scratch)
+        windows_log = args.log_prefix + "-windows.log"
         status, timed_out, error = run_boot(
             image=rw_image,
             memory=args.memory,
-            log_path=basic_log,
+            log_path=windows_log,
             timeout=args.timeout,
-            scratch=basic_scratch,
+            scratch=windows_scratch,
         )
         checks.ok(
             status == GATE_EXIT and not timed_out,
-            f"basic-data: QEMU status {status} equals NVMe gate status {GATE_EXIT}" + (f" ({error})" if error else ""),
+            f"windows-layout: QEMU status {status} equals NVMe gate status {GATE_EXIT}" + (f" ({error})" if error else ""),
         )
-        basic_text = read_log(basic_log)
-        check_common(basic_text, checks, "basic-data")
-        check_read_only_boot(
-            basic_text,
-            checks,
-            "basic-data",
-            forgeframe_guid=False,
-            serial_match=True,
-            reason="partition-type-not-forgeframe",
-        )
+        windows_text = read_log(windows_log)
+        check_common(windows_text, checks, "windows-layout")
+        check_unmounted_boot(windows_text, checks, "windows-layout")
         checks.ok(
-            sha256_file(basic_scratch) == basic_hash0,
-            "basic-data: the whole GPT scratch image is byte-identical after the read-only boot",
+            sha256_file(windows_scratch) == windows_hash0,
+            "windows-layout: the whole GPT scratch image is byte-identical after the unmounted boot",
         )
 
         print(f"NVMe gate: {args.memory} absent-device boot")

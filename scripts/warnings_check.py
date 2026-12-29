@@ -49,6 +49,7 @@ for _label, _feature in (
     ("x2apic", "m1d-x2apic-test"),
     ("apic-timer", "m1e-timer-test"),
     ("apic-masked", "m1e-masked-test"),
+    ("x2apic-timer", "m1e-x2apic-test"),
     ("stack-overflow", "m1f-stack-overflow-test"),
     ("stack-load", "m1f-stack-load-test"),
     ("heap", "m1g-heap-test"),
