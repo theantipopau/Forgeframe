@@ -284,7 +284,7 @@ def main() -> int:
             m4i.click_c(driver, *pin_files)
             must_wait(driver, "FORGEFRAME: m4c shell app-launch name=Files result=ok", 20.0)
             wait_regex(driver, app_font_pattern("m4e files", scale, scale_info, True), 30.0)
-            must_wait(driver, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 30.0)
+            wait_regex(driver, r"FORGEFRAME: m4e files ready window=1 w=\d+ h=\d+ title=Files", 30.0)
             if not harness.wait_log(
                 lambda d: b'FORGEFRAME: m4e files listing done path="/disk" count=3' in d[offset:],
                 30.0,
@@ -304,7 +304,21 @@ def main() -> int:
                 if os.path.abspath(png) != os.path.abspath(args.capture):
                     shutil.copyfile(png, args.capture)
                 if not args.no_pixel_check:
-                    check_anti_aliased(pixels, width, 245, 560, 130, 440, 80, "Files")
+                    layouts = re.findall(
+                        r"FORGEFRAME: m4f files layout scale=\d+ window=(\d+)x(\d+) at=(-?\d+),(-?\d+)",
+                        driver.log(),
+                    )
+                    fw, fh, fx, fy = (int(v) for v in layouts[-1])
+                    check_anti_aliased(
+                        pixels,
+                        width,
+                        fx + 20,
+                        min(fx + fw - 8, fx + 520),
+                        fy + 44,
+                        min(fy + fh - 8, fy + 420),
+                        80,
+                        "Files",
+                    )
                 print(f"captured {args.capture}", flush=True)
 
             # Open Editor from Files by opening /disk/docs/sample.txt.
@@ -336,7 +350,7 @@ def main() -> int:
             offset = len(guest.serial_bytes)
             m4i.click_c(driver, g_run["start"][0] + 20, g_run["start"][1] + 20)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-open trigger=button", 10.0)
-            m4i.click_c(driver, sx + 500, sy + 126)
+            m4i.click_c(driver, sx + 420 + 96, sy + 172 + 40)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Settings result=ok", 20.0)
             wait_regex(driver, app_font_pattern("m4k settings", scale, scale_info, True), 30.0)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings ready pid=", 20.0)
@@ -345,12 +359,12 @@ def main() -> int:
             offset = len(guest.serial_bytes)
             m4i.click_c(driver, g_run["start"][0] + 20, g_run["start"][1] + 20)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-open trigger=button", 10.0)
-            m4i.click_c(driver, sx + 148, sy + 126)
+            m4i.click_c(driver, sx + 220 + 96, sy + 88 + 40)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Terminal result=ok", 20.0)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal ready window=1", 20.0)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-close reason=launch", 10.0)
             offset = len(guest.serial_bytes)
-            m4i.click_c(driver, 300, 250)
+            m4i.click_c(driver, 400, 300)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
 
             # Two apps (and the shell) render from one shared read-only object.
@@ -367,8 +381,15 @@ def main() -> int:
                 logs = font_app_logs(log, prefix)
                 if not logs or "source=shm-ro" not in logs[-1]:
                     raise RuntimeError(f"missing shared-font app log for {prefix}")
-            if "m4v anon map" in log:
-                raise RuntimeError("an app still maps a private anonymous font copy")
+            # M4V-2 motion gives the compositor (pid 2) its own anonymous
+            # offscreen buffer; apps must not map a private font copy.
+            comp = re.search(r"m2a process create pid=(\d+) name=compositor", log)
+            comp_pid = comp.group(1) if comp else "2"
+            anon_pids = set(re.findall(r"m4v anon map pid=(\d+)", log)) - {comp_pid}
+            if anon_pids:
+                raise RuntimeError(
+                    f"an app still maps a private anonymous font copy (pids {sorted(anon_pids)})"
+                )
             create_pattern = re.compile(
                 rf"FORGEFRAME: m4a shm create pid=\d+ handle=\d+ pages={font_pages} bytes={font_pages * 4096}\b"
             )
@@ -447,7 +468,7 @@ def main() -> int:
                 raise RuntimeError(f"fault containment broken, killed pids: {killed_pids}")
             # Other apps keep working: refocus Terminal and run a command.
             offset = len(guest.serial_bytes)
-            m4i.click_c(driver, 300, 250)
+            m4i.click_c(driver, 400, 300)
             m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
             time.sleep(0.1)
             offset = run_terminal_command(driver, "hostname")
@@ -490,7 +511,7 @@ def main() -> int:
             m4i.click_c(driver, *pin_files)
             must_wait(driver, "FORGEFRAME: m4c shell app-launch name=Files result=ok", 20.0)
             wait_regex(driver, app_font_pattern("m4e files", scale, scale_info, False, reason_app), 30.0)
-            must_wait(driver, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 30.0)
+            wait_regex(driver, r"FORGEFRAME: m4e files ready window=1 w=\d+ h=\d+ title=Files", 30.0)
             if not harness.wait_log(
                 lambda d: b'FORGEFRAME: m4e files listing done path="/disk" count=3' in d[offset:],
                 30.0,
@@ -509,7 +530,11 @@ def main() -> int:
                     shutil.copyfile(png, args.capture)
                 print(f"captured {args.capture}", flush=True)
             log = driver.log()
-            if "m4a shm map" in log and f"pages={font_pages} object=" in log and "perm=ro" in log:
+            font_ro = re.search(
+                rf"FORGEFRAME: m4a shm map pid=\d+ handle=\d+ base=0x[0-9a-f]+ pages={font_pages} object=\d+ perm=ro",
+                log,
+            )
+            if font_ro:
                 raise RuntimeError("fallback mode still mapped a shared font object")
             print(
                 f"M4V1 RUNTIME {args.mode}: PASS path={font_path(scale)} font_status=fallback "

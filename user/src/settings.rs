@@ -47,8 +47,6 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 const WINDOW_ID: u64 = 1;
-const WIN_X: i64 = 660;
-const WIN_Y: i64 = 40;
 const WIN_W: i64 = 600;
 const WIN_H: i64 = 480;
 const TITLE: &[u8] = b"Settings";
@@ -242,8 +240,6 @@ fn p(value: i64) -> i64 {
 
 static mut WIN_W_PX: i64 = 0;
 static mut WIN_H_PX: i64 = 0;
-static mut WIN_X_PX: i64 = 0;
-static mut WIN_Y_PX: i64 = 0;
 
 fn win_w() -> i64 {
     let runtime = unsafe { *core::ptr::addr_of!(WIN_W_PX) };
@@ -676,7 +672,7 @@ impl App {
                 canvas,
                 font,
                 tx,
-                oy() + p(444),
+                oy() + p(420),
                 &self.warning[..self.warning_len],
                 body,
                 theme.color_text,
@@ -857,8 +853,6 @@ pub extern "C" fn user_main() -> ! {
     unsafe {
         *core::ptr::addr_of_mut!(WIN_W_PX) = client.width;
         *core::ptr::addr_of_mut!(WIN_H_PX) = client.height;
-        *core::ptr::addr_of_mut!(WIN_X_PX) = client.x;
-        *core::ptr::addr_of_mut!(WIN_Y_PX) = client.y;
     }
     let font = font::embedded_font();
     let mut app = App {

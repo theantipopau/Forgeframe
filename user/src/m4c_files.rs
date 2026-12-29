@@ -56,8 +56,6 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 const WIDTH: i64 = 512;
 const HEIGHT: i64 = 384;
 const WINDOW_ID: u64 = 1;
-const WIN_X: i64 = 80;
-const WIN_Y: i64 = 48;
 const TITLE: &[u8] = b"Files";
 
 const MAX_ENTRIES: usize = 64;
@@ -72,10 +70,8 @@ const COPY_TREE_ENTRIES: u32 = 128;
 const LIST_X: i64 = 112;
 const LIST_Y: i64 = 74;
 const LIST_W: i64 = 392;
-const LIST_H: i64 = 264;
 const ROW_H: i64 = 24;
 const HEADER_H: i64 = 24;
-const VISIBLE_ROWS: usize = 10;
 
 const BACK_RECT: Rect = Rect::new(8, 8, 28, 26);
 const FORWARD_RECT: Rect = Rect::new(40, 8, 28, 26);
@@ -97,7 +93,6 @@ const RECYCLE_DELETE_RECT: Rect = Rect::new(160, 40, 70, 26);
 const DISK_ITEM_RECT: Rect = Rect::new(12, 104, 88, 30);
 const RAM_ITEM_RECT: Rect = Rect::new(12, 138, 88, 30);
 const RECYCLE_ITEM_RECT: Rect = Rect::new(12, 172, 88, 30);
-const STATUS_RECT: Rect = Rect::new(8, 344, 496, 32);
 const MODAL_RECT: Rect = Rect::new(76, 106, 360, 172);
 const MODAL_FIELD_RECT: Rect = Rect::new(96, 178, 320, 28);
 const MODAL_CONFIRM_RECT: Rect = Rect::new(196, 226, 96, 28);

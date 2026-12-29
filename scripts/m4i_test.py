@@ -248,8 +248,17 @@ def click_c(driver: m4c.Driver, x: int, y: int, hold: float = 0.08) -> None:
 
 
 def double_click_files(driver: m4c.Driver, index: int) -> None:
-    x = m4e.ROW_X
-    y = m4e.ROW_Y0 + index * m4e.ROW_H
+    # M4V-1D: Files opens at 60% of the work area, so read its client origin
+    # from the latest layout log line instead of using a fixed position.
+    ox, oy = m4e.OX, m4e.OY
+    layouts = re.findall(
+        r"FORGEFRAME: m4f files layout scale=\d+ window=\d+x\d+ at=(-?\d+),(-?\d+)", driver.log()
+    )
+    if layouts:
+        wx, wy = (int(v) for v in layouts[-1])
+        ox, oy = wx + m4e.BORDER, wy + m4e.BORDER + m4e.TITLE_H
+    x = ox + (m4e.ROW_X - m4e.OX)
+    y = oy + (m4e.ROW_Y0 - m4e.OY) + index * m4e.ROW_H
     driver.move(x, y)
     time.sleep(0.2)
     driver.guest.read_serial(0.04)

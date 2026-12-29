@@ -65,14 +65,10 @@ const PICKER_MAX: usize = 16;
 
 const WIDTH: i64 = 720;
 const HEIGHT: i64 = 480;
-const WIN_X: i64 = 60;
-const WIN_Y: i64 = 30;
 const MENU_H: i64 = 28;
 const STATUS_H: i64 = 24;
 const TEXT_X: i64 = 8;
 const TEXT_Y: i64 = 34;
-const TEXT_W: i64 = 704;
-const TEXT_H: i64 = 422;
 
 const FILE_BTN: Rect = Rect::new(4, 2, 44, 24);
 const EDIT_BTN: Rect = Rect::new(52, 2, 44, 24);
@@ -470,8 +466,6 @@ fn cell_h() -> i64 {
 
 static mut WIN_W_PX: i64 = 0;
 static mut WIN_H_PX: i64 = 0;
-static mut WIN_X_PX: i64 = 0;
-static mut WIN_Y_PX: i64 = 0;
 
 fn win_w() -> i64 {
     let runtime = unsafe { *core::ptr::addr_of!(WIN_W_PX) };
@@ -481,16 +475,6 @@ fn win_w() -> i64 {
 fn win_h() -> i64 {
     let runtime = unsafe { *core::ptr::addr_of!(WIN_H_PX) };
     if runtime > 0 { runtime } else { p(HEIGHT) }
-}
-
-fn win_x() -> i64 {
-    let runtime = unsafe { *core::ptr::addr_of!(WIN_X_PX) };
-    if runtime > 0 { runtime } else { p(WIN_X) }
-}
-
-fn win_y() -> i64 {
-    let runtime = unsafe { *core::ptr::addr_of!(WIN_Y_PX) };
-    if runtime > 0 { runtime } else { p(WIN_Y) }
 }
 
 fn text_rect() -> Rect {
@@ -3360,8 +3344,6 @@ fn run_editor(arg_path: &[u8]) -> ! {
     unsafe {
         *core::ptr::addr_of_mut!(WIN_W_PX) = client.width;
         *core::ptr::addr_of_mut!(WIN_H_PX) = client.height;
-        *core::ptr::addr_of_mut!(WIN_X_PX) = client.x;
-        *core::ptr::addr_of_mut!(WIN_Y_PX) = client.y;
     }
     let font = font::embedded_font();
     let mut theme = theme::DARK.scaled(scale::percent());

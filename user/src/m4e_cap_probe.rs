@@ -118,15 +118,22 @@ fn send_request(request: &sys::Message) -> i64 {
 }
 
 fn receive_ack(id: u64) -> i64 {
-    let mut ack = sys::Message::EMPTY;
-    let received = sys::channel_recv(&mut ack);
-    if received != 0 {
-        return received;
+    loop {
+        let mut ack = sys::Message::EMPTY;
+        let received = sys::channel_recv(&mut ack);
+        if received != 0 {
+            return received;
+        }
+        if ack.kind == sys::MSG_FONT || ack.kind == sys::MSG_ICONS {
+            // M4V-1/M4V-2 shared read-only resource offers are asynchronous
+            // push messages; the cap probe does not use them.
+            continue;
+        }
+        if ack.kind != sys::MSG_ACK || ack.arg0 != id {
+            return -1;
+        }
+        return ack.arg1 as i64;
     }
-    if ack.kind != sys::MSG_ACK || ack.arg0 != id {
-        return -1;
-    }
-    ack.arg1 as i64
 }
 
 fn request_ack(request: &sys::Message) -> i64 {
@@ -244,6 +251,9 @@ pub extern "C" fn user_main(_case: u64) -> ! {
         finish(false);
     }
     let recovery_id = APP_WINDOWS + 4;
+    // The compositor releases the destroyed window's slot, handle and mapping
+    // immediately and plays the close from a compositor-owned snapshot, so an
+    // immediate create recovers the slot with no wait.
     let recovered = create_window(recovery_id, handle);
     put(b"FORGEFRAME: m4e probe window-recover id=");
     put_u64(recovery_id);

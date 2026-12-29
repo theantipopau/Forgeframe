@@ -679,6 +679,19 @@ static mut CURSOR_AA_READY: bool = false;
 // background with simple per-pixel arithmetic instead of full compositing.
 const ANIM_CACHE_MARGIN: i64 = 48;
 static mut ANIM_SKIP_INDEX: i32 = -1;
+/// Bounding box of the visible non-shell windows at full opacity, updated
+/// once per present. Pixels outside it cannot be covered by an opaque window,
+/// so the top-opaque pre-scan in compose_base_pixel can be skipped.
+static mut APP_BODY_MIN_X: i64 = 1;
+static mut APP_BODY_MAX_X: i64 = 0;
+static mut APP_BODY_MIN_Y: i64 = 1;
+static mut APP_BODY_MAX_Y: i64 = 0;
+/// Bounding box of every visible app window plus the largest shadow reach.
+/// Pixels outside it cannot see any app window body or shadow.
+static mut APP_REACH_MIN_X: i64 = 1;
+static mut APP_REACH_MAX_X: i64 = 0;
+static mut APP_REACH_MIN_Y: i64 = 1;
+static mut APP_REACH_MAX_Y: i64 = 0;
 static mut ANIM_CACHE_ACTIVE: bool = false;
 static mut ANIM_CACHE_BASE: u64 = 0;
 static mut ANIM_CACHE_LAYER: u64 = 0;
@@ -696,6 +709,67 @@ static mut ANIM_CACHE_NW: i64 = 0;
 static mut ANIM_CACHE_NH: i64 = 0;
 static mut ANIM_CACHE_LW: i64 = 0;
 static mut ANIM_CACHE_LH: i64 = 0;
+
+/// Bounded pool of compositor-owned close snapshots. A closing window is
+/// removed from the window table, handle and mapping at once so it stops
+/// counting toward the 64-window client cap and holds no client resource
+/// during the leave motion. At most MAX_CLOSE_SNAPSHOTS close animations play
+/// at the same time from compositor anonymous memory; a close beyond that
+/// limit skips the animation and completes immediately. Snapshots never use
+/// a client handle, client mapping or window slot.
+const MAX_CLOSE_SNAPSHOTS: usize = 4;
+
+#[derive(Clone, Copy)]
+struct CloseSnapshot {
+    active: bool,
+    owner: u64,
+    id: u64,
+    layer: u64,
+    base: u64,
+    native_w: i64,
+    native_h: i64,
+    pages: u64,
+    start_ns: u64,
+    dur_ns: u64,
+    x0: i64,
+    y0: i64,
+    w0: i64,
+    h0: i64,
+    x1: i64,
+    y1: i64,
+    w1: i64,
+    h1: i64,
+    a0: u8,
+    a1: u8,
+}
+
+impl CloseSnapshot {
+    const EMPTY: Self = Self {
+        active: false,
+        owner: 0,
+        id: 0,
+        layer: 0,
+        base: 0,
+        native_w: 0,
+        native_h: 0,
+        pages: 0,
+        start_ns: 0,
+        dur_ns: 0,
+        x0: 0,
+        y0: 0,
+        w0: 0,
+        h0: 0,
+        x1: 0,
+        y1: 0,
+        w1: 0,
+        h1: 0,
+        a0: 0,
+        a1: 0,
+    };
+}
+
+static mut CLOSE_SNAPSHOTS: [CloseSnapshot; MAX_CLOSE_SNAPSHOTS] =
+    [CloseSnapshot::EMPTY; MAX_CLOSE_SNAPSHOTS];
 
 fn motion_enabled() -> bool {
     !active_theme().reduced_motion
@@ -1038,19 +1112,279 @@ fn anim_cache_pixel(px: i64, py: i64) -> Option<u32> {
                 }
             }
         }
-        let state = ui();
-        if let Some(value) = cursor_pixel_at(px - state.cursor_x, py - state.cursor_y) {
-            let screen = display();
-            let alpha = (value >> 24) as u8;
-            let rgb = value & 0x00ff_ffff;
-            let blended = ui::draw::blend_over(screen.unpack(color), rgb, alpha);
-            color = pack_color(screen, blended);
-        }
         Some(color)
     }
 }
 
+fn close_snapshots() -> &'static mut [CloseSnapshot; MAX_CLOSE_SNAPSHOTS] {
+    // SAFETY: single-threaded compositor process; borrows stay short.
+    unsafe { &mut *core::ptr::addr_of_mut!(CLOSE_SNAPSHOTS) }
+}
+
+fn close_snapshot_any_active() -> bool {
+    let mut slot = 0usize;
+    while slot < MAX_CLOSE_SNAPSHOTS {
+        if close_snapshots()[slot].active {
+            return true;
+        }
+        slot += 1;
+    }
+    false
+}
+
+fn close_snapshot_progress(snap: &CloseSnapshot, now: u64) -> u32 {
+    let dur_ms = snap.dur_ns / 1_000_000;
+    if dur_ms == 0 {
+        return 1000;
+    }
+    ui::motion::progress(snap.start_ns, now, dur_ms, active_theme().motion_leave)
+}
+
+fn close_snapshot_finish(slot: usize) {
+    let snap = close_snapshots()[slot];
+    if !snap.active {
+        return;
+    }
+    add_damage(snap.x0, snap.y0, snap.w0, snap.h0);
+    if snap.pages != 0 && snap.layer != 0 {
+        let _ = sys::unmap_anon(snap.layer);
+    }
+    close_snapshots()[slot] = CloseSnapshot::EMPTY;
+    put(b"FORGEFRAME: m4v2 compositor motion-end kind=close owner=");
+    put_u64(snap.owner);
+    put(b" id=");
+    put_u64(snap.id);
+    put(b" removed=yes\r\n");
+}
+
+/// Cached background under the whole snapshot native rect, at the current
+/// screen pixel. Used instead of recomposing the live desktop every frame.
+fn close_snapshot_base_at(px: i64, py: i64) -> Option<u32> {
+    // SAFETY: present() set FRAME_NOW_NS for this frame.
+    let now = unsafe { *core::ptr::addr_of!(FRAME_NOW_NS) };
+    let mut slot = 0usize;
+    while slot < MAX_CLOSE_SNAPSHOTS {
+        let snap = close_snapshots()[slot];
+        if snap.active {
+            let p = close_snapshot_progress(&snap, now);
+            let vx = lerp_i64(snap.x0, snap.x1, p);
+            let vy = lerp_i64(snap.y0, snap.y1, p);
+            let vw = lerp_i64(snap.w0, snap.w1, p);
+            let vh = lerp_i64(snap.h0, snap.h1, p);
+            let fade = lerp_u8(snap.a0, snap.a1, p);
+            if fade != 0 && px >= vx && py >= vy && px < vx + vw && py < vy + vh {
+                let bx = px - snap.x0;
+                let by = py - snap.y0;
+                if bx >= 0 && by >= 0 && bx < snap.native_w && by < snap.native_h {
+                    let base = snap.base as *const u32;
+                    // SAFETY: base covers native_w*native_h u32 pixels for the
+                    // active snapshot; bx/by checked.
+                    let value = unsafe {
+                        core::ptr::read_volatile(
+                            base.add((by * snap.native_w + bx) as usize),
+                        )
+                    };
+                    return Some(value);
+                }
+            }
+        }
+        slot += 1;
+    }
+    None
+}
+
+/// Composite every active close snapshot over a packed screen pixel. The
+/// snapshot layer and base are compositor anon memory; the released client
+/// window is already gone.
+fn close_snapshot_over(px: i64, py: i64, packed: u32) -> u32 {
+    let screen = display();
+    // SAFETY: present() set FRAME_NOW_NS for this frame.
+    let now = unsafe { *core::ptr::addr_of!(FRAME_NOW_NS) };
+    let mut color = screen.unpack(packed);
+    let mut slot = 0usize;
+    while slot < MAX_CLOSE_SNAPSHOTS {
+        let snap = close_snapshots()[slot];
+        if snap.active {
+            let p = close_snapshot_progress(&snap, now);
+            let vx = lerp_i64(snap.x0, snap.x1, p);
+            let vy = lerp_i64(snap.y0, snap.y1, p);
+            let vw = lerp_i64(snap.w0, snap.w1, p);
+            let vh = lerp_i64(snap.h0, snap.h1, p);
+            let fade = lerp_u8(snap.a0, snap.a1, p);
+            if fade != 0 && vw > 0 && vh > 0 {
+                let relx = px - vx;
+                let rely = py - vy;
+                if relx >= 0 && rely >= 0 && relx < vw && rely < vh {
+                    let lx = if vw != snap.native_w {
+                        relx * snap.native_w / vw
+                    } else {
+                        relx
+                    };
+                    let ly = if vh != snap.native_h {
+                        rely * snap.native_h / vh
+                    } else {
+                        rely
+                    };
+                    if lx >= 0 && ly >= 0 && lx < snap.native_w && ly < snap.native_h {
+                        let layer = snap.layer as *const u32;
+                        // SAFETY: the layer mapping covers native_w*native_h
+                        // u32 pixels for the active snapshot; lx/ly checked.
+                        let value = unsafe {
+                            core::ptr::read_volatile(
+                                layer.add((ly * snap.native_w + lx) as usize),
+                            )
+                        };
+                        let la = (value >> 24) & 0xff;
+                        let alpha = (la * fade as u32 + 127) / 255;
+                        let rgb = value & 0x00ff_ffff;
+                        if alpha >= 255 {
+                            color = rgb;
+                        } else if alpha != 0 {
+                            color = ui::motion::mix(color, rgb, alpha * 1000 / 255);
+                        }
+                    }
+                }
+            }
+        }
+        slot += 1;
+    }
+    screen.pack(
+        ((color >> 16) & 0xff) as u8,
+        ((color >> 8) & 0xff) as u8,
+        (color & 0xff) as u8,
+    )
+}
+
+/// Capture the closing window into a compositor-owned snapshot. Returns false
+/// when motion is off, the snapshot pool is full or the snapshot cannot be
+/// allocated; the close then completes with no animation.
+fn close_snapshot_start(index: usize) -> bool {
+    let window = windows()[index];
+    if window.shell || !window.visible || !motion_enabled() {
+        return false;
+    }
+    let dur_ms = active_theme().motion_ms(active_theme().motion_normal_ms);
+    if dur_ms == 0 {
+        return false;
+    }
+    let mut slot = MAX_CLOSE_SNAPSHOTS;
+    let mut probe = 0usize;
+    while probe < MAX_CLOSE_SNAPSHOTS {
+        if !close_snapshots()[probe].active {
+            slot = probe;
+            break;
+        }
+        probe += 1;
+    }
+    if slot == MAX_CLOSE_SNAPSHOTS {
+        return false;
+    }
+    let nw = window.outer_w();
+    let nh = window.outer_h();
+    if nw <= 0 || nh <= 0 {
+        return false;
+    }
+    let pixels = (nw as u64) * (nh as u64);
+    // Layer plus cached background, both native rect, in one mapping.
+    let bytes = pixels.saturating_mul(8);
+    let pages = (bytes + 4095) / 4096;
+    if pages == 0 || pages > 1024 {
+        return false;
+    }
+    let mapped = sys::map_anon(pages);
+    if mapped <= 0 {
+        return false;
+    }
+    let layer = mapped as *mut u32;
+    // SAFETY: the mapping covers 2 * pixels u32 words; pixels > 0.
+    let base = unsafe { layer.add(pixels as usize) };
+    // Capture the window layer at its native rect before the slot, handle and
+    // buffer mapping are released.
+    let visual = unsafe { &mut *core::ptr::addr_of_mut!(FRAME_VISUAL) };
+    visual[index] = (window.x, window.y, nw, nh, 255);
+    let mut ly = 0i64;
+    while ly < nh {
+        let mut lx = 0i64;
+        while lx < nw {
+            let value = anim_layer_pixel(index, &window, window.x + lx, window.y + ly);
+            // SAFETY: the layer mapping covers nw*nh u32 pixels; lx/ly checked.
+            unsafe {
+                core::ptr::write_volatile(layer.add((ly * nw + lx) as usize), value);
+            }
+            lx += 1;
+        }
+        ly += 1;
+    }
+    // Capture the desktop under the window once, with the closing window
+    // skipped, so animation frames never recomposite the live desktop.
+    // SAFETY: single-threaded compositor process.
+    unsafe {
+        *core::ptr::addr_of_mut!(ANIM_SKIP_INDEX) = index as i32;
+    }
+    ly = 0;
+    while ly < nh {
+        let mut lx = 0i64;
+        while lx < nw {
+            let value = compose_base_pixel(window.x + lx, window.y + ly);
+            // SAFETY: the base region covers nw*nh u32 pixels; lx/ly checked.
+            unsafe {
+                core::ptr::write_volatile(base.add((ly * nw + lx) as usize), value);
+            }
+            lx += 1;
+        }
+        ly += 1;
+    }
+    // SAFETY: single-threaded compositor process.
+    unsafe {
+        *core::ptr::addr_of_mut!(ANIM_SKIP_INDEX) = -1;
+    }
+    let end_w = nw * 96 / 100;
+    let end_h = nh * 96 / 100;
+    let end_x = window.x + (nw - end_w) / 2;
+    let end_y = window.y + (nh - end_h) / 2;
+    let now = motion_now();
+    close_snapshots()[slot] = CloseSnapshot {
+        active: true,
+        owner: window.owner,
+        id: window.id,
+        layer: mapped as u64,
+        base: base as u64,
+        native_w: nw,
+        native_h: nh,
+        pages,
+        start_ns: now,
+        dur_ns: dur_ms.saturating_mul(1_000_000),
+        x0: window.x,
+        y0: window.y,
+        w0: nw,
+        h0: nh,
+        x1: end_x,
+        y1: end_y,
+        w1: end_w,
+        h1: end_h,
+        a0: 255,
+        a1: 0,
+    };
+    // SAFETY: single-threaded compositor process.
+    unsafe {
+        *core::ptr::addr_of_mut!(NEXT_MOTION_FRAME_NS) = now.saturating_add(ui::motion::FRAME_NS);
+        *core::ptr::addr_of_mut!(MOTION_LOG_UNTIL_NS) = now.saturating_add(80_000_000);
+    }
+    add_damage(window.x, window.y, nw, nh);
+    put(b"FORGEFRAME: m4v2 compositor motion-start kind=close owner=");
+    put_u64(window.owner);
+    put(b" id=");
+    put_u64(window.id);
+    put(b" dur-us=");
+    put_u64(dur_ms.saturating_mul(1000));
+    put(b" curve=leave\r\n");
+    true
+}
+
 fn motion_any_active() -> bool {
+    if close_snapshot_any_active() {
+        return true;
+    }
     let count = *window_count();
     let mut index = 0usize;
     while index < count {
@@ -1160,34 +1494,6 @@ fn start_open_animation(index: usize) {
         outer_h,
         0,
         255,
-        active_theme().motion_normal_ms,
-    );
-}
-
-fn start_close_animation(index: usize) {
-    let window = windows()[index];
-    if window.shell || !window.visible || window.anim_kind == ANIM_CLOSE || window.anim_kind == ANIM_MINIMIZE {
-        return;
-    }
-    let outer_w = window.outer_w();
-    let outer_h = window.outer_h();
-    let end_w = outer_w * 96 / 100;
-    let end_h = outer_h * 96 / 100;
-    let end_x = window.x + (outer_w - end_w) / 2;
-    let end_y = window.y + (outer_h - end_h) / 2;
-    motion_start(
-        index,
-        ANIM_CLOSE,
-        window.x,
-        window.y,
-        outer_w,
-        outer_h,
-        end_x,
-        end_y,
-        end_w,
-        end_h,
-        255,
-        0,
         active_theme().motion_normal_ms,
     );
 }
@@ -1364,6 +1670,15 @@ fn motion_snap_all() {
         }
         index += 1;
     }
+    let mut slot = 0usize;
+    while slot < MAX_CLOSE_SNAPSHOTS {
+        let snap = close_snapshots()[slot];
+        if snap.active {
+            add_damage(snap.x0, snap.y0, snap.w0, snap.h0);
+            close_snapshot_finish(slot);
+        }
+        slot += 1;
+    }
     // SAFETY: single-threaded compositor process.
     unsafe {
         *core::ptr::addr_of_mut!(NEXT_MOTION_FRAME_NS) = 0;
@@ -1398,6 +1713,19 @@ fn motion_tick(now: u64) {
         }
         index += 1;
     }
+    let mut slot = 0usize;
+    while slot < MAX_CLOSE_SNAPSHOTS {
+        let snap = close_snapshots()[slot];
+        if snap.active {
+            add_damage(snap.x0, snap.y0, snap.w0, snap.h0);
+            if close_snapshot_progress(&snap, now) >= 1000 {
+                close_snapshot_finish(slot);
+            } else {
+                active = true;
+            }
+        }
+        slot += 1;
+    }
     // SAFETY: single-threaded compositor process.
     unsafe {
         *core::ptr::addr_of_mut!(NEXT_MOTION_FRAME_NS) = if active {
@@ -1409,11 +1737,14 @@ fn motion_tick(now: u64) {
             *core::ptr::addr_of_mut!(MOTION_LOG_UNTIL_NS) = now.saturating_add(80_000_000);
         }
     }
+    let idle = !active && !motion_any_active();
+    if idle {
+        anim_cache_release();
+    }
     if *damage_count() > 0 {
         present();
     }
-    if !active && !motion_any_active() {
-        anim_cache_release();
+    if idle {
         put(b"FORGEFRAME: m4v2 compositor motion-idle frame=0\r\n");
     }
 }
@@ -3055,6 +3386,31 @@ fn cursor_damage(x: i64, y: i64) {
     );
 }
 
+/// Blend black over `color` `count` times with the same shadow alpha. Used
+/// for coincident stacked windows, where every shadow has the same geometry
+/// and alpha; repeated squaring keeps the per-pixel work logarithmic.
+fn blend_black_repeat(color: u32, alpha: u8, count: u32) -> u32 {
+    if alpha == 0 || count == 0 {
+        return color;
+    }
+    if count == 1 {
+        return blend_rgb(0x000000, color, alpha);
+    }
+    // Fixed-point keep factor (1 - alpha/255)^count in Q16.
+    let mut base = ((255u64 - alpha as u64) * 65536 + 127) / 255;
+    let mut keep = 65536u64;
+    let mut n = count as u64;
+    while n != 0 {
+        if n & 1 != 0 {
+            keep = (keep * base + 32768) >> 16;
+        }
+        base = (base * base + 32768) >> 16;
+        n >>= 1;
+    }
+    let kept = ((keep * 255 + 32768) >> 16).min(255) as u8;
+    blend_rgb(0x000000, color, 255 - kept)
+}
+
 fn compose_base_pixel(px: i64, py: i64) -> u32 {
     let screen = display();
     let count = *window_count();
@@ -3065,45 +3421,172 @@ fn compose_base_pixel(px: i64, py: i64) -> u32 {
     if !ui().desktop_shown {
         let radius = radius_px();
         let stroke_w = theme.stroke_width.max(1);
+        // Largest screen-space reach of any elevation shadow (blur plus
+        // vertical offset). Windows outside this reach of the pixel cannot
+        // draw its body or shadow, so skip them before shadow sampling.
+        let mut max_margin = 0i64;
+        let mut elevation_index = 0usize;
+        while elevation_index < theme.elevations.len() {
+            let token = theme.elevations[elevation_index];
+            if token.alpha != 0 && token.blur > 0 {
+                let blur = token.blur as i64;
+                let dy = token.dy as i64;
+                let margin = blur + if dy < 0 { -dy } else { dy };
+                if margin > max_margin {
+                    max_margin = margin;
+                }
+            }
+            elevation_index += 1;
+        }
+        // Windows stack bottom-to-top. Find the topmost window whose opaque
+        // full-coverage interior contains this pixel: every lower window and
+        // its shadow is overwritten at this pixel, so skip them.
+        let mut top_opaque: i32 = -1;
+        // SAFETY: single-threaded compositor process; the box was written by
+        // present() and can only be too large (never skip a needed opaque
+        // window, because a missed scan simply draws every window in order).
+        let (body_min_x, body_max_x, body_min_y, body_max_y) = unsafe {
+            (
+                *core::ptr::addr_of!(APP_BODY_MIN_X),
+                *core::ptr::addr_of!(APP_BODY_MAX_X),
+                *core::ptr::addr_of!(APP_BODY_MIN_Y),
+                *core::ptr::addr_of!(APP_BODY_MAX_Y),
+            )
+        };
+        if px >= body_min_x && px < body_max_x && py >= body_min_y && py < body_max_y {
+            let mut scan = count;
+            while scan != 0 {
+                scan -= 1;
+                if anim_skipped(scan) {
+                    continue;
+                }
+                let window = &windows()[scan];
+                if !window.used || !window.visible || window.shell {
+                    continue;
+                }
+                let (vx, vy, vw, vh, fade) = frame_visual(scan);
+                if fade != 255 || vw <= 0 || vh <= 0 {
+                    continue;
+                }
+                let lx = px - vx;
+                let ly = py - vy;
+                if lx < 0 || ly < 0 || lx >= vw || ly >= vh {
+                    continue;
+                }
+                if ui::draw::rounded_coverage(lx, ly, vw, vh, radius) >= 16 {
+                    top_opaque = scan as i32;
+                    break;
+                }
+            }
+        }
+        // SAFETY: single-threaded compositor process; stale reach boxes are
+        // always a superset of the windows that still draw here.
+        let (reach_min_x, reach_max_x, reach_min_y, reach_max_y) = unsafe {
+            (
+                *core::ptr::addr_of!(APP_REACH_MIN_X),
+                *core::ptr::addr_of!(APP_REACH_MAX_X),
+                *core::ptr::addr_of!(APP_REACH_MIN_Y),
+                *core::ptr::addr_of!(APP_REACH_MAX_Y),
+            )
+        };
         let mut index = 0usize;
         while index < count {
+            if px < reach_min_x
+                || px >= reach_max_x
+                || py < reach_min_y
+                || py >= reach_max_y
+            {
+                break;
+            }
             if anim_skipped(index) {
                 index += 1;
                 continue;
             }
-            let window = windows()[index];
+            let window = &windows()[index];
             if !window.used || !window.visible || window.shell {
+                index += 1;
+                continue;
+            }
+            if top_opaque >= 0 && index < top_opaque as usize {
                 index += 1;
                 continue;
             }
             let outer_w = window.outer_w();
             let outer_h = window.outer_h();
             let (vx, vy, vw, vh, fade) = frame_visual(index);
-            let focused = is_focused(&window);
+            if px < vx - max_margin
+                || px >= vx + vw + max_margin
+                || py < vy - max_margin
+                || py >= vy + vh + max_margin
+            {
+                index += 1;
+                continue;
+            }
+            let focused = is_focused(window);
             // Focused windows use the dialog shadow; inactive windows the
             // lighter raised shadow. High contrast tokens are zero alpha.
             let elevation = if focused { 3 } else { 1 };
-            let shadow_raw = ui::surface::shadow_alpha_at(
-                theme,
-                elevation,
-                px,
-                py,
-                vx,
-                vy,
-                vw,
-                vh,
-                radius,
-            );
+            let shadow_raw = if top_opaque >= 0 && index == top_opaque as usize {
+                0
+            } else {
+                ui::surface::shadow_alpha_at(
+                    theme,
+                    elevation,
+                    px,
+                    py,
+                    vx,
+                    vy,
+                    vw,
+                    vh,
+                    radius,
+                )
+            };
             let shadow = ((shadow_raw as u32 * fade as u32 + 127) / 255) as u8;
-            if shadow != 0 {
-                color = blend_rgb(0x000000, color, shadow);
-            }
             let lx = px - vx;
             let ly = py - vy;
-            if lx >= 0 && ly >= 0 && lx < vw && ly < vh {
+            let in_body = lx >= 0 && ly >= 0 && lx < vw && ly < vh;
+            if shadow != 0 {
+                if !in_body && top_opaque < 0 {
+                    // Coincident stacked windows (same rect, fade and focus)
+                    // all cast the same shadow at this pixel. Combine the run
+                    // and skip their bodies, which do not contain the pixel.
+                    let mut group = 1u32;
+                    let mut next = index + 1;
+                    while next < count {
+                        if anim_skipped(next) {
+                            next += 1;
+                            continue;
+                        }
+                        let other = &windows()[next];
+                        if !other.used || !other.visible || other.shell {
+                            next += 1;
+                            continue;
+                        }
+                        let (ox, oy, ow, oh, ofade) = frame_visual(next);
+                        if ox != vx
+                            || oy != vy
+                            || ow != vw
+                            || oh != vh
+                            || ofade != fade
+                            || is_focused(other) != focused
+                        {
+                            break;
+                        }
+                        group += 1;
+                        next += 1;
+                    }
+                    if group > 1 {
+                        color = blend_black_repeat(color, shadow, group);
+                        index = next;
+                        continue;
+                    }
+                }
+                color = blend_rgb(0x000000, color, shadow);
+            }
+            if in_body {
                 let cov = ui::draw::rounded_coverage(lx, ly, vw, vh, radius);
                 if cov != 0 {
-                    let mut surface = screen.unpack(window_pixel(index, &window, px, py));
+                    let mut surface = screen.unpack(window_pixel(index, window, px, py));
                     // Inactive windows dim slightly; high contrast keeps full
                     // contrast.
                     if !focused && !high_contrast {
@@ -3223,19 +3706,32 @@ fn compose_base_pixel(px: i64, py: i64) -> u32 {
 }
 
 fn compose_pixel(px: i64, py: i64) -> u32 {
-    if let Some(value) = anim_cache_pixel(px, py) {
-        return value;
+    let screen = display();
+    let snap_active = close_snapshot_any_active();
+    let mut color = if snap_active {
+        if let Some(value) = close_snapshot_base_at(px, py) {
+            value
+        } else if let Some(value) = anim_cache_pixel(px, py) {
+            value
+        } else {
+            compose_base_pixel(px, py)
+        }
+    } else if let Some(value) = anim_cache_pixel(px, py) {
+        value
+    } else {
+        compose_base_pixel(px, py)
+    };
+    if snap_active {
+        color = close_snapshot_over(px, py, color);
     }
-    let base = compose_base_pixel(px, py);
     let state = ui();
     if let Some(value) = cursor_pixel_at(px - state.cursor_x, py - state.cursor_y) {
-        let screen = display();
         let alpha = (value >> 24) as u8;
         let rgb = value & 0x00ff_ffff;
-        let blended = ui::draw::blend_over(screen.unpack(base), rgb, alpha);
+        let blended = ui::draw::blend_over(screen.unpack(color), rgb, alpha);
         return pack_color(screen, blended);
     }
-    base
+    color
 }
 
 fn present() {
@@ -3250,6 +3746,83 @@ fn present() {
         *core::ptr::addr_of_mut!(FRAME_NOW_NS) = now_ns;
     }
     update_frame_visuals(now_ns);
+    {
+        let wcount = *window_count();
+        let mut min_x = 1i64;
+        let mut max_x = 0i64;
+        let mut min_y = 1i64;
+        let mut max_y = 0i64;
+        let mut reach_min_x = 1i64;
+        let mut reach_max_x = 0i64;
+        let mut reach_min_y = 1i64;
+        let mut reach_max_y = 0i64;
+        let theme = active_theme();
+        let mut reach_margin = 0i64;
+        let mut elevation_index = 0usize;
+        while elevation_index < theme.elevations.len() {
+            let token = theme.elevations[elevation_index];
+            if token.alpha != 0 && token.blur > 0 {
+                let blur = token.blur as i64;
+                let dy = token.dy as i64;
+                let margin = blur + if dy < 0 { -dy } else { dy };
+                if margin > reach_margin {
+                    reach_margin = margin;
+                }
+            }
+            elevation_index += 1;
+        }
+        let mut wi = 0usize;
+        while wi < wcount {
+            let window = &windows()[wi];
+            if window.used && window.visible && !window.shell && !anim_skipped(wi) {
+                let (vx, vy, vw, vh, fade) = frame_visual(wi);
+                if fade != 0 && vw > 0 && vh > 0 {
+                    let rx0 = vx - reach_margin;
+                    let ry0 = vy - reach_margin;
+                    let rx1 = vx + vw + reach_margin;
+                    let ry1 = vy + vh + reach_margin;
+                    if rx0 < reach_min_x {
+                        reach_min_x = rx0;
+                    }
+                    if ry0 < reach_min_y {
+                        reach_min_y = ry0;
+                    }
+                    if rx1 > reach_max_x {
+                        reach_max_x = rx1;
+                    }
+                    if ry1 > reach_max_y {
+                        reach_max_y = ry1;
+                    }
+                }
+                if fade == 255 && vw > 0 && vh > 0 {
+                    if vx < min_x {
+                        min_x = vx;
+                    }
+                    if vy < min_y {
+                        min_y = vy;
+                    }
+                    if vx + vw > max_x {
+                        max_x = vx + vw;
+                    }
+                    if vy + vh > max_y {
+                        max_y = vy + vh;
+                    }
+                }
+            }
+            wi += 1;
+        }
+        // SAFETY: single-threaded compositor process.
+        unsafe {
+            *core::ptr::addr_of_mut!(APP_BODY_MIN_X) = min_x;
+            *core::ptr::addr_of_mut!(APP_BODY_MAX_X) = max_x;
+            *core::ptr::addr_of_mut!(APP_BODY_MIN_Y) = min_y;
+            *core::ptr::addr_of_mut!(APP_BODY_MAX_Y) = max_y;
+            *core::ptr::addr_of_mut!(APP_REACH_MIN_X) = reach_min_x;
+            *core::ptr::addr_of_mut!(APP_REACH_MAX_X) = reach_max_x;
+            *core::ptr::addr_of_mut!(APP_REACH_MIN_Y) = reach_min_y;
+            *core::ptr::addr_of_mut!(APP_REACH_MAX_Y) = reach_max_y;
+        }
+    }
     let mut pixels = 0u64;
     let mut index = 0usize;
     while index < count {
@@ -3328,6 +3901,19 @@ fn remove_window(index: usize) {
     let count = *window_count();
     if index >= count {
         return;
+    }
+    // Keep the single window-animation cache pointing at the same window after
+    // slots shift; drop it when its window is the one removed.
+    // SAFETY: single-threaded compositor process.
+    unsafe {
+        if *core::ptr::addr_of!(ANIM_CACHE_ACTIVE) {
+            let cached = *core::ptr::addr_of!(ANIM_CACHE_INDEX);
+            if cached == index {
+                anim_cache_release();
+            } else if cached > index {
+                *core::ptr::addr_of_mut!(ANIM_CACHE_INDEX) = cached - 1;
+            }
+        }
     }
     let mut current = index;
     while current + 1 < count {
@@ -3830,8 +4416,6 @@ struct SharedIcons {
     handle: u64,
     pages: u64,
     bytes: u64,
-    icons: u64,
-    glyphs: u64,
     scale: i64,
     generation: u64,
     reason_code: u64,
@@ -3842,8 +4426,6 @@ const NO_SHARED_ICONS: SharedIcons = SharedIcons {
     handle: 0,
     pages: 0,
     bytes: 0,
-    icons: 0,
-    glyphs: 0,
     scale: 0,
     generation: 0,
     reason_code: 0,
@@ -3909,8 +4491,6 @@ fn icon_fail(
         handle: 0,
         pages: 0,
         bytes: 0,
-        icons: 0,
-        glyphs: 0,
         scale,
         generation,
         reason_code: code,
@@ -4065,8 +4645,6 @@ fn shared_icons_load(scale: i64) -> bool {
         handle,
         pages,
         bytes: size as u64,
-        icons,
-        glyphs,
         scale,
         generation,
         reason_code: 0,
@@ -4348,18 +4926,27 @@ fn handle_destroy(message: &sys::Message) {
         return;
     };
     let window = windows()[index];
-    if motion_enabled()
-        && !window.shell
-        && window.visible
-        && window.anim_kind != ANIM_CLOSE
-        && window.anim_kind != ANIM_MINIMIZE
-    {
-        start_close_animation(index);
-        present();
-        send_ack(owner, id, 0);
-        return;
+    // Capture a bounded compositor-owned snapshot for the leave motion before
+    // the client window goes away. Motion off, a full snapshot pool or a
+    // failed allocation skips the animation and completes at once.
+    let _ = close_snapshot_start(index);
+    add_window_damage(window.x, window.y, window.outer_w(), window.outer_h());
+    // Release the window slot, buffer handle and mapping immediately so a
+    // closing window does not count toward the 64-window cap or hold client
+    // resources while the snapshot plays.
+    let _ = sys::shm_unmap(window.buffer_ptr);
+    let _ = sys::handle_close(window.buffer_handle);
+    forget_window_state(window.owner, window.id);
+    if !window.shell {
+        mark_state_dirty();
     }
-    destroy_window_at(index);
+    remove_window(index);
+    put(b"FORGEFRAME: m4a compositor window-destroy owner=");
+    put_u64(window.owner);
+    put(b" id=");
+    put_u64(window.id);
+    put(b"\r\n");
+    present();
     send_ack(owner, id, 0);
 }
 
@@ -7573,10 +8160,11 @@ pub extern "C" fn user_main(case: u64) -> ! {
             };
             let slice = now_ns.saturating_add(ui::motion::INPUT_SLICE_NS);
             let deadline = frame_due.min(slice);
-            // The compositor has no channel to itself, so pass msg_ptr = 0;
-            // channel messages and input are polled without blocking right
-            // after each short wait_event_ns slice.
-            let mask = sys::wait_event_ns(None, &[], deadline);
+            // Sleep with an absolute ns deadline (ProcessState::BlockedSleep,
+            // counted as a live process by the kernel) and poll channel work
+            // and input after each short slice; wait_event blocked the
+            // compositor in BlockedWaitEvent, which gate liveness checks omit.
+            let mask = sys::sleep_until_ns(deadline);
             if mask < 0 {
                 put(b"FORGEFRAME: m4v2 compositor wait-event-error ret=");
                 put_i64(mask);
@@ -7626,6 +8214,7 @@ pub extern "C" fn user_main(case: u64) -> ! {
                 let next = unsafe { *core::ptr::addr_of!(NEXT_MOTION_FRAME_NS) };
                 if next == 0 || now2 >= next {
                     motion_tick(now2);
+                    maybe_send_state();
                 }
             }
             continue;

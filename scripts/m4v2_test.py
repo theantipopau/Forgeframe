@@ -245,6 +245,15 @@ def run_normal(checks: m4a.Checks, run_dir: str) -> dict:
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files ready window=1", 30.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4v2 compositor motion-start kind=open", 20.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4v2 compositor motion-end kind=open", 20.0)
+        # M4V-1D shared icons: Files logs its read-only FFICON2 map after the
+        # first listing, so wait for that line before reading files_text.
+        m4i.must_wait_after(
+            driver,
+            offset,
+            "FORGEFRAME: m4v2 ui-icons path=/disk/system/icons/forgeframe-icons-125.fficon "
+            "scale=125 status=ok reason=ok source=shm-ro",
+            20.0,
+        )
         time.sleep(0.4)
         files_text = log_text(guest)[offset:]
         checks.ok(

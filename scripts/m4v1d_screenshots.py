@@ -141,8 +141,8 @@ def right_click(driver: m4c.Driver, x: int, y: int) -> None:
 def default_window(width: int, height: int, scale: int, slot: int) -> tuple[int, int, int, int]:
     sw = width
     work_h = height - px(48, scale)
-    w = min(sw * 60 // 100, 1600)
-    h = min(work_h * 60 // 100, 960)
+    w = min(max(sw * 60 // 100, px(512, scale), 1), 1600, sw)
+    h = min(max(work_h * 60 // 100, 1), 960, work_h)
     cascade = min(max(slot, 0), 8) * px(24, scale)
     x = min((sw - w) // 2 + cascade, max(sw - w, 0))
     y = min((work_h - h) // 2 + cascade, max(work_h - h, 0))

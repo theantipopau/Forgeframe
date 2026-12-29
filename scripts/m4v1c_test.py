@@ -213,8 +213,12 @@ def run_theme(image: str, theme: str, args, checks: m4a.Checks) -> dict[str, int
 
         g = m4f.taskbar_geom(W, H, SCALE, 0)
         sx, sy = m4f.start_origin(W, H, SCALE)
-        sw = min(m4f.p(560, SCALE), W - m4f.p(16, SCALE))
-        sh = m4f.p(348, SCALE)
+        # M4V-1D Start panel: 640x480 logical, clamped to the screen, centred
+        # horizontally and seated just above the taskbar.
+        sw = min(m4f.p(640, SCALE), W - m4f.p(16, SCALE))
+        sh = min(m4f.p(480, SCALE), H - m4f.p(48, SCALE) - m4f.p(12, SCALE))
+        sx = (W - sw) // 2
+        sy = H - m4f.p(56, SCALE) - sh
 
         # Desktop: taskbar uses layer surface and a translucent top hairline.
         driver.park(W, H)
@@ -295,14 +299,18 @@ def run_theme(image: str, theme: str, args, checks: m4a.Checks) -> dict[str, int
             raise RuntimeError(f"{theme}: Files listing did not finish")
         driver.park(W, H)
         png_inactive, _, _, files_inactive = driver.capture(f"{theme}-files-inactive", image, W, H)
-        # Window origin and geometry at 125%: x=80 y=48 w=512 h=384,
-        # border=3, title=40, outer=646x526.
-        wx = m4f.p(80, SCALE)
-        wy = m4f.p(48, SCALE)
+        # M4V-1D: Files opens at 60% of the work area, centred (1152x612 at
+        # 384,204 on 1920x1080 125%). Read the client geometry from the layout
+        # log; border=3 and title=40 at 125%.
+        layouts = re.findall(
+            r"FORGEFRAME: m4f files layout scale=\d+ window=(\d+)x(\d+) at=(-?\d+),(-?\d+)",
+            driver.log(),
+        )
+        client_w, client_h, wx, wy = (int(v) for v in layouts[-1])
         border = m4f.p(2, SCALE)
         title_h = m4f.p(32, SCALE)
-        outer_w = m4f.p(512, SCALE) + 2 * border
-        outer_h = m4f.p(384, SCALE) + title_h + 2 * border
+        outer_w = client_w + 2 * border
+        outer_h = client_h + title_h + 2 * border
         # Focus Files through its title bar.
         offset_focus = m4i.mark(driver)
         m4i.click_c(

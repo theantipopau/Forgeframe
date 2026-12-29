@@ -227,10 +227,14 @@ impl WindowClient {
         if screen_w <= 0 || work_h <= 0 {
             return Err(-1);
         }
-        let mut width = (screen_w * 60 / 100).max(1);
+        let scale_pct = if scale > 0 { scale } else { 100 };
+        // M4V-1D: keep at least the 512 logical px base width so the Files
+        // command bar and search field fit on small screens (800x600).
+        let min_w = super::scale::px_at(512, scale_pct);
+        let mut width = (screen_w * 60 / 100).max(min_w).max(1);
         let mut height = (work_h * 60 / 100).max(1);
-        width = width.min(1600);
-        height = height.min(960);
+        width = width.min(1600).min(screen_w);
+        height = height.min(960).min(work_h);
         let cascade = slot.clamp(0, 8) * super::scale::px_at(24, if scale > 0 { scale } else { 100 });
         let max_x = (screen_w - width).max(0);
         let max_y = (work_h - height).max(0);

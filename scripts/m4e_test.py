@@ -78,6 +78,51 @@ ROW_X = OX + 150
 ROW_Y0 = OY + 110
 ROW_H = 24
 
+
+def set_geometry(screen_w: int, screen_h: int, percent: int = 100, slot: int = 0) -> None:
+    """M4V-1D default window geometry: 60% of the work area, centred and
+    cascaded, with at least 512 logical px of width. Sets the Files test
+    coordinates for this resolution."""
+    global WIN_X, WIN_Y, WIN_W, WIN_H, OX, OY
+    global BACK, FORWARD, UP, NEW_FOLDER, PASTE, COPY, RENAME, DELETE
+    global DISK_SIDE, RAM_SIDE, CONFIRM, CANCEL, ROW_X, ROW_Y0
+
+    def sc(value: int) -> int:
+        return max(1, (value * percent + 50) // 100) if value > 0 else 0
+
+    work_h = screen_h - sc(48)
+    ww = min(max(screen_w * 60 // 100, sc(512), 1), 1600, screen_w)
+    wh = min(max(work_h * 60 // 100, 1), 960, work_h)
+    cascade = min(max(slot, 0), 8) * sc(24)
+    wx = min(max((screen_w - ww) // 2 + cascade, 0), max(screen_w - ww, 0))
+    wy = min(max((work_h - wh) // 2 + cascade, 0), max(work_h - wh, 0))
+    WIN_X, WIN_Y, WIN_W, WIN_H = wx, wy, ww, wh
+    OX, OY = wx + BORDER, wy + BORDER + TITLE_H
+
+    base_w = sc(512)
+    extra = max(ww - base_w, 0)
+
+    def action_point(base: tuple[int, int, int, int]) -> tuple[int, int]:
+        bx, by, bw, bh = base
+        x = sc(bx) + (extra * sc(bx)) // base_w
+        w = max(sc(bw) + (extra * sc(bw)) // base_w, sc(16))
+        return (OX + x + w // 2, OY + sc(by) + sc(bh) // 2)
+
+    BACK = (OX + sc(22), OY + sc(21))
+    FORWARD = (OX + sc(54), OY + sc(21))
+    UP = (OX + sc(90), OY + sc(21))
+    NEW_FOLDER = action_point((8, 40, 52, 26))
+    PASTE = action_point((182, 40, 62, 26))
+    COPY = action_point((126, 40, 54, 26))
+    RENAME = action_point((246, 40, 70, 26))
+    DELETE = action_point((318, 40, 70, 26))
+    DISK_SIDE = (OX + sc(60), OY + sc(119))
+    RAM_SIDE = (OX + sc(60), OY + sc(153))
+    CONFIRM = (OX + sc(244), OY + sc(240))
+    CANCEL = (OX + sc(352), OY + sc(240))
+    ROW_X = OX + sc(150)
+    ROW_Y0 = OY + sc(110)
+
 # Client-local control rectangles from user/src/m4c_files.rs.
 CONTROL_RECTS = (
     ("back", 8, 8, 28, 26),
@@ -362,14 +407,44 @@ def check_log(
         and WIN_X + WIN_W + 2 * BORDER <= w
         and WIN_Y >= 0
         and WIN_Y + WIN_H + TITLE_H + 2 * BORDER <= h - 48,
-        f"Files window 512x384 at (80,48) fits {w}x{h} above the 48 px taskbar",
+        f"Files window {WIN_W}x{WIN_H} at ({WIN_X},{WIN_Y}) fits {w}x{h} above the 48 px taskbar",
     )
+    # The status and list rects follow the client height/width; the command
+    # bar buttons stretch with client width from their base 512 px rects.
+    expected_rects = []
+    base_w = 512
+    extra = max(WIN_W - base_w, 0)
+    stretched = {
+        "new-folder": (8, 40, 52, 26),
+        "new-arrow": (60, 40, 16, 26),
+        "cut": (78, 40, 46, 26),
+        "copy": (126, 40, 54, 26),
+        "paste": (182, 40, 62, 26),
+        "rename": (246, 40, 70, 26),
+        "delete": (318, 40, 70, 26),
+        "sort": (390, 40, 54, 26),
+        "view": (446, 40, 54, 26),
+    }
+    for name, x, y, rw, rh in CONTROL_RECTS:
+        if name == "status":
+            expected_rects.append((name, 8, WIN_H - 40, WIN_W - 16, 32))
+        elif name == "list":
+            expected_rects.append(
+                (name, 112, 74, max(WIN_W - 116, 392), max(WIN_H - 120, 80))
+            )
+        elif name in stretched:
+            bx, by, bw, bh = stretched[name]
+            sx = bx + (extra * bx) // base_w
+            sw = max(bw + (extra * bw) // base_w, 16)
+            expected_rects.append((name, sx, by, sw, bh))
+        else:
+            expected_rects.append((name, x, y, rw, rh))
     checks.ok(
         all(
             x >= 0 and y >= 0 and x + rw <= WIN_W and y + rh <= WIN_H
-            for _, x, y, rw, rh in CONTROL_RECTS
+            for _, x, y, rw, rh in expected_rects
         ),
-        "every Files control fits inside the 512x384 client area (no clipped controls)",
+        f"every Files control fits inside the {WIN_W}x{WIN_H} client area (no clipped controls)",
     )
     checks.ok(
         "max-windows=64 max-compositor-handles=72 max-compositor-mappings=72" in log,
@@ -413,7 +488,7 @@ def check_log(
     )
 
     checks.ok(
-        log.count("FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files") == 6,
+        log.count(f"FORGEFRAME: m4e files ready window=1 w={WIN_W} h={WIN_H} title=Files") == 6,
         "Files logged ready exactly six times (five shell launches plus the spawned run child)",
     )
     checks.ok(
@@ -640,7 +715,8 @@ def check_log(
     )
     files_window_creates = len(
         re.findall(
-            r"FORGEFRAME: m4a compositor window-create owner=\d+ id=1 x=80 y=48 w=512 h=384 ", log
+            rf"FORGEFRAME: m4a compositor window-create owner=\d+ id=1 x=\d+ y=\d+ w={WIN_W} h={WIN_H} ",
+            log,
         )
     )
     checks.ok(
@@ -1005,6 +1081,7 @@ def main() -> int:
     if "x" not in args.resolution:
         raise SystemExit("error: --resolution must look like 1280x800")
     w, h = (int(part) for part in args.resolution.split("x", 1))
+    set_geometry(w, h)
     log_path = args.log_prefix + ".log"
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.png_prefix)), exist_ok=True)
@@ -1025,7 +1102,7 @@ def main() -> int:
     driver = m4c.Driver(guest, harness, args.png_prefix)
     sx, sy = m4c.start_geom(w, h)
     g0 = m4c.taskbar_geom(w, h, 0)
-    files_ready = "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files"
+    files_ready = f"FORGEFRAME: m4e files ready window=1 w={WIN_W} h={WIN_H} title=Files"
     try:
         checks.ok(
             harness.wait_marker(b"FORGEFRAME: m4e gate idle ", timeout=100.0),
@@ -1048,7 +1125,7 @@ def main() -> int:
             "Start opened from the taskbar button",
         )
         checks.ok(
-            click(driver, (sx + 60, sy + 126)),
+            click(driver, (sx + 20 + 96, sy + 88 + 40)),
             "cursor moved to the Files pinned Start cell",
         )
         checks.ok(
@@ -1749,8 +1826,23 @@ def main() -> int:
             "second Files process listed /disk",
         )
         time.sleep(0.2)
+        # The child Files window cascades by one slot (24 px) from the first,
+        # so click its own title bar, not the first window's.
+        child_geom = (
+            re.findall(
+                rf"FORGEFRAME: m4a compositor window-create owner={child_pid} id=\d+ x=(-?\d+) y=(-?\d+)",
+                driver.log(),
+            )
+            if child_pid
+            else []
+        )
+        if child_geom:
+            cx, cy = (int(v) for v in child_geom[-1])
+            child_title = (cx + 2 + 200, cy + 2 + 32 - 13)
+        else:
+            child_title = (OX + 200, OY - 13)
         checks.ok(
-            focus_files(driver),
+            click(driver, child_title, 0.08),
             "cursor clicked the topmost child Files title bar to focus it",
         )
         time.sleep(0.12)
@@ -1826,8 +1918,8 @@ def main() -> int:
         driver.park(w, h)
         _, _, _, px = driver.capture("desktop-final", args.image, w, h)
         checks.ok(
-            m4a.pixel_at(px, w, OX + 100, OY + 100) == m4a.wallpaper_colour(OY + 100, h)
-            and m4a.pixel_at(px, w, OX + 300, OY + 300) == m4a.wallpaper_colour(OY + 300, h),
+            m4a.pixel_at(px, w, OX + 100, OY + 100) == m4a.wallpaper_colour(OY + 100, h, OX + 100, w)
+            and m4a.pixel_at(px, w, OX + 300, OY + 300) == m4a.wallpaper_colour(OY + 300, h, OX + 300, w),
             "final screenshot shows the wallpaper where the Files window was",
         )
         exit_code = guest.wait_exit(timeout=90.0)
