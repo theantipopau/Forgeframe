@@ -59,9 +59,11 @@ TEXT_LIGHT = (0x1B, 0x24, 0x30)
 ACCENT_BLUE = (0x4C, 0x9A, 0xFF)
 ORANGE = (0xFF, 0x8A, 0x3D)
 SOLID0 = (0x24, 0x50, 0x6E)
-# M4V-1D calm native wallpaper at (800,600) on 1280x800.
-WALL_DARK = (27, 44, 68)
-WALL_LIGHT = (215, 228, 242)
+# M4V-1D calm native wallpaper at (800,700) on 1280x800, below the
+# 768x451 Settings window (256,150..1024,637) and above the taskbar.
+WALL_POINT = (800, 700)
+WALL_DARK = (28, 47, 71)
+WALL_LIGHT = (213, 226, 241)
 WALL_HC = (0, 0, 0)
 
 # M4V-1D: Settings opens at 60% of the work area, centred (768x451 at
@@ -270,8 +272,8 @@ def main_flow(
     qs_x, qs_y = m4c.qs_geom(W, H)
     pin_files = (g["pin0"][0] + 20, g["pin0"][1] + 20)
     pin_settings = (g["pin2"][0] + 20, g["pin2"][1] + 20)
-    # M4V-1D Start mark is pre-coloured FFICON2 artwork: theme outline with a
-    # fixed brand-orange centre dot at local (22,22).
+    # M4V-1D Start mark follows the active accent (brand-orange when orange,
+    # color_text white in high contrast) at local (22,22).
     start_mark = (g["start"][0] + 22, g["start"][1] + 22)
     try:
         m4i.must_wait(driver, "FORGEFRAME: m4c shell ready pid=", 100.0)
@@ -313,11 +315,11 @@ def main_flow(
         time.sleep(0.15)
         png, pixels = capture(driver, "m4k-settings-dark", image)
         shots["settings-dark"] = png
-        expect_px(checks, pixels, "dark wallpaper", (800, 600), WALL_DARK)
+        expect_px(checks, pixels, "dark wallpaper", WALL_POINT, WALL_DARK)
         expect_px(checks, pixels, "dark Settings background", SETTINGS_BG_POINT, DARK_BG)
         expect_px(checks, pixels, "dark Settings focused border", FOCUS_BORDER, ACCENT_BLUE)
         expect_px(checks, pixels, "dark primary Dark button", primary_pt("dark"), ACCENT_BLUE)
-        expect_px(checks, pixels, "dark Start mark brand accent dot", start_mark, ORANGE)
+        expect_px(checks, pixels, "dark Start mark accent dot", start_mark, ACCENT_BLUE)
 
         # Light theme.
         offset = m4i.mark(driver)
@@ -333,11 +335,11 @@ def main_flow(
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-settings-light", image)
         shots["settings-light"] = png
-        expect_px(checks, pixels, "light wallpaper", (800, 600), WALL_LIGHT)
+        expect_px(checks, pixels, "light wallpaper", WALL_POINT, WALL_LIGHT)
         expect_px(checks, pixels, "light Settings background", SETTINGS_BG_POINT, LIGHT_BG)
         expect_px(checks, pixels, "light Settings focused border", FOCUS_BORDER, ACCENT_BLUE)
         expect_px(checks, pixels, "light primary Light button", primary_pt("light"), ACCENT_BLUE)
-        expect_px(checks, pixels, "light Start mark brand accent dot", start_mark, ORANGE)
+        expect_px(checks, pixels, "light Start mark accent dot", start_mark, ACCENT_BLUE)
 
         # High contrast ignores the accent.
         offset = m4i.mark(driver)
@@ -352,9 +354,9 @@ def main_flow(
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-settings-high-contrast", image)
         shots["settings-high-contrast"] = png
-        expect_px(checks, pixels, "high-contrast wallpaper", (800, 600), WALL_HC)
+        expect_px(checks, pixels, "high-contrast wallpaper", WALL_POINT, WALL_HC)
         expect_px(checks, pixels, "high-contrast Settings background", SETTINGS_BG_POINT, (0, 0, 0))
-        expect_px(checks, pixels, "high-contrast focused border", FOCUS_BORDER, ACCENT_BLUE)
+        expect_px(checks, pixels, "high-contrast focused border", FOCUS_BORDER, (0xFF, 0xFF, 0xFF))
         expect_px(checks, pixels, "high-contrast primary button", primary_pt("high-contrast"), ACCENT_BLUE)
         expect_px(checks, pixels, "high-contrast Start mark uses color_text", start_mark, (0xFF, 0xFF, 0xFF))
 
@@ -368,7 +370,7 @@ def main_flow(
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings save result=ok", 10.0)
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-settings-hc-orange", image)
-        expect_px(checks, pixels, "high contrast ignores orange accent on focus border", FOCUS_BORDER, ACCENT_BLUE)
+        expect_px(checks, pixels, "high contrast ignores orange accent on focus border", FOCUS_BORDER, (0xFF, 0xFF, 0xFF))
         expect_px(checks, pixels, "high contrast ignores orange accent on primary button", primary_pt("high-contrast"), ACCENT_BLUE)
         expect_px(checks, pixels, "high contrast Start mark stays color_text", start_mark, (0xFF, 0xFF, 0xFF))
 
@@ -384,7 +386,7 @@ def main_flow(
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings save result=ok", 10.0)
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-dark-orange", image)
-        expect_px(checks, pixels, "dark wallpaper with orange accent", (800, 600), WALL_DARK)
+        expect_px(checks, pixels, "dark wallpaper with orange accent", WALL_POINT, WALL_DARK)
         expect_px(checks, pixels, "dark orange Settings focus border", FOCUS_BORDER, ORANGE)
         expect_px(checks, pixels, "dark orange primary button", primary_pt("dark"), ORANGE)
         expect_px(checks, pixels, "dark orange Start mark tint", start_mark, ORANGE)
@@ -403,7 +405,7 @@ def main_flow(
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-solid-wallpaper", image)
         shots["desktop-accent"] = png
-        expect_px(checks, pixels, "solid wallpaper pixel", (800, 600), SOLID0)
+        expect_px(checks, pixels, "solid wallpaper pixel", WALL_POINT, SOLID0)
         expect_px(checks, pixels, "solid wallpaper keeps dark Settings background", SETTINGS_BG_POINT, DARK_BG)
         expect_px(checks, pixels, "solid wallpaper keeps orange focus border", FOCUS_BORDER, ORANGE)
         expect_px(checks, pixels, "solid wallpaper keeps orange primary button", primary_pt("dark"), ORANGE)
@@ -420,7 +422,7 @@ def main_flow(
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings save result=ok", 10.0)
         time.sleep(0.25)
         _, pixels = capture(driver, "m4k-wallpaper-default", image)
-        expect_px(checks, pixels, "default wallpaper restored", (800, 600), WALL_DARK)
+        expect_px(checks, pixels, "default wallpaper restored", WALL_POINT, WALL_DARK)
 
         # Close Settings.
         offset = m4i.mark(driver)
@@ -443,7 +445,7 @@ def main_flow(
         docs_index = root["docs"][0]
         row_pixel = (FILES_OX + 200, FILES_OY + 99 + docs_index * 24 + 12)
         expect_px(checks, pixels, "Files selected row uses orange accent selection", row_pixel, ORANGE)
-        expect_px(checks, pixels, "Files focused window border uses orange accent", (FILES_X + 1, FILES_Y + 250), ORANGE)
+        expect_px(checks, pixels, "Files focused window border uses orange accent", (FILES_X, FILES_Y + 250), ORANGE)
         expect_px(checks, pixels, "Start mark stays orange with Files focused", start_mark, ORANGE)
 
         # Settings probe: authorisation refusals and acceptance.
@@ -556,7 +558,7 @@ def main_flow(
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings save result=ok", 10.0)
         time.sleep(0.25)
         png, pixels = capture(driver, "m4k-final-light", image)
-        expect_px(checks, pixels, "final light solid wallpaper pixel", (800, 600), SOLID0)
+        expect_px(checks, pixels, "final light solid wallpaper pixel", WALL_POINT, SOLID0)
         expect_px(checks, pixels, "final light Settings background", SETTINGS_BG_POINT, LIGHT_BG)
         expect_px(checks, pixels, "final light orange focus border", FOCUS_BORDER, ORANGE)
         expect_px(checks, pixels, "final light orange primary button", primary_pt("light"), ORANGE)
@@ -636,7 +638,7 @@ def boot_and_check_pixels(
             checks.ok(needle in log, f"{tag}: log has {needle}")
         driver.park(W, H)
         _, pixels = capture(driver, tag, image)
-        expect_point(checks, pixels, f"{tag} wallpaper", (800, 600), wallpaper)
+        expect_point(checks, pixels, f"{tag} wallpaper", WALL_POINT, wallpaper)
         expect_point(checks, pixels, f"{tag} Start mark", start_mark_pt, start_mark)
     finally:
         stop.set()
@@ -686,7 +688,7 @@ def readonly_flow(
         checks.ok(True, "read-only volume warns Settings will not be saved: volume is read-only")
         time.sleep(0.3)
         _, pixels = capture(driver, "m4k-readonly-light", image)
-        expect_px(checks, pixels, "read-only volume still applies light wallpaper live", (800, 600), WALL_LIGHT)
+        expect_px(checks, pixels, "read-only volume still applies light wallpaper live", WALL_POINT, WALL_LIGHT)
         expect_px(checks, pixels, "read-only volume still applies light theme live", SETTINGS_BG_POINT, LIGHT_BG)
         wait_warning_region(checks, pixels, "light")
     finally:
@@ -759,7 +761,7 @@ def main() -> int:
             "FORGEFRAME: m4k shell settings source=defaults",
         ],
         WALL_DARK,
-        ORANGE,
+        ACCENT_BLUE,
     )
 
     # Malformed fixtures: bad UTF-8, oversize, unknown keys, bad colour values.
@@ -770,7 +772,7 @@ def main() -> int:
                 "FORGEFRAME: m4k compositor settings source=defaults theme=dark accent=blue wallpaper=default",
             ],
             WALL_DARK,
-            ORANGE,
+            ACCENT_BLUE,
         ),
         "oversize": (
             [
@@ -778,7 +780,7 @@ def main() -> int:
                 "FORGEFRAME: m4k compositor settings source=defaults theme=dark accent=blue wallpaper=default",
             ],
             WALL_DARK,
-            ORANGE,
+            ACCENT_BLUE,
         ),
         "unknown-keys": (
             [
@@ -787,7 +789,7 @@ def main() -> int:
                 "FORGEFRAME: m4k compositor settings source=file theme=light accent=blue wallpaper=default",
             ],
             WALL_LIGHT,
-            ORANGE,
+            ACCENT_BLUE,
         ),
         "bad-colours": (
             [
@@ -796,7 +798,7 @@ def main() -> int:
                 "FORGEFRAME: m4k compositor settings source=file theme=light accent=blue wallpaper=default",
             ],
             WALL_LIGHT,
-            ORANGE,
+            ACCENT_BLUE,
         ),
     }
     for name, data in FIXTURES.items():

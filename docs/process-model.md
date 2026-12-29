@@ -629,6 +629,15 @@ the copy helpers before use.
   and mapping because the app window still exists, and its minimise animation
   uses the compositor's single window-animation cache with no extra client
   resource.
+- **Compositor cull boxes:** each present computes the bounding box of the
+  fully opaque app windows and the bounding box of all visible app windows
+  plus the largest shadow reach. Pixels outside the opaque box skip the
+  top-opaque pre-scan, and pixels outside the reach box skip the app window
+  loop; the shell taskbar and flyouts still draw on top. The boxes only cull
+  work (a stale or missing box draws every window in order), so pixel output
+  is unchanged; the M4E final wallpaper check and the M4C/M4V1C pixel checks
+  cover pixels outside app-window reach. Coincident stacked windows with the
+  same rect, fade and focus combine their identical shadows in one blend.
 - A shared-memory object is freed when its last handle and its last mapping
   are gone. Mappings are read/write, NX and user; the writable+executable
   combination is refused. `shm_map(handle, 1)` (`SHM_MAP_FLAG_READ_ONLY`)

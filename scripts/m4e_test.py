@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import shutil
 import threading
 import time
 
@@ -159,7 +160,7 @@ NAV_RE = re.compile(r'nav path="([^"]*)" source=(\w+)')
 FOCUS_CYCLE_RE = re.compile(r"FORGEFRAME: m4b compositor focus-cycle owner=(\d+) id=\d+")
 
 
-def generate_scratch(path: str) -> None:
+def generate_scratch(path: str, reduced_motion: bool = False) -> None:
     if not os.path.isdir(STAGE_DIR):
         raise RuntimeError(f"M4E staging directory missing: {STAGE_DIR}")
     if not os.path.isfile(os.path.join(STAGE_DIR, "bin", "files")):
@@ -167,8 +168,9 @@ def generate_scratch(path: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     if os.path.exists(path):
         os.remove(path)
-    subprocess.run(
-        [
+    extra = None
+    try:
+        args = [
             sys.executable,
             FAT32_IMAGE,
             "--minimal",
@@ -178,10 +180,17 @@ def generate_scratch(path: str) -> None:
             path,
             "--add-dir",
             STAGE_DIR,
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
+        ]
+        if reduced_motion:
+            extra = tempfile.mkdtemp(prefix="m4e-reduced-")
+            os.makedirs(os.path.join(extra, "etc"))
+            with open(os.path.join(extra, "etc", "settings.cfg"), "w", encoding="utf-8") as handle:
+                handle.write("theme=dark\naccent=#4c9aff\nwallpaper=default\nreduced-motion=on\n")
+            args.extend(["--add-dir", extra])
+        subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
+    finally:
+        if extra:
+            shutil.rmtree(extra, ignore_errors=True)
     size = os.path.getsize(path)
     if size != SCRATCH_BYTES:
         raise RuntimeError(f"scratch image is {size} bytes, expected {SCRATCH_BYTES}")
@@ -1075,6 +1084,11 @@ def main() -> int:
     parser.add_argument("--png-prefix", required=True)
     parser.add_argument("--timeout", type=float, default=240.0)
     parser.add_argument("--compare-poll", action="store_true")
+    parser.add_argument(
+        "--reduced-motion",
+        action="store_true",
+        help="seed etc/settings.cfg with reduced-motion=on for the cap probe gate",
+    )
     args = parser.parse_args()
     if not os.path.isfile(args.image):
         raise SystemExit(f"error: image not found: {args.image}")
@@ -1086,7 +1100,7 @@ def main() -> int:
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.png_prefix)), exist_ok=True)
     scratch = args.log_prefix + "-scratch.img"
-    generate_scratch(scratch)
+    generate_scratch(scratch, args.reduced_motion)
 
     checks = m4a.Checks()
     guest = m4a.Guest(
@@ -1112,6 +1126,57 @@ def main() -> int:
             harness.wait_marker(b"FORGEFRAME: m4e gate cap result=PASS", timeout=30.0),
             "cap probe result PASS logged before host phases",
         )
+        if args.reduced_motion:
+            # Focused cap gate with reduced motion on: the probe fills to the
+            # 64-window cap, destroys one, creates one with no sleep, and the
+            # compositor releases every closed window with no snapshot motion.
+            reduced_text = driver.log()
+            checks.ok(
+                "FORGEFRAME: m4v2 compositor motion mode=reduced" in reduced_text
+                and "reduced-motion=on" in reduced_text,
+                "reduced motion setting reached the compositor for the cap probe",
+            )
+            start = reduced_text.find("FORGEFRAME: m4e probe start")
+            end = reduced_text.find("FORGEFRAME: m4e gate cap result=PASS", start)
+            probe_text = reduced_text[start:end] if start >= 0 and end > start else ""
+            checks.ok(
+                "FORGEFRAME: m4e probe opened count=59 app-windows total-windows=64 cap=64"
+                in probe_text,
+                "reduced motion cap probe filled to the 64-window cap",
+            )
+            checks.ok(
+                all(
+                    f"FORGEFRAME: m4e probe window-refused id={refused_id} code=-11"
+                    in probe_text
+                    for refused_id in (60, 61, 62)
+                ),
+                "reduced motion cap probe saw three window refusals with code -11",
+            )
+            checks.ok(
+                "FORGEFRAME: m4e probe window-recover id=63 code=0" in probe_text
+                and "FORGEFRAME: m4e probe closed count=60 destroyed=60" in probe_text,
+                "reduced motion cap probe destroyed one window and created one immediately with no sleep",
+            )
+            checks.ok(
+                "FORGEFRAME: m4e gate cap cleanup shm-objects=5 compositor-handles=5 compositor-mappings=5"
+                in reduced_text,
+                "reduced motion cap probe released closed window slots, handles and mappings immediately",
+            )
+            checks.ok(
+                bool(probe_text)
+                and "motion-start" not in probe_text
+                and "motion-end" not in probe_text
+                and "motion-present" not in probe_text,
+                "reduced motion skips close snapshot animation during the cap probe",
+            )
+            checks.ok(
+                "FORGEFRAME: FATAL:" not in reduced_text,
+                "no kernel FATAL up to the reduced-motion cap probe result",
+            )
+            print()
+            print(f"M4E reduced-motion cap probe: {checks.passed} passed, {checks.failures} failed")
+            print(f"Log: {log_path}")
+            return 1 if checks.failures else 0
 
         # Phase shell-launch: Start menu, Win+E launch/focus, taskbar pin.
         checks.ok(wait_phase(driver, "shell-launch"), "phase shell-launch")
