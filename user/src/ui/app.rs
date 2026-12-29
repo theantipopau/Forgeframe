@@ -236,8 +236,12 @@ impl WindowClient {
         width = width.min(1600).min(screen_w);
         height = height.min(960).min(work_h);
         let cascade = slot.clamp(0, 8) * super::scale::px_at(24, if scale > 0 { scale } else { 100 });
-        let max_x = (screen_w - width).max(0);
-        let max_y = (work_h - height).max(0);
+        // Keep the whole outer frame (2 px border plus 32 px title bar) inside
+        // the work area, so a cascaded window never covers the taskbar.
+        let border_px = super::scale::px_at(2, scale_pct);
+        let title_px = super::scale::px_at(32, scale_pct);
+        let max_x = (screen_w - width - 2 * border_px).max(0);
+        let max_y = (work_h - height - title_px - 2 * border_px).max(0);
         let x = (((screen_w - width) / 2) + cascade).clamp(0, max_x);
         let y = (((work_h - height) / 2) + cascade).clamp(0, max_y);
         Self::create_inner(window_id, x, y, width, height, title, pointer_events, true)

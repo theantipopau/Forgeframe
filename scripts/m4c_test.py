@@ -459,8 +459,9 @@ FILES_OUTER_H = FILES_H + FILES_TITLE_H + 2 * FILES_BORDER
 FILES_BTN_Y = FILES_Y + FILES_BORDER + FILES_TITLE_H // 2
 FILES_MIN = (FILES_X + FILES_OUTER_W - FILES_BORDER - 3 * 32 + 16, FILES_BTN_Y)
 FILES_MAX = (FILES_MIN[0] + 32, FILES_BTN_Y)
-FILES_CLOSE = (FILES_MIN[0] + 64, FILES_BTN_Y)
-FILES_TITLE = (FILES_X + FILES_W // 2, FILES_Y + 16)
+# Click the title bar just left of the window buttons. At 800x600 the centre
+# of the title bar can be covered by a raised demo window.
+FILES_TITLE = (FILES_X + FILES_OUTER_W - FILES_BORDER - 3 * 32 - 16, FILES_Y + FILES_BORDER + 16)
 
 
 def default_window_size(w: int, h: int, percent: int = 100) -> tuple[int, int]:
@@ -483,7 +484,7 @@ def set_files_geom(x: int, y: int, ww: int, wh: int) -> None:
     FILES_MIN = (FILES_X + FILES_OUTER_W - FILES_BORDER - 3 * 32 + 16, FILES_BTN_Y)
     FILES_MAX = (FILES_MIN[0] + 32, FILES_BTN_Y)
     FILES_CLOSE = (FILES_MIN[0] + 64, FILES_BTN_Y)
-    FILES_TITLE = (FILES_X + FILES_W // 2, FILES_Y + 16)
+    FILES_TITLE = (FILES_X + FILES_OUTER_W - FILES_BORDER - 3 * 32 - 16, FILES_Y + FILES_BORDER + 16)
 
 
 def discover_files_geom(driver: "Driver", w: int, h: int) -> None:
