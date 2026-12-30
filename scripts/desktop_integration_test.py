@@ -38,36 +38,11 @@ import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
 import m4c_test as m4c  # noqa: E402
 import m4i_test as m4i  # noqa: E402
+import desktop_layout as dl  # noqa: E402
 
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
 STAGE_DIR = evidence.staging_dir("desktop-disk")
 SCRATCH_BYTES = 64 * 1024 * 1024
-
-
-def window_geom(x: int, y: int, w: int, h: int) -> dict[str, object]:
-    outer_w = w + 4
-    outer_h = h + 36
-
-    def control(slot: int) -> tuple[int, int]:
-        return (x + outer_w - 2 - 3 * 32 + slot * 32 + 16, y + 2 + 16)
-
-    return {
-        "x": x,
-        "y": y,
-        "w": w,
-        "h": h,
-        "outer_w": outer_w,
-        "outer_h": outer_h,
-        "min": control(0),
-        "max": control(1),
-        "close": control(2),
-        "title": (x + 200, y + 18),
-    }
-
-
-FILES = window_geom(80, 48, 512, 384)
-TERMINAL = window_geom(80, 80, 560, 360)
-EDITOR = window_geom(60, 30, 720, 480)
 
 
 def generate_scratch(path: str) -> None:
@@ -120,21 +95,12 @@ def click_c(driver: m4c.Driver, x: int, y: int, hold: float = 0.08) -> None:
     m4i.click_c(driver, x, y, hold)
 
 
-def pin_point(geom: dict[str, tuple[int, int]], key: str) -> tuple[int, int]:
-    return (geom[key][0] + 20, geom[key][1] + 20)
-
-
-def window_owner(
-    driver: m4c.Driver, offset: int, geom: dict[str, object]
-) -> int | None:
-    log = text_after(driver, offset)
-    match = re.search(
-        rf"FORGEFRAME: m4a compositor window-create owner=(\d+) id=1 "
-        rf"x={geom['x']} y={geom['y']} w={geom['w']} h={geom['h']} "
-        rf"outer={geom['outer_w']}x{geom['outer_h']}",
-        log,
-    )
-    return int(match.group(1)) if match else None
+def created_window(driver: m4c.Driver, offset: int) -> dl.Window | None:
+    """The app window created after ``offset``, from the compositor log."""
+    try:
+        return dl.last_window(driver.log()[offset:], wid=1)
+    except LookupError:
+        return None
 
 
 def check_teardown(
@@ -163,19 +129,16 @@ def check_teardown(
 
 def launch_from_start(
     driver: m4c.Driver,
-    g0: dict[str, tuple[int, int]],
-    sx: int,
-    sy: int,
-    local_x: int,
-    local_y: int,
+    taskbar: dict[str, tuple[int, int, int, int]],
+    cell: tuple[int, int],
     name: str,
     ready: str,
 ) -> int:
     offset = mark(driver)
-    click_c(driver, *pin_point(g0, "start"))
+    click_c(driver, *dl.center(taskbar["start"]))
     must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-open trigger=button", 10.0)
     launch_offset = mark(driver)
-    click_c(driver, sx + local_x, sy + local_y)
+    click_c(driver, *cell)
     must_wait_after(
         driver, launch_offset, f"FORGEFRAME: m4c shell app-launch name={name} result=ok", 15.0
     )
@@ -233,9 +196,6 @@ def main() -> int:
 
     logger_thread = threading.Thread(target=serial_logger, daemon=True)
     logger_thread.start()
-    g0 = m4c.taskbar_geom(width, height, 0)
-    g1 = m4c.taskbar_geom(width, height, 1)
-    sx, sy = m4c.start_geom(width, height)
     pngs: list[str] = []
     try:
         must_wait_after(driver, 0, "FORGEFRAME: m4c shell ready pid=", 100.0)
@@ -243,16 +203,20 @@ def main() -> int:
             driver, 0, f"FORGEFRAME: m4c shell taskbar shown w={width} h=48", 30.0
         )
         time.sleep(0.4)
+        shell = dl.shell_layout(driver.log())
+        g0 = shell.taskbar(0)
+        g1 = shell.taskbar(1)
+        start_terminal = shell.start_cell(1)
+        start_editor = shell.start_cell(2)
 
         # Launch Files from the taskbar pin.
         offset = mark(driver)
-        click_c(driver, *pin_point(g0, "pin0"))
+        click_c(driver, *dl.center(g0["pin0"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Files result=ok", 15.0)
-        must_wait_after(
-            driver, offset, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 25.0
-        )
-        fpid = window_owner(driver, offset, FILES)
-        checks.ok(fpid is not None, "Files created its window at (80,48)")
+        must_wait_after(driver, offset, "FORGEFRAME: m4e files ready window=1", 25.0)
+        files_win = created_window(driver, offset)
+        checks.ok(files_win is not None, "Files created its window")
+        fpid = files_win.owner if files_win is not None else -1
         listing = m4i.wait_files_listing(driver, offset, "/disk", 3, 30.0)
         checks.ok(set(listing) == {"bin", "docs", "system"}, "Files listed /disk with bin, docs and system")
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Files", 10.0)
@@ -261,15 +225,13 @@ def main() -> int:
         t_offset = launch_from_start(
             driver,
             g0,
-            sx,
-            sy,
-            148,
-            126,
+            start_terminal,
             "Terminal",
-            "FORGEFRAME: m4h terminal ready window=1 w=560 h=360",
+            "FORGEFRAME: m4h terminal ready window=1",
         )
-        tpid = window_owner(driver, t_offset, TERMINAL)
-        checks.ok(tpid is not None, "Terminal launched from Start and created its window at (80,80)")
+        term_win = created_window(driver, t_offset)
+        checks.ok(term_win is not None, "Terminal launched from Start and created its window")
+        tpid = term_win.owner if term_win is not None else -1
         must_wait_after(
             driver, t_offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Terminal", 10.0
         )
@@ -278,15 +240,13 @@ def main() -> int:
         e_offset = launch_from_start(
             driver,
             g0,
-            sx,
-            sy,
-            236,
-            126,
+            start_editor,
             "Editor",
-            "FORGEFRAME: m4i editor ready window=1 w=720 h=480",
+            "FORGEFRAME: m4i editor ready window=1",
         )
-        epid = window_owner(driver, e_offset, EDITOR)
-        checks.ok(epid is not None, "Editor launched from Start and created its window at (60,30)")
+        editor_win = created_window(driver, e_offset)
+        checks.ok(editor_win is not None, "Editor launched from Start and created its window")
+        epid = editor_win.owner if editor_win is not None else -1
         must_wait_after(
             driver, e_offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Untitled", 10.0
         )
@@ -302,7 +262,7 @@ def main() -> int:
 
         # Click focus on Editor's title bar, then screenshot all three apps.
         offset = mark(driver)
-        click_c(driver, *EDITOR["title"])
+        click_c(driver, *editor_win.title())
         must_wait_after(driver, offset, f"FORGEFRAME: m4b compositor click-focus owner={epid} id=1", 8.0)
         checks.ok(True, "clicking the Editor title bar focused Editor")
         pngs.append(m4i.capture(driver, "apps-all", args.image, width, height))
@@ -329,11 +289,11 @@ def main() -> int:
 
         # Minimise and restore Files.
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "pin0"))
+        click_c(driver, *dl.center(g1["pin0"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Files", 10.0)
         checks.ok(True, "taskbar Files button focused Files")
         offset = mark(driver)
-        click_c(driver, *FILES["min"])
+        click_c(driver, *files_win.minimize)
         must_wait_after(
             driver,
             offset,
@@ -345,7 +305,7 @@ def main() -> int:
         pngs.append(m4i.capture(driver, "files-minimized", args.image, width, height))
         checks.ok(os.path.isfile(pngs[-1]), "captured desktop with Files minimised")
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "pin0"))
+        click_c(driver, *dl.center(g1["pin0"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Files", 10.0)
         checks.ok(
             f"FORGEFRAME: m4a compositor window-destroy owner={fpid} " not in driver.log(),
@@ -354,10 +314,10 @@ def main() -> int:
 
         # Minimise and restore Terminal.
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "pin1"))
+        click_c(driver, *dl.center(g1["pin1"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Terminal", 10.0)
         offset = mark(driver)
-        click_c(driver, *TERMINAL["min"])
+        click_c(driver, *term_win.minimize)
         must_wait_after(
             driver,
             offset,
@@ -366,7 +326,7 @@ def main() -> int:
         )
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Terminal", 10.0)
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "pin1"))
+        click_c(driver, *dl.center(g1["pin1"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Terminal", 10.0)
         checks.ok(
             f"FORGEFRAME: m4a compositor window-destroy owner={tpid} " not in driver.log(),
@@ -375,10 +335,10 @@ def main() -> int:
 
         # Minimise and restore Editor.
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "run0"))
+        click_c(driver, *dl.center(g1["run0"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Untitled", 10.0)
         offset = mark(driver)
-        click_c(driver, *EDITOR["min"])
+        click_c(driver, *editor_win.minimize)
         must_wait_after(
             driver,
             offset,
@@ -387,7 +347,7 @@ def main() -> int:
         )
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Untitled", 10.0)
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "run0"))
+        click_c(driver, *dl.center(g1["run0"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Untitled", 10.0)
         checks.ok(
             f"FORGEFRAME: m4a compositor window-destroy owner={epid} " not in driver.log(),
@@ -396,10 +356,10 @@ def main() -> int:
 
         # Close Files cleanly.
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "pin0"))
+        click_c(driver, *dl.center(g1["pin0"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Files", 10.0)
         offset = mark(driver)
-        click_c(driver, *FILES["close"])
+        click_c(driver, *files_win.close)
         must_wait_after(
             driver,
             offset,
@@ -416,10 +376,10 @@ def main() -> int:
 
         # Close Terminal cleanly.
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "pin1"))
+        click_c(driver, *dl.center(g1["pin1"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Terminal", 10.0)
         offset = mark(driver)
-        click_c(driver, *TERMINAL["close"])
+        click_c(driver, *term_win.close)
         must_wait_after(
             driver,
             offset,
@@ -435,10 +395,10 @@ def main() -> int:
 
         # Close Editor cleanly.
         offset = mark(driver)
-        click_c(driver, *pin_point(g1, "run0"))
+        click_c(driver, *dl.center(g1["run0"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell taskbar-run state=focused name=Untitled", 10.0)
         offset = mark(driver)
-        click_c(driver, *EDITOR["close"])
+        click_c(driver, *editor_win.close)
         must_wait_after(
             driver,
             offset,
@@ -460,23 +420,22 @@ def main() -> int:
         # Relaunch and close Editor once to prove a clean cycle returns to the
         # same steady-state frame count.
         offset = mark(driver)
-        click_c(driver, *pin_point(g0, "start"))
+        click_c(driver, *dl.center(g0["start"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-open trigger=button", 10.0)
         rel_offset = mark(driver)
-        click_c(driver, sx + 236, sy + 126)
+        click_c(driver, *start_editor)
         must_wait_after(
             driver, rel_offset, "FORGEFRAME: m4c shell app-launch name=Editor result=ok", 15.0
         )
-        must_wait_after(
-            driver, rel_offset, "FORGEFRAME: m4i editor ready window=1 w=720 h=480", 25.0
-        )
+        must_wait_after(driver, rel_offset, "FORGEFRAME: m4i editor ready window=1", 25.0)
         must_wait_after(
             driver, rel_offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Untitled", 10.0
         )
-        rpid = window_owner(driver, rel_offset, EDITOR)
-        checks.ok(rpid is not None, "relaunched Editor created its window")
+        relaunch_win = created_window(driver, rel_offset)
+        checks.ok(relaunch_win is not None, "relaunched Editor created its window")
+        rpid = relaunch_win.owner if relaunch_win is not None else -1
         close_offset = mark(driver)
-        click_c(driver, *EDITOR["close"])
+        click_c(driver, *relaunch_win.close)
         must_wait_after(
             driver, close_offset, "FORGEFRAME: m4i editor close-request state=closing dirty=no", 8.0
         )
@@ -506,10 +465,10 @@ def main() -> int:
 
         # Shell and compositor still answer clicks after teardown.
         offset = mark(driver)
-        click_c(driver, *pin_point(g0, "start"))
+        click_c(driver, *dl.center(g0["start"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-open trigger=button", 8.0)
         offset = mark(driver)
-        click_c(driver, *pin_point(g0, "start"))
+        click_c(driver, *dl.center(g0["start"]))
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-close reason=button", 8.0)
         checks.ok(True, "shell and compositor still responsive after closing all apps")
         pngs.append(m4i.capture(driver, "desktop-clean", args.image, width, height))

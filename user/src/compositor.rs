@@ -400,7 +400,10 @@ static mut KEY_ROUTE_DROPS: u64 = 0;
 const PENDING_INPUT_MAX: usize = 512;
 /// A client whose channel stays full for this many ticks is treated as hung:
 /// its queued input is dropped and reported instead of blocking other clients.
-const INPUT_STALL_TICKS: u64 = 2;
+/// A healthy client can take several ticks to process a batch and queue its
+/// redraw (the 8-slot channel fills after four key events), so the stall
+/// threshold must cover a full redraw before it counts as hung.
+const INPUT_STALL_TICKS: u64 = 50;
 /// Ticks of quiet (no input event and no queued channel work) before the
 /// compositor logs its idle marker. Desktop gates wait for that marker before
 /// a screenshot, so it must come after every frame queued for the last flush;

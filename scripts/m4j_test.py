@@ -48,6 +48,7 @@ import m4a_test as m4a  # noqa: E402
 import m4b_test as m4b  # noqa: E402
 import m4c_test as m4c  # noqa: E402
 import m4i_test as m4i  # noqa: E402
+import desktop_layout as dl  # noqa: E402
 import qemu as qemu_mod  # noqa: E402
 
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
@@ -62,27 +63,12 @@ UNKNOWN_BIN = b"\x00\x01\x02\x03 binary data \xff\xfe"
 with open(os.path.join(ROOT, "build", "user", "m3e-args.elf"), "rb") as _helper:
     HELPER_ELF = _helper.read()
 
-EX, EY = m4i.EX, m4i.EY
-EDITOR_CLOSE = m4i.EDITOR_CLOSE
-FILES_OX = 80 + 2
-FILES_OY = 48 + 2 + 32
-FILES_ROW_X = FILES_OX + 150
-FILES_ROW_Y0 = FILES_OY + 110
-FILES_ROW_H = 24
-FILES_CONFIRM = (FILES_OX + 244, FILES_OY + 240)
-FILES_FIELD = (FILES_OX + 250, FILES_OY + 190)
-FILES_PASTE = (FILES_OX + 213, FILES_OY + 53)
-FILES_CLOSE = (80 + 516 - 18, 48 + 18)
-TERM_OX = 80 + 2
-TERM_OY = 80 + 2 + 32
-TERM_CLOSE = (80 + 564 - 18, 80 + 18)
-TERM_RIGHT = (300, 250)
-EDITOR_RIGHT = (234, 186)
-EDITOR_RIGHT2 = (200, 300)
-FILES_MENU_RECT = (232, 322, 140, 144)
-EDITOR_MENU_RECT = (234, 186, 132, 96)
-TERMINAL_MENU_RECT = (300, 250, 120, 72)
-WALLPAPER_POINTS = ((800, 60), (800, 300), (800, 600), (1100, 400), (1200, 650))
+# Desktop geometry is read from the compositor/shell layout log lines.
+SHELL: dl.ShellLayout | None = None
+FILES: dl.FilesGeom | None = None
+ED: dl.EditorGeom | None = None
+TERM: dl.TerminalGeom | None = None
+WALLPAPER_POINTS = ((640, 60), (100, 300), (640, 700), (1180, 400), (1200, 650))
 THEMES = (
     {
         "name": "dark",
@@ -95,13 +81,7 @@ THEMES = (
         "title_bg": (0x2B, 0x3A, 0x4D),
         "surface": (0x24, 0x30, 0x3F),
         "field_bg": (0x18, 0x21, 0x2C),
-        "wallpaper": {
-            (800, 60): (27, 36, 47),
-            (800, 300): (23, 32, 43),
-            (800, 600): (19, 28, 38),
-            (1100, 400): (22, 31, 42),
-            (1200, 650): (19, 27, 37),
-        },
+        "elevation": (10, 30, 86),
     },
     {
         "name": "light",
@@ -114,13 +94,7 @@ THEMES = (
         "title_bg": (0xE6, 0xEB, 0xF2),
         "surface": (0xFF, 0xFF, 0xFF),
         "field_bg": (0xFF, 0xFF, 0xFF),
-        "wallpaper": {
-            (800, 60): (242, 244, 248),
-            (800, 300): (235, 240, 247),
-            (800, 600): (227, 235, 245),
-            (1100, 400): (233, 239, 246),
-            (1200, 650): (226, 234, 244),
-        },
+        "elevation": (10, 30, 86),
     },
     {
         "name": "high-contrast",
@@ -133,7 +107,7 @@ THEMES = (
         "title_bg": (0x16, 0x16, 0x16),
         "surface": (0x00, 0x00, 0x00),
         "field_bg": (0x00, 0x00, 0x00),
-        "wallpaper": {point: (0, 0, 0) for point in WALLPAPER_POINTS},
+        "elevation": (0, 0, 0),
     },
 )
 THEME_BY_NAME = {theme["name"]: theme for theme in THEMES}
@@ -148,22 +122,103 @@ ALLOWED_SHORTCUT_ACTIONS = {
     "win-reserved",
 }
 
-# Settings window screen coordinates at 1280x800 (see scripts/m4k_test.py).
-SETTINGS_ORIGIN = (662, 74)
-SETTINGS_THEME_BUTTONS = {
-    "dark": (SETTINGS_ORIGIN[0] + 138, SETTINGS_ORIGIN[1] + 58),
-    "light": (SETTINGS_ORIGIN[0] + 230, SETTINGS_ORIGIN[1] + 58),
-    "high-contrast": (SETTINGS_ORIGIN[0] + 340, SETTINGS_ORIGIN[1] + 58),
-}
-SETTINGS_CLOSE = (1246, 58)
-
 
 def term_cell(col: int, row: int) -> tuple[int, int]:
-    return (TERM_OX + 8 + col * 8 + 4, TERM_OY + 8 + row * 16 + 8)
+    return TERM.cell(col, row)
+
+
+def term_right() -> tuple[int, int]:
+    return TERM.at(218, 136)
+
+
+def term_right2() -> tuple[int, int]:
+    return TERM.at(218, 166)
+
+
+def editor_cell(col: int, row: int) -> tuple[int, int]:
+    return ED.cell(col, row)
+
+
+def editor_right() -> tuple[int, int]:
+    return ED.pt(172, 122)
+
+
+def editor_right2() -> tuple[int, int]:
+    return ED.pt(138, 236)
+
+
+def editor_focus_point() -> tuple[int, int]:
+    """A point on the Editor's client edge that stays visible beside the Files
+    window when Editor is cascaded one slot below it."""
+    return ED.win.client(ED.win.w - 10, 200)
 
 
 def files_row_point(index: int) -> tuple[int, int]:
-    return (FILES_ROW_X, FILES_ROW_Y0 + index * FILES_ROW_H)
+    return FILES.row(index)
+
+
+def files_menu_rect(driver: m4c.Driver, offset: int, needle: str, width: int, rows: int) -> tuple[int, int, int, int]:
+    open_x, open_y = dl.menu_open(driver.log(), needle, offset)
+    return dl.context_menu_rect(FILES.win, open_x, open_y, width, 24, rows)
+
+
+ISQRT = __import__("math").isqrt
+
+
+def blend_rgb(fg: tuple[int, int, int], bg: tuple[int, int, int], alpha: int) -> tuple[int, int, int]:
+    return tuple((f * alpha + b * (255 - alpha) + 127) // 255 for f, b in zip(fg, bg))
+
+
+_SHADOW_TILES: dict[tuple[int, int, int, int], list[list[int]]] = {}
+
+
+def shadow_alpha_at(
+    elevation: tuple[int, int, int], px: int, py: int, win: dl.Window, radius: int = 8
+) -> int:
+    """Mirror of user/src/ui/surface.rs shadow_alpha_at (9-slice shadow)."""
+    dy, blur, alpha = elevation
+    if alpha == 0 or blur <= 0 or radius <= 0:
+        return 0
+    key = (dy, blur, alpha, radius)
+    tile = _SHADOW_TILES.get(key)
+    if tile is None:
+        corner = max(1, min(blur + radius, 80))
+        tile = [[0] * corner for _ in range(corner)]
+        b4 = blur * 4
+        r4 = radius * 4
+        cx = b4 + r4
+        for ty in range(corner):
+            py4 = ty * 4 + 2
+            for tx in range(corner):
+                px4 = tx * 4 + 2
+                if px4 < cx and py4 < cx:
+                    dist4 = ISQRT((cx - px4) ** 2 + (cx - py4) ** 2)
+                    d4 = dist4 - r4
+                elif py4 < b4:
+                    d4 = b4 - py4
+                elif px4 < b4:
+                    d4 = b4 - px4
+                else:
+                    d4 = -min(py4 - b4, px4 - b4)
+                u = ((b4 - d4) * 256) // (2 * b4)
+                u = max(0, min(256, u))
+                cov = u * u * (3 * 256 - 2 * u) // 65536
+                tile[ty][tx] = max(0, min(255, (cov * alpha) // 255))
+        _SHADOW_TILES[key] = tile
+    corner = len(tile)
+    ix = win.x - blur
+    iy = win.y + dy - blur
+    iw = win.outer_w + 2 * blur
+    ih = win.outer_h + 2 * blur
+    lx = px - ix
+    ly = py - iy
+    if lx < 0 or ly < 0 or lx >= iw or ly >= ih:
+        return 0
+    tx = lx if lx < corner else (iw - 1 - lx if lx >= iw - corner else corner - 1)
+    ty = ly if ly < corner else (ih - 1 - ly if ly >= ih - corner else corner - 1)
+    if tx < 0 or ty < 0 or tx >= corner or ty >= corner:
+        return 0
+    return tile[ty][tx]
 
 
 def generate_scratch(path: str) -> None:
@@ -251,15 +306,16 @@ def set_theme_via_settings(
     theme = THEME_BY_NAME[target_name]
     # The M4J theme switches happen with one unpinned running group (Editor),
     # which shifts the centred taskbar by half a run slot.
-    g = m4c.taskbar_geom(width, height, run_n)
-    pin_settings = (g["pin2"][0] + 20, g["pin2"][1] + 20)
+    g = SHELL.taskbar(run_n)
+    pin_settings = dl.center(g["pin2"])
     offset = m4i.mark(driver)
     m4i.click_c(driver, *pin_settings)
     m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings ready pid=", 15.0)
     m4i.must_wait_after(driver, offset, "FORGEFRAME: m4k settings theme theme=", 10.0)
     pid = find_pid(driver.log()[offset:], r"m4k settings ready pid=(\d+)")
+    settings = dl.SettingsGeom(dl.last_window(driver.log(), offset, owner=pid, wid=1))
     click_offset = m4i.mark(driver)
-    m4i.click_c(driver, *SETTINGS_THEME_BUTTONS[target_name])
+    m4i.click_c(driver, *settings.theme(target_name))
     m4i.must_wait_after(
         driver,
         click_offset,
@@ -283,7 +339,7 @@ def set_theme_via_settings(
         driver, click_offset, "FORGEFRAME: m4k settings save result=", 10.0
     )
     close_offset = m4i.mark(driver)
-    m4i.click_c(driver, *SETTINGS_CLOSE)
+    m4i.click_c(driver, *settings.win.close)
     m4i.must_wait_after(driver, close_offset, "FORGEFRAME: m4k settings closed destroy=0", 10.0)
     m4i.must_wait_after(
         driver, close_offset, f"FORGEFRAME: m4a compositor window-destroy owner={pid}", 10.0
@@ -304,15 +360,23 @@ def capture_context_themes(
     height: int,
     shots: dict[str, str],
     checks: m4a.Checks,
-    menu_rect: tuple[int, int, int, int],
-    row_h: int,
+    win: dl.Window,
+    menu_offset: int,
+    menu_width: int,
+    menu_rows: int,
     shared: dict[tuple[str, str], tuple[tuple[int, int, int], tuple[int, int, int]]],
     menu_open_point: tuple[int, int],
     menu_open_needle: str,
     menu_close_needle: str,
     run_n: int = 1,
 ) -> None:
-    menu_x, menu_y, menu_w, menu_h = menu_rect
+    row_h = 24
+
+    def menu_rect_at(offset: int) -> tuple[int, int, int, int]:
+        open_x, open_y = dl.menu_open(driver.log(), menu_open_needle, offset)
+        return dl.context_menu_rect(win, open_x, open_y, menu_width, row_h, menu_rows)
+
+    menu_x, menu_y, menu_w, menu_h = menu_rect_at(menu_offset)
 
     def close_menu() -> None:
         offset = m4i.mark(driver)
@@ -321,10 +385,12 @@ def capture_context_themes(
         time.sleep(0.15)
 
     def open_menu() -> None:
+        nonlocal menu_x, menu_y, menu_w, menu_h
         offset = m4i.mark(driver)
         right_click(driver, *menu_open_point)
         m4i.must_wait_after(driver, offset, menu_open_needle, 10.0)
         time.sleep(0.15)
+        menu_x, menu_y, menu_w, menu_h = menu_rect_at(offset)
 
     def inspect(pixels: bytes, theme: dict, focused: bool, tag: str) -> None:
         name = theme["name"]
@@ -417,33 +483,72 @@ def settle_frames(driver: m4c.Driver, quiet: float = 0.35, timeout: float = 4.0)
         time.sleep(0.08)
 
 
+def wallpaper_expected(theme: dict, x: int, y: int, width: int, height: int) -> tuple[int, int, int]:
+    if theme["index"] == 2:
+        return (0, 0, 0)
+    return m4a.wallpaper_pixel(x, y, width, height, theme["index"])
+
+
+def corner_expected(
+    theme: dict,
+    kind: str,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    moved: dl.Window,
+) -> tuple[int, int, int]:
+    """Pixel of a rounded Files corner: the window behind (possibly dimmed as
+    inactive) or the wallpaper, with the focused Files shadow blended over it."""
+    if kind == "title_bg":
+        color = theme["title_bg"]
+    elif kind == "field_bg":
+        color = theme["field_bg"]
+    else:
+        color = wallpaper_expected(theme, x, y, width, height)
+    if kind != "wallpaper" and theme["name"] != "high-contrast":
+        color = blend_rgb((0, 0, 0), color, 22)
+    shadow = shadow_alpha_at(theme["elevation"], x, y, moved)
+    if shadow:
+        color = blend_rgb((0, 0, 0), color, shadow)
+    return color
+
+
 def check_theme_pixels(
     checks: m4a.Checks,
     pixels: bytes,
     width: int,
+    height: int,
     theme: dict,
-    corners: tuple[tuple[int, int], ...],
+    corners: tuple[tuple[int, int, str], ...],
+    moved: dl.Window,
 ) -> None:
     name = theme["name"]
-    for (x, y), expected in theme["wallpaper"].items():
+    for x, y in WALLPAPER_POINTS:
+        expected = wallpaper_expected(theme, x, y, width, height)
         actual = m4a.pixel_at(pixels, width, x, y)
         checks.ok(
             actual == expected,
             f"{name} wallpaper pixel ({x},{y}) = {expected} (got {actual})",
         )
     if name == "high-contrast":
-        region = (800, 50, 450, 650)
+        region = (20, 60, 220, 600)
         black = m4c.count_region(pixels, width, region, (0, 0, 0))
         checks.ok(
             black == region[2] * region[3],
             f"high-contrast wallpaper is a plain solid colour, no pattern (got {black} black pixels)",
         )
-    for index, (x, y) in enumerate(corners):
-        expected = theme["title_bg"] if index < 2 else theme["field_bg"]
+    labels = {
+        "title_bg": "shows the Editor title behind",
+        "field_bg": "shows the Editor behind",
+        "wallpaper": "shows the wallpaper behind",
+    }
+    for (x, y), kind in corners:
+        expected = corner_expected(theme, kind, x, y, width, height, moved)
         actual = m4a.pixel_at(pixels, width, x, y)
         checks.ok(
             actual == expected,
-            f"{name} Files overlapping corner ({x},{y}) shows the Editor behind = {expected} (got {actual})",
+            f"{name} Files rounded corner ({x},{y}) {labels[kind]} = {expected} (got {actual})",
         )
 
 
@@ -460,20 +565,33 @@ def check_theme_and_corners(
     drag_pattern = re.compile(
         r"FORGEFRAME: m4b compositor window-drag owner=\d+ id=\d+ x=(-?\d+) y=(-?\d+)"
     )
+    files_win = FILES.win
+    # Drag Files down-right so its top-left rounded corner sits over the
+    # Editor title bar (cascaded one slot below) and the other corners over
+    # the wallpaper.
+    delta_x, delta_y = 100, 40
+    start = files_win.title(130)
     offset = m4i.mark(driver)
-    m4i.drag(guest, harness, 300, 66, 400, 66)
+    m4i.drag(guest, harness, start[0], start[1], start[0] + delta_x, start[1] + delta_y)
     m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor window-drag owner=", 10.0)
     time.sleep(0.2)
     last = drag_pattern.findall(driver.log()[offset:])
+    moved_x, moved_y = files_win.x + delta_x, files_win.y + delta_y
     checks.ok(
-        bool(last) and last[-1] == ("180", "48"),
-        f"Files dragged to overlapping position 180,48 (got {last[-1] if last else None})",
+        bool(last) and last[-1] == (str(moved_x), str(moved_y)),
+        f"Files dragged to overlapping position {moved_x},{moved_y} (got {last[-1] if last else None})",
     )
-    corners = ((180, 48), (695, 48), (180, 467), (695, 467))
+    moved = files_win.moved(delta_x, delta_y)
+    corners = (
+        ((moved.x, moved.y), "title_bg"),
+        ((moved.right - 1, moved.y), "wallpaper"),
+        ((moved.x, moved.bottom - 1), "wallpaper"),
+        ((moved.right - 1, moved.bottom - 1), "wallpaper"),
+    )
     driver.park(width, height)
     png, w, h, pixels = capture(driver, "theme-wallpaper-dark", width, height)
     shots["theme-wallpaper-dark"] = png
-    check_theme_pixels(checks, pixels, width, THEME_BY_NAME["dark"], corners)
+    check_theme_pixels(checks, pixels, width, height, THEME_BY_NAME["dark"], corners, moved)
     for name in ("light", "high-contrast", "dark"):
         theme = THEME_BY_NAME[name]
         theme_offset = m4i.mark(driver)
@@ -505,15 +623,16 @@ def check_theme_and_corners(
         tag = "theme-wallpaper-" + name
         png, w, h, pixels = capture(driver, tag, width, height)
         shots[tag] = png
-        check_theme_pixels(checks, pixels, width, theme, corners)
+        check_theme_pixels(checks, pixels, width, height, theme, corners, moved)
+    end = moved.title(130)
     offset = m4i.mark(driver)
-    m4i.drag(guest, harness, 400, 66, 300, 66)
+    m4i.drag(guest, harness, end[0], end[1], end[0] - delta_x, end[1] - delta_y)
     m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor window-drag owner=", 10.0)
     time.sleep(0.2)
     last = drag_pattern.findall(driver.log()[offset:])
     checks.ok(
-        bool(last) and last[-1] == ("80", "48"),
-        f"Files dragged back to 80,48 (got {last[-1] if last else None})",
+        bool(last) and last[-1] == (str(files_win.x), str(files_win.y)),
+        f"Files dragged back to {files_win.x},{files_win.y} (got {last[-1] if last else None})",
     )
     time.sleep(0.2)
 
@@ -586,6 +705,7 @@ def check_fat32(checks: m4a.Checks, scratch: str, log_path: str) -> None:
 
 
 def main() -> int:
+    global SHELL, FILES, ED, TERM
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="build/forgeframe-desktop.img")
     parser.add_argument("--memory", default="256M")
@@ -600,7 +720,7 @@ def main() -> int:
     except ValueError:
         raise SystemExit(f"bad --resolution {args.resolution!r}")
     if (width, height) != (1280, 800):
-        raise SystemExit("M4J gate uses fixed 1280x800 coordinates")
+        raise SystemExit("M4J gate runs at 1280x800")
     if args.memory not in ("256M", "512M"):
         raise SystemExit("M4J gate uses 256M or 512M")
 
@@ -633,22 +753,24 @@ def main() -> int:
 
     logger_thread = threading.Thread(target=serial_logger, daemon=True)
     logger_thread.start()
-    g0 = m4c.taskbar_geom(width, height, 0)
-    g1 = m4c.taskbar_geom(width, height, 1)
-    pin_files = (g1["pin0"][0] + 20, g1["pin0"][1] + 20)
-    pin_term = (g1["pin1"][0] + 20, g1["pin1"][1] + 20)
-    pin_edit = (g1["run0"][0] + 20, g1["run0"][1] + 20)
     shots: dict[str, str] = {}
     shared_menu_pixels: dict[tuple[str, str], tuple[tuple[int, int, int], tuple[int, int, int]]] = {}
     try:
         m4i.must_wait(driver, "FORGEFRAME: m4c shell ready pid=", 100.0)
         m4i.must_wait(driver, "FORGEFRAME: m4c shell taskbar shown w=1280 h=48", 30.0)
         time.sleep(0.6)
+        SHELL = dl.shell_layout(driver.log())
+        g0 = SHELL.taskbar(0)
+        g1 = SHELL.taskbar(1)
+        pin_files = dl.center(g1["pin0"])
+        pin_term = dl.center(g1["pin1"])
+        pin_edit = dl.center(g1["run0"])
 
         # ---- Files launch and docs listing ----
         offset = m4i.mark(driver)
-        m4i.click_c(driver, g0["pin0"][0] + 20, g0["pin0"][1] + 20)
-        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 25.0)
+        m4i.click_c(driver, *dl.center(g0["pin0"]))
+        m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files ready window=1", 25.0)
+        FILES = dl.FilesGeom(dl.last_window(driver.log()[offset:], wid=1))
         disk_entries = m4i.wait_files_listing(driver, offset, "/disk", 2)
         checks.ok(set(disk_entries) == {"bin", "docs"}, "/disk lists bin and docs")
         offset = m4i.mark(driver)
@@ -702,6 +824,7 @@ def main() -> int:
         )
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j clip-probe ready pid=", 15.0)
         probe_pid = find_pid(driver.log()[offset:], r"m4j clip-probe ready pid=(\d+)")
+        probe_win = dl.last_window(driver.log(), offset, owner=probe_pid, wid=1)
         checks.ok(probe_pid > 0 and probe_pid != files_pid, "privacy probe has its own pid")
         m4i.must_wait_after(
             driver,
@@ -711,7 +834,7 @@ def main() -> int:
         )
         checks.ok(True, "compositor refuses clipboard reads from an unfocused window")
         focus_offset = m4i.mark(driver)
-        m4i.click_c(driver, 830, 420)
+        m4i.click_c(driver, *probe_win.client(128, 86))
         m4i.must_wait_after(
             driver,
             focus_offset,
@@ -733,7 +856,7 @@ def main() -> int:
         )
         checks.ok(True, "compositor refuses clipboard reads without a fresh user input event")
         minimize_offset = m4i.mark(driver)
-        m4i.click_c(driver, 882, 318)
+        m4i.click_c(driver, *probe_win.minimize)
         m4i.must_wait_after(
             driver,
             minimize_offset,
@@ -751,7 +874,7 @@ def main() -> int:
         checks.ok(True, "clipboard privacy probe exited cleanly")
         time.sleep(0.3)
         restore_offset = m4i.mark(driver)
-        m4i.click_c(driver, 300, 66)
+        m4i.click_c(driver, *FILES.win.title())
         m4i.must_wait_after(
             driver,
             restore_offset,
@@ -806,8 +929,9 @@ def main() -> int:
             ".txt association opens the ELF file as text, not as a program",
         )
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor ready window=1", 10.0)
+        binary_win = dl.last_window(driver.log()[offset:], wid=1)
         offset = m4i.mark(driver)
-        m4i.close_editor(driver)
+        m4i.click_c(driver, *binary_win.close)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor window-destroy ret=0", 10.0)
         checks.ok(True, "closed the binary.txt Editor window cleanly")
 
@@ -827,8 +951,9 @@ def main() -> int:
             25.0,
         )
         m4i.must_wait(driver, "FORGEFRAME: m4i editor ready window=1", 10.0)
+        ED = dl.EditorGeom(dl.last_window(driver.log()[offset:], wid=1))
         open_offset = m4i.mark(driver)
-        m4i.click_c(driver, *m4i.editor_cell(0, 0))
+        m4i.click_c(driver, *editor_cell(0, 0))
         m4i.must_wait_after(driver, open_offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
         editor_pid = find_pid(driver.log()[open_offset:], r"FORGEFRAME: m4b compositor click-focus owner=(\d+)")
         checks.ok(editor_pid != files_pid, "Editor focused after clicking its text area")
@@ -899,14 +1024,14 @@ def main() -> int:
         m4i.drag(
             guest,
             harness,
-            m4i.editor_cell(0, 1)[0],
-            m4i.editor_cell(0, 1)[1],
-            m4i.editor_cell(4, 1)[0],
-            m4i.editor_cell(4, 1)[1],
+            editor_cell(0, 1)[0],
+            editor_cell(0, 1)[1],
+            editor_cell(4, 1)[0],
+            editor_cell(4, 1)[1],
         )
         m4i.must_wait(driver, "FORGEFRAME: m4i editor select start=6 end=10 bytes=4", 10.0)
         offset = m4i.mark(driver)
-        right_click(driver, *EDITOR_RIGHT)
+        right_click(driver, *editor_right())
         m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4j compositor right-click owner={editor_pid}", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu open kind=context", 10.0)
         checks.ok(True, "right-click opens the Editor context menu with four items")
@@ -919,10 +1044,12 @@ def main() -> int:
             height,
             shots,
             checks,
-            EDITOR_MENU_RECT,
-            24,
+            ED.win,
+            offset,
+            132,
+            4,
             shared_menu_pixels,
-            EDITOR_RIGHT,
+            editor_right(),
             "FORGEFRAME: m4i editor menu open kind=context",
             "FORGEFRAME: m4i editor menu close reason=escape",
         )
@@ -931,7 +1058,7 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu close reason=escape", 10.0)
         checks.ok(True, "Editor context menu closes on Escape")
         offset = m4i.mark(driver)
-        right_click(driver, *EDITOR_RIGHT)
+        right_click(driver, *editor_right())
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu open kind=context", 10.0)
         key(driver, "down")
         key(driver, "down")
@@ -946,9 +1073,16 @@ def main() -> int:
         m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4j clipboard set owner={editor_pid} bytes=4", 10.0)
         checks.ok(True, "Editor context menu keyboard navigation copies the selection to the shared clipboard")
         offset = m4i.mark(driver)
-        right_click(driver, *EDITOR_RIGHT2)
+        right_click(driver, *editor_right2())
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu open kind=context", 10.0)
-        m4i.click_c(driver, EDITOR_RIGHT2[0] + 40, EDITOR_RIGHT2[1] + 24 + 12)
+        menu_x, menu_y, _, _ = dl.context_menu_rect(
+            ED.win,
+            *dl.menu_open(driver.log(), "FORGEFRAME: m4i editor menu open kind=context", offset),
+            132,
+            24,
+            4,
+        )
+        m4i.click_c(driver, menu_x + 40, menu_y + 24 + 12)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu action=copy", 10.0)
         m4i.must_wait_after(
             driver,
@@ -958,7 +1092,7 @@ def main() -> int:
         )
         checks.ok(True, "Editor context menu mouse click copies the selection")
         offset = m4i.mark(driver)
-        right_click(driver, *EDITOR_RIGHT)
+        right_click(driver, *editor_right())
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu open kind=context", 10.0)
         m4i.click_c(driver, *pin_files)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j compositor popup-dismiss", 10.0)
@@ -980,7 +1114,7 @@ def main() -> int:
             "keys sent while Files is focused do not reach Editor",
         )
         offset = m4i.mark(driver)
-        m4i.click_c(driver, 400, 46)  # Editor title bar above the Files window
+        m4i.click_c(driver, *editor_focus_point())
         m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4b compositor click-focus owner={editor_pid}", 10.0)
         offset = m4i.mark(driver)
         combo(driver, ["ctrl"], "a")
@@ -993,8 +1127,9 @@ def main() -> int:
         m4i.click_c(driver, *pin_term)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Terminal result=ok", 15.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal ready window=1", 20.0)
+        TERM = dl.TerminalGeom(dl.last_window(driver.log()[offset:], wid=1))
         offset = m4i.mark(driver)
-        m4i.click_c(driver, 200, 220)
+        m4i.click_c(driver, *TERM.at(118, 106))
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
         term_pid = find_pid(driver.log()[offset:], r"FORGEFRAME: m4b compositor click-focus owner=(\d+)")
         checks.ok(term_pid not in (files_pid, editor_pid), "Terminal has its own process pid")
@@ -1025,7 +1160,7 @@ def main() -> int:
         # ---- Part 2: Terminal context menu Clear then copy ----
         print("phase: terminal context menu", flush=True)
         offset = m4i.mark(driver)
-        right_click(driver, *TERM_RIGHT)
+        right_click(driver, *term_right())
         m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4j compositor right-click owner={term_pid}", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j terminal menu open kind=context", 10.0)
         checks.ok(True, "right-click opens the Terminal context menu with three items")
@@ -1038,10 +1173,12 @@ def main() -> int:
             height,
             shots,
             checks,
-            TERMINAL_MENU_RECT,
-            24,
+            TERM.win,
+            offset,
+            120,
+            3,
             shared_menu_pixels,
-            TERM_RIGHT,
+            term_right(),
             "FORGEFRAME: m4j terminal menu open kind=context",
             "FORGEFRAME: m4j terminal menu close reason=escape",
         )
@@ -1061,7 +1198,7 @@ def main() -> int:
         # Rows after Clear: 0 prompt+command, 1 alpha, 2 beta, 3 gamma, 4 prompt.
         m4i.drag(guest, harness, term_cell(0, 2)[0], term_cell(0, 2)[1], term_cell(3, 2)[0], term_cell(3, 2)[1])
         offset = m4i.mark(driver)
-        right_click(driver, 300, 280)
+        right_click(driver, *term_right2())
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j terminal menu open kind=context", 10.0)
         key(driver, "down")
         key(driver, "ret")
@@ -1115,10 +1252,10 @@ def main() -> int:
             10.0,
         )
         offset = m4i.mark(driver)
-        right_click(driver, *TERM_RIGHT)
+        right_click(driver, *term_right())
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j terminal menu open kind=context", 10.0)
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *TERM_CLOSE)
+        m4i.click_c(driver, *TERM.win.close)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j terminal menu close reason=close", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal close-request window=1", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal window-destroy ret=0", 10.0)
@@ -1130,7 +1267,7 @@ def main() -> int:
         )
         checks.ok(True, "closing Terminal clears its clipboard ownership")
         offset = m4i.mark(driver)
-        m4i.click_c(driver, 400, 46)
+        m4i.click_c(driver, *editor_focus_point())
         m4i.must_wait_after(driver, offset, f"FORGEFRAME: m4b compositor click-focus owner={editor_pid}", 10.0)
         offset = m4i.mark(driver)
         combo(driver, ["ctrl"], "v")
@@ -1177,8 +1314,10 @@ def main() -> int:
             height,
             shots,
             checks,
-            FILES_MENU_RECT,
-            24,
+            FILES.win,
+            offset,
+            140,
+            6,
             shared_menu_pixels,
             files_row_point(docs["sample.txt"][0]),
             'FORGEFRAME: m4e files menu open kind=context name="sample.txt"',
@@ -1213,7 +1352,7 @@ def main() -> int:
         right_click(driver, *files_row_point(docs["crlf.cfg"][0]))
         m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files menu open kind=context name="crlf.cfg"', 10.0)
         offset = m4i.mark(driver)
-        m4i.click_c(driver, 1000, 400)
+        m4i.click_c(driver, FILES.win.right + 60, 300)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4j compositor popup-dismiss owner=", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu close reason=focus-lost", 10.0)
         checks.ok(True, "Files context menu closes on an outside click")
@@ -1238,13 +1377,19 @@ def main() -> int:
         offset = m4i.mark(driver)
         right_click(driver, *files_row_point(docs["sample.txt"][0]))
         m4i.must_wait_after(driver, offset, 'FORGEFRAME: m4e files menu open kind=context name="sample.txt"', 10.0)
-        menu_x, menu_y, _, _ = FILES_MENU_RECT
+        menu_x, menu_y, _, _ = files_menu_rect(
+            driver,
+            offset,
+            'FORGEFRAME: m4e files menu open kind=context name="sample.txt"',
+            140,
+            6,
+        )
         m4i.click_c(driver, menu_x + 40, menu_y + 24 + 12)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu action=copy", 10.0)
         time.sleep(0.2)
-        m4i.click_c(driver, *FILES_PASTE)
+        m4i.click_c(driver, *FILES.paste)
         time.sleep(0.2)
-        m4i.click_c(driver, *FILES_CONFIRM)
+        m4i.click_c(driver, *FILES.confirm)
         m4i.must_wait_after(
             driver,
             offset,
@@ -1273,12 +1418,12 @@ def main() -> int:
             key(driver, "down")
         key(driver, "ret")
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu action=rename", 10.0)
-        m4i.click_c(driver, *FILES_FIELD)
+        m4i.click_c(driver, *FILES.rename_field)
         for _ in range(len("sample copy.txt")):
             key(driver, "backspace")
         text(driver, "renamed.txt")
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *FILES_CONFIRM)
+        m4i.click_c(driver, *FILES.confirm)
         m4i.must_wait_after(
             driver,
             offset,
@@ -1323,17 +1468,17 @@ def main() -> int:
             10.0,
         )
         offset = m4i.mark(driver)
-        right_click(driver, *EDITOR_RIGHT)
+        right_click(driver, *editor_right())
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu open kind=context", 10.0)
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *EDITOR_CLOSE)
+        m4i.click_c(driver, *ED.win.close)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor menu close reason=close", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor close-request state=closing dirty=no", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor window-destroy ret=0", 10.0)
         checks.ok(True, "Editor closed cleanly")
         time.sleep(0.3)
         offset = m4i.mark(driver)
-        m4i.click_c(driver, g0["pin0"][0] + 20, g0["pin0"][1] + 20)
+        m4i.click_c(driver, *dl.center(g0["pin0"]))
         time.sleep(0.5)
         offset = m4i.mark(driver)
         right_click(driver, *files_row_point(entries["sample.txt"][0]))
@@ -1344,7 +1489,7 @@ def main() -> int:
             10.0,
         )
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *FILES_CLOSE)
+        m4i.click_c(driver, *FILES.win.close)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files menu close reason=close", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files close-request state=closing", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files window-destroy ret=0", 10.0)

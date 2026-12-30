@@ -60,6 +60,7 @@ import m4c_test as m4c  # noqa: E402
 import m4e_test as m4e  # noqa: E402
 import m4i_test as m4i  # noqa: E402
 import m4l2_fixtures as fixtures  # noqa: E402
+import desktop_layout as dl  # noqa: E402
 import qemu as qemu_mod  # noqa: E402
 
 FAT32_IMAGE = os.path.join(HERE, "fat32_image.py")
@@ -67,18 +68,8 @@ FAT32_CHECK = os.path.join(HERE, "fat32_check.py")
 STAGE_DIR = evidence.staging_dir("m4l2-disk")
 SCRATCH_BYTES = 64 * 1024 * 1024
 
-W, H = 1280, 800
-FILES_OX = 80 + 2
-FILES_OY = 48 + 2 + 32
-FILES_ROW_X = FILES_OX + 150
-FILES_ROW_Y0 = FILES_OY + 110
-FILES_ROW_H = 24
-FILES_CLOSE = (80 + 516 - 18, 48 + 18)
-TERM_CLOSE = (80 + 564 - 18, 80 + 18)
-EDITOR_CLOSE = m4i.EDITOR_CLOSE
-HUNG_X, HUNG_Y, HUNG_W, HUNG_H = 680, 280, 240, 140
-HUNG_TITLE = (HUNG_X + 80, HUNG_Y + 16)
-HUNG_CLOSE = (HUNG_X + HUNG_W - 14, HUNG_Y + 18)
+# Files controls, bound from the compositor window-create line after launch.
+FILES: dl.FilesGeom | None = None
 TYPED = fixtures.TYPED_200
 TYPE_BYTES = TYPED.encode("ascii")
 TREE_TOTAL = fixtures.TREE_TOTAL
@@ -114,7 +105,7 @@ def generate_scratch(path: str) -> None:
 
 
 def cclick(driver: m4c.Driver, cx: int, cy: int) -> None:
-    m4i.click_c(driver, FILES_OX + cx, FILES_OY + cy)
+    m4i.click_c(driver, *FILES.at(cx, cy))
 
 
 def key(driver: m4c.Driver, qcode: str) -> None:
@@ -128,7 +119,7 @@ def combo(driver: m4c.Driver, mods: list[str], name: str) -> None:
 def select_row(driver: m4c.Driver, entries: dict, name: str) -> int:
     row = entries[name][0]
     offset = m4i.mark(driver)
-    m4i.click_c(driver, FILES_ROW_X, FILES_ROW_Y0 + row * FILES_ROW_H)
+    m4i.click_c(driver, *FILES.row(row))
     m4i.must_wait_after(driver, offset, f'FORGEFRAME: m4e files select name="{name}"', 10.0)
     return offset
 
@@ -259,6 +250,7 @@ def wait_fat32(checks: m4a.Checks, scratch: str, log_path: str) -> None:
 
 
 def main() -> int:
+    global FILES
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--image", default="build/forgeframe-desktop.img")
     parser.add_argument("--memory", default="256M")
@@ -273,7 +265,7 @@ def main() -> int:
     except ValueError:
         raise SystemExit(f"bad --resolution {args.resolution!r}")
     if (width, height) != (1280, 800):
-        raise SystemExit("M4L2 gate uses fixed 1280x800 coordinates")
+        raise SystemExit("M4L2 gate runs at 1280x800")
     if args.memory != "256M":
         raise SystemExit("M4L2 gate uses 256M")
 
@@ -306,22 +298,24 @@ def main() -> int:
 
     logger_thread = threading.Thread(target=serial_logger, daemon=True)
     logger_thread.start()
-    g0 = m4c.taskbar_geom(width, height, 0)
     try:
         m4i.must_wait(driver, "FORGEFRAME: m4c shell ready pid=", 100.0)
         m4i.must_wait(driver, "FORGEFRAME: m4c shell taskbar shown w=1280 h=48", 30.0)
         time.sleep(0.6)
+        shell = dl.shell_layout(driver.log())
+        tb0 = shell.taskbar(0)
 
         # ---- Files launch and /disk/docs listing ----
         print("phase: files launch", flush=True)
         offset = m4i.mark(driver)
-        m4i.click_c(driver, g0["pin0"][0] + 20, g0["pin0"][1] + 20)
+        m4i.click_c(driver, *dl.center(tb0["pin0"]))
         m4i.must_wait_after(
             driver,
             offset,
-            "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files",
+            "FORGEFRAME: m4e files ready window=1",
             25.0,
         )
+        FILES = dl.FilesGeom(dl.last_window(driver.log()[offset:], wid=1))
         disk_entries = m4i.wait_files_listing(driver, offset, "/disk", 2)
         checks.ok(set(disk_entries) == {"bin", "docs"}, "/disk lists bin and docs")
         offset = m4i.mark(driver)
@@ -474,11 +468,13 @@ def main() -> int:
         # ---- Terminal: 200 unpaced characters ----
         print("phase: terminal unpaced typing", flush=True)
         offset = m4i.mark(driver)
-        m4i.click_c(driver, g0["pin1"][0] + 20, g0["pin1"][1] + 20)
+        m4i.click_c(driver, *dl.center(tb0["pin1"]))
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Terminal result=ok", 15.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal ready window=1", 20.0)
+        term_win = dl.last_window(driver.log()[offset:], wid=1)
+        term_geom = dl.TerminalGeom(term_win)
         focus_offset = m4i.mark(driver)
-        m4i.click_c(driver, 300, 250)
+        m4i.click_c(driver, *term_geom.at(218, 136))
         m4i.must_wait_after(driver, focus_offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
         term_pid = parse_focus_owner(driver.log()[focus_offset:])
         offset = m4i.mark(driver)
@@ -531,8 +527,9 @@ def main() -> int:
         m4i.must_wait_after(
             driver, offset, "FORGEFRAME: m4c shell taskbar-run state=running name=Hung Probe", 10.0
         )
+        hung_win = dl.last_window(driver.log()[offset:], wid=1)
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *HUNG_TITLE)
+        m4i.click_c(driver, *hung_win.title())
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
         hung_pid = parse_focus_owner(driver.log()[offset:])
         frames_before = driver.log().count("FORGEFRAME: m4a compositor frame=")
@@ -561,7 +558,7 @@ def main() -> int:
 
         # Close the hung window: full channel still uses the close timeout.
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *HUNG_CLOSE)
+        m4i.click_c(driver, *hung_win.close)
         m4i.must_wait_after(
             driver, offset, f"FORGEFRAME: m4g compositor window-action action=close source=button close-request=pending ret=-4 owner={hung_pid} id=1", 8.0
         )
@@ -581,7 +578,7 @@ def main() -> int:
         # Files is still healthy and gets the exact 200 characters unpaced
         # while the hung process is alive and its channel stays unread.
         offset = m4i.mark(driver)
-        m4i.click_c(driver, 300, 65)
+        m4i.click_c(driver, *FILES.win.title())
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4b compositor click-focus owner=", 10.0)
         files_pid = parse_focus_owner(driver.log()[offset:])
         offset = m4i.mark(driver)
@@ -628,7 +625,7 @@ def main() -> int:
         checks.ok(True, "second Alt+Tab burst cycled focus back to Files")
 
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *TERM_CLOSE)
+        m4i.click_c(driver, *term_win.close)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal close-request window=1", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4h terminal window-destroy ret=0", 10.0)
 
@@ -650,7 +647,8 @@ def main() -> int:
             20.0,
         )
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor ready window=1", 20.0)
-        m4i.click_c(driver, *m4i.editor_cell(0, 0))
+        editor_win = dl.last_window(driver.log()[offset:], wid=1)
+        m4i.click_c(driver, *dl.EditorGeom(editor_win).cell(0, 0))
         time.sleep(0.1)
         offset = m4i.mark(driver)
         send_unpaced(driver, TYPED)
@@ -664,13 +662,13 @@ def main() -> int:
         )
         checks.ok(True, "Editor saved the exact 200 unpaced characters (hash and length match)")
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *EDITOR_CLOSE)
+        m4i.click_c(driver, *editor_win.close)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor close-request state=closing dirty=no", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4i editor window-destroy ret=0", 10.0)
 
         # ---- Close Files and finish ----
         offset = m4i.mark(driver)
-        m4i.click_c(driver, *FILES_CLOSE)
+        m4i.click_c(driver, *FILES.win.close)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files close-request state=closing", 10.0)
         m4i.must_wait_after(driver, offset, "FORGEFRAME: m4e files window-destroy ret=0", 10.0)
         log = driver.log()
