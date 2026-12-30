@@ -51,10 +51,13 @@ LARGE_DATA = LARGE_BLOCK * 256
 LARGE2_BLOCK = b"fedcba9876543210" * 256
 LARGE2_DATA = LARGE2_BLOCK * 256
 
-# At 100 percent: Files outer (80, 48) 516x420, Terminal outer (80, 80) 564x394,
-# silent probe outer (300, 140) 244x174. Close button centres:
-FILES_CLOSE = (578, 66)
-TERMINAL_CLOSE = (626, 98)
+# M4V-1D at 100 percent: Files and Terminal open at 60% of the work area,
+# 768x451 client at (256, 150), outer 772x487 (slot 0). Title-bar line is
+# y=168 and the close button centre is x=256+772-18=1010. The silent probe
+# keeps its fixed 240x140 client at (300, 140), outer 244x174.
+FILES_CLOSE = (1010, 168)
+TERMINAL_CLOSE = (1010, 168)
+TERMINAL_TITLE = (356, 168)
 SILENT_CLOSE = (526, 158)
 SILENT_X, SILENT_Y, SILENT_W, SILENT_H = 300, 140, 240, 140
 
@@ -289,6 +292,7 @@ def main() -> int:
         raise SystemExit("M4H gate uses fixed 1280x800 coordinates")
     if args.memory != "256M":
         raise SystemExit("M4H gate uses 256M")
+    m4e.set_geometry(width, height)
 
     log_path = args.log_prefix + ".log"
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
@@ -332,21 +336,21 @@ def main() -> int:
             g0,
             sx,
             sy,
-            148,
-            126,
+            316,
+            128,
             "Terminal",
-            "FORGEFRAME: m4h terminal ready window=1 w=560 h=360",
+            "FORGEFRAME: m4h terminal ready window=1 w=768 h=451",
             25.0,
         )
-        tpid = window_owner(driver, t_offset, 80, 80, 560, 360)
-        checks.ok(tpid is not None, "Terminal launched from Start created its 560x360 window at (80,80)")
+        tpid = window_owner(driver, t_offset, 256, 150, 768, 451)
+        checks.ok(tpid is not None, "Terminal launched from Start created its 768x451 window at (256,150)")
         ready_match = re.search(
-            r"FORGEFRAME: m4h terminal ready window=1 w=560 h=360 cols=(\d+) rows=(\d+) scale=100 font=yes",
+            r"FORGEFRAME: m4h terminal ready window=1 w=768 h=451 cols=(\d+) rows=(\d+) scale=100 font=yes",
             driver.log(),
         )
         checks.ok(ready_match is not None, "Terminal ready log reported columns, rows, scale and font")
         offset = mark(driver)
-        click_c(driver, 280, 98)
+        click_c(driver, *TERMINAL_TITLE)
         must_wait_after(driver, offset, f"FORGEFRAME: m4b compositor click-focus owner={tpid} id=1", 8.0)
         checks.ok(True, "clicking the Terminal title bar focused it")
         for command in ("help", "echo hello", "dir /disk", "dir /disk/docs"):
@@ -379,10 +383,10 @@ def main() -> int:
         click_c(driver, g0["pin0"][0] + 20, g0["pin0"][1] + 20)
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Files result=ok", 15.0)
         must_wait_after(
-            driver, offset, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 25.0
+            driver, offset, f"FORGEFRAME: m4e files ready window=1 w={m4e.WIN_W} h={m4e.WIN_H} title=Files", 25.0
         )
-        fpid = window_owner(driver, offset, 80, 48, 512, 384)
-        checks.ok(fpid is not None, "Files created its 512x384 window at (80,48)")
+        fpid = window_owner(driver, offset, 256, 150, 768, 451)
+        checks.ok(fpid is not None, "Files created its 768x451 window at (256,150)")
         disk_entries = m4i.wait_files_listing(driver, offset, "/disk", 3, 30.0)
         checks.ok(set(disk_entries) == {"bin", "docs", "system"}, "/disk lists bin, docs and system")
         offset = mark(driver)
@@ -500,16 +504,16 @@ def main() -> int:
             g0,
             sx,
             sy,
-            148,
-            126,
+            316,
+            128,
             "Terminal",
-            "FORGEFRAME: m4h terminal ready window=1 w=560 h=360",
+            "FORGEFRAME: m4h terminal ready window=1 w=768 h=451",
             25.0,
         )
-        tpid2 = window_owner(driver, t_offset, 80, 80, 560, 360)
+        tpid2 = window_owner(driver, t_offset, 256, 150, 768, 451)
         checks.ok(tpid2 is not None, "second Terminal launched from Start")
         offset = mark(driver)
-        click_c(driver, 280, 98)
+        click_c(driver, *TERMINAL_TITLE)
         must_wait_after(driver, offset, f"FORGEFRAME: m4b compositor click-focus owner={tpid2} id=1", 8.0)
         offset = mark(driver)
         m4i.send_text(guest, harness, "silent")
@@ -539,8 +543,9 @@ def main() -> int:
             "silent window still existed right after the ignored close request",
         )
         # Prove the compositor keeps handling input while the deadline is pending.
+        # (270,300) is inside the Terminal window but left of the silent probe.
         focus_offset = mark(driver)
-        click_c(driver, 150, 300)
+        click_c(driver, 270, 300)
         must_wait_after(
             driver, focus_offset, f"FORGEFRAME: m4b compositor click-focus owner={tpid2} id=1", 5.0
         )
