@@ -472,17 +472,25 @@ def run_desktop(
             f"{resolution}: screenshot is {width}x{height} (got {shot_width}x{shot_height})",
         )
         if pixels and shot_width == width and shot_height == height:
-            surface = m4a_test.count_colour(pixels, shot_width, shot_height, m4a_test.SURFACE)
-            border = m4a_test.count_colour(pixels, shot_width, shot_height, m4a_test.BORDER)
+            # M4V-1D: the taskbar body uses surface_layer (0x1B2430, the same
+            # value m4a_test calls DESKTOP) and starts with a translucent 1 px
+            # hairline over that surface.
+            surface = m4a_test.count_colour(pixels, shot_width, shot_height, m4a_test.DESKTOP)
             wallpaper = m4a_test.count_colour(
                 pixels, shot_width, shot_height, m4a_test.WALLPAPER_TOP
             ) + m4a_test.count_colour(
                 pixels, shot_width, shot_height, m4a_test.WALLPAPER_BOTTOM
             )
             if full_shell:
+                ty = shot_height - taskbar_height
+                top = m4a_test.pixel_at(pixels, shot_width, 8, ty)
+                body = m4a_test.pixel_at(pixels, shot_width, 8, ty + 1)
                 checks.ok(
-                    surface > 5000 and border > 500 and wallpaper > 10000,
-                    f"{resolution}: desktop pixels present (surface={surface} border={border} wallpaper={wallpaper})",
+                    surface > 5000
+                    and top != m4a_test.DESKTOP
+                    and body == m4a_test.DESKTOP
+                    and wallpaper > 10000,
+                    f"{resolution}: desktop pixels present (surface={surface} hairline={top} wallpaper={wallpaper})",
                 )
             else:
                 checks.ok(
