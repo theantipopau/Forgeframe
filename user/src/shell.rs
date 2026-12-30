@@ -343,7 +343,12 @@ static mut STATE: State = State::EMPTY;
 static mut FONT: Font<'static> = Font::fallback("uninit");
 static mut LOG_BUF: [u8; 512] = [0; 512];
 static mut LOG_LEN: usize = 0;
-static mut PENDING: [sys::Message; 16] = [sys::Message::EMPTY; 16];
+// Messages that arrive while `wait_ack` waits for a reply (font/icon/state
+// snapshots and early input during boot) are kept here. The M4V boot sends
+// 10 font/icon messages plus state snapshots before the main loop drains
+// them, so 16 slots dropped input events; 64 holds the whole boot burst.
+const PENDING_CAP: usize = 64;
+static mut PENDING: [sys::Message; PENDING_CAP] = [sys::Message::EMPTY; PENDING_CAP];
 static mut PENDING_HEAD: usize = 0;
 static mut PENDING_LEN: usize = 0;
 
@@ -1376,9 +1381,9 @@ fn push_pending(message: sys::Message) {
     // SAFETY: single-threaded shell process.
     unsafe {
         let len = *core::ptr::addr_of!(PENDING_LEN);
-        if len < 16 {
+        if len < PENDING_CAP {
             let head = *core::ptr::addr_of!(PENDING_HEAD);
-            let slot = (head + len) % 16;
+            let slot = (head + len) % PENDING_CAP;
             let queue = &mut *core::ptr::addr_of_mut!(PENDING);
             queue[slot] = message;
             *core::ptr::addr_of_mut!(PENDING_LEN) = len + 1;
@@ -1396,7 +1401,7 @@ fn pop_pending() -> Option<sys::Message> {
         let head = *core::ptr::addr_of!(PENDING_HEAD);
         let queue = &*core::ptr::addr_of!(PENDING);
         let message = queue[head];
-        *core::ptr::addr_of_mut!(PENDING_HEAD) = (head + 1) % 16;
+        *core::ptr::addr_of_mut!(PENDING_HEAD) = (head + 1) % PENDING_CAP;
         *core::ptr::addr_of_mut!(PENDING_LEN) = len - 1;
         Some(message)
     }

@@ -66,7 +66,10 @@ HELLO_PATH = os.path.join(ROOT, "user", "ramfs", "hello.txt")
 with open(HELLO_PATH, "rb") as _hello:
     HELLO_INITIAL = _hello.read()
 
-# Editor window at 100 percent: outer (60, 30), 2 px border, 32 px title bar.
+# Editor window at 100 percent: 2 px border and 32 px title bar. M4V-1D opens
+# every app at 60% of the work area, so the actual window x/y/size is read
+# from the compositor window-create log and the click points follow it.
+# The defaults below describe a 720x480 client at (60, 30).
 EX, EY = 62, 64
 EDITOR_CLOSE = (60 + 724 - 18, 30 + 2 + 16)  # (766, 48)
 FILE_BTN = (EX + 26, EY + 14)
@@ -87,6 +90,45 @@ PICKER_ROW_H = 24
 PICKER_FIELD = (EX + 360, EY + 356)
 PICKER_PRIMARY = (EX + 586, EY + 412)
 PICKER_CANCEL = (EX + 482, EY + 412)
+
+
+def set_editor_geom(x: int, y: int, w: int, h: int) -> None:
+    """Set the Editor click points for an outer window at (x, y) with a w x h client."""
+    global EX, EY, EDITOR_CLOSE, FILE_BTN, EDIT_BTN, WRAP_BTN, FILE_ITEMS
+    global PROMPT_SAVE, PROMPT_DISCARD, PROMPT_CANCEL
+    global PICKER_ROW_X, PICKER_ROW_Y0, PICKER_FIELD, PICKER_PRIMARY, PICKER_CANCEL
+    EX, EY = x + 2, y + 2 + 32
+    EDITOR_CLOSE = (x + w + 4 - 18, y + 18)
+    FILE_BTN = (EX + 26, EY + 14)
+    EDIT_BTN = (EX + 74, EY + 14)
+    WRAP_BTN = (EX + 144, EY + 14)
+    FILE_ITEMS = {
+        "New": (EX + 20, EY + 41),
+        "Open": (EX + 20, EY + 67),
+        "Save": (EX + 20, EY + 93),
+        "Save As": (EX + 20, EY + 119),
+    }
+    PROMPT_SAVE = (EX + 239, EY + 288)
+    PROMPT_DISCARD = (EX + 367, EY + 288)
+    PROMPT_CANCEL = (EX + 488, EY + 288)
+    PICKER_ROW_X = EX + 300
+    PICKER_ROW_Y0 = EY + 148
+    PICKER_FIELD = (EX + 360, EY + 356)
+    PICKER_PRIMARY = (EX + 586, EY + 412)
+    PICKER_CANCEL = (EX + 482, EY + 412)
+
+
+def sync_editor_geom(driver: m4c.Driver, offset: int) -> None:
+    """Read the new Editor window geometry from the compositor create log."""
+    found = re.findall(
+        r"FORGEFRAME: m4a compositor window-create owner=\d+ id=1 x=(-?\d+) y=(-?\d+) "
+        r"w=(\d+) h=(\d+) outer=(\d+)x(\d+)",
+        driver.log()[offset:],
+    )
+    if not found:
+        raise RuntimeError("Editor window-create line not found after launch")
+    x, y, w, h, _outer_w, _outer_h = (int(v) for v in found[-1])
+    set_editor_geom(x, y, w, h)
 
 
 def editor_cell(col: int, row: int) -> tuple[int, int]:
@@ -399,6 +441,7 @@ def main() -> int:
         raise SystemExit("M4I Editor gate uses fixed 1280x800 coordinates")
     if args.memory != "256M":
         raise SystemExit("M4I Editor gate uses 256M")
+    m4e.set_geometry(width, height)
 
     log_path = args.log_prefix + ".log"
     os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
@@ -440,7 +483,12 @@ def main() -> int:
         # Launch Files from the taskbar pin, open /disk/docs and notes.txt-like text.
         offset = mark(driver)
         click_c(driver, g0["pin0"][0] + 20, g0["pin0"][1] + 20)
-        must_wait_after(driver, offset, "FORGEFRAME: m4e files ready window=1 w=512 h=384 title=Files", 25.0)
+        must_wait_after(
+            driver,
+            offset,
+            f"FORGEFRAME: m4e files ready window=1 w={m4e.WIN_W} h={m4e.WIN_H} title=Files",
+            25.0,
+        )
         disk_entries = wait_files_listing(driver, offset, "/disk", 2)
         checks.ok(
             set(disk_entries) == {"bin", "docs"},
@@ -467,7 +515,8 @@ def main() -> int:
             f'FORGEFRAME: m4i editor open path="/disk/docs/sample.txt" bytes={len(SAMPLE_INITIAL)} lines=4 line-ending=lf invalid=0 readonly=no hash={fmt_hash(SAMPLE_INITIAL)}',
             25.0,
         )
-        must_wait(driver, "FORGEFRAME: m4i editor ready window=1", 10.0)
+        must_wait_after(driver, offset, "FORGEFRAME: m4i editor ready window=1", 10.0)
+        sync_editor_geom(driver, offset)
         checks.ok(True, "Files launched Editor for sample.txt with LF status and clean hash")
 
         # Word wrap toggle on and off.
@@ -578,9 +627,11 @@ def main() -> int:
         offset = mark(driver)
         click_c(driver, g0["start"][0] + 20, g0["start"][1] + 20)
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell start-open trigger=button", 10.0)
-        click_c(driver, sx + 236, sy + 126)
+        # M4V-1D Start grid: Editor is pinned cell 2, local (420, 88) size 192x80.
+        click_c(driver, sx + 420 + 96, sy + 88 + 40)
         must_wait_after(driver, offset, "FORGEFRAME: m4c shell app-launch name=Editor result=ok", 15.0)
         must_wait_after(driver, offset, "FORGEFRAME: m4i editor ready window=1", 20.0)
+        sync_editor_geom(driver, offset)
         click_c(driver, *FILE_BTN)
         offset = mark(driver)
         click_c(driver, *FILE_ITEMS["New"])
@@ -666,6 +717,7 @@ def main() -> int:
             f'FORGEFRAME: m4i editor open path="/disk/docs/crlf.cfg" bytes={len(CRLF_INITIAL)} lines=3 line-ending=crlf invalid=0 readonly=no hash={fmt_hash(CRLF_INITIAL)}',
             25.0,
         )
+        sync_editor_geom(driver, offset)
         must_wait_after(driver, offset, "FORGEFRAME: m4i editor status line=1 col=1 line-ending=crlf", 10.0)
         click_c(driver, *editor_cell(0, 0))
         combo(guest, harness, ["ctrl"], "end")
@@ -706,6 +758,7 @@ def main() -> int:
             f'FORGEFRAME: m4i editor open path="/disk/docs/invalid.txt" bytes={len(INVALID_INITIAL)} lines=2 line-ending=lf invalid=2 readonly=no hash={fmt_hash(INVALID_INITIAL)}',
             25.0,
         )
+        sync_editor_geom(driver, offset)
         checks.ok(True, "invalid.txt reported invalid=2 and rendered the replacement glyph")
         click_c(driver, *editor_cell(0, 0))
         offset = mark(driver)
@@ -736,6 +789,7 @@ def main() -> int:
             'FORGEFRAME: m4i editor open-refused path="/disk/docs/big.txt" reason=too-large max=65536 status="File is too large (max 64 KB)"',
             25.0,
         )
+        sync_editor_geom(driver, offset)
         checks.ok(
             'FORGEFRAME: m4i editor open path="/disk/docs/big.txt"' not in driver.log(),
             "big.txt (65,537 bytes) was refused with the clear size-limit message",
@@ -768,6 +822,7 @@ def main() -> int:
             f'FORGEFRAME: m4i editor open path="/ram/hello.txt" bytes={len(HELLO_INITIAL)} lines=',
             25.0,
         )
+        sync_editor_geom(driver, offset)
         checks.ok(
             'FORGEFRAME: m4i editor open path="/ram/hello.txt"' in driver.log()
             and f"readonly=yes hash={fmt_hash(HELLO_INITIAL)}" in driver.log(),
