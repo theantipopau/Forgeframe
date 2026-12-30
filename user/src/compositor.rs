@@ -407,6 +407,10 @@ const INPUT_STALL_TICKS: u64 = 2;
 /// a client that was just sent input gets this long to queue its redraw. The
 /// wait is a bounded input_read block, so the CPU stays idle during the grace.
 const IDLE_GRACE_TICKS: u64 = 10;
+/// A shell state snapshot whose ACKs stall for this many ticks is resent. A
+/// full 8-message channel queue can refuse a shell ACK, so the handshake must
+/// never wait forever for an ACK that was dropped.
+const STATE_RETRY_TICKS: u64 = 10;
 
 #[derive(Clone, Copy)]
 struct PendingInput {
@@ -616,6 +620,8 @@ struct ShellState {
     ready: bool,
     dirty: bool,
     outstanding: u64,
+    outstanding_since: u64,
+    retry_at: u64,
 }
 
 static mut SHELL_STATE: ShellState = ShellState {
@@ -623,7 +629,28 @@ static mut SHELL_STATE: ShellState = ShellState {
     ready: false,
     dirty: false,
     outstanding: 0,
+    outstanding_since: 0,
+    retry_at: 0,
 };
+
+/// Replies the compositor could not deliver because the receiver channel was
+/// full. A dropped ACK would leave a client blocked in `wait_ack` forever, so
+/// the reply is retried once the client drains its channel.
+const PENDING_ACKS_MAX: usize = 64;
+
+#[derive(Clone, Copy)]
+struct PendingAck {
+    owner: u64,
+    id: u64,
+    code: i64,
+}
+
+static mut PENDING_ACKS: [PendingAck; PENDING_ACKS_MAX] = [PendingAck {
+    owner: 0,
+    id: 0,
+    code: 0,
+}; PENDING_ACKS_MAX];
+static mut PENDING_ACK_COUNT: usize = 0;
 
 static mut TEST_NOTIFY_ENABLED: bool = false;
 static mut SETTINGS: settings_core::Settings = settings_core::Settings::DEFAULT;
@@ -3977,7 +4004,7 @@ fn clamp_position(x: i64, y: i64, outer_w: i64, outer_h: i64) -> (i64, i64) {
     (x.clamp(0, max_x), y.clamp(0, max_y))
 }
 
-fn send_ack(owner: u64, id: u64, code: i64) {
+fn send_ack_now(owner: u64, id: u64, code: i64) -> i64 {
     let message = sys::Message {
         kind: sys::MSG_ACK,
         flags: 0,
@@ -3989,14 +4016,72 @@ fn send_ack(owner: u64, id: u64, code: i64) {
         arg4: 0,
         handle: 0,
     };
-    let result = sys::channel_send(owner, &message);
-    if result != 0 {
-        put(b"FORGEFRAME: m4a compositor ack-failed peer=");
-        put_u64(owner);
-        put(b" ret=");
-        put_i64(result);
-        put(b"\r\n");
+    sys::channel_send(owner, &message)
+}
+
+fn log_ack_failed(owner: u64, result: i64) {
+    put(b"FORGEFRAME: m4a compositor ack-failed peer=");
+    put_u64(owner);
+    put(b" ret=");
+    put_i64(result);
+    put(b"\r\n");
+}
+
+fn remove_pending_ack(index: usize) {
+    // SAFETY: single-threaded compositor process.
+    unsafe {
+        let acks = &mut *core::ptr::addr_of_mut!(PENDING_ACKS);
+        let count = *core::ptr::addr_of!(PENDING_ACK_COUNT);
+        let mut j = index;
+        while j + 1 < count {
+            acks[j] = acks[j + 1];
+            j += 1;
+        }
+        *core::ptr::addr_of_mut!(PENDING_ACK_COUNT) = count - 1;
     }
+}
+
+fn flush_pending_acks() {
+    let mut i = 0usize;
+    loop {
+        // SAFETY: single-threaded compositor process.
+        let count = unsafe { *core::ptr::addr_of!(PENDING_ACK_COUNT) };
+        if i >= count {
+            return;
+        }
+        // SAFETY: single-threaded compositor process; i < count.
+        let ack = unsafe { (*core::ptr::addr_of!(PENDING_ACKS))[i] };
+        let result = send_ack_now(ack.owner, ack.id, ack.code);
+        if result == 0 {
+            remove_pending_ack(i);
+        } else if result == sys::E_QUEUE_FULL {
+            // Still full: keep the reply queued for a later retry.
+            i += 1;
+        } else {
+            log_ack_failed(ack.owner, result);
+            remove_pending_ack(i);
+        }
+    }
+}
+
+fn send_ack(owner: u64, id: u64, code: i64) {
+    let result = send_ack_now(owner, id, code);
+    if result == 0 {
+        return;
+    }
+    if result == sys::E_QUEUE_FULL {
+        // SAFETY: single-threaded compositor process.
+        unsafe {
+            let count = *core::ptr::addr_of!(PENDING_ACK_COUNT);
+            if count < PENDING_ACKS_MAX {
+                let acks = &mut *core::ptr::addr_of_mut!(PENDING_ACKS);
+                acks[count] = PendingAck { owner, id, code };
+                *core::ptr::addr_of_mut!(PENDING_ACK_COUNT) = count + 1;
+                return;
+            }
+        }
+    }
+    log_ack_failed(owner, result);
 }
 
 fn refuse_create(
@@ -5602,6 +5687,8 @@ fn handle_peer_gone(message: &sys::Message) {
         shell.ready = false;
         shell.dirty = false;
         shell.outstanding = 0;
+        shell.outstanding_since = 0;
+        shell.retry_at = 0;
     } else {
         let target = shell_owner();
         if target != 0 {
@@ -7588,6 +7675,8 @@ fn handle_shell_hello(message: &sys::Message) {
     shell.ready = false;
     shell.dirty = true;
     shell.outstanding = 0;
+    shell.outstanding_since = 0;
+    shell.retry_at = 0;
     let screen = display();
     // M4K: carry the startup settings with the screen size so the shell applies
     // the persisted theme/accent/wallpaper without a second disk read.
@@ -7630,6 +7719,9 @@ fn handle_shell_ready(message: &sys::Message) {
     let shell = shell_state();
     shell.ready = true;
     shell.dirty = true;
+    shell.outstanding = 0;
+    shell.outstanding_since = 0;
+    shell.retry_at = 0;
     put(b"FORGEFRAME: m4c compositor shell-ready owner=");
     put_u64(owner);
     put(b"\r\n");
@@ -7669,10 +7761,52 @@ fn title_words(index: usize) -> [u64; 4] {
     words
 }
 
+/// Bounded wait until a stalled shell state snapshot is retried. Returns 0
+/// when no retry is pending.
+fn state_retry_wait() -> u64 {
+    let mut wait = 0u64;
+    let shell = shell_state();
+    if shell.owner != 0 && shell.ready {
+        let now = current_ticks();
+        if shell.outstanding > 0 {
+            let elapsed = now.saturating_sub(shell.outstanding_since);
+            wait = if elapsed >= STATE_RETRY_TICKS {
+                1
+            } else {
+                STATE_RETRY_TICKS - elapsed
+            };
+        } else if shell.dirty && shell.retry_at > now {
+            wait = shell.retry_at - now;
+        }
+    }
+    // Undelivered ACKs also need a bounded wait so they are retried even
+    // when the compositor would otherwise block with no new input.
+    let pending_acks = unsafe { *core::ptr::addr_of!(PENDING_ACK_COUNT) };
+    if pending_acks > 0 && (wait == 0 || wait > STATE_RETRY_TICKS) {
+        wait = STATE_RETRY_TICKS;
+    }
+    wait
+}
+
 fn maybe_send_state() {
+    flush_pending_acks();
+    let now = current_ticks();
     let owner = {
         let shell = shell_state();
-        if shell.owner == 0 || !shell.ready || !shell.dirty || shell.outstanding > 0 {
+        if shell.owner == 0 || !shell.ready {
+            return;
+        }
+        if shell.outstanding > 0 {
+            // A full 8-message channel queue can refuse a shell state ACK.
+            // Resend the whole snapshot after a short stall so the shell
+            // cannot miss the final state (for example the last window close).
+            if now.saturating_sub(shell.outstanding_since) < STATE_RETRY_TICKS {
+                return;
+            }
+            shell.outstanding = 0;
+            shell.dirty = true;
+        }
+        if !shell.dirty || now < shell.retry_at {
             return;
         }
         shell.owner
@@ -7754,10 +7888,15 @@ fn maybe_send_state() {
     if sent == expected {
         shell.dirty = false;
         shell.outstanding = sent;
+        shell.retry_at = 0;
     } else {
         shell.dirty = true;
         shell.outstanding = sent;
+        // Pace resends so a full receiver queue cannot be refilled on every
+        // ACK; the snapshot is retried once the shell has drained its channel.
+        shell.retry_at = now.saturating_add(STATE_RETRY_TICKS);
     }
+    shell.outstanding_since = now;
 }
 
 fn handle_test_notify(message: &sys::Message) {
@@ -8219,15 +8358,19 @@ pub extern "C" fn user_main(case: u64) -> ! {
             }
             continue;
         }
-        // Bounded waits while a close request is pending or buffered input is
-        // waiting for the client to drain its channel; otherwise block as
-        // before.
+        // Bounded waits while a close request is pending, buffered input is
+        // waiting for the client to drain its channel, or a shell state
+        // snapshot retry is pending; otherwise block as before.
         let mut timeout = match next_close_deadline() {
             Some(deadline) => deadline.saturating_sub(current_ticks()).max(1),
             None => 0,
         };
         if pending && (timeout == 0 || timeout > 1) {
             timeout = 1;
+        }
+        let state_wait = state_retry_wait();
+        if state_wait > 0 && (timeout == 0 || state_wait < timeout) {
+            timeout = state_wait;
         }
         let mut event = sys::InputEvent::EMPTY;
         let input = sys::input_read_timeout(&mut event, timeout);
@@ -8248,7 +8391,8 @@ pub extern "C" fn user_main(case: u64) -> ! {
             }
             handle_message(&message);
         } else if input == sys::INPUT_READ_TIMEOUT {
-            // Bounded close timeout or buffered-input wait expired.
+            // Bounded close timeout, buffered-input wait or state retry expired.
+            maybe_send_state();
         } else {
             put(b"FORGEFRAME: m4b compositor input-read-error ret=");
             put_i64(input);
